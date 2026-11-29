@@ -1,11 +1,16 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { RealtimeSettings } from '@/components/interfaces/Realtime/RealtimeSettings'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import RealtimeLayout from '@/components/layouts/RealtimeLayout/RealtimeLayout'
+import type { NextPageWithLayout } from '@/types'
 
-export default function RedirectToProject() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}`)
-  }, [ref, router])
-  return null
+const RealtimeSettingsPage: NextPageWithLayout = () => {
+  return <RealtimeSettings />
 }
+
+RealtimeSettingsPage.getLayout = (page) => (
+  <DefaultLayout>
+    <RealtimeLayout title="Realtime Settings">{page}</RealtimeLayout>
+  </DefaultLayout>
+)
+
+export default RealtimeSettingsPage

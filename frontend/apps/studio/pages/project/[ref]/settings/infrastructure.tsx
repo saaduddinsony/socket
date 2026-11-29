@@ -1,11 +1,11 @@
 import { useRouter } from 'next/router'
 import { useEffect } from 'react'
 
-export default function RedirectToGeneralSettings() {
+export default function RedirectToComputeAndDisk() {
   const router = useRouter()
   const ref = router.query.ref as string
   useEffect(() => {
-    if (ref) router.replace(`/project/${ref}/settings/general`)
+    if (ref) router.replace(`/project/${ref}/settings/compute-and-disk`)
   }, [ref, router])
   return null
 }

@@ -114,6 +114,7 @@ OPENAI_API_KEY=sk-...
 ```bash
 docker compose pull
 docker compose up -d
+docker compose ps
 ```
 
 Access the **Socket Studio Dashboard** at:
@@ -189,6 +190,8 @@ git pull origin main
 docker compose pull
 docker compose up -d
 ```
+
+> **Note on Data Safety:** Never run `docker compose down -v` or `smoke-test.sh` against a production deployment — `smoke-test.sh` is **destructive** and wipes persistent Docker volumes.
 
 ---
 
