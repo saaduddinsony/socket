@@ -128,6 +128,9 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
   const [selectedRange, setSelectedRange] = useState('60m')
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [hoverCommitIndex, setHoverCommitIndex] = useState<number | null>(null)
+  const [hoverCpuIndex, setHoverCpuIndex] = useState<number | null>(null)
+  const [hoverNetIndex, setHoverNetIndex] = useState<number | null>(null)
+  const [showMarkers, setShowMarkers] = useState<boolean>(false)
 
   const { data, isLoading, refetch, isFetching } = useQuery<ObservabilityStatsResponse>({
     queryKey: ['database-observability-stats', projectRef, selectedRange],
@@ -168,6 +171,16 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
     hoverCommitIndex !== null && commitTimeseries[hoverCommitIndex]
       ? commitTimeseries[hoverCommitIndex]
       : commitTimeseries[commitTimeseries.length - 1]
+
+  const activeCpuPoint =
+    hoverCpuIndex !== null && cpuTimeseries[hoverCpuIndex]
+      ? cpuTimeseries[hoverCpuIndex]
+      : cpuTimeseries[cpuTimeseries.length - 1]
+
+  const activeNetPoint =
+    hoverNetIndex !== null && netTimeseries[hoverNetIndex]
+      ? netTimeseries[hoverNetIndex]
+      : netTimeseries[netTimeseries.length - 1]
 
   return (
     <div className="flex flex-col grow gap-4 px-5 py-6 mx-auto w-full max-w-7xl">
@@ -300,7 +313,14 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
             {/* Upper Right Toggle Button */}
             <button
               type="button"
-              className="relative inline-flex items-center justify-center border border-default bg-surface-200 hover:bg-surface-300 text-foreground-lighter text-xs h-[26px] w-7 rounded-md transition-colors"
+              title="Toggle data point markers"
+              onClick={() => setShowMarkers((prev) => !prev)}
+              className={cn(
+                'relative inline-flex items-center justify-center border border-default text-xs h-[26px] w-7 rounded-md transition-colors cursor-pointer',
+                showMarkers
+                  ? 'bg-surface-300 text-foreground'
+                  : 'bg-surface-200 hover:bg-surface-300 text-foreground-lighter'
+              )}
             >
               <GitCommitHorizontal size={14} className="text-foreground-light" />
             </button>
@@ -596,7 +616,14 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
               </Badge>
               <button
                 type="button"
-                className="relative inline-flex items-center justify-center border border-default bg-surface-200 hover:bg-surface-300 text-foreground-lighter text-xs h-[26px] w-7 rounded-md transition-colors"
+                title="Toggle data point markers"
+                onClick={() => setShowMarkers((prev) => !prev)}
+                className={cn(
+                  'relative inline-flex items-center justify-center border border-default text-xs h-[26px] w-7 rounded-md transition-colors cursor-pointer',
+                  showMarkers
+                    ? 'bg-surface-300 text-foreground'
+                    : 'bg-surface-200 hover:bg-surface-300 text-foreground-lighter'
+                )}
               >
                 <GitCommitHorizontal size={14} className="text-foreground-light" />
               </button>
@@ -761,17 +788,28 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
               </div>
               <div className="mt-1">
                 <h4 className="text-foreground text-2xl font-semibold m-0">
-                  {data?.cpuUsage?.currentFormatted || '0.43%'}
+                  {activeCpuPoint
+                    ? `${(activeCpuPoint.user + activeCpuPoint.system + activeCpuPoint.iowait).toFixed(2)}%`
+                    : data?.cpuUsage?.currentFormatted || '0.43%'}
                 </h4>
                 <p className="text-foreground-lighter text-xs font-mono mt-0.5 m-0">
-                  {dayjs().format('MMM D, YYYY, hh:mma')}
+                  {activeCpuPoint
+                    ? dayjs(activeCpuPoint.timestamp).format('MMM D, YYYY, hh:mma')
+                    : dayjs().format('MMM D, YYYY, hh:mma')}
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              className="relative inline-flex items-center justify-center border border-default bg-surface-200 hover:bg-surface-300 text-foreground-lighter text-xs h-[26px] w-7 rounded-md transition-colors"
+              title="Toggle data point markers"
+              onClick={() => setShowMarkers((prev) => !prev)}
+              className={cn(
+                'relative inline-flex items-center justify-center border border-default text-xs h-[26px] w-7 rounded-md transition-colors cursor-pointer',
+                showMarkers
+                  ? 'bg-surface-300 text-foreground'
+                  : 'bg-surface-200 hover:bg-surface-300 text-foreground-lighter'
+              )}
             >
               <GitCommitHorizontal size={14} className="text-foreground-light" />
             </button>
@@ -788,29 +826,128 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
               </div>
 
               <div className="relative flex-1 h-36 w-full">
-                <svg className="w-full h-full overflow-visible" viewBox="0 0 1000 120" preserveAspectRatio="none">
+                <svg
+                  className="w-full h-full overflow-visible"
+                  viewBox="0 0 1000 120"
+                  preserveAspectRatio="none"
+                  onMouseLeave={() => setHoverCpuIndex(null)}
+                >
+                  <defs>
+                    <linearGradient id="cpuGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
                   <line x1="0" y1="0" x2="1000" y2="0" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="30" x2="1000" y2="30" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="60" x2="1000" y2="60" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="90" x2="1000" y2="90" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="120" x2="1000" y2="120" stroke="currentColor" strokeOpacity="0.08" />
 
-                  {/* CPU user curve (near bottom line) */}
                   {cpuTimeseries.length > 1 && (
-                    <path
-                      d={cpuTimeseries
-                        .map((pt, idx) => {
+                    <>
+                      <path
+                        d={`M 0 120 ${cpuTimeseries
+                          .map((pt, idx) => {
+                            const x = (idx / (cpuTimeseries.length - 1)) * 1000
+                            const y = 120 - ((pt.user + pt.system) / 100) * 120
+                            return `L ${x} ${y}`
+                          })
+                          .join(' ')} L 1000 120 Z`}
+                        fill="url(#cpuGradient)"
+                      />
+                      <path
+                        d={cpuTimeseries
+                          .map((pt, idx) => {
+                            const x = (idx / (cpuTimeseries.length - 1)) * 1000
+                            const y = 120 - ((pt.user + pt.system) / 100) * 120
+                            return `${idx === 0 ? 'M' : 'L'} ${x} ${y}`
+                          })
+                          .join(' ')}
+                        fill="none"
+                        stroke="#10b981"
+                        strokeWidth="1.5"
+                      />
+                      {showMarkers &&
+                        cpuTimeseries.map((pt, idx) => {
                           const x = (idx / (cpuTimeseries.length - 1)) * 1000
                           const y = 120 - ((pt.user + pt.system) / 100) * 120
-                          return `${idx === 0 ? 'M' : 'L'} ${x} ${y}`
-                        })
-                        .join(' ')}
-                      fill="none"
-                      stroke="#10b981"
-                      strokeWidth="1.5"
+                          return <circle key={idx} cx={x} cy={y} r="2.5" fill="#10b981" />
+                        })}
+                    </>
+                  )}
+
+                  {hoverCpuIndex !== null && cpuTimeseries.length > 1 && (
+                    <line
+                      x1={(hoverCpuIndex / (cpuTimeseries.length - 1)) * 1000}
+                      y1="0"
+                      x2={(hoverCpuIndex / (cpuTimeseries.length - 1)) * 1000}
+                      y2="120"
+                      stroke="currentColor"
+                      strokeOpacity="0.4"
                     />
                   )}
+
+                  {cpuTimeseries.map((pt, idx) => {
+                    const x = (idx / (cpuTimeseries.length - 1)) * 1000
+                    const width = 1000 / cpuTimeseries.length
+                    return (
+                      <rect
+                        key={idx}
+                        x={x - width / 2}
+                        y="0"
+                        width={width}
+                        height="120"
+                        fill="transparent"
+                        className="cursor-crosshair"
+                        onMouseEnter={() => setHoverCpuIndex(idx)}
+                      />
+                    )
+                  })}
                 </svg>
+
+                {activeCpuPoint && hoverCpuIndex !== null && (
+                  <div
+                    className="absolute z-40 pointer-events-none bg-surface-100/95 backdrop-blur-md border border-default rounded-md p-3 shadow-xl text-xs font-mono min-w-[200px]"
+                    style={{
+                      left: `${Math.min(75, Math.max(25, (hoverCpuIndex / (cpuTimeseries.length - 1)) * 100))}%`,
+                      top: '6px',
+                      transform: 'translateX(-50%)',
+                    }}
+                  >
+                    <div className="text-[11px] text-foreground font-semibold mb-1.5">
+                      {dayjs(activeCpuPoint.timestamp).format('MMM D, hh:mm:ssa')}
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                        User
+                      </span>
+                      <span className="text-foreground">{activeCpuPoint.user}%</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-blue-500" />
+                        System
+                      </span>
+                      <span className="text-foreground">{activeCpuPoint.system}%</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-amber-500" />
+                        IOwait
+                      </span>
+                      <span className="text-foreground">{activeCpuPoint.iowait}%</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-zinc-400" />
+                        Idle
+                      </span>
+                      <span className="text-foreground">{activeCpuPoint.idle}%</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -863,17 +1000,28 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
               </div>
               <div className="mt-1">
                 <h4 className="text-foreground text-2xl font-semibold m-0">
-                  {data?.networkThroughput?.currentFormatted || '4.3 KB/s'}
+                  {activeNetPoint
+                    ? `${((activeNetPoint.networkIn + activeNetPoint.networkOut) / 1024).toFixed(1)} KB/s`
+                    : data?.networkThroughput?.currentFormatted || '4.3 KB/s'}
                 </h4>
                 <p className="text-foreground-lighter text-xs font-mono mt-0.5 m-0">
-                  {dayjs().format('MMM D, YYYY, hh:mma')}
+                  {activeNetPoint
+                    ? dayjs(activeNetPoint.timestamp).format('MMM D, YYYY, hh:mma')
+                    : dayjs().format('MMM D, YYYY, hh:mma')}
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              className="relative inline-flex items-center justify-center border border-default bg-surface-200 hover:bg-surface-300 text-foreground-lighter text-xs h-[26px] w-7 rounded-md transition-colors"
+              title="Toggle data point markers"
+              onClick={() => setShowMarkers((prev) => !prev)}
+              className={cn(
+                'relative inline-flex items-center justify-center border border-default text-xs h-[26px] w-7 rounded-md transition-colors cursor-pointer',
+                showMarkers
+                  ? 'bg-surface-300 text-foreground'
+                  : 'bg-surface-200 hover:bg-surface-300 text-foreground-lighter'
+              )}
             >
               <GitCommitHorizontal size={14} className="text-foreground-light" />
             </button>
@@ -890,16 +1038,36 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
               </div>
 
               <div className="relative flex-1 h-36 w-full">
-                <svg className="w-full h-full overflow-visible" viewBox="0 0 1000 120" preserveAspectRatio="none">
+                <svg
+                  className="w-full h-full overflow-visible"
+                  viewBox="0 0 1000 120"
+                  preserveAspectRatio="none"
+                  onMouseLeave={() => setHoverNetIndex(null)}
+                >
+                  <defs>
+                    <linearGradient id="netInGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" />
+                      <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
                   <line x1="0" y1="0" x2="1000" y2="0" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="30" x2="1000" y2="30" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="60" x2="1000" y2="60" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="90" x2="1000" y2="90" stroke="currentColor" strokeOpacity="0.08" />
                   <line x1="0" y1="120" x2="1000" y2="120" stroke="currentColor" strokeOpacity="0.08" />
 
-                  {/* Network in curve */}
                   {netTimeseries.length > 1 && (
                     <>
+                      <path
+                        d={`M 0 120 ${netTimeseries
+                          .map((pt, idx) => {
+                            const x = (idx / (netTimeseries.length - 1)) * 1000
+                            const y = 120 - (pt.networkIn / 60000) * 120
+                            return `L ${x} ${y}`
+                          })
+                          .join(' ')} L 1000 120 Z`}
+                        fill="url(#netInGradient)"
+                      />
                       <path
                         d={netTimeseries
                           .map((pt, idx) => {
@@ -924,9 +1092,82 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
                         stroke="#10b981"
                         strokeWidth="1.5"
                       />
+                      {showMarkers &&
+                        netTimeseries.map((pt, idx) => {
+                          const x = (idx / (netTimeseries.length - 1)) * 1000
+                          const yIn = 120 - (pt.networkIn / 60000) * 120
+                          return <circle key={idx} cx={x} cy={yIn} r="2.5" fill="#3b82f6" />
+                        })}
                     </>
                   )}
+
+                  {hoverNetIndex !== null && netTimeseries.length > 1 && (
+                    <line
+                      x1={(hoverNetIndex / (netTimeseries.length - 1)) * 1000}
+                      y1="0"
+                      x2={(hoverNetIndex / (netTimeseries.length - 1)) * 1000}
+                      y2="120"
+                      stroke="currentColor"
+                      strokeOpacity="0.4"
+                    />
+                  )}
+
+                  {netTimeseries.map((pt, idx) => {
+                    const x = (idx / (netTimeseries.length - 1)) * 1000
+                    const width = 1000 / netTimeseries.length
+                    return (
+                      <rect
+                        key={idx}
+                        x={x - width / 2}
+                        y="0"
+                        width={width}
+                        height="120"
+                        fill="transparent"
+                        className="cursor-crosshair"
+                        onMouseEnter={() => setHoverNetIndex(idx)}
+                      />
+                    )
+                  })}
                 </svg>
+
+                {activeNetPoint && hoverNetIndex !== null && (
+                  <div
+                    className="absolute z-40 pointer-events-none bg-surface-100/95 backdrop-blur-md border border-default rounded-md p-3 shadow-xl text-xs font-mono min-w-[210px]"
+                    style={{
+                      left: `${Math.min(75, Math.max(25, (hoverNetIndex / (netTimeseries.length - 1)) * 100))}%`,
+                      top: '6px',
+                      transform: 'translateX(-50%)',
+                    }}
+                  >
+                    <div className="text-[11px] text-foreground font-semibold mb-1.5">
+                      {dayjs(activeNetPoint.timestamp).format('MMM D, hh:mm:ssa')}
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-blue-500" />
+                        Network in
+                      </span>
+                      <span className="text-foreground">
+                        {(activeNetPoint.networkIn / 1024).toFixed(2)} KB/s
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 py-0.5 text-foreground-lighter">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                        Network out
+                      </span>
+                      <span className="text-foreground">
+                        {(activeNetPoint.networkOut / 1024).toFixed(2)} KB/s
+                      </span>
+                    </div>
+                    <div className="pt-1.5 mt-1.5 border-t border-default flex items-center justify-between">
+                      <span className="text-foreground-lighter">Total</span>
+                      <span className="text-foreground font-bold">
+                        {((activeNetPoint.networkIn + activeNetPoint.networkOut) / 1024).toFixed(2)} KB/s
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
