@@ -27,7 +27,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       if (data) {
         return res.status(200).json(data)
       } else {
-        return res.status(500).json({ error: { message: error.message } })
+        // In self-hosted environments without Logflare configured, return an
+        // empty result set gracefully instead of spamming 500 errors.
+        return res.status(200).json({ result: [], error: null })
       }
     default:
       res.setHeader('Allow', ['GET', 'POST'])

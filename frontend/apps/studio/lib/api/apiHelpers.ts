@@ -20,10 +20,20 @@ export function constructHeaders(headers: { [prop: string]: any }) {
       'Content-Type': headers['Content-Type'],
       'x-connection-encrypted': headers['x-connection-encrypted'],
     } as any
-    // clean up key with underfined value
+    // clean up key with undefined value
     Object.keys(cleansedHeaders).forEach((key) =>
       cleansedHeaders[key] === undefined ? delete cleansedHeaders[key] : {}
     )
+    // In self-hosted mode, never forward a raw unencrypted postgres:// URL as
+    // x-connection-encrypted (pg-meta expects either an AES-encrypted string or
+    // no header so it falls back to its configured PG_META_DB_* connection).
+    if (
+      !IS_PLATFORM &&
+      typeof cleansedHeaders['x-connection-encrypted'] === 'string' &&
+      /^postgres(ql)?:\/\//i.test(cleansedHeaders['x-connection-encrypted'])
+    ) {
+      delete cleansedHeaders['x-connection-encrypted']
+    }
     return {
       ...cleansedHeaders,
       // [Joshen] JFYI both Alaister and I checked on this and realised this might not be used actually

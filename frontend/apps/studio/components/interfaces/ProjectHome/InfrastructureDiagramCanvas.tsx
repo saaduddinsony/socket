@@ -309,36 +309,42 @@ export function InfrastructureDiagramCanvas({
                 <path
                   d={`M ${x1} ${y1} Q ${mx} ${my}, ${x2} ${y2}`}
                   fill="none"
-                  stroke="var(--colors-border-stronger, #94a3b8)"
                   strokeWidth="1.5"
                   strokeDasharray="4 4"
-                  className="opacity-70 dark:opacity-40"
+                  className="stroke-border-stronger opacity-70 dark:opacity-50"
                 />
-                <rect
-                  x={mx - 24}
-                  y={my - 10}
-                  width="48"
-                  height="20"
-                  rx="6"
-                  fill="var(--colors-surface-200, #f1f5f9)"
-                  stroke="var(--colors-border-default, #cbd5e1)"
-                  strokeWidth="1"
-                />
-                <text
-                  x={mx}
-                  y={my + 3.5}
-                  textAnchor="middle"
-                  fill="var(--colors-foreground-light, #64748b)"
-                  fontSize="10"
-                  fontFamily="monospace"
-                  fontWeight="600"
-                >
-                  {rep.latency}
-                </text>
               </g>
             )
           })}
         </svg>
+      )}
+
+      {/* Theme-aware Latency Pills (rendered above edges & card borders so never clipped) */}
+      {replicas.length > 0 && (
+        <div className="absolute inset-0 w-full h-full pointer-events-none z-20">
+          {replicas.map((rep) => {
+            const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
+            const centerW = canvasRef.current ? canvasRef.current.clientWidth / 2 : 275
+            const centerH = canvasRef.current ? canvasRef.current.clientHeight / 2 : 170
+            const isVertical = Math.abs(primaryPos.x - repPos.x) < 80
+            const x1 = centerW + primaryPos.x + (isVertical ? 0 : primaryPos.x < repPos.x ? 150 : -150)
+            const y1 = centerH + primaryPos.y + (isVertical ? (primaryPos.y < repPos.y ? 55 : -55) : 0)
+            const x2 = centerW + repPos.x + (isVertical ? 0 : repPos.x < primaryPos.x ? 150 : -150)
+            const y2 = centerH + repPos.y + (isVertical ? (repPos.y < primaryPos.y ? 55 : -55) : 0)
+            const mx = (x1 + x2) / 2
+            const my = (y1 + y2) / 2
+
+            return (
+              <span
+                key={`pill-${rep.id}`}
+                style={{ left: `${mx}px`, top: `${my}px`, transform: 'translate(-50%, -50%)' }}
+                className="absolute px-2 py-0.5 rounded-full bg-surface-200 border border-strong text-[10px] font-mono font-medium text-foreground-light shadow-sm whitespace-nowrap"
+              >
+                {rep.latency}
+              </span>
+            )
+          })}
+        </div>
       )}
 
       {/* Primary Database Card Node */}
