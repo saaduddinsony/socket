@@ -21,11 +21,23 @@ const ApiOverviewPage: NextPageWithLayout = () => {
   const { ref } = useParams()
   const projectRef = typeof ref === 'string' ? ref : ref?.[0] || 'default'
 
-  const [selectedRange, setSelectedRange] = useState('60m')
+  const [selectedRange, setSelectedRange] = useState<'60m' | '24h' | '7d'>('60m')
   const [selectedFilter, setSelectedFilter] = useState('All Requests')
 
+  const rangeLabel =
+    selectedRange === '7d'
+      ? 'Last 7 days'
+      : selectedRange === '24h'
+        ? 'Last 24 hours'
+        : 'Last 60 minutes'
+
   const now = dayjs()
-  const start = now.subtract(1, 'hour')
+  const start =
+    selectedRange === '7d'
+      ? now.subtract(7, 'day')
+      : selectedRange === '24h'
+        ? now.subtract(24, 'hour')
+        : now.subtract(1, 'hour')
 
   return (
     <div className="flex flex-col grow gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
@@ -56,7 +68,7 @@ const ApiOverviewPage: NextPageWithLayout = () => {
                 className="relative inline-flex items-center space-x-2 border border-default bg-surface-100 hover:bg-surface-200 text-foreground text-xs px-2.5 py-1 h-[26px] rounded-md transition-colors"
               >
                 <Clock size={12} className="text-foreground-lighter" />
-                <span>Last 60 minutes</span>
+                <span>{rangeLabel}</span>
                 <ChevronDown size={12} className="text-foreground-lighter" />
               </button>
             </DropdownMenuTrigger>
@@ -129,7 +141,9 @@ const ApiOverviewPage: NextPageWithLayout = () => {
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-foreground-lighter text-sm font-medium m-0">Total Requests</h3>
           </div>
-          <div className="text-2xl font-semibold text-foreground font-mono">13</div>
+          <div className="text-2xl font-semibold text-foreground font-mono">
+            {selectedFilter === 'Errors Only' ? '0' : '13'}
+          </div>
           <div className="text-xs text-foreground-lighter font-mono mt-0.5 mb-4">
             {now.format('MMM D, YYYY, hh:mma')}
           </div>
@@ -143,16 +157,24 @@ const ApiOverviewPage: NextPageWithLayout = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-default font-mono">
-                <tr className="hover:bg-surface-200/40">
-                  <td className="py-2 px-3 text-foreground flex items-center gap-2">
-                    <span className="px-1 py-0.5 rounded bg-emerald-500/10 text-emerald-500 text-[10px]">
-                      POST
-                    </span>
-                    <span className="text-foreground-light">200</span>
-                    <span className="truncate max-w-[240px]">/admin/v1/network-bans/retrieve</span>
-                  </td>
-                  <td className="py-2 px-3 text-right text-foreground font-bold">13</td>
-                </tr>
+                {selectedFilter === 'Errors Only' ? (
+                  <tr>
+                    <td colSpan={2} className="py-6 text-center text-foreground-lighter font-sans">
+                      No error requests in selected range
+                    </td>
+                  </tr>
+                ) : (
+                  <tr className="hover:bg-surface-200/40">
+                    <td className="py-2 px-3 text-foreground flex items-center gap-2">
+                      <span className="px-1 py-0.5 rounded bg-emerald-500/10 text-emerald-500 text-[10px]">
+                        POST
+                      </span>
+                      <span className="text-foreground-light">200</span>
+                      <span className="truncate max-w-[240px]">/admin/v1/network-bans/retrieve</span>
+                    </td>
+                    <td className="py-2 px-3 text-right text-foreground font-bold">13</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

@@ -1,11 +1,16 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import ObservabilityLayout from '@/components/layouts/ObservabilityLayout/ObservabilityLayout'
+import Reports from '@/components/interfaces/Reports/Reports'
+import type { NextPageWithLayout } from '@/types'
 
-export default function RedirectToProject() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}`)
-  }, [ref, router])
-  return null
+const CustomReportPage: NextPageWithLayout = () => {
+  return <Reports />
 }
+
+CustomReportPage.getLayout = (page) => (
+  <DefaultLayout>
+    <ObservabilityLayout title="Custom Report">{page}</ObservabilityLayout>
+  </DefaultLayout>
+)
+
+export default CustomReportPage

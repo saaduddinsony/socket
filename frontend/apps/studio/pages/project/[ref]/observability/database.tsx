@@ -203,7 +203,7 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
       </div>
 
       {/* 2. Sticky Toolbar (Docs, Refresh, Settings, Last 60 min, Date range) */}
-      <div className="sticky top-0 py-2 z-30 flex w-full items-center gap-2 bg-background border-b border-default/40 pb-4">
+      <div className="sticky top-0 py-2 z-30 flex w-full items-center gap-2 bg-studio/95 backdrop-blur-xs border-b border-default/40 pb-4">
         <div className="ml-auto flex items-center gap-2 flex-wrap">
           {/* Docs */}
           <a
@@ -229,8 +229,8 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
           {/* Settings */}
           <button
             type="button"
-            aria-label="Settings"
-            onClick={() => router.push(`/project/${projectRef}/settings/database`)}
+            aria-label="Compute and disk settings"
+            onClick={() => router.push(`/project/${projectRef}/settings/compute-and-disk`)}
             className="relative inline-flex items-center justify-center border border-default bg-surface-100 hover:bg-surface-200 text-foreground text-xs h-[26px] w-7 rounded-md transition-colors"
           >
             <Settings size={14} className="text-foreground-lighter" />
@@ -260,9 +260,9 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
           </DropdownMenu>
 
           {/* Interval dates */}
-          <div className="flex items-center gap-x-2 text-xs text-foreground-light font-mono pl-1">
+          <div className="flex items-center gap-x-2 text-xs text-foreground-light whitespace-nowrap pl-1">
             <p className="m-0">{startFormatted}</p>
-            <ArrowRight size={12} className="text-foreground-lighter" />
+            <ArrowRight size={12} className="text-foreground-lighter shrink-0" />
             <p className="m-0">{endFormatted}</p>
           </div>
         </div>
@@ -976,7 +976,7 @@ const DatabaseObservabilityPage: NextPageWithLayout = () => {
 
             <div className="flex items-center gap-2">
               <Button asChild type="default" size="tiny">
-                <Link href={`/project/${projectRef}/infrastructure`}>Increase disk size</Link>
+                <Link href={`/project/${projectRef}/settings/compute-and-disk`}>Increase disk size</Link>
               </Button>
             </div>
           </div>

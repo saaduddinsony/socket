@@ -39,7 +39,7 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
     ])
   })
 
-  it('excludes PRODUCT section in self-hosted mode', () => {
+  it('includes PRODUCT section in self-hosted mode', () => {
     const menu = generateObservabilityMenuItems({
       ref: REF,
       preservedQueryParams: QUERY_PARAMS,
@@ -49,8 +49,8 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
       isPlatform: false,
     })
 
-    expect(sectionTitles(menu)).not.toContain('PRODUCT')
-    expect(menu.length).toBe(1) // Only GENERAL section
+    expect(sectionTitles(menu)).toContain('PRODUCT')
+    expect(menu.length).toBe(2) // GENERAL and PRODUCT sections
   })
 
   it('excludes Storage from PRODUCT when storageSupported is false', () => {
@@ -90,7 +90,7 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
 })
 
 describe('generateObservabilityMenuItems - GENERAL section', () => {
-  it('always includes GENERAL section', () => {
+  it('always includes GENERAL section with Overview, API Gateway, and Connections', () => {
     const menu = generateObservabilityMenuItems({
       ref: REF,
       preservedQueryParams: QUERY_PARAMS,
@@ -101,6 +101,10 @@ describe('generateObservabilityMenuItems - GENERAL section', () => {
     })
 
     expect(sectionTitles(menu)).toContain('GENERAL')
+    const generalSection = findSection(menu, 'GENERAL')
+    expect(itemKeys(generalSection)).toContain('observability')
+    expect(itemKeys(generalSection)).toContain('api-overview')
+    expect(itemKeys(generalSection)).toContain('connections')
   })
 
   it('includes Query Performance when supamonitor is disabled', () => {
@@ -132,62 +136,6 @@ describe('generateObservabilityMenuItems - GENERAL section', () => {
     expect(itemKeys(generalSection)).toContain('query-insights')
     expect(itemKeys(generalSection)).not.toContain('query-performance')
   })
-
-  it('includes Overview when showOverview is true', () => {
-    const menu = generateObservabilityMenuItems({
-      ref: REF,
-      preservedQueryParams: QUERY_PARAMS,
-      showOverview: true,
-      isSupamonitorEnabled: false,
-      storageSupported: true,
-      isPlatform: false,
-    })
-
-    const generalSection = findSection(menu, 'GENERAL')
-    expect(itemKeys(generalSection)).toContain('observability')
-  })
-
-  it('excludes Overview when showOverview is false', () => {
-    const menu = generateObservabilityMenuItems({
-      ref: REF,
-      preservedQueryParams: QUERY_PARAMS,
-      showOverview: false,
-      isSupamonitorEnabled: false,
-      storageSupported: true,
-      isPlatform: false,
-    })
-
-    const generalSection = findSection(menu, 'GENERAL')
-    expect(itemKeys(generalSection)).not.toContain('observability')
-  })
-
-  it('includes API Gateway on platform', () => {
-    const menu = generateObservabilityMenuItems({
-      ref: REF,
-      preservedQueryParams: QUERY_PARAMS,
-      showOverview: false,
-      isSupamonitorEnabled: false,
-      storageSupported: true,
-      isPlatform: true,
-    })
-
-    const generalSection = findSection(menu, 'GENERAL')
-    expect(itemKeys(generalSection)).toContain('api-overview')
-  })
-
-  it('excludes API Gateway in self-hosted mode', () => {
-    const menu = generateObservabilityMenuItems({
-      ref: REF,
-      preservedQueryParams: QUERY_PARAMS,
-      showOverview: false,
-      isSupamonitorEnabled: false,
-      storageSupported: true,
-      isPlatform: false,
-    })
-
-    const generalSection = findSection(menu, 'GENERAL')
-    expect(itemKeys(generalSection)).not.toContain('api-overview')
-  })
 })
 
 describe('generateObservabilityMenuItems - URL construction', () => {
@@ -205,6 +153,9 @@ describe('generateObservabilityMenuItems - URL construction', () => {
     const generalSection = findSection(menu, 'GENERAL')
     const queryPerfItem = generalSection?.items.find((i) => i.key === 'query-performance')
     expect(queryPerfItem?.url).toBe(`/project/${REF}/observability/query-performance${params}`)
+
+    const connectionsItem = generalSection?.items.find((i) => i.key === 'connections')
+    expect(connectionsItem?.url).toBe(`/project/${REF}/observability/connections${params}`)
 
     const productSection = findSection(menu, 'PRODUCT')
     const databaseItem = productSection?.items.find((i) => i.key === 'database')
@@ -228,7 +179,7 @@ describe('generateObservabilityMenuItems - URL construction', () => {
 })
 
 describe('generateObservabilityMenuItems - complete structure', () => {
-  it('returns only GENERAL in self-hosted with all standard items', () => {
+  it('returns GENERAL and PRODUCT in self-hosted with all standard items', () => {
     const menu = generateObservabilityMenuItems({
       ref: REF,
       preservedQueryParams: QUERY_PARAMS,
@@ -238,12 +189,13 @@ describe('generateObservabilityMenuItems - complete structure', () => {
       isPlatform: false,
     })
 
-    expect(menu.length).toBe(1)
-    expect(menu[0].title).toBe('GENERAL')
+    expect(menu.length).toBe(2)
+    expect(sectionTitles(menu)).toEqual(['GENERAL', 'PRODUCT'])
     expect(itemKeys(menu[0])).toEqual([
-      'observability', // Overview
+      'observability',
       'query-performance',
-      // API Gateway excluded
+      'api-overview',
+      'connections',
     ])
   })
 
@@ -262,9 +214,10 @@ describe('generateObservabilityMenuItems - complete structure', () => {
 
     const generalSection = findSection(menu, 'GENERAL')
     expect(itemKeys(generalSection)).toEqual([
-      'observability', // Overview
-      'query-insights', // Supamonitor enabled
-      'api-overview', // Platform only
+      'observability',
+      'query-insights',
+      'api-overview',
+      'connections',
     ])
 
     const productSection = findSection(menu, 'PRODUCT')

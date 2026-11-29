@@ -12,9 +12,20 @@ const PostgrestObservabilityPage: NextPageWithLayout = () => {
   const { ref } = useParams()
   const projectRef = typeof ref === 'string' ? ref : ref?.[0] || 'default'
 
-  const [selectedRange, setSelectedRange] = useState('60m')
+  const [selectedRange, setSelectedRange] = useState<'60m' | '24h' | '7d'>('60m')
+  const rangeLabel =
+    selectedRange === '7d'
+      ? 'Last 7 days'
+      : selectedRange === '24h'
+        ? 'Last 24 hours'
+        : 'Last 60 minutes'
   const now = dayjs()
-  const start = now.subtract(1, 'hour')
+  const start =
+    selectedRange === '7d'
+      ? now.subtract(7, 'day')
+      : selectedRange === '24h'
+        ? now.subtract(24, 'hour')
+        : now.subtract(1, 'hour')
 
   return (
     <div className="flex flex-col grow gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
@@ -41,7 +52,7 @@ const PostgrestObservabilityPage: NextPageWithLayout = () => {
                 className="relative inline-flex items-center space-x-2 border border-default bg-surface-100 hover:bg-surface-200 text-foreground text-xs px-2.5 py-1 h-[26px] rounded-md transition-colors"
               >
                 <Clock size={12} className="text-foreground-lighter" />
-                <span>Last 60 minutes</span>
+                <span>{rangeLabel}</span>
                 <ChevronDown size={12} className="text-foreground-lighter" />
               </button>
             </DropdownMenuTrigger>

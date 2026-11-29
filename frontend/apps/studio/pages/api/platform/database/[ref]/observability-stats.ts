@@ -30,6 +30,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     let active = 0
     let idle = 5
     let idleInTx = 0
+    let blocked = 0
+    let topBlocker = '-'
+    let longestRunning = '-'
     let sessions: Array<any> = []
 
     try {
@@ -39,13 +42,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         active: number
         idle: number
         idle_in_tx: number
+        blocked: number
+        longest_running: string | null
       }>({
         query: `SELECT 
           (SELECT count(*)::int FROM pg_stat_activity) as total,
           (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') as max,
-          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'active') as active,
-          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'idle') as idle,
-          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'idle in transaction') as idle_in_tx;`,
+          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid()) as active,
+          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'idle' AND pid <> pg_backend_pid()) as idle,
+          (SELECT count(*)::int FROM pg_stat_activity WHERE state = 'idle in transaction' AND pid <> pg_backend_pid()) as idle_in_tx,
+          (SELECT count(*)::int FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND cardinality(pg_blocking_pids(pid)) > 0) as blocked,
+          (SELECT coalesce(to_char(max(now() - query_start), 'HH24:MI:SS'), '-') FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query_start IS NOT NULL) as longest_running;`,
         readOnly: true,
       })
 
@@ -55,6 +62,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         active = Number(statsRes.data[0].active) || 0
         idle = Number(statsRes.data[0].idle) || 0
         idleInTx = Number(statsRes.data[0].idle_in_tx) || 0
+        blocked = Number(statsRes.data[0].blocked) || 0
+        longestRunning = statsRes.data[0].longest_running || '-'
       }
 
       const sessionsRes = await executeQuery<{
@@ -64,18 +73,20 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         application_name: string
         usename: string
         duration: string
+        blocked_by: number | null
       }>({
         query: `SELECT 
           pid,
-          state,
+          coalesce(state, 'idle') as state,
           coalesce(query, '') as query,
           coalesce(application_name, '') as application_name,
           coalesce(usename, '') as usename,
-          coalesce(to_char(now() - query_start, 'HH24:MI:SS'), '00:00:00') as duration
+          coalesce(to_char(now() - query_start, 'HH24:MI:SS'), '00:00:00') as duration,
+          (pg_blocking_pids(pid))[1] as blocked_by
         FROM pg_stat_activity
         WHERE pid <> pg_backend_pid()
-          AND state IS NOT NULL
-        ORDER BY query_start DESC NULLS LAST
+          AND (backend_type = 'client backend' OR state IS NOT NULL)
+        ORDER BY (state = 'active') DESC, query_start DESC NULLS LAST
         LIMIT 25;`,
         readOnly: true,
       })
@@ -88,8 +99,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           applicationName: s.application_name,
           username: s.usename,
           duration: s.duration,
-          blockedBy: null,
+          blockedBy: s.blocked_by ?? null,
         }))
+
+        const firstBlocked = sessions.find((s) => s.blockedBy !== null)
+        if (firstBlocked) {
+          topBlocker = `PID ${firstBlocked.blockedBy}`
+        }
       }
     } catch (err) {
       console.warn('Error fetching connections stats:', err)
@@ -102,9 +118,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         active,
         idle,
         idleInTransaction: idleInTx,
-        blocked: 0,
-        topBlocker: '-',
-        longestRunning: '-',
+        blocked,
+        topBlocker,
+        longestRunning,
       },
       sessions,
     })
@@ -152,7 +168,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         pg_size_pretty(pg_total_relation_size(c.oid)) as size_formatted
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname NOT IN ('information_schema', 'pg_toast')
+      WHERE n.nspname NOT LIKE 'pg_%'
+        AND n.nspname != 'information_schema'
         AND c.relkind IN ('r', 'm')
       ORDER BY pg_total_relation_size(c.oid) DESC
       LIMIT 12;`,
@@ -190,7 +207,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   // 2. Generate time-series data matching the requested range
   const pointsCount = 30
   const now = Date.now()
-  const intervalMs = range === '24h' ? (24 * 3600 * 1000) / pointsCount : (3600 * 1000) / pointsCount
+  const rangeHours = range === '7d' ? 168 : range === '24h' ? 24 : range === '3h' ? 3 : 1
+  const intervalMs = (rangeHours * 3600 * 1000) / pointsCount
 
   const memoryTimeseries = []
   const commitmentTimeseries = []

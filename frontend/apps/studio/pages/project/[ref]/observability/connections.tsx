@@ -57,7 +57,9 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
 
   const [isPaused, setIsPaused] = useState(false)
   const [selectedState, setSelectedState] = useState<string>('All')
+  const [selectedRole, setSelectedRole] = useState<string>('All')
   const [onlyRootBlockers, setOnlyRootBlockers] = useState(false)
+  const [showSummary, setShowSummary] = useState(false)
 
   const { data, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
     queryKey: ['database-connections-stats', projectRef],
@@ -87,11 +89,16 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
     if (selectedState !== 'All' && s.state.toLowerCase() !== selectedState.toLowerCase()) {
       return false
     }
+    if (selectedRole !== 'All' && s.username.toLowerCase() !== selectedRole.toLowerCase()) {
+      return false
+    }
     if (onlyRootBlockers && !s.blockedBy) {
       return false
     }
     return true
   })
+
+  const poolUsagePct = stats.max > 0 ? Math.round((stats.total / stats.max) * 100) : 0
 
   return (
     <div className="flex flex-col grow gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
@@ -120,9 +127,9 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
             type="default"
             size="tiny"
             icon={<Sparkles size={12} className="text-brand-500" />}
-            onClick={() => {}}
+            onClick={() => setShowSummary((prev) => !prev)}
           >
-            Summarize activity
+            {showSummary ? 'Hide summary' : 'Summarize activity'}
           </Button>
           <Button
             type="default"
@@ -132,6 +139,35 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
           />
         </div>
       </div>
+
+      {/* Activity Summary Callout */}
+      {showSummary && (
+        <div className="bg-surface-100 rounded-md border border-default p-4 text-xs text-foreground-light flex items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <Sparkles size={14} className="text-brand-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-medium text-foreground m-0">Connection Pool Activity Summary</p>
+              <p className="m-0">
+                Using <span className="font-mono text-foreground">{stats.total}/{stats.max}</span> connections ({poolUsagePct}% capacity):{' '}
+                <span className="font-mono text-emerald-500">{stats.active} active</span>,{' '}
+                <span className="font-mono text-foreground">{stats.idle} idle</span>,{' '}
+                <span className="font-mono text-foreground">{stats.idleInTransaction} idle in transaction</span>, and{' '}
+                <span className="font-mono text-foreground">{stats.blocked} blocked</span>.{' '}
+                {stats.blocked === 0 && poolUsagePct < 75
+                  ? 'Connection health is nominal with no lock contention detected.'
+                  : 'Monitor connection usage or long-running transactions closely.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSummary(false)}
+            className="text-foreground-lighter hover:text-foreground text-xs shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* 2. Overview Section */}
       <div>
@@ -232,27 +268,39 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-default rounded-md bg-surface-100 hover:bg-surface-200 text-foreground"
                 >
                   <span className="text-foreground-lighter">Roles:</span>
-                  <span>All (3)</span>
+                  <span>{selectedRole === 'All' ? 'All (3)' : selectedRole}</span>
                   <ChevronDown size={12} className="text-foreground-lighter" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem>postgres</DropdownMenuItem>
-                <DropdownMenuItem>authenticated</DropdownMenuItem>
-                <DropdownMenuItem>anon</DropdownMenuItem>
+                {['All', 'postgres', 'authenticated', 'anon'].map((role) => (
+                  <DropdownMenuItem key={role} onClick={() => setSelectedRole(role)}>
+                    {role === 'All' ? 'All (3)' : role}
+                  </DropdownMenuItem>
+                ))}
               </DropdownMenuContent>
             </DropdownMenu>
 
             {/* Root blockers checkbox */}
-            <label className="flex items-center gap-1.5 text-xs text-foreground-lighter cursor-pointer select-none pl-2">
-              <input
-                type="checkbox"
-                checked={onlyRootBlockers}
-                onChange={(e) => setOnlyRootBlockers(e.target.checked)}
-                className="rounded border-default text-brand-500 focus:ring-0"
-              />
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={onlyRootBlockers}
+              onClick={() => setOnlyRootBlockers((prev) => !prev)}
+              className="inline-flex items-center gap-2 text-xs text-foreground-lighter hover:text-foreground cursor-pointer select-none pl-2"
+            >
+              <span
+                className={cn(
+                  'w-4 h-4 rounded border flex items-center justify-center transition-colors',
+                  onlyRootBlockers
+                    ? 'bg-brand-500 border-brand-500 text-white'
+                    : 'bg-surface-100 border-strong text-transparent'
+                )}
+              >
+                <Check size={11} strokeWidth={3} />
+              </span>
               <span>Root blockers</span>
-            </label>
+            </button>
           </div>
         </div>
 
@@ -329,3 +377,4 @@ DatabaseConnectionsPage.getLayout = (page) => (
 )
 
 export default DatabaseConnectionsPage
+
