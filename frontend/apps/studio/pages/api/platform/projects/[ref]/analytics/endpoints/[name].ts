@@ -18,19 +18,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       assert(typeof ref === 'string', 'Invalid or missing ref parameter')
       assert(typeof name === 'string', 'Invalid or missing name parameter')
 
-      const { data, error } = await retrieveAnalyticsData({
-        name,
-        params,
-        projectRef: ref,
-      })
+      try {
+        const { data } = await retrieveAnalyticsData({
+          name,
+          params,
+          projectRef: ref,
+        })
 
-      if (data) {
-        return res.status(200).json(data)
-      } else {
-        // In self-hosted environments without Logflare configured, return an
-        // empty result set gracefully instead of spamming 500 errors.
-        return res.status(200).json({ result: [], error: null })
+        if (data) {
+          return res.status(200).json(data)
+        }
+      } catch {
+        // Logflare / analytics backend is optional in self-hosted mode
       }
+
+      return res.status(200).json({ result: [], error: null })
     default:
       res.setHeader('Allow', ['GET', 'POST'])
       res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
