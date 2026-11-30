@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useRouter } from 'next/router'
 import {
   Database,
@@ -99,40 +99,65 @@ export function InfrastructureDiagramCanvas({
     }
   }
 
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
+    width: 550,
+    height: 340,
+  })
+
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el) return
+    const updateSize = () => {
+      setCanvasSize({
+        width: el.clientWidth || 550,
+        height: el.clientHeight || 340,
+      })
+    }
+    updateSize()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateSize)
+      observer.observe(el)
+      return () => observer.disconnect()
+    }
+  }, [])
+
   // Calculate clean default layout coordinates
-  const getDefaultPositions = (reps: ReplicaNode[]) => {
-    const isNarrow = !canvasRef.current || canvasRef.current.clientWidth < 680
-    if (reps.length === 0) {
-      return { primary: { x: 0, y: 0 }, replicas: {} }
-    }
-    if (isNarrow) {
-      // Vertical stacking layout when width is restricted
-      const repMap: Record<string, { x: number; y: number }> = {}
-      reps.forEach((rep, idx) => {
-        repMap[rep.id] = { x: 0, y: 70 + idx * 125 }
-      })
-      return { primary: { x: 0, y: -65 }, replicas: repMap }
-    } else {
-      // Horizontal side-by-side layout when width is generous
-      const repMap: Record<string, { x: number; y: number }> = {}
-      reps.forEach((rep, idx) => {
-        const offset = (idx - (reps.length - 1) / 2) * 110
-        repMap[rep.id] = { x: 175, y: offset }
-      })
-      return { primary: { x: -175, y: 0 }, replicas: repMap }
-    }
-  }
+  const getDefaultPositions = useCallback(
+    (reps: ReplicaNode[]) => {
+      const isNarrow = canvasSize.width < 680
+      if (reps.length === 0) {
+        return { primary: { x: 0, y: 0 }, replicas: {} }
+      }
+      if (isNarrow) {
+        // Vertical stacking layout when width is restricted
+        const repMap: Record<string, { x: number; y: number }> = {}
+        reps.forEach((rep, idx) => {
+          repMap[rep.id] = { x: 0, y: 70 + idx * 125 }
+        })
+        return { primary: { x: 0, y: -65 }, replicas: repMap }
+      } else {
+        // Horizontal side-by-side layout when width is generous
+        const repMap: Record<string, { x: number; y: number }> = {}
+        reps.forEach((rep, idx) => {
+          const offset = (idx - (reps.length - 1) / 2) * 110
+          repMap[rep.id] = { x: 175, y: offset }
+        })
+        return { primary: { x: -175, y: 0 }, replicas: repMap }
+      }
+    },
+    [canvasSize.width]
+  )
 
   const [primaryPos, setPrimaryPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const [replicaPositions, setReplicaPositions] = useState<Record<string, { x: number; y: number }>>({})
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
 
-  // Re-layout when replicas list changes
+  // Re-layout when replicas list or container breakpoint changes
   useEffect(() => {
     const defaults = getDefaultPositions(replicas)
     setPrimaryPos(defaults.primary)
     setReplicaPositions(defaults.replicas)
-  }, [replicas.length])
+  }, [replicas, getDefaultPositions])
 
   // Dragging state
   const dragRef = useRef<{
@@ -151,7 +176,7 @@ export function InfrastructureDiagramCanvas({
     hasMoved: false,
   })
 
-  const handlePointerDown = (e: React.PointerEvent, nodeId: string) => {
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>, nodeId: string) => {
     if (e.button !== 0) return
     const init = nodeId === 'primary' ? primaryPos : replicaPositions[nodeId] || { x: 0, y: 70 }
     dragRef.current = {
@@ -163,11 +188,12 @@ export function InfrastructureDiagramCanvas({
       hasMoved: false,
     }
     setActiveDragId(nodeId)
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    e.currentTarget.setPointerCapture(e.pointerId)
   }
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!activeDragId || !dragRef.current.nodeId) return
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const draggedNodeId = dragRef.current.nodeId
+    if (!activeDragId || !draggedNodeId) return
     const dx = e.clientX - dragRef.current.startX
     const dy = e.clientY - dragRef.current.startY
 
@@ -178,20 +204,20 @@ export function InfrastructureDiagramCanvas({
     const newX = dragRef.current.initialX + dx
     const newY = dragRef.current.initialY + dy
 
-    if (dragRef.current.nodeId === 'primary') {
+    if (draggedNodeId === 'primary') {
       setPrimaryPos({ x: newX, y: newY })
     } else {
       setReplicaPositions((prev) => ({
         ...prev,
-        [dragRef.current.nodeId!]: { x: newX, y: newY },
+        [draggedNodeId]: { x: newX, y: newY },
       }))
     }
   }
 
-  const handlePointerUp = (e: React.PointerEvent) => {
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
     if (activeDragId) {
       try {
-        ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+        e.currentTarget.releasePointerCapture(e.pointerId)
       } catch {
         // noop
       }
@@ -293,8 +319,8 @@ export function InfrastructureDiagramCanvas({
         <svg className="absolute inset-0 w-full h-full pointer-events-none z-0">
           {replicas.map((rep) => {
             const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
-            const centerW = canvasRef.current ? canvasRef.current.clientWidth / 2 : 275
-            const centerH = canvasRef.current ? canvasRef.current.clientHeight / 2 : 170
+            const centerW = canvasSize.width / 2
+            const centerH = canvasSize.height / 2
 
             const isVertical = Math.abs(primaryPos.x - repPos.x) < 80
             const x1 = centerW + primaryPos.x + (isVertical ? 0 : primaryPos.x < repPos.x ? 150 : -150)
@@ -324,8 +350,8 @@ export function InfrastructureDiagramCanvas({
         <div className="absolute inset-0 w-full h-full pointer-events-none z-20">
           {replicas.map((rep) => {
             const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
-            const centerW = canvasRef.current ? canvasRef.current.clientWidth / 2 : 275
-            const centerH = canvasRef.current ? canvasRef.current.clientHeight / 2 : 170
+            const centerW = canvasSize.width / 2
+            const centerH = canvasSize.height / 2
             const isVertical = Math.abs(primaryPos.x - repPos.x) < 80
             const x1 = centerW + primaryPos.x + (isVertical ? 0 : primaryPos.x < repPos.x ? 150 : -150)
             const y1 = centerH + primaryPos.y + (isVertical ? (primaryPos.y < repPos.y ? 55 : -55) : 0)
