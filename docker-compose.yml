@@ -238,6 +238,11 @@ services:
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
+      # Updates: Studio asks the release source for the newest version (no data about this
+      # server is sent). false turns the check off; the button then installs nothing.
+      SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
+      SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}
+      SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
       # What the auth service starts with, so that Studio shows the real values. Keep
       # these the same as in the auth service (tests/test_auth_settings_parity.py).
       GOTRUE_SITE_URL: ${SITE_URL}
@@ -361,8 +366,8 @@ services:
       - dokploy-network
     # NO ports: — reachable only via the Kong dashboard route above.
 
-  # Creates, starts, stops and removes the containers of a project's own stack.
-  # It is the only service with access to Docker, and only Studio can call it.
+  # Creates, starts, stops and removes the containers of a project's own stack, and starts
+  # the updater. It is the only service with access to Docker, and only Studio can call it.
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
@@ -388,6 +393,10 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       # How many projects with a stack of their own this server may hold. 0 turns creation off.
       SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}
+      # Where the updater downloads releases from. Set here and not by Studio, so that a
+      # request can only ever choose a version number.
+      SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}
+      SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 

@@ -102,6 +102,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Key Generator**: `gen-keys.py`
 - **Dokploy Template**: `templates/dokploy.json`
 - **Coolify Template**: `templates/coolify.yaml`
+- **Releases**: `.github/workflows/release.yml` (by hand, on `main`) publishes the Studio image for x86 and ARM under the number in `version.txt` and a GitHub release with `socket-release.json` and `socket-stack-<version>.tar.gz` (`.github/scripts/build-release-bundle.py`). `build-studio.yml` still publishes `latest` builds without a version number.
 
 ---
 
@@ -142,6 +143,17 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Backups per project**: `backups.ts` works on the stack of the request (`currentStack()`). A stack project's dumps are in `<SOCKET_BACKUP_DIR>/projects/<ref>/`; the default project's stay at the top of that folder. The scheduler backs up every running stack project in turn (`runProjectBackupsIfDue` in `metadata.ts`), the purge of a deleted project removes its folder, and `restore-backup.sh --project <ref>` restores one project.
 - **Not per project yet**: Realtime, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
+
+### Updates from the Dashboard
+- **What the user sees**: Settings → Updates (`pages/org/[slug]/updates.tsx`, `components/interfaces/Organization/Updates/`) and "Check for updates" in the account menu. API: `pages/api/self-hosted/updates.ts`, logic in `lib/api/self-hosted/updates.ts`.
+- **Version**: the release workflow bakes `SOCKET_VERSION` into the image. An image without it (a `latest` build) is offered every release.
+- **Check**: Studio reads `socket-release.json` from the newest GitHub release (`SOCKET_UPDATE_REPO`, or `SOCKET_UPDATE_MIRROR`) every 6 hours. No GitHub API, nothing sent. `SOCKET_UPDATE_CHECK=false` turns it off.
+- **Who updates**: Studio backs up the database and asks the provisioner (`POST /update` with a version number and the backup name, nothing else). The provisioner starts `default-updater`, a container from its own image that is not part of the compose project, with the Docker socket and the install folder. It runs `provisioner/update.mjs` with the standalone Compose binary in the image.
+- **Where the install is**: read from the compose labels of the provisioner container (project name, folder, compose files, env file), so it works under Dokploy, Coolify and plain Compose.
+- **Steps** (`update.mjs`, pure parts in `update-lib.mjs`): download and check the bundle; save the current files in `.socket-update/` (last 3 kept); write the new files and pin `SOCKET_STUDIO_VERSION` in `.env`; refuse if a data mount would change (`mountChanges`); keep labels and networks the platform added (`docker-compose.socket-keep.json`); pull; `up -d --remove-orphans`; restart Kong; wait for health; check the dashboard through Kong.
+- **Going back**: the saved files and the old image tags. If the Storage or Realtime image changed and a backup was made, their schemas (`storage`; `realtime`, `_realtime`) are restored from it in one transaction (`provisioner/restore-schemas.mjs`), because both services change their tables forward and the old versions do not start on them.
+- **Release file**: `requires.updater` (raise `UPDATER_CONTRACT` when a release needs an updater that knows more), `requires.manual`, and `moved_mounts` for mounts a release moves on purpose.
+- **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
@@ -196,6 +208,10 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 23. **Nothing a service writes may live in the code folder**:
    Dokploy clears the code folder and clones it again on every deployment, also on a failed one. A `./` bind mount is only for files the repository ships, or read-only. Uploaded files are in the volume `socket-storage` (fixed name, `SOCKET_STORAGE_VOLUME`); the `storage-migrate` service copies files from the old `./volumes/storage` folder into it and must never delete or overwrite. The other volumes are named after the compose project, so an app set up again under a new name starts with an empty database.
 
+24. **Only the updater container changes the install folder, and requests never choose what it runs**:
+   `POST /update` on the provisioner takes a version number and a backup name, both checked against a fixed pattern. The release source comes from the provisioner's own settings. Do not add a field that carries an image, a URL, a path or a command.
+25. **A one-shot service is not a broken service**: the updater's health wait treats a container that exited with 0 and has no restart policy (`storage-migrate`) as finished. A new compose variable needs a default (`tests/compose-bare-variables.txt`), because an update does not add lines to a server's `.env`.
+26. **Under Dokploy a redeploy clones `main` again**: the pin in `.env`, the keep file and `.socket-update/` are gone after it, and the server runs what `main` says. Keep `main` at or ahead of the newest release.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
