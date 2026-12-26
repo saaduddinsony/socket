@@ -67,10 +67,13 @@ Updating only some of them can lock you out of the dashboard.
   runs completely or changes nothing.
 - **Fixed: migration from Supabase copied at most 2,000 rows per table**, without keys
   or policies, and still reported success. It now copies the whole schema.
-- **Removed: migration from MySQL.** It only created an empty schema.
+- **Fixed: migration from MySQL only created an empty schema.** It now copies every table
+  with all rows, primary keys, indexes and foreign keys from MySQL or MariaDB, and converts
+  the column types. Row level security is on for the copied tables. Views, triggers and
+  stored procedures are not copied.
 - **Fixed: Observability showed invented numbers.** CPU, memory, disk, connections and
   API traffic are now measured once a minute and kept for 7 days. The Edge Functions
-  page is gone, because Socket does not run Edge Functions yet.
+  page says that Socket does not run Edge Functions yet.
 - **Fixed: deleting a branch could drop another project's branch** when both had the same
   name, because branches with the same name share one schema.
 - **Fixed: storage gateways could not be edited**, and a gateway that did not answer
