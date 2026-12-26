@@ -1,4 +1,8 @@
-import type { ApiService, ApiServiceMetrics, MetricPoint } from '@/lib/api/self-hosted/metrics.types'
+import type {
+  ApiService,
+  ApiServiceMetrics,
+  MetricPoint,
+} from '@/lib/api/self-hosted/metrics.types'
 import { formatBytes } from '@/lib/helpers'
 
 export const formatCount = (value: number) =>
@@ -6,8 +10,8 @@ export const formatCount = (value: number) =>
 export const formatPercent = (value: number) => `${value.toFixed(1)}%`
 export const formatMs = (value: number) =>
   value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(value < 10 ? 1 : 0)} ms`
-export const formatSize = (value: number) => formatBytes(value, 1)
-export const formatRate = (value: number) => `${formatBytes(value, 1)}/s`
+export const formatSize = (value: number) => (value < 1 ? '0 KB' : formatBytes(value, 1))
+export const formatRate = (value: number) => `${formatSize(value)}/s`
 
 /** Adds services up. undefined means that nothing was counted, which is not the same as 0. */
 export function sumServices(

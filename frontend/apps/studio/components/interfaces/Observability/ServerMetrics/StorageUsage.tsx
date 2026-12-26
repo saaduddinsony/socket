@@ -32,7 +32,7 @@ export const StorageUsage = () => {
             </TableRow>
           )}
           {data.buckets.map(({ name, files, bytes }) => (
-            <TableRow key={name} className="tabular-nums">
+            <TableRow key={name}>
               <TableCell>
                 <Link
                   className="hover:underline"

@@ -64,12 +64,7 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
 
     const productSection = findSection(menu, 'PRODUCT')
     expect(itemKeys(productSection)).not.toContain('storage')
-    expect(itemKeys(productSection)).toEqual([
-      'database',
-      'postgrest',
-      'auth',
-      'realtime',
-    ])
+    expect(itemKeys(productSection)).toEqual(['database', 'postgrest', 'auth', 'realtime'])
   })
 
   it('includes Storage in PRODUCT when storageSupported is true', () => {

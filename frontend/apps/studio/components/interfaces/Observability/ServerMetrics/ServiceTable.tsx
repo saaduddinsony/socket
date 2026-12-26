@@ -1,11 +1,7 @@
 import { Card, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ui'
 
 import { addUp, formatCount, formatMs, formatSize } from './ServerMetrics.utils'
-import {
-  API_SERVICES,
-  type ApiService,
-  type Metrics,
-} from '@/lib/api/self-hosted/metrics.types'
+import { API_SERVICES, type ApiService, type Metrics } from '@/lib/api/self-hosted/metrics.types'
 
 const SERVICE_NAMES: Record<ApiService, string> = {
   rest: 'Data API',
@@ -32,9 +28,11 @@ export const ServiceTable = ({ metrics }: { metrics: Metrics }) => (
         {API_SERVICES.map((service) => {
           const total = addUp(metrics.points.map(({ api }) => api?.[service]))
           return (
-            <TableRow key={service} className="tabular-nums">
+            <TableRow key={service}>
               <TableCell>{SERVICE_NAMES[service]}</TableCell>
-              <TableCell className="text-right">{total ? formatCount(total.requests) : '–'}</TableCell>
+              <TableCell className="text-right">
+                {total ? formatCount(total.requests) : '–'}
+              </TableCell>
               <TableCell className="text-right">
                 {total ? formatCount(total.clientErrors) : '–'}
               </TableCell>
@@ -44,7 +42,9 @@ export const ServiceTable = ({ metrics }: { metrics: Metrics }) => (
               <TableCell className="text-right">
                 {typeof total?.averageMs === 'number' ? formatMs(total.averageMs) : '–'}
               </TableCell>
-              <TableCell className="text-right">{total ? formatSize(total.bytesOut) : '–'}</TableCell>
+              <TableCell className="text-right">
+                {total ? formatSize(total.bytesOut) : '–'}
+              </TableCell>
             </TableRow>
           )
         })}

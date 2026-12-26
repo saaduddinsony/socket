@@ -43,8 +43,17 @@ export type MetricSample = {
   }
   disk?: { size: number; used: number }
   /** `busyMs` is kept per disk: what matters is the busiest one. */
-  diskIo?: { readBytes: number; writtenBytes: number; busyMs: Record<string, number> }
-  database?: { sizeBytes: number; walBytes: number; connections: number; maxConnections: number }
+  diskIo?: {
+    readBytes: number
+    writtenBytes: number
+    busyMs: Record<string, number>
+  }
+  database?: {
+    sizeBytes: number
+    walBytes: number
+    connections: number
+    maxConnections: number
+  }
   api?: Partial<Record<ApiService, ApiCounters>>
 }
 
@@ -89,7 +98,11 @@ export function parseMemory(meminfo: string): MetricSample['memory'] {
 
 /** `disks` are whole disks. Their partitions are in the same file and would count twice. */
 export function parseDiskIo(diskstats: string, disks: string[]): MetricSample['diskIo'] {
-  const result = { readBytes: 0, writtenBytes: 0, busyMs: {} as Record<string, number> }
+  const result = {
+    readBytes: 0,
+    writtenBytes: 0,
+    busyMs: {} as Record<string, number>,
+  }
   for (const line of diskstats.split('\n')) {
     const fields = line.trim().split(/\s+/)
     const name = fields[2]
@@ -116,7 +129,9 @@ export function parseKongMetrics(text: string): NonNullable<MetricSample['api']>
   const services: NonNullable<MetricSample['api']> = {}
 
   for (const line of text.split('\n')) {
-    const match = /^kong_(http_status|latency_sum|latency_count|bandwidth)\{(.*)\} (\S+)$/.exec(line)
+    const match = /^kong_(http_status|latency_sum|latency_count|bandwidth)\{(.*)\} (\S+)$/.exec(
+      line
+    )
     if (!match) continue
     const [, metric, labelText, rawValue] = match
     const labels = Object.fromEntries(
@@ -154,7 +169,9 @@ export function parseKongMetrics(text: string): NonNullable<MetricSample['api']>
 }
 
 async function measureDiskIo() {
-  const disks = (await readdir('/sys/block')).filter((d) => !/^(loop|ram|zram|dm-|md|sr|fd)/.test(d))
+  const disks = (await readdir('/sys/block')).filter(
+    (d) => !/^(loop|ram|zram|dm-|md|sr|fd)/.test(d)
+  )
   return parseDiskIo(await readFile('/proc/diskstats', 'utf8'), disks)
 }
 
@@ -162,7 +179,10 @@ async function measureDisk() {
   // A Docker volume is a folder on the server's own disk, next to the one with the database
   const { bsize, blocks, bavail, bfree } = await statfs(process.env.SOCKET_BACKUP_DIR || '/')
   // Like `df`: part of what is free is reserved for root
-  return { size: (blocks - bfree + bavail) * bsize, used: (blocks - bfree) * bsize }
+  return {
+    size: (blocks - bfree + bavail) * bsize,
+    used: (blocks - bfree) * bsize,
+  }
 }
 
 async function measureDatabase() {
@@ -312,7 +332,14 @@ function toPoint(before: StoredSample, after: StoredSample): MetricPoint {
       const counters = b.api[service]
       point.api[service] = counters
         ? toApiMetrics(a.api[service], counters)
-        : { requests: 0, clientErrors: 0, serverErrors: 0, averageMs: null, bytesIn: 0, bytesOut: 0 }
+        : {
+            requests: 0,
+            clientErrors: 0,
+            serverErrors: 0,
+            averageMs: null,
+            bytesIn: 0,
+            bytesOut: 0,
+          }
     }
   }
   return point
@@ -321,7 +348,11 @@ function toPoint(before: StoredSample, after: StoredSample): MetricPoint {
 /** `samples` are in order of time. The first one only serves to compare the second with. */
 export function toMetrics(samples: StoredSample[], from: number, to: number): Metrics {
   const points = samples.slice(1).map((sample, i) => toPoint(samples[i], sample))
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), points }
+  return {
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    points,
+  }
 }
 
 export async function getMetrics(range: MetricRange): Promise<Metrics> {
@@ -330,21 +361,31 @@ export async function getMetrics(range: MetricRange): Promise<Metrics> {
   const from = to - hours * 60 * 60 * 1000
 
   // The table appears with the first sample, one minute after the first start
-  const { data: exists, error: existsError } = await executeQuery<{ exists: boolean }>({
+  const { data: exists, error: existsError } = await executeQuery<{
+    exists: boolean
+  }>({
     query: `SELECT to_regclass('_socket_metadata.metric_samples') IS NOT NULL AS exists`,
   })
   if (existsError) throw existsError
   if (!exists?.[0]?.exists) return toMetrics([], from, to)
 
-  const { data, error } = await executeQuery<{ at: number; sample: MetricSample }>({
+  // The last sample of every bucket, and the first of all to compare them with
+  const { data, error } = await executeQuery<{
+    at: number
+    sample: MetricSample
+  }>({
     query: `
-      SELECT DISTINCT ON (bucket) (extract(epoch FROM at) * 1000)::float8 AS at, sample
-      FROM (
-        SELECT at, sample, floor(extract(epoch FROM at) / $1::int) AS bucket
-        FROM _socket_metadata.metric_samples
+      SELECT (extract(epoch FROM at) * 1000)::float8 AS at, sample
+      FROM _socket_metadata.metric_samples
+      WHERE at IN (
+        SELECT max(at) FROM _socket_metadata.metric_samples
         WHERE at >= to_timestamp($2::float8 / 1000)
-      ) samples
-      ORDER BY bucket, samples.at DESC`,
+        GROUP BY floor(extract(epoch FROM at) / $1::int)
+        UNION
+        SELECT min(at) FROM _socket_metadata.metric_samples
+        WHERE at >= to_timestamp($2::float8 / 1000)
+      )
+      ORDER BY metric_samples.at`,
     parameters: [bucketSeconds, from - bucketSeconds * 1000],
   })
   if (error) throw error

@@ -19,7 +19,12 @@ export const ServiceCharts = ({ metrics, services }: ServiceChartsProps) => {
         type="bar"
         headline="total"
         format={formatCount}
-        series={[{ label: 'Requests', read: ({ api }) => sumServices(api, services)?.requests }]}
+        series={[
+          {
+            label: 'Requests',
+            read: ({ api }) => sumServices(api, services)?.requests,
+          },
+        ]}
       />
       <MetricCard
         title="Failed requests"
@@ -41,11 +46,15 @@ export const ServiceCharts = ({ metrics, services }: ServiceChartsProps) => {
       />
       <MetricCard
         title="Average response time"
+        emptyMessage="There were no requests to time in this period."
         metrics={metrics}
         headline={typeof total?.averageMs === 'number' && formatMs(total.averageMs)}
         format={formatMs}
         series={[
-          { label: 'Response time', read: ({ api }) => sumServices(api, services)?.averageMs },
+          {
+            label: 'Response time',
+            read: ({ api }) => sumServices(api, services)?.averageMs,
+          },
         ]}
       />
       <MetricCard
@@ -56,8 +65,14 @@ export const ServiceCharts = ({ metrics, services }: ServiceChartsProps) => {
         headline="total"
         format={formatSize}
         series={[
-          { label: 'Received', read: ({ api }) => sumServices(api, services)?.bytesIn },
-          { label: 'Sent', read: ({ api }) => sumServices(api, services)?.bytesOut },
+          {
+            label: 'Received',
+            read: ({ api }) => sumServices(api, services)?.bytesIn,
+          },
+          {
+            label: 'Sent',
+            read: ({ api }) => sumServices(api, services)?.bytesOut,
+          },
         ]}
       />
     </div>

@@ -25,7 +25,7 @@ export const DatabaseSize = () => {
         </TableHeader>
         <TableBody>
           {data.largestTables.map(({ schema, name, id, bytes }) => (
-            <TableRow key={id} className="tabular-nums">
+            <TableRow key={id}>
               <TableCell>
                 <Link
                   className="hover:underline"

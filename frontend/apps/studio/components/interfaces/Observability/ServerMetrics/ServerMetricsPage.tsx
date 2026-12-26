@@ -14,11 +14,7 @@ import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
 import AlertError from '@/components/ui/AlertError'
 import { useServerMetricsQuery } from '@/data/analytics/server-metrics-query'
-import {
-  METRIC_RANGES,
-  type MetricRange,
-  type Metrics,
-} from '@/lib/api/self-hosted/metrics.types'
+import { METRIC_RANGES, type MetricRange, type Metrics } from '@/lib/api/self-hosted/metrics.types'
 
 interface ServerMetricsPageProps {
   title: string
@@ -34,14 +30,14 @@ export const ServerMetricsPage = ({ title, description, children }: ServerMetric
 
   return (
     <div className="flex flex-col gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl">{title}</h1>
           <p className="text-sm text-foreground-light mt-1">{description}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {data && (
-            <p className="text-xs text-foreground-lighter tabular-nums whitespace-nowrap">
+            <p className="text-xs text-foreground-lighter whitespace-nowrap">
               {dayjs(data.from).format('MMM D, HH:mm')} to {dayjs(data.to).format('MMM D, HH:mm')}
             </p>
           )}

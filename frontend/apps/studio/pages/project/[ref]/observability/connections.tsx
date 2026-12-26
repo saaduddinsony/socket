@@ -117,7 +117,9 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
             Database Connections
           </h1>
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-xs font-mono">
-            <span className={cn('w-2 h-2 rounded-full bg-emerald-500', !isPaused && 'animate-pulse')} />
+            <span
+              className={cn('w-2 h-2 rounded-full bg-emerald-500', !isPaused && 'animate-pulse')}
+            />
             {isPaused ? 'PAUSED' : 'LIVE'}
           </div>
         </div>
@@ -156,11 +158,17 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
             <div className="space-y-1">
               <p className="font-medium text-foreground m-0">Connection Pool Activity Summary</p>
               <p className="m-0">
-                Using <span className="font-mono text-foreground">{stats.total}/{stats.max}</span> connections ({poolUsagePct}% capacity):{' '}
+                Using{' '}
+                <span className="font-mono text-foreground">
+                  {stats.total}/{stats.max}
+                </span>{' '}
+                connections ({poolUsagePct}% capacity):{' '}
                 <span className="font-mono text-emerald-500">{stats.active} active</span>,{' '}
                 <span className="font-mono text-foreground">{stats.idle} idle</span>,{' '}
-                <span className="font-mono text-foreground">{stats.idleInTransaction} idle in transaction</span>, and{' '}
-                <span className="font-mono text-foreground">{stats.blocked} blocked</span>.{' '}
+                <span className="font-mono text-foreground">
+                  {stats.idleInTransaction} idle in transaction
+                </span>
+                , and <span className="font-mono text-foreground">{stats.blocked} blocked</span>.{' '}
                 {stats.blocked === 0 && poolUsagePct < 75
                   ? 'Connection health is nominal with no lock contention detected.'
                   : 'Monitor connection usage or long-running transactions closely.'}
@@ -385,4 +393,3 @@ DatabaseConnectionsPage.getLayout = (page) => (
 )
 
 export default DatabaseConnectionsPage
-

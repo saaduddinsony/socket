@@ -14,7 +14,9 @@ export type AuthActivity = {
   activeUsers: number
   passwordResets: number
 }
-export type StorageUsage = { buckets: { name: string; files: number; bytes: number }[] }
+export type StorageUsage = {
+  buckets: { name: string; files: number; bytes: number }[]
+}
 export type DatabaseSize = {
   sizeBytes: number
   largestTables: { schema: string; name: string; id: number; bytes: number }[]

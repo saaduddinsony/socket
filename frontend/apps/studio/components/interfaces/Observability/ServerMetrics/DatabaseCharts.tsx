@@ -42,7 +42,12 @@ export const DatabaseCharts = ({ metrics }: { metrics: Metrics }) => {
         metrics={metrics}
         headline="latest"
         format={formatCount}
-        series={[{ label: 'Connections', read: (point) => point.database?.connections }]}
+        series={[
+          {
+            label: 'Connections',
+            read: (point) => point.database?.connections,
+          },
+        ]}
       />
       <MetricCard
         title="Disk speed"

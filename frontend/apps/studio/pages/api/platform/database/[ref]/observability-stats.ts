@@ -5,8 +5,9 @@ import { executeQuery } from '@/lib/api/self-hosted/query'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
+// Not with the read-only user, which cannot see what other connections do
 async function query<T>(sql: string) {
-  const { data, error } = await executeQuery<T>({ query: sql, readOnly: true })
+  const { data, error } = await executeQuery<T>({ query: sql })
   if (error) throw error
   return data!
 }
@@ -65,7 +66,10 @@ async function getSize() {
   ])
   return {
     sizeBytes: Number(database.bytes),
-    largestTables: largestTables.map((table) => ({ ...table, bytes: Number(table.bytes) })),
+    largestTables: largestTables.map((table) => ({
+      ...table,
+      bytes: Number(table.bytes),
+    })),
   }
 }
 

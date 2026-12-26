@@ -11,7 +11,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
 
-  const { data, error } = await executeQuery<{ name: string; files: number; bytes: string }>({
+  const { data, error } = await executeQuery<{
+    name: string
+    files: number
+    bytes: string
+  }>({
     query: `
       SELECT b.name, count(o.id)::int AS files,
         coalesce(sum((o.metadata->>'size')::bigint), 0)::text AS bytes
@@ -22,11 +26,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   })
 
   if (error) {
-    return res
-      .status(500)
-      .json({ error: { message: `Could not read the Storage tables: ${error.message}` } })
+    return res.status(500).json({
+      error: {
+        message: `Could not read the Storage tables: ${error.message}`,
+      },
+    })
   }
-  return res
-    .status(200)
-    .json({ buckets: data!.map((bucket) => ({ ...bucket, bytes: Number(bucket.bytes) })) })
+  return res.status(200).json({
+    buckets: data!.map((bucket) => ({
+      ...bucket,
+      bytes: Number(bucket.bytes),
+    })),
+  })
 }

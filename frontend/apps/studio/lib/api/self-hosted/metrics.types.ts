@@ -34,8 +34,17 @@ export type MetricPoint = {
     commitLimit: number
   }
   disk?: { size: number; used: number }
-  diskIo?: { readPerSecond: number; writtenPerSecond: number; busyPercent: number }
-  database?: { sizeBytes: number; walBytes: number; connections: number; maxConnections: number }
+  diskIo?: {
+    readPerSecond: number
+    writtenPerSecond: number
+    busyPercent: number
+  }
+  database?: {
+    sizeBytes: number
+    walBytes: number
+    connections: number
+    maxConnections: number
+  }
   api?: Partial<Record<ApiService, ApiServiceMetrics>>
 }
 

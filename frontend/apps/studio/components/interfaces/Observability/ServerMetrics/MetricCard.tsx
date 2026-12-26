@@ -38,6 +38,8 @@ interface MetricCardProps {
   /** Bars for amounts per period, lines for a level */
   type?: 'line' | 'bar'
   stacked?: boolean
+  /** Shown instead of the chart when there is nothing in it */
+  emptyMessage?: string
   /** Fixes the top of the scale, such as 100 for a percentage */
   max?: number
   className?: string
@@ -55,6 +57,7 @@ export const MetricCard = ({
   type = 'line',
   stacked = false,
   max,
+  emptyMessage = 'Nothing was measured in this period. Socket measures once a minute.',
   className,
 }: MetricCardProps) => {
   const [showTable, setShowTable] = useState(false)
@@ -76,6 +79,7 @@ export const MetricCard = ({
 
   const from = metrics ? Date.parse(metrics.from) : 0
   const to = metrics ? Date.parse(metrics.to) : 0
+  const timeTicks = [0, 0.25, 0.5, 0.75, 1].map((part) => from + part * (to - from))
   const tickFormat = to - from > 24 * 60 * 60 * 1000 ? 'MMM D' : 'HH:mm'
 
   return (
@@ -83,7 +87,7 @@ export const MetricCard = ({
       <div className="flex items-start justify-between gap-4">
         <div>
           <h3 className="text-sm text-foreground-light">{title}</h3>
-          <p className="text-2xl tabular-nums mt-1 min-h-8">{value || '–'}</p>
+          <p className="text-2xl mt-1 min-h-8">{value || '–'}</p>
           {description && <p className="text-xs text-foreground-lighter mt-1">{description}</p>}
         </div>
         {measured.length > 0 && (
@@ -117,13 +121,11 @@ export const MetricCard = ({
       <div className="h-44 mt-4">
         {measured.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center rounded border border-dashed px-6">
-            <p className="text-xs text-foreground-lighter">
-              Nothing was measured in this period. Socket measures once a minute.
-            </p>
+            <p className="text-xs text-foreground-lighter">{emptyMessage}</p>
           </div>
         ) : showTable ? (
           <div className="h-full overflow-auto rounded border" tabIndex={0}>
-            <table className="w-full text-xs tabular-nums">
+            <table className="w-full text-xs">
               <thead className="sticky top-0 bg-surface-200 text-left text-foreground-light">
                 <tr>
                   <th className="px-3 py-1.5 font-normal">Time</th>
@@ -157,15 +159,18 @@ export const MetricCard = ({
                 type="number"
                 scale="time"
                 domain={[from, to]}
+                ticks={timeTicks}
                 tickFormatter={(at) => dayjs(at).format(tickFormat)}
                 tick={{ fontSize: 11 }}
                 tickLine={false}
                 axisLine={false}
-                minTickGap={48}
+                minTickGap={16}
               />
               <YAxis
-                width={64}
+                width={76}
                 domain={[0, max ?? 'auto']}
+                ticks={max ? [0, max / 2, max] : undefined}
+                interval={0}
                 tickFormatter={format}
                 tick={{ fontSize: 11 }}
                 tickLine={false}
@@ -174,7 +179,9 @@ export const MetricCard = ({
               />
               <Tooltip
                 isAnimationActive={false}
-                cursor={{ className: 'stroke-foreground-muted fill-foreground/5' }}
+                cursor={{
+                  className: 'stroke-foreground-muted fill-foreground/5',
+                }}
                 content={({ active, payload }) => {
                   const row = payload?.[0]?.payload as Row | undefined
                   if (!active || !row) return null
@@ -184,7 +191,7 @@ export const MetricCard = ({
                         {dayjs(row.at).format('MMM D, HH:mm')}
                       </p>
                       {series.map(({ label }, i) => (
-                        <p key={label} className="flex items-center gap-2 tabular-nums">
+                        <p key={label} className="flex items-center gap-2">
                           <span
                             aria-hidden
                             className="w-2 h-2 rounded-sm"

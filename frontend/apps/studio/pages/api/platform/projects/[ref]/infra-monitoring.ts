@@ -14,13 +14,19 @@ const percent = (part: number, whole: number) => (whole > 0 ? (part / whole) * 1
 
 const ATTRIBUTES: Record<
   string,
-  { format: '%' | 'bytes' | ''; read: (point: MetricPoint) => number | undefined }
+  {
+    format: '%' | 'bytes' | ''
+    read: (point: MetricPoint) => number | undefined
+  }
 > = {
   avg_cpu_usage: {
     format: '%',
     read: ({ cpu }) => cpu && cpu.user + cpu.system + cpu.iowait,
   },
-  ram_usage: { format: '%', read: ({ memory }) => memory && percent(memory.used, memory.total) },
+  ram_usage: {
+    format: '%',
+    read: ({ memory }) => memory && percent(memory.used, memory.total),
+  },
   disk_fs_size: { format: 'bytes', read: ({ disk }) => disk?.size },
   disk_fs_used: { format: 'bytes', read: ({ disk }) => disk?.used },
   // Everything on the disk that is not the database, such as Docker images and uploaded files
@@ -29,10 +35,22 @@ const ATTRIBUTES: Record<
     read: ({ disk, database }) =>
       disk && database && Math.max(0, disk.used - database.sizeBytes - database.walBytes),
   },
-  disk_fs_used_wal: { format: 'bytes', read: ({ database }) => database?.walBytes },
-  pg_database_size: { format: 'bytes', read: ({ database }) => database?.sizeBytes },
-  disk_io_consumption: { format: '%', read: ({ diskIo }) => diskIo?.busyPercent },
-  pg_stat_database_num_backends: { format: '', read: ({ database }) => database?.connections },
+  disk_fs_used_wal: {
+    format: 'bytes',
+    read: ({ database }) => database?.walBytes,
+  },
+  pg_database_size: {
+    format: 'bytes',
+    read: ({ database }) => database?.sizeBytes,
+  },
+  disk_io_consumption: {
+    format: '%',
+    read: ({ diskIo }) => diskIo?.busyPercent,
+  },
+  pg_stat_database_num_backends: {
+    format: '',
+    read: ({ database }) => database?.connections,
+  },
 }
 
 function pickRange(startDate: unknown, endDate: unknown): MetricRange {
@@ -45,9 +63,10 @@ function pickRange(startDate: unknown, endDate: unknown): MetricRange {
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET'])
-    return res
-      .status(405)
-      .json({ data: null, error: { message: `Method ${req.method} Not Allowed` } })
+    return res.status(405).json({
+      data: null,
+      error: { message: `Method ${req.method} Not Allowed` },
+    })
   }
 
   const requested = [req.query.attributes ?? req.query['attributes[]'] ?? []]
