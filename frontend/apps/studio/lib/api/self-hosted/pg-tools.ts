@@ -32,7 +32,11 @@ export class PgToolError extends Error {
  * environment, never through arguments, which any process can list.
  */
 function getToolEnv(connectionString?: string): NodeJS.ProcessEnv {
-  const base = { PATH: process.env.PATH, HOME: '/tmp', PGCONNECT_TIMEOUT: '15' }
+  const base = {
+    PATH: process.env.PATH,
+    HOME: '/tmp',
+    PGCONNECT_TIMEOUT: '15',
+  }
 
   if (connectionString) {
     const url = new URL(connectionString)

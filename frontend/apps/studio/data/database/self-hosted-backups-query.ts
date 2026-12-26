@@ -38,6 +38,9 @@ export const useCreateBackupMutation = (projectRef?: string) => {
     mutationFn: async () => {
       await readJson(await fetchHandler(getBackupsUrl(projectRef!), { method: 'POST' }))
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: databaseKeys.backups(projectRef) }),
+    onSettled: () =>
+      queryClient.invalidateQueries({
+        queryKey: databaseKeys.backups(projectRef),
+      }),
   })
 }

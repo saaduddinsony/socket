@@ -1,5 +1,13 @@
 import { useParams } from 'common'
-import { ArrowDownToLine, ArrowUpFromLine, CheckCircle2, Database, Download, Play, RefreshCw } from 'lucide-react'
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  CheckCircle2,
+  Database,
+  Download,
+  Play,
+  RefreshCw,
+} from 'lucide-react'
 import Link from 'next/link'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -230,8 +238,9 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                 </h3>
                 <p className="text-xs text-foreground-lighter mt-1">
                   Copies the whole public schema: tables with all rows, keys, indexes, functions,
-                  triggers and policies. If anything fails, nothing is copied. Auth users and storage
-                  files are not included. Tables with the same names must not exist here yet.
+                  triggers and policies. If anything fails, nothing is copied. Auth users and
+                  storage files are not included. Tables with the same names must not exist here
+                  yet.
                 </p>
               </div>
 
@@ -248,8 +257,8 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                     className="font-mono text-xs"
                   />
                   <span className="text-[11px] text-foreground-lighter mt-1 block">
-                    In Supabase, click Connect and copy the Session pooler or Direct connection string. The
-                    Transaction pooler (port 6543) cannot copy a database.
+                    In Supabase, click Connect and copy the Session pooler or Direct connection
+                    string. The Transaction pooler (port 6543) cannot copy a database.
                   </span>
                 </div>
 
@@ -259,7 +268,9 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                     size="small"
                     onClick={handleTestPg}
                     disabled={isTestingPg || !pgUri}
-                    icon={isTestingPg ? <RefreshCw size={13} className="animate-spin" /> : undefined}
+                    icon={
+                      isTestingPg ? <RefreshCw size={13} className="animate-spin" /> : undefined
+                    }
                   >
                     {isTestingPg ? 'Testing...' : 'Test Connection'}
                   </Button>
@@ -269,7 +280,13 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                     size="small"
                     onClick={handleStartPgMigration}
                     disabled={isMigratingPg || !pgTestResult?.success}
-                    icon={isMigratingPg ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
+                    icon={
+                      isMigratingPg ? (
+                        <RefreshCw size={13} className="animate-spin" />
+                      ) : (
+                        <Play size={13} />
+                      )
+                    }
                     className="bg-brand-500 hover:bg-brand-600 text-white"
                   >
                     {isMigratingPg ? 'Copying the database...' : 'Start Full Migration'}
@@ -290,8 +307,10 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                       <div className="flex items-center gap-2 font-mono">
                         <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />
                         <span>
-                          Connected! Found <strong>{pgTestResult.tableCount} tables</strong> in database &quot;
-                          {pgTestResult.database}&quot; ({pgTestResult.version}).
+                          Connected! Found <strong>{pgTestResult.tableCount} tables</strong> in
+                          database &quot;
+                          {pgTestResult.database}&quot; ({pgTestResult.version}
+                          ).
                         </span>
                       </div>
                     ) : (
@@ -375,7 +394,11 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
                   <Button
                     type="primary"
                     icon={
-                      isExporting ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />
+                      isExporting ? (
+                        <RefreshCw size={14} className="animate-spin" />
+                      ) : (
+                        <Download size={14} />
+                      )
                     }
                     onClick={handleDownloadExport}
                     disabled={isExporting}

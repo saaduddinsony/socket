@@ -20,7 +20,7 @@ export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, re
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   // proxy.ts does this for all other routes, but it cannot pass on large bodies
-  if (isDashboardAuthEnabled() && !hasValidDashboardCredentials(req.headers.authorization)) {
+  if (isDashboardAuthEnabled() && !hasValidDashboardCredentials(String(req.headers.authorization ?? ''))) {
     res.setHeader('WWW-Authenticate', 'Basic realm="Socket Studio"')
     return res.status(401).json({ error: { message: 'Unauthorized' } })
   }
@@ -30,9 +30,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
   if (req.headers['content-type'] !== 'application/octet-stream') {
-    return res
-      .status(415)
-      .json({ error: { message: 'Send the file as the request body (application/octet-stream)' } })
+    return res.status(415).json({
+      error: {
+        message: 'Send the file as the request body (application/octet-stream)',
+      },
+    })
   }
 
   const filePath = path.join(tmpdir(), `socket-import-${randomUUID()}`)

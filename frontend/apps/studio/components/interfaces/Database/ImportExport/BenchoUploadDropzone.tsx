@@ -10,9 +10,7 @@ interface BenchoUploadDropzoneProps {
   onImportComplete?: () => void
 }
 
-type ImportState =
-  | { phase: 'idle' | 'restoring' | 'success' }
-  | { phase: 'error'; message: string }
+type ImportState = { phase: 'idle' | 'restoring' | 'success' } | { phase: 'error'; message: string }
 
 const formatSize = (bytes: number) =>
   bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`
@@ -137,7 +135,9 @@ export function BenchoUploadDropzone({ projectRef, onImportComplete }: BenchoUpl
               <AlertCircle size={14} className="shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="m-0">Nothing was changed. The restore stopped with this error:</p>
-                <pre className="mt-1 whitespace-pre-wrap break-words font-mono">{state.message}</pre>
+                <pre className="mt-1 whitespace-pre-wrap break-words font-mono">
+                  {state.message}
+                </pre>
               </div>
             </div>
           )}

@@ -59,7 +59,9 @@ const BackupsPage: NextPageWithLayout = () => {
         </div>
 
         {isPending && <GenericSkeletonLoader />}
-        {error && <Admonition type="warning" title="Could not load backups" description={error.message} />}
+        {error && (
+          <Admonition type="warning" title="Could not load backups" description={error.message} />
+        )}
 
         {data && !data.enabled && (
           <Admonition
@@ -135,8 +137,8 @@ const BackupsPage: NextPageWithLayout = () => {
             <div className="text-sm text-foreground-light">
               <h2 className="text-base text-foreground">Restore a backup</h2>
               <p className="mt-1">
-                Restoring replaces the whole database and takes Socket offline while it runs, so it is
-                done on the server. The current database is kept next to the restored one. In the
+                Restoring replaces the whole database and takes Socket offline while it runs, so it
+                is done on the server. The current database is kept next to the restored one. In the
                 folder with docker-compose.yml, run:
               </p>
               <pre className="mt-2 rounded-md border bg-surface-100 p-3 font-mono text-xs overflow-x-auto">

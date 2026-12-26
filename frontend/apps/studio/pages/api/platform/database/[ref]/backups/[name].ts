@@ -26,5 +26,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Content-Length', size)
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
   // A download that the browser cancels is not a server error
-  await pipeline(createReadStream(backupPath), res as unknown as Writable).catch(() => res.destroy())
+  await pipeline(createReadStream(backupPath), res as unknown as Writable).catch(() =>
+    res.destroy()
+  )
 }

@@ -1,0 +1,34 @@
+import { Readable } from 'node:stream'
+import { text } from 'node:stream/consumers'
+import { describe, expect, it } from 'vitest'
+
+import { SqlRestoreFilter } from './sql-restore-filter'
+
+const filter = (sql: string, chunkSize = sql.length) => {
+  const bytes = Buffer.from(sql)
+  const chunks = []
+  for (let i = 0; i < bytes.length; i += chunkSize) chunks.push(bytes.subarray(i, i + chunkSize))
+  return text(Readable.from(chunks).pipe(new SqlRestoreFilter()))
+}
+
+describe('SqlRestoreFilter', () => {
+  it('empties the lines that a running Postgres 15 refuses', async () => {
+    const sql = '\\restrict abc\nSET transaction_timeout = 0;\nSELECT 1;\n\\unrestrict abc\n'
+    expect(await filter(sql)).toBe('\n\nSELECT 1;\n\n')
+  })
+
+  it('accepts a schema that already exists', async () => {
+    expect(await filter('CREATE SCHEMA public;\n')).toBe('CREATE SCHEMA IF NOT EXISTS public;\n')
+    expect(await filter('CREATE SCHEMA IF NOT EXISTS a;\n')).toBe(
+      'CREATE SCHEMA IF NOT EXISTS a;\n'
+    )
+  })
+
+  it.each([1, 3, 7, 1000])('never touches rows, with chunks of %i bytes', async (chunkSize) => {
+    const rows = 'COPY public.t (a) FROM stdin;\nCREATE SCHEMA x;\n\\\\restrict abc\nবাংলা\n\\.\n'
+    expect(await filter(rows, chunkSize)).toBe(rows)
+    expect(await filter(`${rows}CREATE SCHEMA x;`, chunkSize)).toBe(
+      `${rows}CREATE SCHEMA IF NOT EXISTS x;`
+    )
+  })
+})

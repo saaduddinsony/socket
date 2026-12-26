@@ -13,7 +13,12 @@ const BACKUP_NAME = /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(sched
 const LAST_ERROR_FILE = 'last-error.json'
 
 export type BackupKind = 'scheduled' | 'manual'
-export type BackupFile = { name: string; kind: BackupKind; createdAt: string; sizeBytes: number }
+export type BackupFile = {
+  name: string
+  kind: BackupKind
+  createdAt: string
+  sizeBytes: number
+}
 export type BackupStatus = {
   enabled: boolean
   running: boolean
@@ -191,7 +196,12 @@ export async function createBackup(kind: BackupKind): Promise<BackupFile> {
     }
 
     const { size } = await stat(backupPath)
-    return { name, kind, createdAt: parseBackupName(name)!.createdAt, sizeBytes: size }
+    return {
+      name,
+      kind,
+      createdAt: parseBackupName(name)!.createdAt,
+      sizeBytes: size,
+    }
   } catch (error) {
     await rm(partialPath, { force: true }).catch(() => {})
     const message = error instanceof Error ? error.message : 'Backup failed'

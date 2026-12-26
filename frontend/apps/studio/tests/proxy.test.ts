@@ -8,7 +8,9 @@ vi.mock('@/lib/constants', () => ({ IS_PLATFORM: false }))
 const basic = (value: string) => `Basic ${Buffer.from(value).toString('base64')}`
 const send = (path: string, authorization?: string) =>
   proxy(
-    new NextRequest(`http://studio${path}`, { headers: authorization ? { authorization } : {} })
+    new NextRequest(`http://studio${path}`, {
+      headers: authorization ? { authorization } : {},
+    })
   )
 
 describe('self-hosted proxy', () => {

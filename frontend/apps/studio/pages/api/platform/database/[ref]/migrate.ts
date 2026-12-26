@@ -46,9 +46,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(400).json({ error: { message: 'Enter a PostgreSQL connection string' } })
   }
   if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
-    return res
-      .status(400)
-      .json({ error: { message: 'The connection string must start with postgresql://' } })
+    return res.status(400).json({
+      error: {
+        message: 'The connection string must start with postgresql://',
+      },
+    })
   }
 
   try {

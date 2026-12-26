@@ -17,11 +17,7 @@ import {
   TabsTrigger_Shadcn_ as TabsTrigger,
 } from 'ui'
 
-import {
-  CONNECTION_FORMATS,
-  parsePostgresUrl,
-  ProjectConnectionInfo,
-} from './ConnectDialog.utils'
+import { CONNECTION_FORMATS, parsePostgresUrl, ProjectConnectionInfo } from './ConnectDialog.utils'
 import { McpTabContent } from './Connect/McpTabContent'
 import { fetchGet } from '@/data/fetchers'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
@@ -188,7 +184,11 @@ export const ConnectDialog = () => {
               {showMcpTab && (
                 <TabsContent value="mcp" className="mt-4">
                   <McpTabContent
-                    projectKeys={{ apiUrl: data.kong_url, anonKey: data.anon_key, publishableKey: data.anon_key }}
+                    projectKeys={{
+                      apiUrl: data.kong_url,
+                      anonKey: data.anon_key,
+                      publishableKey: data.anon_key,
+                    }}
                   />
                 </TabsContent>
               )}
