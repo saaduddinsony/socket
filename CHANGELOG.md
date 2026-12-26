@@ -54,6 +54,7 @@ untested; the pins are validated together.
   billing note on Third-Party Auth are gone.
 - The image build no longer lists Project Copilot as switched off. Studio ignored that
   entry, so nothing changes: Copilot stays on.
+
 **Updates** · **[config]** · **[image]**
 
 - **New: update Socket from the dashboard.** Settings → Updates shows the installed
