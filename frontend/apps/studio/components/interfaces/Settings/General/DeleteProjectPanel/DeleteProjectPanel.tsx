@@ -1,4 +1,6 @@
+import { IS_PLATFORM } from 'common'
 import { Alert_Shadcn_, AlertDescription_Shadcn_, AlertTitle_Shadcn_, CriticalIcon } from 'ui'
+import { Admonition } from 'ui-patterns'
 import {
   PageSection,
   PageSectionContent,
@@ -17,6 +19,27 @@ export const DeleteProjectPanel = () => {
   const { data: selectedOrganization } = useSelectedOrganizationQuery()
 
   if (project === undefined) return null
+
+  // Self-hosted: the default project is the server's own database, which also holds the
+  // list of organizations and projects. The server refuses to delete it, so do not offer it.
+  if (!IS_PLATFORM && project.ref === 'default') {
+    return (
+      <PageSection id="delete-project">
+        <PageSectionMeta>
+          <PageSectionSummary>
+            <PageSectionTitle>Delete project</PageSectionTitle>
+          </PageSectionSummary>
+        </PageSectionMeta>
+        <PageSectionContent>
+          <Admonition
+            type="default"
+            title="The default project cannot be deleted"
+            description="It is this server's main database and keeps the settings of every other project. Projects you create yourself can be deleted from their own settings."
+          />
+        </PageSectionContent>
+      </PageSection>
+    )
+  }
 
   // Self-hosted, a project with a stack of its own: Studio cannot back it up yet
   const hasOwnStack = (project as { stack_kind?: string }).stack_kind === 'stack'

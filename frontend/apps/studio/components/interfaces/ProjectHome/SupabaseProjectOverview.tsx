@@ -5,7 +5,6 @@ import {
   Activity,
   Archive,
   Check,
-  ChevronDown,
   Cpu,
   Database,
   GitBranch,
@@ -26,9 +25,11 @@ import dynamic from 'next/dynamic'
 import { ClientLibrary } from '@/components/interfaces/Home/ClientLibrary'
 import { EXAMPLE_PROJECTS } from '@/components/interfaces/Home/Home.constants'
 import { OverviewStats } from '@/components/interfaces/ProjectHome/OverviewStats'
+import { summarizeRequests } from '@/components/interfaces/ProjectHome/requestSummary'
 import { ProjectConnectionPopover } from '@/components/interfaces/ProjectHome/ProjectConnectionPopover'
 import { ScaffoldContainer, ScaffoldSection } from '@/components/layouts/Scaffold'
 import { useBranchesQuery, type Branch } from '@/data/branches/branches-query'
+import { useServerMetricsQuery } from '@/data/analytics/server-metrics-query'
 import { useBackupsQuery, type DatabaseBackup } from '@/data/database/backups-query'
 import { useMigrationsQuery } from '@/data/database/migrations-query'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
@@ -120,6 +121,10 @@ export function SupabaseProjectOverview() {
     },
     refetchInterval: 10000,
   })
+
+  // What the API gateway counted in the last hour. Missing numbers show as a dash.
+  const { data: serverMetrics } = useServerMetricsQuery(projectRef, '60m')
+  const requestSummary = useMemo(() => summarizeRequests(serverMetrics), [serverMetrics])
 
   // Branches
   const { data: branchesData, isPending: isLoadingBranches } = useBranchesQuery({
@@ -451,17 +456,18 @@ export function SupabaseProjectOverview() {
                     <span className="h-1 w-1 rounded-full bg-foreground-lighter" />
                     <span className="h-1 w-1 rounded-full bg-foreground-lighter" />
                   </span>
-                  <span className="tabular-nums font-semibold">0 Total Requests</span>
+                  <span className="tabular-nums font-semibold">
+                    {requestSummary.totalRequests} Total Requests
+                  </span>
                 </div>
                 <div className="text-sm text-foreground-light tabular-nums">
-                  100.0% Success Rate
+                  {requestSummary.successRate} Success Rate
                 </div>
               </div>
 
               <div className="flex items-center gap-2">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-default bg-surface-100 text-xs text-foreground-light cursor-default">
                   <span>Last 60 minutes</span>
-                  <ChevronDown size={12} className="text-foreground-lighter" />
                 </div>
               </div>
             </div>
@@ -480,22 +486,22 @@ export function SupabaseProjectOverview() {
                   <div className="flex items-center gap-2 text-[10px] text-foreground-lighter">
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      WARNINGS 0
+                      WARNINGS {requestSummary.gateway.warnings}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-                      ERRORS 0
+                      ERRORS {requestSummary.gateway.errors}
                     </span>
                   </div>
                 </div>
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
-                  0
+                  {requestSummary.gateway.requests}
                 </div>
               </Link>
 
               {/* 2. STORAGE */}
               <Link
-                href={`/project/${projectRef}/storage/buckets`}
+                href={`/project/${projectRef}/storage/files`}
                 className="rounded-xl border border-default bg-surface-100 p-4 shadow-sm hover:border-foreground-muted transition-all block group"
               >
                 <div className="flex items-center justify-between">
@@ -505,16 +511,16 @@ export function SupabaseProjectOverview() {
                   <div className="flex items-center gap-2 text-[10px] text-foreground-lighter">
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      WARNINGS 0
+                      WARNINGS {requestSummary.storage.warnings}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-                      ERRORS 0
+                      ERRORS {requestSummary.storage.errors}
                     </span>
                   </div>
                 </div>
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
-                  0
+                  {requestSummary.storage.requests}
                 </div>
               </Link>
 
@@ -530,16 +536,16 @@ export function SupabaseProjectOverview() {
                   <div className="flex items-center gap-2 text-[10px] text-foreground-lighter">
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      WARNINGS 0
+                      WARNINGS {requestSummary.realtime.warnings}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-                      ERRORS 0
+                      ERRORS {requestSummary.realtime.errors}
                     </span>
                   </div>
                 </div>
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
-                  0
+                  {requestSummary.realtime.requests}
                 </div>
               </Link>
 
@@ -555,11 +561,11 @@ export function SupabaseProjectOverview() {
                   <div className="flex items-center gap-2 text-[10px] text-foreground-lighter">
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      WARNINGS 0
+                      WARNINGS {requestSummary.dataApi.warnings}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-                      ERRORS 0
+                      ERRORS {requestSummary.dataApi.errors}
                     </span>
                   </div>
                 </div>

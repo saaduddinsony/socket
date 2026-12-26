@@ -315,26 +315,28 @@ export const InviteMemberButton = () => {
           <DialogTitle>Invite team members</DialogTitle>
         </DialogHeader>
         <DialogSectionSeparator />
-        <Admonition
-          type="note"
-          showIcon={false}
-          title="Single Sign-On (SSO) available"
-          layout={!hasAccessToSso ? 'vertical' : 'horizontal'}
-          className="rounded-none border-t-0 border-x-0 px-5"
-          description="Enforce login via your company identity provider for added security and access control. Available on Team plan and above."
-          actions={
-            <>
-              <DocsButton href={`${DOCS_URL}/guides/platform/sso`} />
-              {!hasAccessToSso && (
-                <UpgradePlanButton
-                  plan="Team"
-                  source="inviteMemberSSO"
-                  featureProposition="enable Single Sign-on (SSO)"
-                />
-              )}
-            </>
-          }
-        />
+        {IS_PLATFORM && (
+          <Admonition
+            type="note"
+            showIcon={false}
+            title="Single Sign-On (SSO) available"
+            layout={!hasAccessToSso ? 'vertical' : 'horizontal'}
+            className="rounded-none border-t-0 border-x-0 px-5"
+            description="Enforce login via your company identity provider for added security and access control. Available on Team plan and above."
+            actions={
+              <>
+                <DocsButton href={`${DOCS_URL}/guides/platform/sso`} />
+                {!hasAccessToSso && (
+                  <UpgradePlanButton
+                    plan="Team"
+                    source="inviteMemberSSO"
+                    featureProposition="enable Single Sign-on (SSO)"
+                  />
+                )}
+              </>
+            }
+          />
+        )}
         <Form_Shadcn_ {...form}>
           <form
             id="organization-invitation"
