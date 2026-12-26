@@ -57,6 +57,10 @@ export function assertBackupName(value) {
 export const MIGRATING_SERVICES = {
   storage: ['storage'],
   realtime: ['realtime', '_realtime'],
+  // The AI service and its worker share one image and one schema. The older version
+  // refuses to start on a schema a newer one has changed.
+  'project-api': ['ai'],
+  'project-worker': ['ai'],
 }
 
 /** The schemas to restore when going back, from the images before and in the new version. */
@@ -68,7 +72,7 @@ export function schemasToRestore({ containers, config }) {
     const after = config.services?.[service]?.image
     if (!before || !after || before === after) continue
     services.push(service)
-    schemas.push(...owned)
+    for (const schema of owned) if (!schemas.includes(schema)) schemas.push(schema)
   }
   return { services, schemas }
 }
