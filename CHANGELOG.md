@@ -51,6 +51,8 @@ Updating only some of them can lock you out of the dashboard.
   project. It now shows the real ones from `.env`.
 - **Fixed: organization settings could not be saved**, and organizations could not be
   deleted. The organization holding the default project is protected from deletion.
+- **Added: the organization slug can be changed** in the organization's settings. Links
+  that use `default-org-slug` keep opening the first organization.
 
 ## 0.1.0rc5 — 2026-07-31
 

@@ -2,6 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { PermissionAction } from '@supabase/shared-types/out/constants'
 import { useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'common'
+import { useRouter } from 'next/router'
 import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -23,14 +24,21 @@ import { useOrganizationUpdateMutation } from '@/data/organizations/organization
 import { invalidateOrganizationsQuery } from '@/data/organizations/organizations-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { ResponseError } from '@/types'
 
 const OrgDetailsSchema = z.object({
   name: z.string().min(1, 'Organization name is required'),
+  slug: z
+    .string()
+    .min(3, 'The slug needs at least 3 characters')
+    .max(63, 'The slug can have at most 63 characters')
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use only lowercase letters, numbers and single hyphens'),
 })
 
 export const OrganizationDetailsForm = () => {
   const { slug } = useParams()
+  const router = useRouter()
   const queryClient = useQueryClient()
   const { data: selectedOrganization } = useSelectedOrganizationQuery()
 
@@ -47,7 +55,7 @@ export const OrganizationDetailsForm = () => {
 
   const orgDetailsForm = useForm<z.infer<typeof OrgDetailsSchema>>({
     resolver: zodResolver(OrgDetailsSchema),
-    defaultValues: { name: selectedOrganization?.name ?? '' },
+    defaultValues: { name: selectedOrganization?.name ?? '', slug: selectedOrganization?.slug ?? '' },
   })
 
   const onUpdateOrganizationDetails = async (values: z.infer<typeof OrgDetailsSchema>) => {
@@ -56,15 +64,20 @@ export const OrganizationDetailsForm = () => {
     }
     if (!slug) return console.error('Slug is required')
 
+    const currentSlug = selectedOrganization?.slug ?? slug
+    const newSlug = !IS_PLATFORM && values.slug !== currentSlug ? values.slug : undefined
+
     updateOrganization(
-      { slug, name: values.name },
+      { slug, name: values.name, new_slug: newSlug },
       {
-        onSuccess: () => {
-          invalidateOrganizationsQuery(queryClient)
-          toast.success('Successfully updated organization name')
+        onSuccess: async () => {
+          await invalidateOrganizationsQuery(queryClient)
+          toast.success('Successfully updated organization')
+          // The address of this page contains the slug, so move to the new one.
+          if (newSlug) router.replace(`/org/${newSlug}/general`)
         },
         onError: (error: ResponseError) => {
-          toast.error(`Failed to update organization name: ${error.message}`)
+          toast.error(`Failed to update organization: ${error.message}`)
         },
       }
     )
@@ -76,7 +89,10 @@ export const OrganizationDetailsForm = () => {
 
   useEffect(() => {
     if (selectedOrganization && !isUpdatingDetails) {
-      orgDetailsForm.reset({ name: selectedOrganization.name ?? '' })
+      orgDetailsForm.reset({
+        name: selectedOrganization.name ?? '',
+        slug: selectedOrganization.slug ?? '',
+      })
     }
   }, [selectedOrganization, orgDetailsForm, isUpdatingDetails])
 
@@ -104,9 +120,31 @@ export const OrganizationDetailsForm = () => {
             />
           </CardContent>
           <CardContent>
-            <FormItemLayout label="Organization slug" layout="flex-row-reverse">
-              <Input copy disabled id="slug" value={selectedOrganization?.slug ?? ''} />
-            </FormItemLayout>
+            {IS_PLATFORM ? (
+              <FormItemLayout label="Organization slug" layout="flex-row-reverse">
+                <Input copy disabled id="slug" value={selectedOrganization?.slug ?? ''} />
+              </FormItemLayout>
+            ) : (
+              <FormField_Shadcn_
+                control={orgDetailsForm.control}
+                name="slug"
+                render={({ field }) => (
+                  <FormItemLayout
+                    label="Organization slug"
+                    description="Used in the address of this organization's pages. Links with the old slug stop working, except default-org-slug, which always opens the first organization."
+                    layout="flex-row-reverse"
+                  >
+                    <FormControl_Shadcn_>
+                      <Input_Shadcn_
+                        {...field}
+                        id="slug"
+                        disabled={!canUpdateOrganization || isUpdatingDetails}
+                      />
+                    </FormControl_Shadcn_>
+                  </FormItemLayout>
+                )}
+              />
+            )}
           </CardContent>
           <CardFooter className="flex justify-end p-4 md:px-8">
             <FormActions

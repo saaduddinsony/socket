@@ -5,6 +5,8 @@ import {
   DefaultProjectOrganizationError,
   deleteSocketOrganization,
   getSocketOrganizationBySlug,
+  InvalidOrganizationSlugError,
+  OrganizationSlugTakenError,
   updateSocketOrganization,
 } from '@/lib/api/self-hosted/metadata'
 
@@ -42,7 +44,7 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, billing_email } = req.body || {}
+  const { name, billing_email, slug } = req.body || {}
 
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
     return res.status(400).json({ error: { message: 'Organization name cannot be empty' } })
@@ -50,7 +52,10 @@ const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
   if (billing_email !== undefined && (typeof billing_email !== 'string' || !billing_email.trim())) {
     return res.status(400).json({ error: { message: 'Billing email cannot be empty' } })
   }
-  if (name === undefined && billing_email === undefined) {
+  if (slug !== undefined && typeof slug !== 'string') {
+    return res.status(400).json({ error: { message: 'Organization slug must be text' } })
+  }
+  if (name === undefined && billing_email === undefined && slug === undefined) {
     return res.status(400).json({ error: { message: 'Nothing to update' } })
   }
 
@@ -58,10 +63,17 @@ const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
     const org = await updateSocketOrganization(req.query.slug as string, {
       name,
       billing_email,
+      slug,
     })
     if (!org) return res.status(404).json({ error: { message: 'Organization not found' } })
     return res.status(200).json(org)
   } catch (error: any) {
+    if (error instanceof InvalidOrganizationSlugError) {
+      return res.status(400).json({ error: { message: error.message } })
+    }
+    if (error instanceof OrganizationSlugTakenError) {
+      return res.status(409).json({ error: { message: error.message } })
+    }
     return res.status(500).json({
       error: { message: error.message || 'Failed to update organization' },
     })
