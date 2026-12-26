@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
+  AlertCircle,
   CheckCircle2,
   Clock,
   Cpu,
