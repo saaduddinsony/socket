@@ -41,7 +41,7 @@ def test_powabase_images_are_pinned_ghcr():
 
 def test_studio_image_is_published_for_x86_and_arm():
     """Clients run Socket on ARM servers too. An image with one architecture breaks their pull."""
-    workflow = (OSS / ".github/workflows/build-studio.yml").read_text()
+    workflow = (COMPOSE.parent / ".github/workflows/build-studio.yml").read_text()
     assert "platform: linux/amd64" in workflow and "platform: linux/arm64" in workflow
     # Built on a runner of the same kind: a Node build under QEMU crashes
     assert "runner: ubuntu-24.04-arm" in workflow and "setup-qemu-action" not in workflow
