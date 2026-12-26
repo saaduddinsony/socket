@@ -171,6 +171,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Infrastructure sits in Project Settings** (same address, `SettingsLayout`), and **API Docs** opens the project's own docs at `integrations/data_api/docs`.
 - **Related things are links**: `components/interfaces/AI/Shared/EntityLink.tsx` is the link with an optional hover preview. Use it wherever a page names an agent, knowledge base or source.
 - **First steps on the project home**: `ProjectHome/FirstStepsChecklist.tsx` ticks from the database (`FIRST_STEPS_SQL`), and hides itself when done or dismissed. No slide tour.
+- **What changed after an update**: `ProjectHome/WhatsNew.tsx` shows the first lines of the release notes once, when the browser last saw an older version and the notes are for the version now running.
 
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:

@@ -24,6 +24,7 @@ import { ClientLibrary } from '@/components/interfaces/Home/ClientLibrary'
 import { EXAMPLE_PROJECTS } from '@/components/interfaces/Home/Home.constants'
 import { FirstStepsChecklist } from '@/components/interfaces/ProjectHome/FirstStepsChecklist'
 import { OverviewStats } from '@/components/interfaces/ProjectHome/OverviewStats'
+import { WhatsNew } from '@/components/interfaces/ProjectHome/WhatsNew'
 import { summarizeRequests } from '@/components/interfaces/ProjectHome/requestSummary'
 import { ProjectConnectionPopover } from '@/components/interfaces/ProjectHome/ProjectConnectionPopover'
 import { ScaffoldContainer, ScaffoldSection } from '@/components/layouts/Scaffold'
@@ -163,6 +164,7 @@ export function SupabaseProjectOverview() {
               </div>
             </div>
 
+            <WhatsNew />
             <FirstStepsChecklist projectRef={projectRef} />
 
             {/* Main 2-Column Hero Grid: 6 Status Cards (Left) + Topology Canvas (Right) */}
