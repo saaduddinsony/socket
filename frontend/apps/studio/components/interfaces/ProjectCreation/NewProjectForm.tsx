@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Checkbox_Shadcn_, Input_Shadcn_, Label_Shadcn_ } from 'ui'
+import { Button, Input_Shadcn_, Label_Shadcn_ } from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
@@ -108,13 +108,8 @@ export const NewProjectForm = ({
   // operators who only populated OPENAI_API_KEY in the platform env and
   // still want to create projects that will use Anthropic / Gemini models
   // via balance.
-  const [knowsThereAreNoBackups, setKnowsThereAreNoBackups] = useState(false)
   const isNameValid = projectName.trim().length >= 3
-  // Self-hosted: Studio cannot back up a project with a stack of its own yet, so the
-  // person who creates one has to say that they know.
-  const needsBackupConsent = !IS_PLATFORM
-  const canSubmit =
-    isAdmin && isNameValid && !isSubmitting && (!needsBackupConsent || knowsThereAreNoBackups)
+  const canSubmit = isAdmin && isNameValid && !isSubmitting
 
   function submit(keys: AIProviderKeysValue) {
     if (!isNameValid || isSubmitting) return
@@ -197,9 +192,9 @@ export const NewProjectForm = ({
                       <li>Its own REST API, Auth and file Storage.</li>
                     </ul>
                     <p className="text-sm leading-normal">
-                      It is usually ready in under a minute and needs about 250 MB of memory.
-                      Realtime, the AI features, backups and metrics cover the default project only,
-                      for now.
+                      It is usually ready in under a minute and needs about 250 MB of memory. It
+                      gets scheduled backups of its own, listed under Database, Backups. Realtime,
+                      the AI features and metrics cover the default project only, for now.
                     </p>
                   </div>
                 }
@@ -220,27 +215,6 @@ export const NewProjectForm = ({
                 </p>
               )}
             </div>
-            {needsBackupConsent && (
-              <label
-                htmlFor="noBackupsYet"
-                className="grid cursor-pointer select-none grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 rounded-md border border-warning-500 bg-warning-200 px-4 py-3"
-              >
-                <Checkbox_Shadcn_
-                  id="noBackupsYet"
-                  className="mt-0.5"
-                  checked={knowsThereAreNoBackups}
-                  onCheckedChange={(value) => setKnowsThereAreNoBackups(value === true)}
-                />
-                <span className="text-sm text-foreground">
-                  I understand that Socket does not back up this project yet.
-                  <span className="mt-1 block text-foreground-light">
-                    Scheduled and manual backups in Studio cover the default project only. Until
-                    backups per project arrive, download a copy of its tables yourself from
-                    Database, Import &amp; Export.
-                  </span>
-                </span>
-              </label>
-            )}
             {computeTierEnabled && (
               <div className="space-y-1">
                 <Label_Shadcn_>Compute size</Label_Shadcn_>

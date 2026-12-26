@@ -139,7 +139,8 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Addresses and keys** (`provisioner/kong.mjs`): `/projects/<ref>/rest/v1`, `/auth/v1` and `/storage/v1` on the existing API domain. The helper loads the routes into Kong through Kong's local admin port, without a restart, and loads them again after Kong restarts. A project's keys reach only that project.
 - **How Studio finds the stack** (`lib/api/self-hosted/project-stack.ts`): `apiWrapper` runs every API route inside the stack of the `ref` in its address. Code reads `stackEnv()`, `currentStack()` and `stackSupabase` instead of `process.env`. Socket's own tables stay in the default database (`runWithDefaultStack`).
 - **Lifecycle**: creating returns at once and the status goes `COMING_UP` → `ACTIVE_HEALTHY`; pausing stops the containers; deleting removes the containers and keeps the volumes for 7 days.
-- **Not per project yet**: Realtime, backups, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
+- **Backups per project**: `backups.ts` works on the stack of the request (`currentStack()`). A stack project's dumps are in `<SOCKET_BACKUP_DIR>/projects/<ref>/`; the default project's stay at the top of that folder. The scheduler backs up every running stack project in turn (`runProjectBackupsIfDue` in `metadata.ts`), the purge of a deleted project removes its folder, and `restore-backup.sh --project <ref>` restores one project.
+- **Not per project yet**: Realtime, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 
 ### Verified Live Audit Status
@@ -181,7 +182,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 15. **Read a project's addresses and keys through `stackEnv()`, never `process.env`**:
    `process.env.SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_ANON_KEY`, `AUTH_JWT_SECRET` and `POSTGRES_PASSWORD` are the default project's. In an API route under `[ref]` use `stackEnv()` inside the handler (not at module level) and `stackSupabase` for a client, or the route silently serves the default project's data for every project.
 16. **`_socket_metadata` lives in the default database only**:
-   `metadata.ts`, `metrics.ts` and `backups.ts` pin their queries with `runWithDefaultStack`. A project's own data is queried with `executeQuery` from `./query`.
+   `metadata.ts` and `metrics.ts` pin their queries with `runWithDefaultStack`. `backups.ts` does not: a backup is of the project it is asked for. A project's own data is queried with `executeQuery` from `./query`.
 17. **Only the provisioner may talk to Docker**:
    Never mount the Docker socket into Studio. Kong's admin port stays on loopback inside the Kong container; the provisioner reaches it with `docker exec`.
 18. **Never change or remove what the default containers are named**:
@@ -189,6 +190,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 19. **A deleted or paused project must never fall back to the default stack**:
    `apiWrapper` answers 404 for a deleted project and 503 "This project is paused" for the data of a paused one. Only the routes about the project itself (details, keys, status, resume, delete) still run. An unset value from `stackEnv()` is `undefined`, as in `process.env`, so `??` fallbacks keep working.
 20. **Do not put a generic Docker socket proxy in front of the provisioner and call it safe**:
+21. **A backup is read with the tools that wrote it**: Studio's image has the PostgreSQL 17 client and the database containers run 15, whose `pg_restore` refuses a 17 dump ("unsupported version (1.16)"). `restore-backup.sh` turns the dump into SQL with `pg_restore` inside the Studio container and removes `SET transaction_timeout` and `\restrict`, which 15 does not know. Do not move that step back into the database container, and test a restore whenever the client version in the Dockerfile changes.
+22. **In a shell script, `set -e` is off inside anything followed by `||`**: `restore-backup.sh` checks each restore step with `|| return 1` so that a failure reaches `undo`.
    The provisioner has to create containers, and whoever may create a container with any mount is root on the server. An allowlist of Docker endpoints does not change that. What limits it is its own fixed request set (names `socket-<ref>-…`, settings copied from the default containers, no image, command or mount from the caller), `cap_drop: ALL`, `no-new-privileges`, a read-only filesystem and no published port. `SOCKET_MAX_PROJECTS` (default 5) is enforced in the provisioner, not only in Studio.
 
 ---

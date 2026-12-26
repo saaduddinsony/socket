@@ -23,6 +23,7 @@ import {
   useCreateBackupMutation,
   useSelfHostedBackupsQuery,
 } from '@/data/database/self-hosted-backups-query'
+import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { formatBytes } from '@/lib/helpers'
 import type { NextPageWithLayout } from '@/types'
 
@@ -33,6 +34,10 @@ const BackupsPage: NextPageWithLayout = () => {
 
   const isRunning = isStarting || !!data?.running
 
+  // Self-hosted: a project with a stack of its own has a database, and backups, of its own
+  const { data: project } = useSelectedProjectQuery()
+  const hasOwnStack = (project as { stack_kind?: string } | undefined)?.stack_kind === 'stack'
+
   return (
     <ScaffoldContainer size="large" className="pb-24">
       <ScaffoldSection isFullWidth className="flex flex-col gap-6">
@@ -40,8 +45,9 @@ const BackupsPage: NextPageWithLayout = () => {
           <div className="max-w-2xl">
             <h1 className="text-2xl m-0">Backups</h1>
             <p className="text-sm text-foreground-light mt-1 m-0">
-              Copies of the whole database, with the tables, users and settings of every project on
-              this server. Uploaded storage files are not included.
+              {hasOwnStack
+                ? 'Copies of this project\u2019s own database, with its tables, users and settings. Other projects are backed up on their own pages. Uploaded storage files are not included.'
+                : 'Copies of the default database, with the tables, users and settings of the default project and of projects that share its database. A project with a stack of its own is backed up on its own Backups page. Uploaded storage files are not included.'}
             </p>
           </div>
           <Button
@@ -137,12 +143,13 @@ const BackupsPage: NextPageWithLayout = () => {
             <div className="text-sm text-foreground-light">
               <h2 className="text-base text-foreground">Restore a backup</h2>
               <p className="mt-1">
-                Restoring replaces the whole database and takes Socket offline while it runs, so it
-                is done on the server. The current database is kept next to the restored one. In the
-                folder with docker-compose.yml, run:
+                {hasOwnStack
+                  ? 'Restoring replaces this project\u2019s database and takes this project offline while it runs, so it is done on the server. Other projects keep running. The current database is kept next to the restored one. In the folder with docker-compose.yml, run:'
+                  : 'Restoring replaces the whole database and takes Socket offline while it runs, so it is done on the server. The current database is kept next to the restored one. In the folder with docker-compose.yml, run:'}
               </p>
               <pre className="mt-2 rounded-md border bg-surface-100 p-3 font-mono text-xs overflow-x-auto">
-                ./restore-backup.sh {data.backups[0]?.name ?? '<backup name>'}
+                ./restore-backup.sh {hasOwnStack ? `--project ${ref} ` : ''}
+                {data.backups[0]?.name ?? '<backup name>'}
               </pre>
             </div>
           </>

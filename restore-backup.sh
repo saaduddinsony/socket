@@ -5,6 +5,14 @@
 #   ./restore-backup.sh socket-...-manual.dump  restore one of them
 #   ./restore-backup.sh /path/to/file.dump      restore a downloaded backup
 #
+# These are about the default project. For a project with a stack of its own, add
+# --project and the project's ID (Studio > Project Settings > General):
+#
+#   ./restore-backup.sh --project <id>                         list its backups
+#   ./restore-backup.sh --project <id> socket-...-manual.dump  restore one of them
+#
+# Only that project is offline during its restore.
+#
 # The current database is not deleted. It is renamed, so a restore can be undone.
 # Uploaded storage files are not part of a backup and are left as they are.
 set -euo pipefail
@@ -26,11 +34,45 @@ db_psql() { # database, then psql arguments
 
 command -v docker >/dev/null || fail "docker is not installed."
 
+project=
+confirmed=no
+positional=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --yes) confirmed=yes ;;
+    --project)
+      [ $# -ge 2 ] || fail "--project needs the project's ID."
+      project=$2
+      shift
+      ;;
+    --*) fail "Unknown option: $1" ;;
+    *) positional+=("$1") ;;
+  esac
+  shift
+done
+set -- ${positional[@]+"${positional[@]}"}
+[ $# -le 1 ] || fail "Give one backup name or file."
+
+what=Socket
+services_pattern='^default-(project-api|project-worker|kong|studio|auth|rest|storage|meta|realtime)$'
+if [ -n "$project" ]; then
+  # A project ID is lowercase letters and digits. Nothing else may reach a container name.
+  [[ $project =~ ^[a-z][a-z0-9]{3,39}$ ]] || fail "Not a project ID: $project"
+  DB=socket-$project-db
+  BACKUP_DIR=/app/backups/projects/$project
+  what="Project $project"
+  services_pattern="^socket-$project-(auth|rest|storage)\$"
+  docker inspect "$DB" >/dev/null 2>&1 ||
+    fail "No project with a stack of its own has the ID $project on this server."
+  [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||
+    fail "Project $project is paused. Resume it in Studio first."
+fi
+
 if [ $# -eq 0 ]; then
   echo "Backups on this server:"
   docker exec "$STUDIO" sh -c "ls -1 $BACKUP_DIR | grep '\.dump\$'" || echo "  none"
   echo
-  echo "Usage: $0 <backup name or file> [--yes]"
+  echo "Usage: $0 [--project <id>] <backup name or file> [--yes]"
   exit 0
 fi
 
@@ -49,14 +91,39 @@ fi
 database=$(docker exec "$DB" printenv POSTGRES_DB)
 old_database="${database}_before_$(date -u +%Y%m%d_%H%M%S)"
 
-docker exec -i "$DB" sh -c 'umask 077; cat > /tmp/socket-restore.dump' <"$work_dir/backup.dump"
-trap 'rm -rf "$work_dir"; docker exec "$DB" rm -f /tmp/socket-restore.dump /tmp/socket-restore.toc' EXIT
-docker exec "$DB" pg_restore --list /tmp/socket-restore.dump >/dev/null ||
-  fail "This is not a readable backup. Nothing was changed."
+# Backups are written by the pg_dump inside Studio, which is newer than the tools in
+# the database container, so Studio's pg_restore turns the backup into SQL here, before
+# anything is stopped.
+[ "$(docker inspect -f '{{.State.Running}}' "$STUDIO" 2>/dev/null)" = true ] ||
+  fail "The $STUDIO container has to be running to read the backup."
+trap 'rm -rf "$work_dir"; docker exec "$STUDIO" rm -f /tmp/socket-restore.dump /tmp/socket-restore.toc; docker exec "$DB" rm -f /tmp/socket-restore.sql' EXIT
+docker exec -i "$STUDIO" sh -c 'umask 077; cat > /tmp/socket-restore.dump' <"$work_dir/backup.dump"
 
-if [ "${2:-}" != --yes ]; then
+# pg_graphql creates graphql_public.graphql() through an event trigger, which a
+# restore adds last. Skip the grants on it and create the extension again after.
+# transaction_timeout and \restrict are only known to newer servers and tools.
+docker exec -i "$STUDIO" sh -s <<'SH' >"$work_dir/restore.sql" || fail "This is not a readable backup. Nothing was changed."
+set -eu
+dump=/tmp/socket-restore.dump
+toc=/tmp/socket-restore.toc
+pg_restore --list $dump >$toc.all
+grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' $toc.all >$toc
+rm $toc.all
+pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
+if grep -q ' EXTENSION - pg_graphql ' $toc; then
+  echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
+fi
+SH
+[ -s "$work_dir/restore.sql" ] || fail "This is not a readable backup. Nothing was changed."
+docker exec -i "$DB" sh -c 'umask 077; cat > /tmp/socket-restore.sql' <"$work_dir/restore.sql"
+
+if [ "$confirmed" != yes ]; then
   echo "This replaces the database '$database' with $backup."
-  echo "Socket is offline until it finishes. The current database is kept as '$old_database'."
+  echo "$what is offline until it finishes. The current database is kept as '$old_database'."
+  if [ -z "$project" ]; then
+    echo "Socket's list of projects is part of this database: a project created after this"
+    echo "backup will be missing from Studio afterwards, although its containers keep running."
+  fi
   read -r -p "Type 'restore' to continue: " answer
   [ "$answer" = restore ] || fail "Cancelled. Nothing was changed."
 fi
@@ -65,7 +132,7 @@ fi
 # stopped, and the same containers are started again at the end.
 mapfile -t services < <(
   docker ps --format '{{.Names}}' |
-    grep -E '^default-(project-api|project-worker|kong|studio|auth|rest|storage|meta|realtime)$' || true
+    grep -E "$services_pattern" || true
 )
 
 start_services() {
@@ -105,15 +172,15 @@ echo "Stopping services..."
 if [ ${#services[@]} -gt 0 ]; then docker stop "${services[@]}" >/dev/null; fi
 
 echo "Restoring..."
-(
-  set -e
-  rename_database "$database" "$old_database"
-  owner=$(db_psql template1 -c "select datdba::regrole from pg_database where datname = '$old_database'")
-  db_psql template1 -c "create database \"$database\" template template0 owner $owner"
+# Every step is checked by hand: 'set -e' does not apply to commands before '||'.
+restore_database() {
+  rename_database "$database" "$old_database" || return 1
+  owner=$(db_psql template1 -c "select datdba::regrole from pg_database where datname = '$old_database'") || return 1
+  db_psql template1 -c "create database \"$database\" template template0 owner $owner" || return 1
 
   # Settings and permissions that belong to the database itself are not in the
   # dump. app.settings.jwt_secret is one of them, so take today's values.
-  db_psql template1 <<SQL | db_psql template1
+  db_psql template1 <<SQL | db_psql template1 || return 1
 select case setrole when 0 then format('alter database %I', '$database')
          else format('alter role %s in database %I', setrole::regrole, '$database') end
        || format(' set %s = %L;', split_part(setting, '=', 1),
@@ -126,22 +193,11 @@ from pg_database, aclexplode(datacl)
 where datname = '$old_database';
 SQL
 
-  # pg_graphql creates graphql_public.graphql() through an event trigger, which a
-  # restore adds last. Skip the grants on it and create the extension again after.
-  docker exec -i "$DB" bash -o pipefail -s -- "$database" <<'SH'
-set -eu
-dump=/tmp/socket-restore.dump
-toc=/tmp/socket-restore.toc
-pg_restore --list $dump | grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' >$toc
-{
-  pg_restore --use-list=$toc --file=- $dump
-  if grep -q ' EXTENSION - pg_graphql ' $toc; then
-    echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
-  fi
-} | psql -X -q -At -v ON_ERROR_STOP=1 --single-transaction -o /dev/null -U supabase_admin -d "$1"
-psql -X -q -c 'analyze' -U supabase_admin -d "$1"
-SH
-) || undo
+  docker exec "$DB" psql -X -q -At -v ON_ERROR_STOP=1 --single-transaction -o /dev/null \
+    -U supabase_admin -d "$database" -f /tmp/socket-restore.sql || return 1
+  docker exec "$DB" psql -X -q -c 'analyze' -U supabase_admin -d "$database"
+}
+restore_database || undo
 
 # The background workers of pg_net and pg_cron still look at the old database
 docker restart "$DB" >/dev/null
@@ -150,6 +206,6 @@ for _ in $(seq 60); do
   sleep 1
 done
 start_services
-echo "Done. Socket now runs on $backup."
+echo "Done. $what now runs on $backup."
 echo "The previous database is kept as '$old_database'. When you no longer need it:"
 echo "  docker exec $DB psql -U supabase_admin -d template1 -c 'drop database \"$old_database\"'"

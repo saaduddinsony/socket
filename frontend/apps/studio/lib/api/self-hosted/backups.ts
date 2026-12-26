@@ -1,16 +1,27 @@
 import { constants, createWriteStream, type Dirent } from 'node:fs'
-import { access, readdir, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 
 import { pipeTool, startPgTool } from './pg-tools'
-import { runWithDefaultStack } from './project-stack'
-import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { currentStack } from './project-stack'
+import { executeQuery } from './query'
 
-// These numbers and files are about the default database, also on another project's pages
-function executeQuery<T = unknown>(options: QueryOptions) {
-  return runWithDefaultStack(() => executeProjectQuery<T>(options))
-}
+// Everything here is about the database of the current request's project: the default
+// one, or the own database of a project that has a stack. Projects of the old kind are
+// schemas of the default database, so they share its backups.
 
+/** The refs Socket gives to projects with a stack of their own. Nothing else names a folder. */
+const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 /** Always leave this much of the disk to the database. */
@@ -41,13 +52,30 @@ function getNumber(value: string | undefined, fallback: number) {
   return value && Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
 }
 
-const getBackupDir = () => process.env.SOCKET_BACKUP_DIR
+/** The folder that holds every backup: the default project's files, and `projects/<ref>/`. */
+const getBaseDir = () => process.env.SOCKET_BACKUP_DIR
+
+/** Where the backups of one project with a stack of its own are kept. */
+export function projectBackupDir(ref: string) {
+  const base = getBaseDir()
+  if (!base || !PROJECT_REF_PATTERN.test(ref)) return undefined
+  return path.join(base, 'projects', ref)
+}
+
+/** The folder of the current project's backups. */
+const getBackupDir = () => {
+  const stack = currentStack()
+  return stack.kind === 'default' ? getBaseDir() : projectBackupDir(stack.ref)
+}
+/** One backup at a time per project. */
+const runningKey = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
 /** 0 turns scheduled backups off. */
 const getIntervalHours = () => getNumber(process.env.SOCKET_BACKUP_INTERVAL_HOURS, 24)
 const getRetentionDays = () => Math.max(1, getNumber(process.env.SOCKET_BACKUP_RETENTION_DAYS, 7))
 
 /** The route handlers and the scheduler are separate bundles, so share through globalThis. */
-const shared = globalThis as unknown as { __socketBackupRunning?: boolean }
+const shared = globalThis as unknown as { __socketBackupsRunning?: Set<string> }
+const running = () => (shared.__socketBackupsRunning ??= new Set<string>())
 
 async function isWritable(dir: string) {
   try {
@@ -112,7 +140,9 @@ export async function listBackups(): Promise<BackupFile[]> {
 
 export async function getBackupStatus(): Promise<BackupStatus> {
   const dir = getBackupDir()
-  const enabled = !!dir && (await isWritable(dir))
+  // A project's own folder is made by its first backup, so the base folder decides
+  const base = getBaseDir()
+  const enabled = !!dir && !!base && (await isWritable(base))
 
   let lastError: BackupStatus['lastError'] = null
   if (enabled) {
@@ -125,7 +155,7 @@ export async function getBackupStatus(): Promise<BackupStatus> {
 
   return {
     enabled,
-    running: !!shared.__socketBackupRunning,
+    running: running().has(runningKey()),
     intervalHours: getIntervalHours(),
     retentionDays: getRetentionDays(),
     lastError,
@@ -164,15 +194,17 @@ async function assertEnoughDiskSpace(dir: string) {
 /** Backs up the whole database, checks that the archive can be read, then keeps it. */
 export async function createBackup(kind: BackupKind): Promise<BackupFile> {
   const dir = getBackupDir()
-  if (!dir || !(await isWritable(dir))) {
+  const base = getBaseDir()
+  if (!dir || !base || !(await isWritable(base))) {
     throw new BackupUnavailableError(
       'Backups need the backups volume from the current docker-compose.yml. Update it and restart Socket.'
     )
   }
-  if (shared.__socketBackupRunning) {
+  const key = runningKey()
+  if (running().has(key)) {
     throw new BackupUnavailableError('A backup is already running.')
   }
-  shared.__socketBackupRunning = true
+  running().add(key)
 
   const now = new Date()
   const name = toBackupName(now, kind)
@@ -180,6 +212,7 @@ export async function createBackup(kind: BackupKind): Promise<BackupFile> {
   const partialPath = `${backupPath}.partial`
 
   try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
     // Left behind if Studio was stopped during a backup
     for (const file of await readdir(dir)) {
       if (file.endsWith('.dump.partial')) await rm(path.join(dir, file), { force: true })
@@ -187,7 +220,7 @@ export async function createBackup(kind: BackupKind): Promise<BackupFile> {
 
     await assertEnoughDiskSpace(dir)
     await pipeTool(
-      runWithDefaultStack(() => startPgTool('pg_dump', ['--format=custom'])),
+      startPgTool('pg_dump', ['--format=custom']),
       createWriteStream(partialPath, { mode: 0o600 })
     )
     const check = startPgTool('pg_restore', ['--list', partialPath])
@@ -217,7 +250,7 @@ export async function createBackup(kind: BackupKind): Promise<BackupFile> {
     ).catch(() => {})
     throw error
   } finally {
-    shared.__socketBackupRunning = false
+    running().delete(key)
   }
 }
 
@@ -230,4 +263,10 @@ export async function runBackupIfDue(now = new Date()) {
   if (newest && now.getTime() - new Date(newest.createdAt).getTime() < intervalHours * HOUR) return
 
   await createBackup('scheduled')
+}
+
+/** Removes the backups of a project whose data is being removed for good. */
+export async function removeProjectBackups(ref: string) {
+  const dir = projectBackupDir(ref)
+  if (dir) await rm(dir, { recursive: true, force: true })
 }
