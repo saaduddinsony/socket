@@ -4,6 +4,7 @@ import { PropsWithChildren } from 'react'
 import type { SidebarSection } from '@/components/layouts/AccountLayout/AccountLayout.types'
 import { WithSidebar } from '@/components/layouts/AccountLayout/WithSidebar'
 import { useCurrentPath } from '@/hooks/misc/useCurrentPath'
+import { IS_PLATFORM } from '@/lib/constants'
 
 interface OrganizationSettingsMenuItemsProps {
   slug?: string
@@ -20,6 +21,10 @@ interface OrganizationSettingsSectionsProps extends OrganizationSettingsMenuItem
 
 export const normalizeOrganizationSettingsPath = (path: string) => path.split('#')[0]
 
+/** A self-hosted server is updated from its own dashboard. */
+const selfHostedLinks = (slug?: string) =>
+  IS_PLATFORM ? [] : [{ key: 'updates', label: 'Updates', href: `/org/${slug}/updates` }]
+
 export const generateOrganizationSettingsMenuItems = ({
   slug,
 }: OrganizationSettingsMenuItemsProps) => [
@@ -33,6 +38,7 @@ export const generateOrganizationSettingsMenuItems = ({
     label: 'Team',
     href: `/org/${slug}/team`,
   },
+  ...selfHostedLinks(slug),
 ]
 
 export const generateOrganizationSettingsSections = ({
@@ -52,6 +58,7 @@ export const generateOrganizationSettingsSections = ({
       label: 'Team',
       href: `/org/${slug}/team`,
     },
+    ...selfHostedLinks(slug),
   ]
 
   return [
