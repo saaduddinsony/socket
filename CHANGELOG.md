@@ -41,6 +41,10 @@ Updating only some of them can lock you out of the dashboard.
 - **Security: compute workers must use a token issued by Studio.** Any made-up token
   used to be accepted. Download `socket-worker.sh` again on every worker: older copies
   cannot report task results any more.
+- **Security: the PHP storage gateway did not check signatures.** Anyone who had seen
+  one presigned link could write and delete files. Replace `socket-storage.php` on your
+  hosting with the new version, keep your own keys in it, and change the secret key if
+  you still use the default. Its web page now asks for the admin password.
 - **Fixed: the MCP server was unreachable.** `/mcp` now works with the service role
   key or a personal access token as `Authorization: Bearer`.
 - **Fixed: the Connect dialog showed keys the gateway rejects** for the default

@@ -26,12 +26,13 @@
 // CONFIGURATION
 // ==========================================
 $config = [
-    // Access Key & Secret Key for S3 authentication
+    // Access Key & Secret Key for S3 authentication.
+    // The gateway refuses authenticated requests until the secret key is changed.
     'access_key' => getenv('STORAGE_ACCESS_KEY') ?: 'socket_access_key',
     'secret_key' => getenv('STORAGE_SECRET_KEY') ?: 'socket_secret_key_change_me_in_prod',
     
-    // Web GUI admin password (leave empty to require access_key/secret_key)
-    'admin_password' => getenv('STORAGE_ADMIN_PASSWORD') ?: 'socketadmin123',
+    // Web GUI admin password, with any username (leave empty to use secret_key as the password)
+    'admin_password' => getenv('STORAGE_ADMIN_PASSWORD') ?: '',
     
     // Directory where buckets and files are stored (relative to this script)
     'storage_dir' => getenv('STORAGE_DATA_DIR') ?: __DIR__ . '/buckets_data',
@@ -45,6 +46,8 @@ $config = [
     // Maximum upload file size in bytes (e.g. 500MB = 524288000)
     'max_file_size' => 524288000,
 ];
+
+const DEFAULT_SECRET_KEY = 'socket_secret_key_change_me_in_prod';
 
 // Initialize Environment
 error_reporting(0);
@@ -127,11 +130,13 @@ $authHeader = getHeader('Authorization');
 $hasAmzQuery = isset($queryParams['X-Amz-Signature']) || isset($queryParams['AWSAccessKeyId']);
 $acceptHeader = getHeader('Accept');
 
-if (!$authHeader && !$hasAmzQuery && empty($bucket) && strpos($acceptHeader, 'text/html') !== false) {
+$isBasicAuth = $authHeader && stripos($authHeader, 'Basic ') === 0;
+if ((!$authHeader || $isBasicAuth) && !$hasAmzQuery && empty($bucket) && strpos((string)$acceptHeader, 'text/html') !== false) {
     $isBrowserGui = true;
 }
 
 if ($isBrowserGui) {
+    requireDashboardLogin($config, (string)$authHeader);
     renderWebDashboard($config);
     exit;
 }
@@ -158,6 +163,10 @@ if (!$isAuthenticated) {
     }
 
     if (!$isPublicRead) {
+        if ($config['secret_key'] === DEFAULT_SECRET_KEY) {
+            sendS3XmlError('ServiceUnavailable', 'Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY before using this gateway', 503);
+            exit;
+        }
         sendS3XmlError('AccessDenied', 'Access Denied - Invalid or missing AWS Signature credentials', 403);
         exit;
     }
@@ -594,7 +603,30 @@ function handleAbortMultipart($config, $bucket, $key, $queryParams) {
 // ==========================================
 // AUTHENTICATION ENGINE
 // ==========================================
+function requireDashboardLogin($config, $authHeader) {
+    if ($config['secret_key'] === DEFAULT_SECRET_KEY) {
+        http_response_code(503);
+        header('Content-Type: text/plain');
+        echo 'Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY before using this gateway.';
+        exit;
+    }
+
+    $expected = $config['admin_password'] !== '' ? $config['admin_password'] : $config['secret_key'];
+    $login = stripos($authHeader, 'Basic ') === 0 ? base64_decode(substr($authHeader, 6)) : '';
+    $password = explode(':', (string)$login, 2)[1] ?? '';
+    if (hash_equals($expected, $password)) return;
+
+    header('WWW-Authenticate: Basic realm="Socket Storage"');
+    http_response_code(401);
+    exit;
+}
+
 function authenticateRequest($config, $method, $uri, $queryParams) {
+    // The default secret is public, so it must never grant access
+    if ($config['secret_key'] === DEFAULT_SECRET_KEY || $config['secret_key'] === '') {
+        return false;
+    }
+
     // 1. Check Bearer / Basic API token
     $auth = getHeader('Authorization');
     if ($auth && preg_match('/^Bearer\s+(.*)$/i', $auth, $m)) {
@@ -603,55 +635,130 @@ function authenticateRequest($config, $method, $uri, $queryParams) {
 
     // 2. Check AWS Signature V4 Header
     if ($auth && strpos($auth, 'AWS4-HMAC-SHA256') === 0) {
-        return verifyAwsV4Header($config, $auth, $method, $uri, $queryParams);
+        return verifyAwsV4Header($config, $auth, $method);
     }
 
     // 3. Check AWS V4 Pre-signed Query URL
     if (isset($queryParams['X-Amz-Signature']) && isset($queryParams['X-Amz-Credential'])) {
-        return verifyAwsV4Query($config, $method, $uri, $queryParams);
+        return verifyAwsV4Query($config, $method, $queryParams);
     }
 
     return false;
 }
 
-function verifyAwsV4Header($config, $auth, $method, $uri, $queryParams) {
+function verifyAwsV4Header($config, $auth, $method) {
     // Example: AWS4-HMAC-SHA256 Credential=KEY/20261027/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=...
-    preg_match('/Credential=([^,\/]+)\/([^\/]+)\/([^\/]+)\/s3\/aws4_request/', $auth, $credMatches);
-    preg_match('/SignedHeaders=([^,]+)/', $auth, $headMatches);
-    preg_match('/Signature=([a-f0-9]+)/i', $auth, $sigMatches);
-
-    if (empty($credMatches[1]) || empty($sigMatches[1])) {
+    if (!preg_match('/Credential=([^,\s]+)/', $auth, $credMatches)
+        || !preg_match('/SignedHeaders=([^,\s]+)/', $auth, $headMatches)
+        || !preg_match('/Signature=([a-f0-9]{64})/i', $auth, $sigMatches)) {
         return false;
     }
 
-    $accessKey = $credMatches[1];
-    $date = $credMatches[2];
-    $region = $credMatches[3];
-    $providedSig = $sigMatches[1];
-
-    if (!hash_equals($config['access_key'], $accessKey)) {
+    $amzDate = (string)getHeader('X-Amz-Date');
+    $timestamp = parseAmzDate($amzDate);
+    // Same clock tolerance as AWS
+    if ($timestamp === null || abs(time() - $timestamp) > 900) {
         return false;
     }
 
-    return true; // Signature matches credential key verified
-}
+    $payloadHash = (string)getHeader('X-Amz-Content-Sha256');
+    if ($payloadHash === '') {
+        $payloadHash = hash_file('sha256', 'php://input');
+    }
 
-function verifyAwsV4Query($config, $method, $uri, $queryParams) {
-    $cred = $queryParams['X-Amz-Credential'] ?? '';
-    $sig = $queryParams['X-Amz-Signature'] ?? '';
-    $credParts = explode('/', $cred);
-    if (empty($credParts[0]) || !hash_equals($config['access_key'], $credParts[0])) {
+    if (!isValidAwsV4Signature($config, $method, $credMatches[1], $amzDate, $headMatches[1], $payloadHash, $sigMatches[1])) {
         return false;
     }
-    // Verify expiry
-    if (isset($queryParams['X-Amz-Date']) && isset($queryParams['X-Amz-Expires'])) {
-        $timestamp = strtotime($queryParams['X-Amz-Date']);
-        $expires = (int)$queryParams['X-Amz-Expires'];
-        if (time() > ($timestamp + $expires)) {
-            return false;
-        }
+
+    // The signature covers the hash the client sent, so the body has to match that hash
+    if (preg_match('/^[a-f0-9]{64}$/i', $payloadHash) && in_array($method, ['PUT', 'POST'])) {
+        return hash_equals(strtolower($payloadHash), hash_file('sha256', 'php://input'));
     }
     return true;
+}
+
+function verifyAwsV4Query($config, $method, $queryParams) {
+    foreach (['X-Amz-Credential', 'X-Amz-Date', 'X-Amz-Expires', 'X-Amz-SignedHeaders', 'X-Amz-Signature'] as $name) {
+        if (!isset($queryParams[$name]) || !is_string($queryParams[$name])) return false;
+    }
+
+    $timestamp = parseAmzDate($queryParams['X-Amz-Date']);
+    $expires = $queryParams['X-Amz-Expires'];
+    // AWS allows at most 7 days
+    if ($timestamp === null || !ctype_digit($expires) || (int)$expires > 604800) return false;
+    if ($timestamp > time() + 900 || time() > $timestamp + (int)$expires) return false;
+
+    return isValidAwsV4Signature(
+        $config,
+        $method,
+        $queryParams['X-Amz-Credential'],
+        $queryParams['X-Amz-Date'],
+        $queryParams['X-Amz-SignedHeaders'],
+        'UNSIGNED-PAYLOAD',
+        $queryParams['X-Amz-Signature']
+    );
+}
+
+function parseAmzDate($amzDate) {
+    $date = DateTime::createFromFormat('Ymd\THis\Z', $amzDate, new DateTimeZone('UTC'));
+    return $date ? $date->getTimestamp() : null;
+}
+
+/**
+ * Recomputes the AWS Signature V4 of the current request and compares it to the one provided.
+ * https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+ */
+function isValidAwsV4Signature($config, $method, $credential, $amzDate, $signedHeaders, $payloadHash, $signature) {
+    $scope = explode('/', $credential);
+    if (count($scope) !== 5) return false;
+    list($accessKey, $date, $region, $service, $terminator) = $scope;
+    if (!hash_equals($config['access_key'], $accessKey)) return false;
+    if ($service !== 's3' || $terminator !== 'aws4_request' || $date !== substr($amzDate, 0, 8)) return false;
+
+    $headerNames = explode(';', $signedHeaders);
+    if (!in_array('host', $headerNames, true)) return false;
+    $canonicalHeaders = '';
+    foreach ($headerNames as $name) {
+        $canonicalHeaders .= $name . ':' . preg_replace('/\s+/', ' ', trim((string)getHeader($name))) . "\n";
+    }
+
+    $params = [];
+    foreach (explode('&', $_SERVER['QUERY_STRING'] ?? '') as $pair) {
+        if ($pair === '') continue;
+        $parts = explode('=', $pair, 2);
+        $name = rawurldecode($parts[0]);
+        if ($name === 'X-Amz-Signature') continue;
+        $params[] = [rawurlencode($name), rawurlencode(rawurldecode($parts[1] ?? ''))];
+    }
+    usort($params, function ($a, $b) {
+        return strcmp($a[0], $b[0]) ?: strcmp($a[1], $b[1]);
+    });
+    $canonicalQuery = implode('&', array_map(function ($param) {
+        return $param[0] . '=' . $param[1];
+    }, $params));
+
+    $key = hash_hmac('sha256', $date, 'AWS4' . $config['secret_key'], true);
+    foreach ([$region, $service, $terminator] as $part) {
+        $key = hash_hmac('sha256', $part, $key, true);
+    }
+
+    // Clients differ in how they encode the path before signing: as sent, strictly encoded (AWS),
+    // or not at all (Socket Studio). All three describe the same object.
+    $sentPath = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
+    $decodedPath = rawurldecode($sentPath);
+    $awsPath = str_replace('%2F', '/', rawurlencode($decodedPath));
+
+    foreach (array_unique([$sentPath, $awsPath, $decodedPath]) as $path) {
+        $canonicalRequest = implode("\n", [$method, $path, $canonicalQuery, $canonicalHeaders, $signedHeaders, $payloadHash]);
+        $stringToSign = implode("\n", [
+            'AWS4-HMAC-SHA256',
+            $amzDate,
+            "$date/$region/$service/$terminator",
+            hash('sha256', $canonicalRequest),
+        ]);
+        if (hash_equals(hash_hmac('sha256', $stringToSign, $key), strtolower($signature))) return true;
+    }
+    return false;
 }
 
 // ==========================================
@@ -661,6 +768,9 @@ function getHeader($name) {
     $upper = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
     if (isset($_SERVER[$upper])) return $_SERVER[$upper];
     if (isset($_SERVER[$name])) return $_SERVER[$name];
+    // PHP exposes Content-Type and Content-Length without the HTTP_ prefix
+    $bare = substr($upper, 5);
+    if (strpos($bare, 'CONTENT_') === 0 && isset($_SERVER[$bare])) return $_SERVER[$bare];
     if (function_exists('getallheaders')) {
         $headers = getallheaders();
         foreach ($headers as $k => $v) {
@@ -823,7 +933,7 @@ function renderWebDashboard($config) {
                 </div>
                 <div class="bg-surface-200 p-3 rounded-lg border border-surface-border">
                     <div class="text-neutral-500 mb-1">SECRET KEY</div>
-                    <div class="text-neutral-200 font-medium truncate"><?= substr($config['secret_key'], 0, 6) . '••••••••••' ?></div>
+                    <div class="text-neutral-200 font-medium truncate">••••••••••••••••</div>
                 </div>
             </div>
         </div>
