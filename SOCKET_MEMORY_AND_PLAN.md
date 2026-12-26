@@ -161,11 +161,11 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 10. **Powabase licence**: `powabase-ai` up to and including 0.15.0 and the `powabase` stack up to and including 0.8.0 are Apache 2.0. Later releases are not. Do not pin a later image or copy later source. Newer features are rebuilt from public documentation.
 11. **Repository test suite**:
    Run `pytest tests/` from the repo root to validate compose pinning, env/compose parity, key generation, licensing, README quickstart, disabled features, self-host wiring, and detemplated volumes.
-7. **Dashboard login is enforced in Studio, not only in Kong**:
+12. **Dashboard login is enforced in Studio, not only in Kong**:
    `frontend/apps/studio/proxy.ts` checks `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` on every Studio route except the ones listed in `lib/api/self-hosted/dashboard-auth.ts` (`/mcp`, compute worker callbacks, the worker script and the health check). Kong forwards the login (`hide_credentials: false`), so `docker-compose.yml`, `volumes/api/kong.yml` and the Studio image must be updated together. Bump `KONG_CONFIG_REVISION` when `kong.yml` changes, and never use backticks or `$` in it: the Kong entrypoint passes the file through the shell.
-8. **`/mcp` authentication**:
+13. **`/mcp` authentication**:
    MCP clients send the service role key or a full-scope personal access token as `Authorization: Bearer`. The anon key is rejected.
-9. **Organization slugs**:
+14. **Organization slugs**:
    Slugs are editable. The first organization (`id = 1`) always answers to `default-org-slug` as well, so old links, invite links and scripts keep working. Look organizations up through the helpers in `metadata.ts` instead of comparing with the literal slug.
 
 ---
