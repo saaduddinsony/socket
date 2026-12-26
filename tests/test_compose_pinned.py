@@ -21,9 +21,13 @@ def test_no_latest_and_no_unpinned():
     for name, svc in _services().items():
         image = svc.get("image", "")
         assert image, f"service {name} has no image"
-        if name == "studio":
-            # Released from this repository; .env can pin it to a version
-            assert image.endswith(":${SOCKET_STUDIO_VERSION:-latest}"), image
+        if name in ("studio", "provisioner"):
+            # Released from this repository under the number in version.txt, so the compose
+            # file and the image always match. A server that already holds an older image
+            # under `latest` would keep it.
+            version = (COMPOSE.parent / "version.txt").read_text().strip()
+            assert image.endswith(":${SOCKET_STUDIO_VERSION:-%s}" % version), image
+            assert svc.get("pull_policy") == "${SOCKET_STUDIO_PULL:-always}", name
             continue
         assert not image.endswith(":latest"), f"{name} pins :latest"
         assert ":" in image.rsplit("/", 1)[-1], f"{name} has no tag: {image}"

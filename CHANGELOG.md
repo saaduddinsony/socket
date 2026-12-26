@@ -30,6 +30,17 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Releases** · **[config]**
+
+- **Fixed: a deployment could pair new files with an older Studio image.** The compose
+  file asked for `latest`, and a server that already held an older image under that
+  name kept it. `docker-compose.yml` now names the version it was released with, and
+  Docker asks the registry on every start (`SOCKET_STUDIO_PULL=missing` turns that off).
+  Remove `SOCKET_STUDIO_VERSION=latest` from your `.env` if it is there.
+- **Deploy from the `stable` branch.** It always points at the newest release. `main`
+  can be ahead of the published image. In Dokploy, set the app's branch to `stable`.
+- Builds of `main` are published as `edge`, no longer as `latest`.
+
 **Studio** · **[image]**, and **[config]** only for the server location:
 
 - **New: say where your server is.** Every server was shown as "Southeast Asia
