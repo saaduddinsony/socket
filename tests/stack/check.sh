@@ -43,8 +43,10 @@ echo "all $arch"
 
 step "Every service becomes healthy"
 for attempt in $(seq 90); do
-  bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' |
-    awk -v skip=" $skip " '{ if (index(skip, " " $1 " ")) next; if ($2 != "running" || ($3 != "" && $3 != "healthy")) print }')
+  # A service that does one job and stops, such as storage-migrate, is fine once it has
+  # ended without an error.
+  bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}} {{.Health}}' |
+    awk -v skip=" $skip " '{ if (index(skip, " " $1 " ")) next; if ($2 == "exited" && $3 == 0) next; if ($2 != "running" || ($4 != "" && $4 != "healthy")) print }')
   [ -z "$bad" ] && break
   [ "$attempt" -lt 90 ] || { docker compose ps -a; fail "not healthy after 7 minutes: $bad"; }
   sleep 5
