@@ -90,7 +90,9 @@ export function isBundlePath(path) {
     path === 'docker-compose.yml' ||
     path === 'volumes/api/kong.yml' ||
     path === '.env.example' ||
-    path === 'restore-backup.sh' ||
+    // Scripts an operator runs by hand, next to the compose file. A later release may bring
+    // a new one, and this updater must still be able to install it.
+    /^[a-z0-9][a-z0-9-]*\.sh$/.test(path) ||
     /^volumes\/db\/[A-Za-z0-9._-]+\.sql$/.test(path)
   )
 }

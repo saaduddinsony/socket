@@ -21,8 +21,10 @@ def _bundle_module():
 
 def _is_bundle_path(path):
     """The same rule as isBundlePath() in provisioner/update-lib.mjs."""
-    return path in ("docker-compose.yml", "volumes/api/kong.yml", ".env.example", "restore-backup.sh") or bool(
-        re.fullmatch(r"volumes/db/[A-Za-z0-9._-]+\.sql", path)
+    return (
+        path in ("docker-compose.yml", "volumes/api/kong.yml", ".env.example")
+        or bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*\.sh", path))
+        or bool(re.fullmatch(r"volumes/db/[A-Za-z0-9._-]+\.sql", path))
     )
 
 
@@ -107,8 +109,9 @@ def test_bundle_rule_matches_the_updater():
     lib = (STUDIO / "provisioner/update-lib.mjs").read_text()
     rule = lib[lib.index("export function isBundlePath") :]
     rule = rule[: rule.index("\n}\n")]
-    for literal in ("'docker-compose.yml'", "'volumes/api/kong.yml'", "'.env.example'", "'restore-backup.sh'"):
+    for literal in ("'docker-compose.yml'", "'volumes/api/kong.yml'", "'.env.example'"):
         assert literal in rule
+    assert r"/^[a-z0-9][a-z0-9-]*\.sh$/" in rule
     assert r"/^volumes\/db\/[A-Za-z0-9._-]+\.sql$/" in rule
 
 
