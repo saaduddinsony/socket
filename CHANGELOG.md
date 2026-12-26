@@ -51,6 +51,8 @@ Updating only some of them can lock you out of the dashboard.
   project. It now shows the real ones from `.env`.
 - **Fixed: organization settings could not be saved**, and organizations could not be
   deleted. The organization holding the default project is protected from deletion.
+- **Added: the organization slug can be changed** in the organization's settings. Links
+  that use `default-org-slug` keep opening the first organization.
 
 - **New: automatic backups.** Studio backs up the database every 24 hours and keeps
   each backup for 7 days. **This needs disk space**, about the size of the compressed

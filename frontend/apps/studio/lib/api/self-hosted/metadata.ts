@@ -357,6 +357,32 @@ export async function ensureMetadataSchema(): Promise<void> {
   }
 }
 
+// Every install starts with this slug, and bookmarks, invite links and scripts use it. It keeps
+// pointing at the first organization after that organization gets a new slug.
+export const DEFAULT_ORGANIZATION_SLUG = 'default-org-slug'
+const DEFAULT_ORGANIZATION_ALIASES = [DEFAULT_ORGANIZATION_SLUG, 'default']
+const DEFAULT_ORGANIZATION_ID = 1
+
+/** SQL condition matching an organization by its slug or, for the first one, by its old default slug. */
+const organizationSlugMatch = (column: string, parameter: string) =>
+  `(${column}slug = ${parameter} OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
+
+export class InvalidOrganizationSlugError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidOrganizationSlugError'
+  }
+}
+
+export class OrganizationSlugTakenError extends Error {
+  constructor(slug: string) {
+    super(`The slug "${slug}" is already used by another organization`)
+    this.name = 'OrganizationSlugTakenError'
+  }
+}
+
+const ORGANIZATION_SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
 function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -416,12 +442,12 @@ export async function getSocketOrganizationBySlug(slug: string): Promise<SocketO
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE slug = $1`,
+    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
     parameters: [slug],
   })
 
   if (error || !data || data.length === 0) {
-    if (slug === 'default-org-slug' || slug === 'default') {
+    if (DEFAULT_ORGANIZATION_ALIASES.includes(slug)) {
       return {
         id: 1,
         name: 'Socket Organization',
@@ -499,9 +525,40 @@ export async function createSocketOrganization(
 
 export async function updateSocketOrganization(
   slug: string,
-  { name, billing_email }: { name?: string; billing_email?: string }
+  {
+    name,
+    billing_email,
+    slug: newSlug,
+  }: { name?: string; billing_email?: string; slug?: string }
 ): Promise<SocketOrganization | null> {
   await ensureMetadataSchema()
+
+  const nextSlug = newSlug?.trim()
+  if (nextSlug !== undefined) {
+    if (nextSlug.length < 3 || nextSlug.length > 63 || !ORGANIZATION_SLUG_PATTERN.test(nextSlug)) {
+      throw new InvalidOrganizationSlugError(
+        'The slug must be 3 to 63 characters long and use only lowercase letters, numbers and single hyphens'
+      )
+    }
+
+    const { data: taken, error: takenError } = await executeQuery<{ id: number; current: boolean }>(
+      {
+        query: `
+          SELECT o.id, o.id = (
+            SELECT id FROM _socket_metadata.organizations
+            WHERE ${organizationSlugMatch('', '$2')} ORDER BY (slug = $2) DESC LIMIT 1
+          ) AS current
+          FROM _socket_metadata.organizations o
+          WHERE ${organizationSlugMatch('o.', '$1')}
+        `,
+        parameters: [nextSlug, slug],
+      }
+    )
+    if (takenError) throw new Error(takenError.message || 'Failed to update organization')
+    if (taken?.some((organization) => !organization.current)) {
+      throw new OrganizationSlugTakenError(nextSlug)
+    }
+  }
 
   const { data, error } = await executeQuery<{
     id: number
@@ -512,11 +569,15 @@ export async function updateSocketOrganization(
   }>({
     query: `
       UPDATE _socket_metadata.organizations
-      SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email)
-      WHERE slug = $3
+      SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email),
+          slug = COALESCE($4, slug)
+      WHERE id = (
+        SELECT id FROM _socket_metadata.organizations
+        WHERE ${organizationSlugMatch('', '$3')} ORDER BY (slug = $3) DESC LIMIT 1
+      )
       RETURNING id, name, slug, billing_email, plan_id
     `,
-    parameters: [name?.trim() || null, billing_email?.trim() || null, slug],
+    parameters: [name?.trim() || null, billing_email?.trim() || null, slug, nextSlug || null],
   })
 
   if (error) throw new Error(error.message || 'Failed to update organization')
@@ -551,7 +612,7 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
   // Read the rows directly. The getters above substitute the default organization or project when a
   // query fails, which must never decide what gets deleted.
   const { data: orgs, error: orgError } = await executeQuery<{ id: number }>({
-    query: `SELECT id FROM _socket_metadata.organizations WHERE slug = $1`,
+    query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
     parameters: [slug],
   })
   if (orgError) throw new Error(orgError.message || 'Failed to load organization')
@@ -596,7 +657,10 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
   if (orgSlug) {
     sql += `
       JOIN _socket_metadata.organizations o ON p.organization_id = o.id
-      WHERE o.slug = $1
+      WHERE o.id = (
+        SELECT id FROM _socket_metadata.organizations
+        WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1
+      )
     `
     params.push(orgSlug)
   }
@@ -609,9 +673,12 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
   })
 
   // Only the default organization owns the default project. Any other one can simply be empty.
-  if (orgSlug && orgSlug !== 'default-org-slug') {
-    if (error) throw new Error(error.message || 'Failed to list projects')
-    return data ?? []
+  if (orgSlug) {
+    const organization = await getSocketOrganizationBySlug(orgSlug)
+    if (organization?.id !== DEFAULT_ORGANIZATION_ID) {
+      if (error) throw new Error(error.message || 'Failed to list projects')
+      return data ?? []
+    }
   }
 
   if (error || !data || data.length === 0) {
@@ -735,7 +802,7 @@ export async function createSocketProject({
   let orgId = 1
   if (organizationSlug) {
     const { data: orgData } = await executeQuery<{ id: number }>({
-      query: `SELECT id FROM _socket_metadata.organizations WHERE slug = $1`,
+      query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
       parameters: [organizationSlug],
     })
     if (orgData && orgData.length > 0) {

@@ -12,6 +12,13 @@ let failingQuery: RegExp | undefined
 
 const org = { id: 2, name: 'Acme', slug: 'acme', billing_email: 'a@b.co', plan_id: 'enterprise' }
 
+const first = { ...org, id: 1, name: 'First', slug: 'main' }
+const aliases = ['default-org-slug', 'default']
+// Mirrors the SQL: a slug matches its organization, and the default slug also matches the first one.
+const find = (slug: unknown) =>
+  [org, first].find((row) => row.slug === slug) ??
+  (aliases.includes(slug as string) ? first : undefined)
+
 const queries = () => executeQuery.mock.calls.map(([{ query }]) => query as string)
 
 const send = async (method: RequestMethod, body?: Row, slug = 'acme') => {
@@ -28,11 +35,19 @@ describe('/api/platform/organizations/[slug]', () => {
     executeQuery.mockImplementation(async ({ query, parameters = [] }) => {
       if (failingQuery?.test(query)) return { error: new Error('query failed') }
       if (/UPDATE _socket_metadata.organizations/.test(query)) {
-        const [name, , slug] = parameters
-        return { data: slug === org.slug ? [{ ...org, name: name ?? org.name }] : [] }
+        const [name, , slug, newSlug] = parameters
+        const row = find(slug)
+        return { data: row ? [{ ...row, name: name ?? row.name, slug: newSlug ?? row.slug }] : [] }
+      }
+      // Is the wanted slug already in use, and if so by the organization being changed?
+      if (/AS current/.test(query)) {
+        const [wanted, current] = parameters
+        const row = find(wanted)
+        return { data: row ? [{ id: row.id, current: row.id === find(current)?.id }] : [] }
       }
       if (/SELECT id FROM _socket_metadata.organizations/.test(query)) {
-        return { data: parameters[0] === org.slug ? [{ id: org.id }] : [] }
+        const row = find(parameters[0])
+        return { data: row ? [{ id: row.id }] : [] }
       }
       if (/SELECT ref FROM _socket_metadata.projects/.test(query)) return { data: projects }
       if (/FROM _socket_metadata.projects\s+WHERE ref/.test(query)) {
@@ -51,6 +66,42 @@ describe('/api/platform/organizations/[slug]', () => {
   it('rejects an empty name and an unknown organization', async () => {
     expect((await send('PATCH', { name: '  ' })).status).toBe(400)
     expect((await send('PATCH', { name: 'x' }, 'nope')).status).toBe(404)
+  })
+
+  it('changes the slug', async () => {
+    const { status, body } = await send('PATCH', { slug: 'acme-foods' })
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ slug: 'acme-foods', name: 'Acme' })
+  })
+
+  it('keeps the slug when only the name is sent', async () => {
+    await send('PATCH', { name: 'Acme Foods' })
+    const update = executeQuery.mock.calls.find(([{ query }]) => /UPDATE/.test(query))
+    expect(update?.[0].parameters[3]).toBeNull()
+  })
+
+  it.each(['ab', 'Acme', 'acme foods', 'acme--foods', '-acme', 'acme_foods', 'a'.repeat(64)])(
+    'rejects the slug %s',
+    async (slug) => {
+      expect((await send('PATCH', { slug })).status).toBe(400)
+      expect(queries().some((q) => /UPDATE/.test(q))).toBe(false)
+    }
+  )
+
+  it('rejects a slug that another organization uses', async () => {
+    expect((await send('PATCH', { slug: 'main' })).status).toBe(409)
+    expect(queries().some((q) => /UPDATE/.test(q))).toBe(false)
+  })
+
+  it('keeps the default slug reserved for the first organization', async () => {
+    expect((await send('PATCH', { slug: 'default-org-slug' })).status).toBe(409)
+    expect((await send('PATCH', { slug: 'default-org-slug' }, 'main')).status).toBe(200)
+  })
+
+  it('still finds the first organization by the default slug after it was changed', async () => {
+    const { status, body } = await send('PATCH', { name: 'Renamed' }, 'default-org-slug')
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ id: 1, slug: 'main', name: 'Renamed' })
   })
 
   it('deletes an organization with its projects and their schemas', async () => {
