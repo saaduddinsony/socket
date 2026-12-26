@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 import { Button, cn, Input } from 'ui'
 
 import { BenchoUploadDropzone } from '@/components/interfaces/Database/ImportExport/BenchoUploadDropzone'
+import { MySqlMigration } from '@/components/interfaces/Database/ImportExport/MySqlMigration'
 import DatabaseLayout from '@/components/layouts/DatabaseLayout/DatabaseLayout'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import { ScaffoldContainer, ScaffoldHeader, ScaffoldSection } from '@/components/layouts/Scaffold'
@@ -23,7 +24,7 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
   const { ref } = useParams()
   const projectRef = typeof ref === 'string' ? ref : ref?.[0] || 'default'
 
-  const [activeTab, setActiveTab] = useState<'upload' | 'supabase' | 'export'>('upload')
+  const [activeTab, setActiveTab] = useState<'upload' | 'supabase' | 'mysql' | 'export'>('upload')
 
   // Supabase / Powabase Migration Form State
   const [pgUri, setPgUri] = useState('')
@@ -149,8 +150,8 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
               Database Import & Export / Migrations
             </h1>
             <p className="text-sm text-foreground-lighter mt-1 m-0">
-              Restore a database file, copy a Supabase or Powabase database into this project, or
-              download one schema as SQL. Full backups of this server are on the{' '}
+              Restore a database file, copy a Supabase, Powabase or MySQL database into this
+              project, or download one schema as SQL. Full backups of this server are on the{' '}
               <Link
                 href={`/project/${projectRef}/database/backups/scheduled`}
                 className="text-foreground underline"
@@ -165,12 +166,12 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
 
       {/* Tabs Navigation */}
       <div className="mt-6">
-        <div className="flex items-center gap-2 border-b border-default pb-px">
+        <div className="flex items-center gap-2 overflow-x-auto border-b border-default pb-px">
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
             className={cn(
-              'flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
+              'flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
               activeTab === 'upload'
                 ? 'border-brand-500 text-foreground font-semibold'
                 : 'border-transparent text-foreground-lighter hover:text-foreground'
@@ -184,7 +185,7 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
             type="button"
             onClick={() => setActiveTab('supabase')}
             className={cn(
-              'flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
+              'flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
               activeTab === 'supabase'
                 ? 'border-brand-500 text-foreground font-semibold'
                 : 'border-transparent text-foreground-lighter hover:text-foreground'
@@ -196,9 +197,23 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
 
           <button
             type="button"
+            onClick={() => setActiveTab('mysql')}
+            className={cn(
+              'flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
+              activeTab === 'mysql'
+                ? 'border-brand-500 text-foreground font-semibold'
+                : 'border-transparent text-foreground-lighter hover:text-foreground'
+            )}
+          >
+            <Database size={14} />
+            <span>Migrate from MySQL</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('export')}
             className={cn(
-              'flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
+              'flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 transition-all',
               activeTab === 'export'
                 ? 'border-brand-500 text-foreground font-semibold'
                 : 'border-transparent text-foreground-lighter hover:text-foreground'
@@ -346,6 +361,8 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
               </div>
             </div>
           )}
+
+          {activeTab === 'mysql' && <MySqlMigration projectRef={projectRef} />}
 
           {/* TAB 3: Database Export */}
           {activeTab === 'export' && (
