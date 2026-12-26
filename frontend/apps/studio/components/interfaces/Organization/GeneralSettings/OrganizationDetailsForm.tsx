@@ -40,7 +40,10 @@ export const OrganizationDetailsForm = () => {
   )
 
   const { mutate: updateOrganization, isPending: isUpdatingDetails } =
-    useOrganizationUpdateMutation()
+    useOrganizationUpdateMutation({
+      // Errors are shown by the mutate call below. Without this they would be shown twice.
+      onError: () => {},
+    })
 
   const orgDetailsForm = useForm<z.infer<typeof OrgDetailsSchema>>({
     resolver: zodResolver(OrgDetailsSchema),

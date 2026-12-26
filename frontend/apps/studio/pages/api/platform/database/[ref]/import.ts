@@ -7,6 +7,10 @@ import { pipeline } from 'node:stream/promises'
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import {
+  hasValidDashboardCredentials,
+  isDashboardAuthEnabled,
+} from '@/lib/api/self-hosted/dashboard-auth'
 import { restoreFile } from '@/lib/api/self-hosted/pg-tools'
 
 // The body is the file itself, streamed to disk
@@ -15,6 +19,12 @@ export const config = { api: { bodyParser: false } }
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
+  // proxy.ts does this for all other routes, but it cannot pass on large bodies
+  if (isDashboardAuthEnabled() && !hasValidDashboardCredentials(req.headers.authorization)) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="Socket Studio"')
+    return res.status(401).json({ error: { message: 'Unauthorized' } })
+  }
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', ['POST'])
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })

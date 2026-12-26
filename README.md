@@ -128,6 +128,8 @@ Log in using the `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in your `.env`.
 - **Dokploy**: Import [templates/dokploy.json](templates/dokploy.json) into your Dokploy Compose applications.
 - **Coolify**: Deploy using the [templates/coolify.yaml](templates/coolify.yaml) template.
 
+Point your domain at the **`kong`** service on port **8000**, not at `studio`. Kong serves the dashboard and all APIs (`/rest/v1`, `/auth/v1`, `/storage/v1`, `/mcp`) on one domain and asks for the dashboard login.
+
 ---
 
 ## Multi-Tenancy
@@ -180,6 +182,17 @@ const { data, error } = await socket
   .from('users')
   .select('*')
 ```
+
+---
+
+## Connecting AI Assistants (MCP)
+
+Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.
+
+- **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
+- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+
+The key gives full access to your database. Add `?read_only=true` to the URL to block writes.
 
 ---
 

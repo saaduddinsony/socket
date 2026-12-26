@@ -1,4 +1,8 @@
-import { DEFAULT_MCP_URL_NON_PLATFORM, DEFAULT_MCP_URL_PLATFORM } from '../constants'
+import {
+  DEFAULT_MCP_URL_NON_PLATFORM,
+  DEFAULT_MCP_URL_PLATFORM,
+  SELF_HOSTED_MCP_HEADERS,
+} from '../constants'
 import type { McpClient, McpClientConfig } from '../types'
 
 interface GetMcpUrlOptions {
@@ -40,6 +44,8 @@ export function getMcpUrl({
     mcpServers: {
       powabase: {
         url: mcpUrl,
+        // Hosted signs in with OAuth. Self-hosted has no OAuth server, so it needs a key.
+        ...(!isPlatform && { headers: SELF_HOSTED_MCP_HEADERS }),
       },
     },
   }

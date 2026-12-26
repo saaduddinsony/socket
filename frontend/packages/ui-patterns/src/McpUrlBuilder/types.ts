@@ -4,6 +4,8 @@ export interface McpFeatureGroup {
   description: string
 }
 
+export type McpHeaders = Record<string, string>
+
 export type McpOnCopyCallback = 'url' | 'config' | 'command'
 
 export interface McpClientDeepLinkOptions {
@@ -32,6 +34,8 @@ export interface McpClient {
     onCopy: (type?: McpOnCopyCallback) => void,
     options?: McpClientInstructionOptions
   ) => React.ReactNode
+  /** Set when alternateInstructions explain the OAuth sign-in, which self-hosted does not have */
+  alternateInstructionsPlatformOnly?: boolean
   alternateInstructions?: (
     config: McpClientConfig,
     onCopy: (type?: McpOnCopyCallback) => void,
@@ -49,6 +53,7 @@ export interface McpClientBaseConfig {
   mcpServers: {
     powabase: {
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -60,6 +65,7 @@ export interface VSCodeMcpConfig {
     powabase: {
       type: 'http'
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -68,7 +74,7 @@ export interface WindsurfMcpConfig {
   mcpServers: {
     powabase: {
       command: 'npx'
-      args: ['-y', 'mcp-remote', string]
+      args: string[]
     }
   }
 }
@@ -78,6 +84,7 @@ export interface ClaudeCodeMcpConfig extends McpClientBaseConfig {
     powabase: {
       type: 'http'
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -87,6 +94,7 @@ export interface ClaudeDesktopMcpConfig extends McpClientBaseConfig {
     powabase: {
       type: 'http'
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -96,6 +104,7 @@ export interface OtherMcpConfig extends McpClientBaseConfig {
     powabase: {
       type: 'http'
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -123,6 +132,7 @@ export interface FactoryMcpConfig extends McpClientBaseConfig {
     powabase: {
       type: 'http'
       url: string
+      headers?: McpHeaders
     }
   }
 }
@@ -131,6 +141,7 @@ export interface CodexMcpConfig {
   mcp_servers: {
     powabase: {
       url: string
+      bearer_token_env_var?: string
     }
   }
 }
@@ -143,6 +154,7 @@ export interface GeminiMcpConfig {
   mcpServers: {
     powabase: {
       httpUrl: string
+      headers?: McpHeaders
     }
   }
 }
@@ -153,6 +165,7 @@ export interface OpenCodeMcpConfig {
     powabase: {
       type: 'remote'
       url: string
+      headers?: McpHeaders
       enabled?: boolean
     }
   }
@@ -162,6 +175,7 @@ export interface AntigravityMcpConfig {
   mcpServers: {
     powabase: {
       serverUrl: string
+      headers?: McpHeaders
     }
   }
 }

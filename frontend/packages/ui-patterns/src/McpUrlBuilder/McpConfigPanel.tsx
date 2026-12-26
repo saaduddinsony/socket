@@ -8,7 +8,12 @@ import { InfoTooltip } from '../info-tooltip'
 import { ClientSelectDropdown } from './components/ClientSelectDropdown'
 import { McpConfigurationDisplay } from './components/McpConfigurationDisplay'
 import { McpConfigurationOptions } from './components/McpConfigurationOptions'
-import { FEATURE_GROUPS_NON_PLATFORM, FEATURE_GROUPS_PLATFORM, MCP_CLIENTS } from './constants'
+import {
+  FEATURE_GROUPS_NON_PLATFORM,
+  FEATURE_GROUPS_PLATFORM,
+  MCP_CLIENTS,
+  MCP_KEY_PLACEHOLDER,
+} from './constants'
 import type { McpClient, McpOnCopyCallback } from './types'
 import { getMcpUrl } from './utils/getMcpUrl'
 
@@ -102,6 +107,23 @@ export function McpConfigPanel({
           </CodeBlock>
         </div>
       </div>
+      {!isPlatform && (
+        <div className={cn('border rounded-lg')}>
+          <h3 className={innerPanelSpacing}>Authentication</h3>
+          <Separator />
+          <div className={cn(innerPanelSpacing, 'space-y-2 text-sm text-foreground-light')}>
+            <p>
+              Send your service role key, or a personal access token from your account settings, as{' '}
+              <code>Authorization: Bearer</code>. Replace <code>{MCP_KEY_PLACEHOLDER}</code> below
+              with it. The key gives full access to your database, so do not commit it.
+            </p>
+            <p>
+              In Claude on the web or desktop, add a custom connector with the server URL above,
+              choose <strong>API key</strong> as the sign-in method and paste the key.
+            </p>
+          </div>
+        </div>
+      )}
       <div className="flex flex-col gap-y-3">
         <ClientSelectDropdown
           label="Client"
@@ -111,7 +133,7 @@ export function McpConfigPanel({
           theme={theme}
         />
         <p className="text-xs text-foreground-lighter">
-          Configure your MCP client to connect with your Supabase project
+          Configure your MCP client to connect with your Socket project
         </p>
       </div>
       <div className={cn('border rounded-lg')}>

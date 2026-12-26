@@ -2,6 +2,7 @@ import { Checkbox_Shadcn_ } from 'ui'
 
 import { getComputeSize } from '@/data/projects/org-projects-infinite-query'
 import type { OrgProject } from '@/data/projects/org-projects-infinite-query'
+import { IS_PLATFORM } from '@/lib/constants'
 
 type Props = {
   projects: OrgProject[]
@@ -42,7 +43,7 @@ export const DeleteOrganizationButtonListAck = ({
               <div className="flex flex-1 items-center justify-between">
                 <span className="text-foreground">{project.name}</span>
                 <span className="text-xs text-foreground-lighter">
-                  {getComputeSize(project) ?? 'Unknown'}
+                  {getComputeSize(project) ?? (IS_PLATFORM ? 'Unknown' : null)}
                 </span>
               </div>
             </div>
