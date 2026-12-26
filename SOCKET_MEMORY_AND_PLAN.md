@@ -224,6 +224,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 25. **A one-shot service is not a broken service**: the updater's health wait treats a container that exited with 0 and has no restart policy (`storage-migrate`) as finished. A new compose variable needs a default (`tests/compose-bare-variables.txt`), because an update does not add lines to a server's `.env`.
 26. **The compose file and the Studio image are one release**:
    `docker-compose.yml` names the Studio version it was released with (`${SOCKET_STUDIO_VERSION:-<version>}`, kept equal to `version.txt` by `tests/test_compose_pinned.py`) with `pull_policy` always, because a server that holds an older image under `latest` keeps it. Servers deploy from the `stable` branch, which `release.yml` moves to the released commit after the image is published. Never point servers at `main`, and run the Release workflow right after raising the version, since `main` then names an image that does not exist yet. `build-studio.yml` publishes `edge`. The updater starts services with `--pull never` after its own pull, so going back never fetches a moved tag.
+27. **The AI routes take the service key only**:
+   Every `project-api-*` service in `volumes/api/kong.yml` except webhooks and health carries the `acl` plugin with `allow: [admin]`, and only the `service_role` consumer is in that group. The AI service itself accepts any signed-in user's token and works with full database rights, so the gateway is what keeps app users out. Studio reaches it through its own proxy with the service key. A new AI route needs the same two plugins (`tests/test_ai_routes_service_key_only.py`, `conformance/tests/ai.test.mjs`).
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
