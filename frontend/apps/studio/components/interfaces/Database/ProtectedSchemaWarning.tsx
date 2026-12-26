@@ -18,12 +18,12 @@ export const ProtectedSchemaDialog = ({ onClose }: { onClose: () => void }) => {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Schemas managed by Supabase</DialogTitle>
+        <DialogTitle>Schemas managed by Socket</DialogTitle>
       </DialogHeader>
       <DialogSectionSeparator />
       <DialogSection className="space-y-2 prose">
         <p className="text-sm">
-          The following schemas are managed by Supabase and are currently protected from write
+          The following schemas are managed by Socket and are currently protected from write
           access through the dashboard.
         </p>
         <div className="flex flex-wrap gap-1">
@@ -91,7 +91,7 @@ export const ProtectedSchemaWarning = ({
           </p>
         ) : (
           <p>
-            The <code className="text-code-inline">{schema}</code> schema is managed by Supabase and
+            The <code className="text-code-inline">{schema}</code> schema is managed by Socket and
             is read-only through the dashboard.
           </p>
         )

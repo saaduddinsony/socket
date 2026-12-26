@@ -374,7 +374,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
       {/* Header */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-foreground">Foreign Databases & MySQL Connectors</h1>
             <Badge variant="success">mysql_fdw v1.2 Active</Badge>
           </div>
@@ -383,7 +383,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="default"
             icon={<RefreshCw className={isLoading ? 'animate-spin' : ''} size={14} />}
@@ -406,7 +406,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
         <CardContent className="p-6">
           <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="p-2 rounded-lg bg-primary/10 text-primary">
                   <Database size={22} />
                 </span>
@@ -742,7 +742,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                 <>
                   <div className="p-3.5 border-b border-border flex flex-wrap items-center justify-between gap-3 bg-surface-100/20">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold font-mono text-foreground">
                           {exploreConnector?.foreign_schema}.{selectedTable}
                         </span>
@@ -752,7 +752,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <div className="flex items-center bg-surface-200 rounded p-0.5">
                         <button
                           type="button"
@@ -1046,7 +1046,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
               Test Connection
             </Button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button type="default" onClick={() => setIsAddModalOpen(false)}>
                 Cancel
               </Button>

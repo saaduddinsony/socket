@@ -38,7 +38,7 @@ import {
   thirdPartyAuthIntegrationsQueryOptions,
 } from '@/data/third-party-auth/integrations-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
-import { DOCS_URL } from '@/lib/constants'
+import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
 
 export const ThirdPartyAuthForm = () => {
   const { ref: projectRef } = useParams()
@@ -76,13 +76,19 @@ export const ThirdPartyAuthForm = () => {
         <PageSectionSummary>
           <PageSectionTitle>Third-Party Auth</PageSectionTitle>
           <PageSectionDescription>
-            Billing is based on the number of monthly active users (MAUs) requesting your API
-            throughout the billing period.{' '}
-            <InlineLink
-              href={`${DOCS_URL}/guides/platform/manage-your-usage/monthly-active-users-third-party`}
-            >
-              Learn more
-            </InlineLink>
+            {IS_PLATFORM ? (
+              <>
+                Billing is based on the number of monthly active users (MAUs) requesting your API
+                throughout the billing period.{' '}
+                <InlineLink
+                  href={`${DOCS_URL}/guides/platform/manage-your-usage/monthly-active-users-third-party`}
+                >
+                  Learn more
+                </InlineLink>
+              </>
+            ) : (
+              'Accept sign-in tokens from another auth provider on your APIs.'
+            )}
           </PageSectionDescription>
         </PageSectionSummary>
         <PageSectionAside>

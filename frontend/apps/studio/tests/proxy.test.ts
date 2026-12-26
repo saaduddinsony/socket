@@ -114,6 +114,17 @@ describe('self-hosted proxy', () => {
     expect(send(path)).toBeUndefined()
   })
 
+  it.each(['/sign-up', '/forgot-password', '/org/acme/billing', '/integrations/vercel/install'])(
+    'sends the hosted-only page %s home, signed in or not',
+    (path) => {
+      for (const authorization of [undefined, basic('admin:pass:word')]) {
+        const res = send(path, authorization, { accept: 'text/html' })
+        expect(res?.status).toBe(307)
+        expect(res?.headers.get('location')).toBe('http://studio/')
+      }
+    }
+  )
+
   it('answers 404 for OAuth discovery so MCP clients use the API key', () => {
     expect(send('/.well-known/oauth-protected-resource/mcp')?.status).toBe(404)
   })

@@ -30,6 +30,31 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Studio** · **[image]**, and **[config]** only for the server location:
+
+- **New: say where your server is.** Every server was shown as "Southeast Asia
+  (Singapore)". Studio now says "This server" and puts no pin on the map until you set
+  `SOCKET_SERVER_LOCATION` (for example `Frankfurt, Germany`) and
+  `SOCKET_SERVER_COORDINATES` (`latitude,longitude`) in `.env`. Take the new
+  `docker-compose.yml`, which passes both to Studio.
+- **Fixed: pages of the hosted platform opened by address.** Sign-up, password reset,
+  billing, usage, credits, marketplace and Vercel pages hung on a loading state or showed
+  forms that cannot work on your server. They now lead to the home page.
+- **Fixed: the import page explains a full backup.** Loading a full Socket backup there
+  stopped with `type "aal_level" already exists`. It now says that nothing was changed
+  and to use `restore-backup.sh`.
+- **Fixed: "10 users (estimated)" on a project with 2 users.** A new project's users are
+  counted exactly.
+- **Fixed: phone layout.** Header buttons on Compute, MySQL connectors and the bucket
+  lists wrap instead of running off the screen. On a phone, Project Copilot no longer opens
+  over the whole page after its welcome; open it from the header.
+- **Changed wording.** The migrations page no longer tells you to run `supabase link`,
+  which cannot reach a Socket server; it shows `supabase db push --db-url`. Roles and
+  schemas are "managed by Socket". The plan badge beside the organization name and the
+  billing note on Third-Party Auth are gone.
+- The image build no longer lists Project Copilot as switched off. Studio ignored that
+  entry, so nothing changes: Copilot stays on.
+
 **Uploaded files** · **[config]**: read this before you update a server that is deployed
 by Dokploy or another platform that clones the repository on each deployment.
 

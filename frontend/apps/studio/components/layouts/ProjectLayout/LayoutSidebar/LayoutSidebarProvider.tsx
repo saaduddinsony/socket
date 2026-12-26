@@ -172,7 +172,14 @@ export const LayoutSidebarProvider = ({ children }: PropsWithChildren) => {
               // Mark seen on dismiss (so it shows exactly once, but survives a
               // reload mid-welcome) and dock the copilot into the side panel.
               setWelcomeSeen(true)
-              openSidebar(SIDEBAR_KEYS.PROJECT_COPILOT)
+              // On a phone the docked panel covers the whole page, so it stays
+              // closed there until the person opens it from the header.
+              if (
+                typeof window.matchMedia !== 'function' ||
+                window.matchMedia('(min-width: 768px)').matches
+              ) {
+                openSidebar(SIDEBAR_KEYS.PROJECT_COPILOT)
+              }
             }
           }}
           onStartGuide={(id) => guideEngineState.start(id, 'welcome')}

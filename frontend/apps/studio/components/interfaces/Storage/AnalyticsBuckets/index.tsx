@@ -103,7 +103,7 @@ export const AnalyticsBuckets = () => {
                         </Tooltip>
                       )}
                     </div>
-                    <div className="flex flex-grow justify-between gap-x-2 items-center">
+                    <div className="flex flex-grow flex-wrap justify-between gap-2 items-center">
                       <Input
                         size="tiny"
                         className="flex-grow lg:flex-grow-0 w-52"

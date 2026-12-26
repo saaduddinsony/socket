@@ -3,7 +3,10 @@ import { COUNT_ESTIMATE_SQL, THRESHOLD_COUNT } from '../database/get-count-estim
 import { prefixToUUID, stringRange } from './get-users-common'
 import type { OptimizedSearchColumns } from './get-users-types'
 
-export const USERS_COUNT_ESTIMATE_SQL = `select reltuples as estimate from pg_class where oid = 'auth.users'::regclass`
+// reltuples is -1 until the table was analyzed for the first time. A new project's few
+// users are counted exactly then; only a table that is already large (16 MB, far more
+// than a new project holds) falls back to the planner's guess.
+export const USERS_COUNT_ESTIMATE_SQL = `select reltuples as estimate, (reltuples = -1 and pg_relation_size(oid) > 16777216) as unknown_and_large from pg_class where oid = 'auth.users'::regclass`
 
 export const getUsersCountSQL = ({
   filter,
@@ -97,11 +100,11 @@ ${COUNT_ESTIMATE_SQL}
 with approximation as (${USERS_COUNT_ESTIMATE_SQL})
 select 
   case 
-    when estimate = -1 then (select pg_temp.count_estimate(${escapedSelectSql}))::int
+    when unknown_and_large then (select pg_temp.count_estimate(${escapedSelectSql}))::int
     when estimate > ${THRESHOLD_COUNT} then ${conditions.length > 0 ? `(select pg_temp.count_estimate(${escapedSelectSql}))::int` : 'estimate::int'}
     else (${countBaseSql})
   end as count,
-  estimate = -1 or estimate > ${THRESHOLD_COUNT} as is_estimate
+  unknown_and_large or estimate > ${THRESHOLD_COUNT} as is_estimate
 from approximation;
 `.trim()
 
