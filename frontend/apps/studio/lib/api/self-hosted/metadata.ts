@@ -54,6 +54,13 @@ export interface SocketInvitation {
 
 let isInitialized = false
 
+/** executeQuery returns errors, so a step that must not fail silently uses this. */
+async function executeOrThrow<T = unknown>(options: Parameters<typeof executeQuery>[0]) {
+  const { data, error } = await executeQuery<T>(options)
+  if (error) throw error
+  return data
+}
+
 function base64url(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input) : input
   return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
@@ -335,12 +342,15 @@ export async function ensureMetadataSchema(): Promise<void> {
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organization_invitations', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organization_invitations;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.personal_access_tokens', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.personal_access_tokens;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.user_profiles', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.user_profiles;
-    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, authenticated, service_role, anon;
-    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, authenticated, service_role, anon;
+    -- These tables hold access keys and passwords, only Studio may read them
+    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, service_role;
+    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, service_role;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM anon, authenticated;
+    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM anon, authenticated;
   `
 
   try {
-    await executeQuery({ query: initSql })
+    await executeOrThrow({ query: initSql })
     isInitialized = true
   } catch (err) {
     console.error('Failed to initialize _socket_metadata schema:', err)
@@ -1684,23 +1694,32 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
       SELECT id, project_ref, name, is_default, db_schema
       FROM _socket_metadata.branches
       WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
-      LIMIT 1
+      ORDER BY id = $1 DESC
     `,
     parameters: [branchIdOrRef],
   })
 
   if (!data || data.length === 0) return false
   const branch = data[0]
+  if (branch.id !== branchIdOrRef && data.length > 1) {
+    throw new Error(`Several branches are called "${branchIdOrRef}". Delete the branch by its id.`)
+  }
 
   if (branch.is_default || branch.name === 'main') {
     throw new Error('Cannot delete the default production branch')
   }
 
-  // 1. Drop isolated schema
+  // 1. Drop isolated schema, unless a branch of the same name in another project uses it too
   if (branch.db_schema && branch.db_schema !== 'public') {
-    await executeQuery({
-      query: `DROP SCHEMA IF EXISTS "${branch.db_schema}" CASCADE;`,
+    const sharing = await executeOrThrow<{ id: string }>({
+      query: `SELECT id FROM _socket_metadata.branches WHERE db_schema = $1 AND id <> $2 LIMIT 1`,
+      parameters: [branch.db_schema, branch.id],
     })
+    if (!sharing?.length) {
+      await executeOrThrow({
+        query: `DROP SCHEMA IF EXISTS "${branch.db_schema}" CASCADE;`,
+      })
+    }
   }
 
   // 2. Delete branch record
@@ -1729,6 +1748,7 @@ export async function getSocketBranchByIdOrRef(branchIdOrRef: string): Promise<a
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
+      ORDER BY id = $1 DESC
       LIMIT 1
     `,
     parameters: [branchIdOrRef],
@@ -1831,8 +1851,7 @@ export async function updateSocketStorageGateway(
         endpoint_url = COALESCE($3, endpoint_url),
         region = COALESCE($4, region),
         access_key = COALESCE($5, access_key),
-        secret_key = COALESCE($6, secret_key),
-        updated_at = NOW()
+        secret_key = COALESCE($6, secret_key)
       WHERE id = $1
       RETURNING *;
     `,
@@ -1936,22 +1955,18 @@ export async function listRemoteGatewayBuckets(id: number): Promise<string[]> {
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
-  try {
-    const res = await fetch(`${cleanUrl}/`, {
-      headers: {
-        Accept: 'application/xml',
-        Authorization: `Bearer ${gw.secret_key}`,
-      },
-    })
-    const text = await res.text()
-    const matches = Array.from(text.matchAll(/<Name>(.*?)<\/Name>/g)).map((m) => m[1])
-    if (matches.length > 0) {
-      return Array.from(new Set(matches))
-    }
-  } catch (err) {
-    // fallback
-  }
-  return ['default', 'uploads', 'media']
+  const res = await fetch(`${cleanUrl}/`, {
+    headers: {
+      Accept: 'application/xml',
+      Authorization: `Bearer ${gw.secret_key}`,
+    },
+  }).catch((error) => {
+    throw new Error(`Could not reach ${cleanUrl}: ${error.cause?.message ?? error.message}`)
+  })
+  if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
+
+  const text = await res.text()
+  return Array.from(new Set(Array.from(text.matchAll(/<Name>(.*?)<\/Name>/g)).map((m) => m[1])))
 }
 
 export interface RemoteGatewayFile {
@@ -1980,6 +1995,7 @@ export async function listRemoteGatewayFiles(
         Authorization: `Bearer ${gw.secret_key}`,
       },
     })
+    if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
     const text = await res.text()
 
     const files: RemoteGatewayFile[] = []
@@ -2016,7 +2032,7 @@ export async function listRemoteGatewayFiles(
 
     return files
   } catch (err: any) {
-    return []
+    throw new Error(`Failed to list the files of ${bucket}: ${err.cause?.message ?? err.message}`)
   }
 }
 
@@ -2035,7 +2051,8 @@ export async function deleteRemoteGatewayFile(
       Authorization: `Bearer ${gw.secret_key}`,
     },
   })
-  return res.ok || res.status === 204
+  if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
+  return true
 }
 
 export interface SocketMySQLConnector {
@@ -2070,6 +2087,19 @@ export async function getSocketMySQLConnectors(projectRef: string): Promise<Sock
   })
   if (error || !data) return []
   return data
+}
+
+/** The Postgres image of docker-compose.yml comes without this extension. */
+async function requireMySqlFdw(): Promise<void> {
+  const available = await executeOrThrow<{ name: string }>({
+    query: `SELECT name FROM pg_available_extensions WHERE name = 'mysql_fdw'`,
+  })
+  if (!available?.length) {
+    throw new Error(
+      'This Postgres server does not have the mysql_fdw extension, which foreign MySQL tables need. Install it on the database server first.'
+    )
+  }
+  await executeOrThrow({ query: `CREATE EXTENSION IF NOT EXISTS mysql_fdw` })
 }
 
 export async function syncSocketMySQLConnector(id: number): Promise<{
@@ -2107,9 +2137,9 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
 
   try {
     // 1. Ensure foreign server and mapping exist
-    await executeQuery({
+    await requireMySqlFdw()
+    await executeOrThrow({
       query: `
-        CREATE EXTENSION IF NOT EXISTS mysql_fdw;
         CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
         DROP SERVER IF EXISTS "${serverName}" CASCADE;
         CREATE SERVER "${serverName}"
@@ -2125,7 +2155,7 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
     })
 
     // 2. Re-import Foreign Schema
-    await executeQuery({
+    await executeOrThrow({
       query: `
         IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
           FROM SERVER "${serverName}"
@@ -2298,15 +2328,15 @@ export async function createSocketMySQLConnector(
   const serverName = `mysql_srv_${safeSchema}`
 
   // 1. Ensure mysql_fdw extension and foreign schema exist
-  await executeQuery({
+  await requireMySqlFdw()
+  await executeOrThrow({
     query: `
-      CREATE EXTENSION IF NOT EXISTS mysql_fdw;
       CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
     `,
   })
 
   // 2. Create Foreign Server
-  await executeQuery({
+  await executeOrThrow({
     query: `
       DROP SERVER IF EXISTS "${serverName}" CASCADE;
       CREATE SERVER "${serverName}"
@@ -2316,7 +2346,7 @@ export async function createSocketMySQLConnector(
   })
 
   // 3. Create User Mappings for both postgres and supabase_admin
-  await executeQuery({
+  await executeOrThrow({
     query: `
       CREATE USER MAPPING FOR postgres
         SERVER "${serverName}"
@@ -2420,9 +2450,9 @@ export async function testSocketMySQLConnector(connector: {
   const testSchema = `_test_${Date.now().toString(36)}`
 
   try {
-    await executeQuery({
+    await requireMySqlFdw()
+    await executeOrThrow({
       query: `
-        CREATE EXTENSION IF NOT EXISTS mysql_fdw;
         CREATE SCHEMA IF NOT EXISTS "${testSchema}";
         CREATE SERVER "${testServer}"
           FOREIGN DATA WRAPPER mysql_fdw
