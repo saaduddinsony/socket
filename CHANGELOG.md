@@ -30,6 +30,23 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Gateway** · **[config]**
+
+- **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,
+  `/api/knowledge-bases`, `/api/workflows`, `/api/orchestrations`, `/api/tools`,
+  `/api/settings`, `/api/ai-provider-keys`, `/api/database` and the other AI routes now
+  answer 403 to the anon key and to a signed-in user's token. The dashboard is not
+  affected. An app that called these routes from the browser must call them from its own
+  server with the service key. Workflow webhooks (`/api/webhooks/...`) work as before.
+  Take the new `volumes/api/kong.yml` and restart Kong; nothing else changes.
+- **Changed: Realtime's management routes take the service key only.** Under
+  `/realtime/v1/api`, only `/realtime/v1/api/broadcast` (sending a broadcast message over
+  HTTP, which client libraries do) still answers the anon key and signed-in users.
+  Realtime's settings and health routes (`/realtime/v1/api/tenants/...`) now answer 403
+  to them. The update also starts Realtime again, which writes its settings afresh from
+  the server's own values. Take the new `volumes/api/kong.yml` and `docker-compose.yml`
+  together and run `docker compose up -d`.
+
 **Releases** · **[config]**
 
 - **Fixed: a deployment could pair new files with an older Studio image.** The compose

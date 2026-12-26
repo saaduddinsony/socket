@@ -288,7 +288,7 @@ const PreviewBranchActions = ({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error?.message || 'Failed to update domain')
-      toast.success('Custom preview domain updated with automated SSL')
+      toast.success('Custom preview domain updated')
       setShowDomainModal(false)
       if (projectRef) {
         queryClient.invalidateQueries({ queryKey: branchKeys.list(projectRef) })
@@ -336,7 +336,8 @@ const PreviewBranchActions = ({
   }
 
   const onDeleteBranch = (e: Event | React.MouseEvent<HTMLDivElement>) => {
-    if (isPersistentBranch) {
+    // Self-hosted branches have no type to switch, so they are deleted directly.
+    if (isPersistentBranch && IS_PLATFORM) {
       setShowPersistentBranchDeleteConfirmationModal(true)
     } else {
       e.stopPropagation()
@@ -347,18 +348,23 @@ const PreviewBranchActions = ({
   return (
     <>
       <div className="flex items-center gap-1">
-        <Button
-          type="default"
-          size="tiny"
-          icon={<Globe size={12} />}
-          onClick={(e) => {
-            e.stopPropagation()
-            setShowDomainModal(true)
-          }}
-          title="Configure Custom Domain & SSL"
-        >
-          Domain & SSL
-        </Button>
+        {/* A self-hosted server does not route a branch to an address of its own, does not
+            issue certificates for one, and has no reset or branch type to switch. Those
+            actions are left out there until they do something. */}
+        {IS_PLATFORM && (
+          <Button
+            type="default"
+            size="tiny"
+            icon={<Globe size={12} />}
+            onClick={(e) => {
+              e.stopPropagation()
+              setShowDomainModal(true)
+            }}
+            title="Configure Custom Domain & SSL"
+          >
+            Domain & SSL
+          </Button>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -397,7 +403,7 @@ const PreviewBranchActions = ({
             </DropdownMenuItemTooltip>
           )}
 
-          {!branch.deletion_scheduled_at && (
+          {IS_PLATFORM && !branch.deletion_scheduled_at && (
             <DropdownMenuItemTooltip
               className="gap-x-2"
               disabled={isResetting || !isBranchActiveHealthy}
@@ -422,7 +428,7 @@ const PreviewBranchActions = ({
             </DropdownMenuItemTooltip>
           )}
 
-          {!branch.deletion_scheduled_at && (
+          {IS_PLATFORM && !branch.deletion_scheduled_at && (
             <DropdownMenuItemTooltip
               className="gap-x-2"
               disabled={
@@ -499,19 +505,21 @@ const PreviewBranchActions = ({
             </DropdownMenuItemTooltip>
           )}
 
-          <DropdownMenuItem
-            className="gap-x-2"
-            onSelect={(e) => {
-              e.stopPropagation()
-              setShowDomainModal(true)
-            }}
-            onClick={(e) => {
-              e.stopPropagation()
-              setShowDomainModal(true)
-            }}
-          >
-            <Globe size={14} /> Custom Domain & SSL
-          </DropdownMenuItem>
+          {IS_PLATFORM && (
+            <DropdownMenuItem
+              className="gap-x-2"
+              onSelect={(e) => {
+                e.stopPropagation()
+                setShowDomainModal(true)
+              }}
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowDomainModal(true)
+              }}
+            >
+              <Globe size={14} /> Custom Domain & SSL
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuSeparator />
 
@@ -568,7 +576,7 @@ const PreviewBranchActions = ({
                 className="font-mono text-xs"
               />
               <p className="text-[11px] text-foreground-lighter">
-                Point a DNS CNAME record for your custom domain to <code className="font-mono text-foreground">{window.location.host}</code>. Automated Let&apos;s Encrypt SSL certificates are managed dynamically.
+                Point a DNS CNAME record for your custom domain to <code className="font-mono text-foreground">{window.location.host}</code>. 
               </p>
             </div>
           </DialogSection>

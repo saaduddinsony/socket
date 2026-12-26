@@ -10,6 +10,7 @@ import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
 import { WorkflowLogs } from './WorkflowLogs'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import type { Branch } from '@/data/branches/branches-query'
+import { IS_PLATFORM } from '@/lib/constants'
 
 interface BranchManagementSectionProps {
   header: string | ReactNode
@@ -124,13 +125,15 @@ export const BranchRow = ({
           {((page === 'branches' && !branch.is_default) || page === 'merge-requests') && (
             <TooltipContent side="bottom">
               {page === 'branches' && !branch.is_default && 'Switch to branch'}
-              {page === 'merge-requests' && 'View merge request'}
+              {page === 'merge-requests' && 'Compare with production'}
             </TooltipContent>
           )}
         </Tooltip>
 
-        {/* Subdomain & SSL Indicator */}
-        {(() => {
+        {/* Preview address. A self-hosted server does not route a branch to an address of
+            its own and issues no certificate for one, so there is nothing true to show. */}
+        {IS_PLATFORM &&
+          (() => {
           const b = branch as any
           const previewDomain =
             b.custom_domain ||
@@ -170,7 +173,8 @@ export const BranchRow = ({
             />
           </p>
         )}
-        <WorkflowLogs branch={branch} />
+        {/* Branch workflows do not run on a self-hosted server, so there are no logs. */}
+        {IS_PLATFORM && <WorkflowLogs branch={branch} />}
         {rowActions}
       </div>
     </div>
