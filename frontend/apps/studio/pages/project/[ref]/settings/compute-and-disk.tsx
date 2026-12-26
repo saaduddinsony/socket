@@ -256,7 +256,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
       {/* Header */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-foreground">Compute & Multi-Node Cluster</h1>
             <Badge variant="success">Zero-Root Clustering</Badge>
           </div>
@@ -265,7 +265,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="default"
             icon={<RefreshCw className={isLoading ? 'animate-spin' : ''} size={14} />}
@@ -361,7 +361,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
         <CardContent className="p-6">
           <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="p-2 rounded-lg bg-primary/10 text-primary">
                   <Cpu size={22} />
                 </span>
@@ -442,7 +442,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
             {/* Primary Node Row */}
             <div className="p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-surface-100/30">
               <div className="space-y-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-sm text-foreground">Socket Hub Primary (This Server)</span>
                   <Badge variant="success" className="text-[10px] py-0 px-1.5">
                     Controller & DB
@@ -489,7 +489,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
               return (
                 <div key={node.id} className="p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 hover:bg-surface-100/50 transition-colors">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-sm text-foreground">{node.name}</span>
                       <Badge
                         variant={isOnline ? 'success' : 'outline'}
@@ -558,7 +558,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
               Distributed background jobs and commands dispatched to connected cluster nodes
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{tasks.length} Dispatched Tasks</Badge>
             <Button
               type="primary"
@@ -575,7 +575,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
           </div>
         </CardHeader>
         <div className="bg-surface-200/50 border-y border-border px-4 py-2 flex items-center justify-between text-xs text-foreground-lighter">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Activity size={13} className="text-primary" />
             <span>Connected nodes run <code className="font-mono text-foreground text-[11px]">socket-worker.sh</code> and pick up pending jobs automatically.</span>
           </div>
@@ -598,7 +598,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
                 return (
                   <div key={task.id} className="p-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 hover:bg-surface-100/50 transition-colors">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium text-xs text-foreground">{task.title}</span>
                         <Badge
                           variant={isCompleted ? 'success' : isFailed ? 'destructive' : isRunning ? 'warning' : 'outline'}
@@ -729,7 +729,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
       <Dialog open={viewTask !== null} onOpenChange={(open) => !open && setViewTask(null)}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+            <DialogTitle className="flex flex-wrap items-center gap-2">
               <span>Task Execution Logs</span>
               {viewTask && (
                 <Badge

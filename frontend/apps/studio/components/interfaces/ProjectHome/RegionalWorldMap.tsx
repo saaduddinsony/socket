@@ -34,9 +34,8 @@ const GLOBAL_REGIONS: Array<{ key: string; name: string; coordinates: [number, n
 ]
 
 export function RegionalWorldMap({
-  coordinates = [103.8, 1.37],
-  label = 'Southeast Asia (Singapore) · Dedicated VPS Host',
-  regionCode = 'ap-southeast-1',
+  coordinates,
+  label = 'This server',
 }: RegionalWorldMapProps) {
   const [hoveredRegion, setHoveredRegion] = useState<{
     name: string
@@ -79,6 +78,7 @@ export function RegionalWorldMap({
           {/* Inactive Global Cloud / Edge Regions */}
           {GLOBAL_REGIONS.map((region) => {
             const isPrimary =
+              !!coordinates &&
               Math.abs(region.coordinates[0] - coordinates[0]) < 2 &&
               Math.abs(region.coordinates[1] - coordinates[1]) < 2
 
@@ -106,12 +106,13 @@ export function RegionalWorldMap({
           })}
 
           {/* Primary Active Server Deployment Region */}
+          {coordinates && (
           <Marker
             coordinates={coordinates}
             onMouseEnter={() =>
               setHoveredRegion({
                 name: label,
-                flag: '🇸🇬',
+                flag: '📍',
                 isPrimary: true,
               })
             }
@@ -126,6 +127,7 @@ export function RegionalWorldMap({
               className="fill-brand stroke-2 stroke-background cursor-pointer drop-shadow-sm"
             />
           </Marker>
+          )}
         </ZoomableGroup>
       </ComposableMap>
 
@@ -145,7 +147,9 @@ export function RegionalWorldMap({
           <>
             <span className="h-2 w-2 rounded-full bg-brand inline-block animate-pulse" />
             <span className="text-foreground font-medium">{label}</span>
-            <span className="text-foreground-lighter text-[10px]">· Primary Active Host</span>
+            <span className="text-foreground-lighter text-[10px]">
+              {coordinates ? '· Primary Active Host' : '· Location not set'}
+            </span>
           </>
         )}
       </div>

@@ -68,8 +68,8 @@ export function InfrastructureDiagramCanvas({
   const canvasRef = useRef<HTMLDivElement>(null)
 
   // Primary node config with dynamic real-time telemetry (no fake dummy numbers)
-  const primaryRegion = serverResources?.host?.regionCode || 'ap-southeast-1'
-  const primaryRegionName = serverResources?.host?.region || 'Southeast Asia (Singapore)'
+  const primaryRegion = serverResources?.host?.regionCode || 'self-hosted'
+  const primaryRegionName = serverResources?.host?.region || 'This server'
   const primaryCompute = serverResources?.cpu?.cores
     ? `${serverResources.cpu.cores} Cores`
     : '2 Cores'
@@ -442,6 +442,7 @@ export function InfrastructureDiagramCanvas({
               </div>
 
               {/* Country Flag Badge */}
+              {primaryRegion !== 'self-hosted' && (
               <img
                 src={`/img/regions/${primaryRegion}.svg`}
                 alt={primaryRegionName}
@@ -450,6 +451,7 @@ export function InfrastructureDiagramCanvas({
                 }}
                 className="w-5.5 h-3.5 rounded-xs border border-default/70 object-cover shadow-2xs shrink-0 mt-0.5"
               />
+              )}
             </div>
 
             {/* Separator */}

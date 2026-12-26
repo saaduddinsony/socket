@@ -1,4 +1,4 @@
-import { useParams } from 'common'
+import { IS_PLATFORM, useParams } from 'common'
 import { Boxes } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { useState } from 'react'
@@ -76,7 +76,7 @@ export const OrganizationDropdown = ({
           >
             {orgName ?? 'Select an organization'}
           </span>
-          {!!selectedOrganization && (
+          {IS_PLATFORM && !!selectedOrganization && (
             <Badge variant="default">{selectedOrganization?.plan.name}</Badge>
           )}
         </>

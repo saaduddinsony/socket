@@ -3,6 +3,7 @@ import os from 'os'
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { executeQuery } from '@/lib/api/self-hosted/query'
+import { readServerLocation } from '@/lib/api/self-hosted/server-location'
 import { PROJECT_ENDPOINT } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -347,6 +348,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       )
     )
 
+    const location = readServerLocation()
     const host = {
       hostname: PROJECT_ENDPOINT,
       platform: os.platform() === 'linux' ? 'Linux' : os.platform(),
@@ -357,12 +359,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeVersion: process.version,
       serverTime: new Date().toISOString(),
       deploymentType: 'Dedicated Bare-Metal / VPS',
-      region: 'Southeast Asia (Singapore)',
-      regionCode: 'ap-southeast-1',
-      city: 'Singapore',
-      country: 'Singapore',
-      countryCode: 'SG',
-      coordinates: [103.8, 1.37],
+      region: location.region,
+      regionCode: location.regionCode,
+      city: location.city,
+      country: location.country,
+      coordinates: location.coordinates,
+      locationConfigured: location.configured,
     }
 
     const cpu = {

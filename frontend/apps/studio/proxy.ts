@@ -8,6 +8,7 @@ import {
   isOAuthDiscoveryRoute,
   isPublicRoute,
 } from '@/lib/api/self-hosted/dashboard-auth'
+import { isHostedOnlyPage } from '@/lib/api/self-hosted/hosted-only-pages'
 import { IS_PLATFORM } from '@/lib/constants'
 
 export const config = {
@@ -67,6 +68,13 @@ function selfHostedProxy(request: NextRequest) {
 
   if (isOAuthDiscoveryRoute(pathname)) {
     return Response.json({ error: 'not_found' }, { status: 404 })
+  }
+
+  if (request.method === 'GET' && isHostedOnlyPage(pathname)) {
+    const home = request.nextUrl.clone()
+    home.pathname = '/'
+    home.search = ''
+    return NextResponse.redirect(home)
   }
 
   if (isPublicRoute(pathname)) return

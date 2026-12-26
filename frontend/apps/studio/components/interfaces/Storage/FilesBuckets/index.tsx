@@ -107,7 +107,7 @@ export const FilesBuckets = () => {
                   <EmptyBucketState bucketType="files" onCreateBucket={() => setVisible(true)} />
                 ) : (
                   <>
-                    <div className="flex flex-grow justify-between gap-x-2 items-center mb-4">
+                    <div className="flex flex-grow flex-wrap justify-between gap-2 items-center mb-4">
                       <div className="flex items-center gap-x-2">
                         <Input
                           size="tiny"

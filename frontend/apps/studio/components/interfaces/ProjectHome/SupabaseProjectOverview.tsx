@@ -419,13 +419,13 @@ export function SupabaseProjectOverview() {
                     )}
                   >
                     <RegionalWorldMap
-                      coordinates={serverResources?.host?.coordinates || [103.8, 1.37]}
+                      coordinates={serverResources?.host?.coordinates ?? undefined}
                       label={
                         serverResources?.host?.region
                           ? `${serverResources.host.region} · Dedicated Host`
-                          : 'Southeast Asia (Singapore) · Dedicated Host'
+                          : 'This server'
                       }
-                      regionCode={serverResources?.host?.regionCode || 'ap-southeast-1'}
+                      regionCode={serverResources?.host?.regionCode || 'self-hosted'}
                     />
                   </div>
                 </div>

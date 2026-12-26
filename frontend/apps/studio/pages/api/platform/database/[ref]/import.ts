@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { explainImportError } from '@/lib/api/self-hosted/import-error'
 import {
   DASHBOARD_SESSION_COOKIE,
   hasValidDashboardCredentials,
@@ -48,7 +49,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(200).json({ success: true })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to restore the file'
-    return res.status(400).json({ error: { message } })
+    return res.status(400).json({ error: { message: explainImportError(message) } })
   } finally {
     await rm(filePath, { force: true })
   }
