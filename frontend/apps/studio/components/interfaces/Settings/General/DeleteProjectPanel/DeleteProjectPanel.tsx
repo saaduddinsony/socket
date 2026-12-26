@@ -50,7 +50,7 @@ export const DeleteProjectPanel = () => {
       ? 'Deleting this project will also remove your database and uninstall the resource on Vercel.'
       : 'Deleting this project will also remove your database.'
   const description = hasOwnStack
-    ? 'Studio cannot back up this project yet, so export anything you want to keep first. Its data stays on the server for 7 days and is then removed for good. During those days it can only be brought back by hand on the server, not from Studio.'
+    ? 'Download a backup from Database, Backups first if you want to keep anything. This project\u2019s data and its backups stay on the server for 7 days and are then removed for good. During those days it can only be brought back by hand on the server, not from Studio.'
     : selectedOrganization?.managed_by === 'vercel-marketplace'
       ? 'Make sure you have made a backup if you want to keep your data, and that no Vercel project is connected to this resource.'
       : 'Make sure you have made a backup if you want to keep your data.'

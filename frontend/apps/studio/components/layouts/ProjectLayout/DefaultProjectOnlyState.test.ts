@@ -4,7 +4,6 @@ import { defaultProjectOnlyFeature } from './DefaultProjectOnlyState'
 
 describe('defaultProjectOnlyFeature', () => {
   it('names the feature of a page that only covers the default project', () => {
-    expect(defaultProjectOnlyFeature('/project/[ref]/database/backups')).toBe('Backups')
     expect(defaultProjectOnlyFeature('/project/[ref]/observability/database')).toBe('Observability')
     expect(defaultProjectOnlyFeature('/project/[ref]/settings/knowledge-retrieval')).toBe(
       'Knowledge base settings'
@@ -21,6 +20,7 @@ describe('defaultProjectOnlyFeature', () => {
       '/project/[ref]/storage/files',
       '/project/[ref]/database/tables',
       '/project/[ref]/database/import-export',
+      '/project/[ref]/database/backups/scheduled',
       '/project/[ref]/settings/general',
       '/project/[ref]/settings/api-keys',
     ]) {

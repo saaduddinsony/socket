@@ -5,7 +5,6 @@ import { pipeline } from 'node:stream/promises'
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import { currentStack } from '@/lib/api/self-hosted/project-stack'
 import { getBackupPath } from '@/lib/api/self-hosted/backups'
 
 export const config = { api: { responseLimit: false } }
@@ -13,11 +12,6 @@ export const config = { api: { responseLimit: false } }
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  // Backups are of the default database only
-  if (currentStack().kind !== 'default') {
-    return res.status(404).json({ error: { message: 'Backup not found' } })
-  }
-
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET'])
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })

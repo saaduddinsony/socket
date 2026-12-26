@@ -158,6 +158,9 @@ services:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
       KONG_DNS_ORDER: LAST,A,CNAME
+      # A recreated service gets a new address. Without this the gateway keeps the old one
+      # for up to 10 minutes and answers 502.
+      KONG_DNS_VALID_TTL: '10'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # on the internal network only: this port is not published.

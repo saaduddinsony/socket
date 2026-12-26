@@ -23,18 +23,15 @@ describe('NewProjectForm on a self-hosted server', () => {
     )
 
     expect(screen.getByText(/Every project runs on its own, on this server/i)).toBeInTheDocument()
-    expect(screen.getByText(/cover the default project\s+only, for now/i)).toBeInTheDocument()
+    expect(screen.getByText(/scheduled backups of its own/i)).toBeInTheDocument()
+    expect(screen.getByText(/cover the default project only, for now/i)).toBeInTheDocument()
     expect(screen.queryByText(/Bring your own LLM keys/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/AI service pods/i)).not.toBeInTheDocument()
 
-    // Nothing is created until the person has confirmed that there are no backups yet
+    // The project is backed up, so nothing has to be confirmed before it is created
     const create = screen.getByRole('button', { name: /Create new project/i })
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText(/Project name/i), { target: { value: 'Shop' } })
-    expect(create).toBeDisabled()
-    fireEvent.click(create)
-    expect(onCreate).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByLabelText(/Socket does not back up this project yet/i))
     expect(create).toBeEnabled()
     fireEvent.click(create)
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Shop' }))
