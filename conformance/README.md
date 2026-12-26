@@ -1,0 +1,65 @@
+# Socket conformance suite
+
+One test run that checks an install against the [Socket contract](../docs/socket-contract.md):
+the Data API, row security, Auth, Storage and Realtime as `@supabase/supabase-js` uses them,
+then the capabilities document, the admin API and the project bundle.
+
+It runs against any Socket install over HTTP. It does not need the source code of the
+install, and it is the same run for every edition.
+
+## Running it
+
+It needs Node 22 and pnpm.
+
+```bash
+cd conformance
+pnpm install
+
+export SOCKET_URL=http://localhost:8000
+export SOCKET_ANON_KEY=...      # ANON_KEY from .env
+export SOCKET_SERVICE_KEY=...   # SERVICE_ROLE_KEY from .env
+
+pnpm test      # run every check
+pnpm report    # write the pass list to results/<edition>.md and .json
+```
+
+For a project with its own stack, add `/projects/<ref>` to `SOCKET_URL` and use that
+project's keys.
+
+**Run it against a test project, never against one with real data.** The suite creates
+tables, functions and policies named `conf_*` in the `public` schema, a schema named
+`conf_bundle`, buckets named `conf-*`, and users at `@conformance.test`. It drops and
+creates them again on every run.
+
+An install from before the admin API has no way to load the test project over HTTP. For
+such an install only, also set `SOCKET_DB_URL` to its Postgres address.
+
+## How to read the result
+
+Each check is one sentence that says what an app can rely on. A check has one of three
+results:
+
+- **pass**
+- **FAIL**: the install answers differently from the contract.
+- **not offered**: the check is for something the install's capabilities document says it
+  does not have, such as public signup when it is turned off. This is not a failure.
+
+## What is in here
+
+```
+fixture/schema/postgres.sql   the test project
+tests/rest.test.mjs           Data API: reading, filters, writing, related tables, row security, functions
+tests/auth.test.mjs           Auth: users, passwords, tokens, links, signup settings
+tests/storage.test.mjs        Storage: buckets, files, policies, signed addresses, images
+tests/realtime.test.mjs       Realtime: broadcast, presence, table changes
+tests/socket.test.mjs         capabilities, admin API, project bundle
+src/                          clients, capabilities and set-up shared by the tests
+bundle.mjs                    moves a project bundle between an install and a folder
+```
+
+## Adding a check
+
+Write it against `supabase-js` wherever the library has a method, and name it as a fact
+about the install: "a signed address stops working when its time is up". If the check
+needs a feature that an edition may lack, start it with
+`await requires(context, '<feature>')`, using a feature name from the capabilities document.

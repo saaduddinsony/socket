@@ -220,6 +220,28 @@ const { data, error } = await socket
 
 ---
 
+## The Socket Contract: Capabilities, Admin API and Project Bundles
+
+Every Socket install says what it can do, and can write a whole project down as a folder of text files.
+
+- **Capabilities**: `GET /socket/v1/capabilities` lists each feature as `native`, `emulated`, `stored` or `unavailable`, so tools can warn instead of failing.
+- **Admin API** (`/socket/v1/admin/...`, service key only): apply a schema as one transaction with a dry run, export and import a project, and copy rows and users a page at a time.
+- **Project bundle**: `socket.toml`, schema, policies, buckets and optional seed rows. It holds no keys or passwords, so it can live in git and move to another install.
+
+```bash
+export SOCKET_URL=http://localhost:8000
+export SOCKET_SERVICE_KEY=your-service-role-key-from-.env
+
+node conformance/bundle.mjs pull ./my-project --seed      # this install -> a folder
+node conformance/bundle.mjs push ./my-project --dry-run   # check it against another install
+```
+
+A project created in Studio answers the same routes under `/projects/<ref>/socket/v1/`.
+
+The [conformance suite](conformance/README.md) checks an install against all of this with `@supabase/supabase-js`. Full reference: [docs/socket-contract.md](docs/socket-contract.md).
+
+---
+
 ## Connecting AI Assistants (MCP)
 
 Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.

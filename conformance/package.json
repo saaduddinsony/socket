@@ -1,0 +1,20 @@
+{
+  "name": "socket-conformance",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The Socket contract test suite: one supabase-js test run against any Socket install",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "report": "node src/report.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.121.0",
+    "pg": "8.23.1",
+    "vitest": "5.1.2"
+  }
+}

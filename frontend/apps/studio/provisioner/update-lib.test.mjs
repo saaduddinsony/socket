@@ -106,6 +106,7 @@ describe('the files an update may write', () => {
       'volumes/db/roles.sql',
       '.env.example',
       'restore-backup.sh',
+      'repair-storage-files.sh',
     ]) {
       expect(isBundlePath(file)).toBe(true)
     }
@@ -120,6 +121,9 @@ describe('the files an update may write', () => {
       'volumes/db/../../.env',
       '/etc/passwd',
       'gen-keys.py',
+      'volumes/db/init.sh',
+      '.hidden.sh',
+      'scripts/run.sh',
     ]) {
       expect(isBundlePath(file)).toBe(false)
     }
