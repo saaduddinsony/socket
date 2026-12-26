@@ -1,0 +1,109 @@
+// The capabilities document: what this install can do, in terms a tool can read.
+//
+// Every Socket edition answers GET /socket/v1/capabilities in this shape. A feature is
+//   native       it runs as the full edition runs it
+//   emulated     it does the same job another way
+//   stored       the install keeps it and exports it again, but cannot run it
+//   unavailable  it is not here
+// so a dashboard or a command-line tool can hide or warn instead of failing.
+
+import { BUNDLE_FORMAT, CONTRACT_VERSION, SOCKET_RELEASE } from './version'
+
+export type FeatureStatus = 'native' | 'emulated' | 'stored' | 'unavailable'
+export type Feature = { status: FeatureStatus; note?: string }
+
+export type Capabilities = {
+  contract: string
+  edition: 'full' | 'local' | 'php' | 'wordpress'
+  version: string
+  project: { ref: string }
+  engine: { database: string; version: string; extensions: string[] }
+  bundle: { reads: number[]; writes: number }
+  features: Record<string, Feature>
+}
+
+export type CapabilityFacts = {
+  ref: string
+  /** A project created after the first one: its own database, Auth, Data API and storage */
+  ownStack: boolean
+  databaseVersion: string
+  extensions: string[]
+  /** What the Auth service reports about itself, or null when it did not answer */
+  auth: {
+    disable_signup?: boolean
+    mailer_autoconfirm?: boolean
+    external?: Record<string, boolean>
+  } | null
+  storageUp: boolean
+}
+
+const yes = (note?: string): Feature => ({ status: 'native', ...(note ? { note } : {}) })
+const no = (note: string): Feature => ({ status: 'unavailable', note })
+const when = (condition: boolean, note: string): Feature => (condition ? yes() : no(note))
+
+export function buildCapabilities(facts: CapabilityFacts): Capabilities {
+  const has = (extension: string) => facts.extensions.includes(extension)
+  const external = facts.auth?.external ?? {}
+  const authDown = 'The Auth service did not answer'
+  const oauth = Object.entries(external).some(
+    ([provider, enabled]) => enabled && !['email', 'phone', 'anonymous_users'].includes(provider)
+  )
+  const perProject = 'Not yet available for a project created after the first one'
+
+  return {
+    contract: CONTRACT_VERSION,
+    edition: 'full',
+    version: SOCKET_RELEASE,
+    project: { ref: facts.ref },
+    engine: {
+      database: 'postgres',
+      version: facts.databaseVersion,
+      extensions: [...facts.extensions].sort(),
+    },
+    bundle: {
+      reads: Array.from({ length: BUNDLE_FORMAT }, (_, index) => index + 1),
+      writes: BUNDLE_FORMAT,
+    },
+    features: {
+      'rest': yes(),
+      'rest.rpc': yes(),
+      'rest.embedding': yes(),
+      'auth.password': facts.auth ? when(external.email !== false, 'Email sign-in is turned off') : no(authDown),
+      'auth.admin': facts.auth ? yes() : no(authDown),
+      'auth.signup': facts.auth
+        ? when(facts.auth.disable_signup === false, 'Public signup is turned off')
+        : no(authDown),
+      'auth.anonymous': facts.auth
+        ? when(external.anonymous_users === true, 'Anonymous sign-in is turned off')
+        : no(authDown),
+      'auth.magic_link': facts.auth ? yes() : no(authDown),
+      'auth.oauth': facts.auth ? when(oauth, 'No sign-in provider is set up') : no(authDown),
+      'auth.mfa': facts.auth ? yes() : no(authDown),
+      'storage': when(facts.storageUp, 'The storage service did not answer'),
+      'storage.signed_urls': when(facts.storageUp, 'The storage service did not answer'),
+      'storage.policies': when(facts.storageUp, 'The storage service did not answer'),
+      'storage.image_transform': facts.ownStack
+        ? no(perProject)
+        : when(facts.storageUp, 'The storage service did not answer'),
+      'storage.resumable_uploads': when(facts.storageUp, 'The storage service did not answer'),
+      'realtime.broadcast': facts.ownStack ? no(perProject) : yes(),
+      'realtime.presence': facts.ownStack ? no(perProject) : yes(),
+      'realtime.postgres_changes': facts.ownStack ? no(perProject) : yes(),
+      'database.sql': yes(),
+      'database.sql_functions': yes(),
+      'database.triggers': yes(),
+      'database.extensions': yes(),
+      'database.sql_policies': yes(),
+      'database.vector': when(has('vector'), 'The vector extension is not installed'),
+      'database.cron': when(has('pg_cron'), 'The pg_cron extension is not installed'),
+      'functions.typescript': no('Server functions are not part of this release'),
+      'functions.php': no('PHP functions run on the PHP edition'),
+      'admin.settings': yes(),
+      'admin.schema_apply': yes(),
+      'admin.export': yes(),
+      'admin.import': yes(),
+      'admin.rows': yes(),
+      'admin.users': facts.auth ? yes() : no(authDown),
+    },
+  }
+}

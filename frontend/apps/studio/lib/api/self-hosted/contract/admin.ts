@@ -1,0 +1,383 @@
+// What the admin API does. The routes in pages/api/socket/v1 check the key and
+// the method, and call in here.
+
+import { runSqlScript } from '../pg-tools'
+import { currentStack } from '../project-stack'
+import { executeQuery } from '../query'
+import {
+  importSql,
+  insertRowsSql,
+  isReservedSchema,
+  parseBundle,
+  qualified,
+  quoteIdent,
+  syncSequencesSql,
+  type BundleTable,
+  type ImportMode,
+} from './bundle'
+import { exportBundle, readTables, type ExportOptions } from './bundle-export'
+import { ContractInputError } from './caller'
+import { buildCapabilities, type CapabilityFacts } from './capabilities'
+
+async function query<T>(sql: string, parameters?: unknown[], readOnly = true): Promise<T[]> {
+  const { data, error } = await executeQuery<T>({ query: sql, parameters, readOnly })
+  if (error) throw error
+  return data ?? []
+}
+
+async function fetchJson(url: string, key: string): Promise<unknown> {
+  try {
+    const response = await fetch(url, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(5000),
+    })
+    return response.ok ? await response.json() : null
+  } catch {
+    return null
+  }
+}
+
+/** What the Auth service says about itself. It holds no secrets: any client may read it. */
+export async function readAuthSettings(): Promise<CapabilityFacts['auth']> {
+  const stack = currentStack()
+  const settings = await fetchJson(`${stack.apiUrl}/auth/v1/settings`, stack.anonKey)
+  return settings && typeof settings === 'object' ? (settings as CapabilityFacts['auth']) : null
+}
+
+async function readDatabase() {
+  const [{ version } = { version: '' }] = await query<{ version: string }>(
+    `select current_setting('server_version') as version`
+  )
+  const extensions = await query<{ extname: string }>(
+    `select extname from pg_extension where extname <> 'plpgsql' order by 1`
+  )
+  return { version, extensions: extensions.map((row) => row.extname) }
+}
+
+export async function readCapabilities() {
+  const stack = currentStack()
+  const [database, auth, buckets] = await Promise.all([
+    readDatabase(),
+    readAuthSettings(),
+    fetchJson(`${stack.apiUrl}/storage/v1/bucket`, stack.serviceKey),
+  ])
+  const facts: CapabilityFacts = {
+    ref: stack.ref,
+    ownStack: stack.kind === 'stack',
+    databaseVersion: database.version,
+    extensions: database.extensions,
+    auth,
+    storageUp: Array.isArray(buckets),
+  }
+  return buildCapabilities(facts)
+}
+
+export async function readSettings(projectName: string) {
+  const stack = currentStack()
+  const [database, auth, schemas] = await Promise.all([
+    readDatabase(),
+    readAuthSettings(),
+    query<{ schemas: string | null }>(
+      `select current_setting('pgrst.db_schemas', true) as schemas`
+    ).catch(() => []),
+  ])
+  return {
+    project: { ref: stack.ref, name: projectName },
+    api: {
+      url: stack.publicUrl,
+      schemas: (schemas[0]?.schemas || process.env.PGRST_DB_SCHEMAS || 'public')
+        .split(',')
+        .map((schema) => schema.trim())
+        .filter(Boolean),
+    },
+    auth: auth ?? null,
+    database: { engine: 'postgres', ...database },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Schema
+// ---------------------------------------------------------------------------
+
+export async function applySchema(sql: unknown, dryRun: boolean) {
+  if (typeof sql !== 'string' || !sql.trim()) {
+    throw new ContractInputError('Send the SQL to apply as { "sql": "..." }')
+  }
+  // The Data API learns of the change in the same transaction that makes it
+  await runSqlScript(`${sql}\n;\nnotify pgrst, 'reload schema';\n`, { dryRun })
+  return { applied: !dryRun, dry_run: dryRun }
+}
+
+// ---------------------------------------------------------------------------
+// Bundle
+// ---------------------------------------------------------------------------
+
+export async function exportProject(options: ExportOptions) {
+  return exportBundle({ ...options, authSettings: (await readAuthSettings()) ?? {} })
+}
+
+export function schemasOf(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const schemas = String(value)
+    .split(',')
+    .map((schema) => schema.trim())
+    .filter(Boolean)
+  for (const schema of schemas) {
+    if (isReservedSchema(schema)) {
+      throw new ContractInputError(`The schema "${schema}" belongs to Socket and is not exported`)
+    }
+  }
+  return schemas
+}
+
+export function importModeOf(value: unknown): ImportMode {
+  if (value === undefined || value === null || value === '' || value === 'create') return 'create'
+  if (value === 'replace') return 'replace'
+  throw new ContractInputError('mode is "create" or "replace"')
+}
+
+export async function importProject(envelope: unknown, mode: ImportMode, dryRun: boolean) {
+  const bundle = parseBundle(envelope)
+  await runSqlScript(importSql(bundle, mode), { dryRun })
+  return {
+    imported: !dryRun,
+    dry_run: dryRun,
+    mode,
+    summary: {
+      schemas: bundle.schema.schemas,
+      tables: bundle.schema.tables.length,
+      policies: bundle.policies.length,
+      buckets: bundle.buckets.length,
+      seeded_tables: bundle.seeds.map((seed) => `${seed.table.schema}.${seed.table.name}`),
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+export const ROWS_PAGE_DEFAULT = 1000
+export const ROWS_PAGE_MAX = 5000
+
+export function parseTableName(value: unknown): { schema: string; name: string } {
+  if (typeof value !== 'string' || !value) {
+    throw new ContractInputError('Name the table as "table" or "schema.table"')
+  }
+  const parts = value.split('.')
+  if (parts.length > 2 || parts.some((part) => !part)) {
+    throw new ContractInputError('Name the table as "table" or "schema.table"')
+  }
+  const [schema, name] = parts.length === 2 ? parts : ['public', parts[0]]
+  if (isReservedSchema(schema)) {
+    throw new ContractInputError(`The rows API does not serve the schema "${schema}"`)
+  }
+  return { schema, name }
+}
+
+async function findTable(value: unknown): Promise<BundleTable> {
+  const { schema, name } = parseTableName(value)
+  const table = (await readTables([schema])).find((candidate) => candidate.name === name)
+  if (!table) throw new ContractInputError(`There is no table ${schema}.${name}`)
+  return table
+}
+
+export const encodeCursor = (value: unknown) =>
+  Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
+
+export function decodeCursor(value: unknown): unknown {
+  if (value === undefined || value === null || value === '') return null
+  try {
+    return JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'))
+  } catch {
+    throw new ContractInputError('"after" is not a cursor this API gave out')
+  }
+}
+
+export function pageSize(value: unknown, fallback = ROWS_PAGE_DEFAULT, max = ROWS_PAGE_MAX) {
+  if (value === undefined || value === null || value === '') return fallback
+  const size = Number(value)
+  if (!Number.isInteger(size) || size < 1) throw new ContractInputError('"limit" is a whole number above 0')
+  return Math.min(size, max)
+}
+
+/**
+ * One page of a table, in primary key order. `next` goes into `after` for the page that
+ * follows, so a copy that stops half way picks up where it stopped. A table with no
+ * primary key is read by position, which is only steady while nobody writes to it.
+ */
+export async function readRows(tableName: unknown, after: unknown, limit: unknown) {
+  const table = await findTable(tableName)
+  const size = pageSize(limit)
+  const cursor = decodeCursor(after)
+  const name = qualified(table.schema, table.name)
+  const key = table.primary_key
+
+  let found: { row: Record<string, unknown> }[]
+  if (key.length > 0) {
+    const types = key.map(
+      (column) => table.columns.find((candidate) => candidate.name === column)!.native_type
+    )
+    if (cursor !== null && (!Array.isArray(cursor) || cursor.length !== key.length)) {
+      throw new ContractInputError('"after" is not a cursor for this table')
+    }
+    const columns = key.map(quoteIdent).join(', ')
+    const where = cursor
+      ? `where (${columns}) > (${types.map((type, index) => `$${index + 1}::${type}`).join(', ')})`
+      : ''
+    found = await query(
+      `select to_jsonb(t) as row from ${name} t ${where} order by ${columns} limit ${size + 1}`,
+      cursor ? (cursor as unknown[]) : undefined
+    )
+  } else {
+    const offset = cursor === null ? 0 : Number(cursor)
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new ContractInputError('"after" is not a cursor for this table')
+    }
+    found = await query(
+      `select to_jsonb(t) as row from ${name} t order by ctid limit ${size + 1} offset ${offset}`
+    )
+    const more = found.length > size
+    const page = found.slice(0, size).map((entry) => entry.row)
+    return {
+      table: `${table.schema}.${table.name}`,
+      primary_key: key,
+      rows: page,
+      next: more ? encodeCursor(offset + size) : null,
+    }
+  }
+
+  const more = found.length > size
+  const page = found.slice(0, size).map((entry) => entry.row)
+  const last = page[page.length - 1]
+  return {
+    table: `${table.schema}.${table.name}`,
+    primary_key: key,
+    rows: page,
+    next: more && last ? encodeCursor(key.map((column) => last[column])) : null,
+  }
+}
+
+export async function writeRows(tableName: unknown, rows: unknown, onConflict: unknown) {
+  const table = await findTable(tableName)
+  if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw new ContractInputError('Send the rows as { "table": "...", "rows": [ { ... } ] }')
+  }
+  if (rows.length > ROWS_PAGE_MAX) {
+    throw new ContractInputError(`Send at most ${ROWS_PAGE_MAX} rows at a time`)
+  }
+  const conflict = onConflict === undefined || onConflict === null ? 'error' : onConflict
+  if (conflict !== 'error' && conflict !== 'skip') {
+    throw new ContractInputError('on_conflict is "error" or "skip"')
+  }
+  if (rows.length === 0) return { table: `${table.schema}.${table.name}`, inserted: 0, skipped: 0 }
+
+  const [{ inserted }] = await query<{ inserted: number }>(
+    insertRowsSql(table, rows as Record<string, unknown>[], conflict),
+    [JSON.stringify(rows)],
+    false
+  )
+  for (const statement of syncSequencesSql(table)) await query(statement, undefined, false)
+  return {
+    table: `${table.schema}.${table.name}`,
+    inserted,
+    skipped: rows.length - inserted,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+export const USERS_PAGE_DEFAULT = 500
+export const USERS_PAGE_MAX = 1000
+
+const USER_COLUMNS = `id uuid, aud text, role text, email text, phone text, encrypted_password text,
+  email_confirmed_at timestamptz, phone_confirmed_at timestamptz, raw_app_meta_data jsonb,
+  raw_user_meta_data jsonb, created_at timestamptz, updated_at timestamptz,
+  banned_until timestamptz, is_anonymous boolean, is_sso_user boolean`
+
+/**
+ * One page of the project's users, with their password hashes, so that they can sign in
+ * on another install without a reset. This is the most sensitive answer the admin API gives.
+ */
+export async function readUsers(after: unknown, limit: unknown) {
+  const size = pageSize(limit, USERS_PAGE_DEFAULT, USERS_PAGE_MAX)
+  const cursor = decodeCursor(after)
+  if (cursor !== null && typeof cursor !== 'string') {
+    throw new ContractInputError('"after" is not a cursor this API gave out')
+  }
+  const found = await query<{ user: Record<string, unknown> }>(
+    `select jsonb_build_object(
+        'id', u.id, 'aud', u.aud, 'role', u.role, 'email', u.email, 'phone', u.phone,
+        'encrypted_password', u.encrypted_password,
+        'email_confirmed_at', u.email_confirmed_at, 'phone_confirmed_at', u.phone_confirmed_at,
+        'raw_app_meta_data', u.raw_app_meta_data, 'raw_user_meta_data', u.raw_user_meta_data,
+        'created_at', u.created_at, 'updated_at', u.updated_at, 'banned_until', u.banned_until,
+        'is_anonymous', u.is_anonymous, 'is_sso_user', u.is_sso_user,
+        'identities', coalesce((select jsonb_agg(jsonb_build_object(
+            'provider', i.provider, 'provider_id', i.provider_id,
+            'identity_data', i.identity_data, 'last_sign_in_at', i.last_sign_in_at,
+            'created_at', i.created_at, 'updated_at', i.updated_at) order by i.created_at)
+          from auth.identities i where i.user_id = u.id), '[]'::jsonb)
+      ) as "user"
+     from auth.users u
+     ${cursor ? 'where u.id > $1::uuid' : ''}
+     order by u.id limit ${size + 1}`,
+    cursor ? [cursor] : undefined
+  )
+  const more = found.length > size
+  const users = found.slice(0, size).map((entry) => entry.user)
+  const last = users[users.length - 1]
+  return { users, next: more && last ? encodeCursor(last.id) : null }
+}
+
+/** Adds users that are not here yet. One whose id, email or phone is taken is skipped. */
+export async function writeUsers(users: unknown) {
+  if (!Array.isArray(users) || users.some((user) => !user || typeof user !== 'object' || !user.id)) {
+    throw new ContractInputError('Send the users as { "users": [ { "id": "...", ... } ] }')
+  }
+  if (users.length > USERS_PAGE_MAX) {
+    throw new ContractInputError(`Send at most ${USERS_PAGE_MAX} users at a time`)
+  }
+  if (users.length === 0) return { imported: 0, skipped: 0 }
+
+  const payload = JSON.stringify(users)
+  const arrived = await query<{ id: string }>(
+    `insert into auth.users (instance_id, id, aud, role, email, phone, encrypted_password,
+        email_confirmed_at, phone_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+        created_at, updated_at, banned_until, is_anonymous, is_sso_user,
+        confirmation_token, recovery_token, email_change_token_new, email_change)
+     select '00000000-0000-0000-0000-000000000000', x.id, coalesce(x.aud, 'authenticated'),
+        coalesce(x.role, 'authenticated'), x.email, x.phone, x.encrypted_password,
+        x.email_confirmed_at, x.phone_confirmed_at,
+        coalesce(x.raw_app_meta_data, '{}'::jsonb), coalesce(x.raw_user_meta_data, '{}'::jsonb),
+        coalesce(x.created_at, now()), coalesce(x.updated_at, now()), x.banned_until,
+        coalesce(x.is_anonymous, false), coalesce(x.is_sso_user, false), '', '', '', ''
+     from jsonb_to_recordset($1::jsonb) as x(${USER_COLUMNS})
+     on conflict do nothing
+     returning id`,
+    [payload],
+    false
+  )
+  const ids = arrived.map((row) => row.id)
+  if (ids.length > 0) {
+    // Only for the users that just arrived: a skipped one keeps the sign-ins it has
+    await query(
+      `insert into auth.identities (provider_id, user_id, identity_data, provider,
+          last_sign_in_at, created_at, updated_at)
+       select i.provider_id, (u.value->>'id')::uuid, coalesce(i.identity_data, '{}'::jsonb),
+          i.provider, i.last_sign_in_at, coalesce(i.created_at, now()), coalesce(i.updated_at, now())
+       from jsonb_array_elements($1::jsonb) as u(value)
+       cross join lateral jsonb_to_recordset(coalesce(u.value->'identities', '[]'::jsonb))
+         as i(provider text, provider_id text, identity_data jsonb, last_sign_in_at timestamptz,
+              created_at timestamptz, updated_at timestamptz)
+       where (u.value->>'id')::uuid = any($2::uuid[]) and i.provider is not null
+         and i.provider_id is not null
+       on conflict do nothing`,
+      [payload, ids],
+      false
+    )
+  }
+  return { imported: ids.length, skipped: users.length - ids.length }
+}

@@ -24,8 +24,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
+OPERATOR_SCRIPTS = ["restore-backup.sh", "repair-storage-files.sh"]
+
+
 def bundle_files(root=ROOT):
-    files = ["docker-compose.yml", "volumes/api/kong.yml", ".env.example", "restore-backup.sh"]
+    files = ["docker-compose.yml", "volumes/api/kong.yml", ".env.example"]
+    # Scripts an operator runs by hand on the server. Never smoke-test.sh: it wipes volumes.
+    files += [name for name in OPERATOR_SCRIPTS if (root / name).is_file()]
     files += sorted(f"volumes/db/{path.name}" for path in (root / "volumes/db").glob("*.sql"))
     return files
 
