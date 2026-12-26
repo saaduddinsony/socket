@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "Next-Generation Standalone Open-Source BaaS with Native Multi-Tenancy, Autonomous AI Agents, and Bencho Design System.",
   "repository": "https://github.com/saaduddinsony/socket",
+  "website": "https://trysocket.dev",
+  "documentation": "https://trysocket.dev/docs/",
   "logo": "https://raw.githubusercontent.com/saaduddinsony/socket/main/frontend/apps/studio/public/img/socket-dark-logo.svg",
   "composePath": "docker-compose.yml",
   "envPath": ".env.example",

@@ -355,10 +355,11 @@ SELECT
 FROM ${sampleSchema}.products
 WHERE stock_quantity < 10;`
 
+  const apiOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'
   const restSnippet = `// PostgREST exposes your foreign MySQL tables automatically!
 // Requesting foreign MySQL data via Socket REST API:
 
-curl -X GET 'https://backend.freightsolution.xyz/rest/v1/${sampleSchema}.products?price=gt.50' \\
+curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
   -H "apikey: <YOUR_ANON_OR_SERVICE_KEY>" \\
   -H "Authorization: Bearer <YOUR_ANON_OR_SERVICE_KEY>"`
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  Socket BaaS — Production 1-Click Installer
+#  https://trysocket.dev
 #  https://github.com/saaduddinsony/socket
 #  License: Apache 2.0
 # =============================================================================
@@ -41,6 +42,7 @@ print_banner() {
  |____/ \___/ \___|_|\_\___|\__|
 
   Next-Gen Open-Source BaaS with Native Multi-Tenancy & AI
+  https://trysocket.dev
   https://github.com/saaduddinsony/socket
 EOF
     echo ""
@@ -119,51 +121,48 @@ main() {
 
     # 4. Generate Cryptographic Keys if missing
     log_info "Ensuring cryptographic secrets are provisioned..."
-    if command -v python3 &> /dev/null && python3 -c "import jwt, cryptography" 2>/dev/null; then
+
+    # Value of a key in .env, empty when the key is missing
+    get_env() {
+        sed -n "s/^$1=//p" .env | tail -n 1
+    }
+
+    # Write a key only when it is missing or empty: replacing a secret on an
+    # existing install locks it out of its own database.
+    set_env_if_empty() {
+        [ -n "$(get_env "$1")" ] && return 0
+        sed -i.bak "/^$1=/d" .env && rm -f .env.bak
+        [ -z "$(tail -c 1 .env)" ] || echo >> .env
+        printf '%s=%s\n' "$1" "$2" >> .env
+    }
+
+    HAS_SECRETS=""
+    for key in POSTGRES_PASSWORD JWT_SECRET ANON_KEY SERVICE_ROLE_KEY DASHBOARD_USERNAME \
+        DASHBOARD_PASSWORD PG_META_CRYPTO_KEY SECRET_KEY_BASE API_KEY_ENCRYPTION_KEY; do
+        if [ -n "$(get_env "$key")" ]; then HAS_SECRETS="yes"; fi
+    done
+
+    # gen-keys.py refuses to run when .env already holds secrets, so it is only
+    # for a fresh .env. Otherwise fill in whatever is missing with OpenSSL.
+    if [ -z "$HAS_SECRETS" ] && command -v python3 &> /dev/null && python3 -c "import jwt, cryptography" 2>/dev/null; then
         python3 gen-keys.py
     else
-        # Pure Bash + OpenSSL fallback key generator
-        log_info "Provisioning cryptographic keys using OpenSSL..."
+        set_env_if_empty "POSTGRES_PASSWORD" "$(openssl rand -hex 16)"
+        set_env_if_empty "JWT_SECRET" "$(openssl rand -hex 32)"
+        set_env_if_empty "SECRET_KEY_BASE" "$(openssl rand -hex 32)"
+        set_env_if_empty "PG_META_CRYPTO_KEY" "$(openssl rand -hex 16)"
+        # Fernet key: must be URL-safe base64
+        set_env_if_empty "API_KEY_ENCRYPTION_KEY" "$(openssl rand -base64 32 | tr '+/' '-_')"
+        set_env_if_empty "DASHBOARD_USERNAME" "admin"
+        set_env_if_empty "DASHBOARD_PASSWORD" "$(openssl rand -hex 12)"
 
-        # Read or generate secrets
-        POSTGRES_PASSWORD=$(openssl rand -hex 16)
-        JWT_SECRET=$(openssl rand -hex 32)
-        SECRET_KEY_BASE=$(openssl rand -hex 32)
-        PG_META_CRYPTO_KEY=$(openssl rand -hex 16)
-        API_KEY_ENCRYPTION_KEY=$(openssl rand -base64 32)
-        DASHBOARD_USERNAME="admin"
-        DASHBOARD_PASSWORD=$(openssl rand -hex 12)
-
+        # Sign with the secret that is in .env, which may be an existing one
+        JWT_SECRET=$(get_env JWT_SECRET)
         NOW=$(date +%s)
         EXP=$((NOW + 157680000)) # 5 years
-
-        ANON_PAYLOAD="{\"role\":\"anon\",\"iss\":\"socket\",\"iat\":$NOW,\"exp\":$EXP}"
-        SERVICE_PAYLOAD="{\"role\":\"service_role\",\"iss\":\"socket\",\"iat\":$NOW,\"exp\":$EXP}"
-
-        ANON_KEY=$(sign_jwt "$ANON_PAYLOAD" "$JWT_SECRET")
-        SERVICE_ROLE_KEY=$(sign_jwt "$SERVICE_PAYLOAD" "$JWT_SECRET")
-
-        # Replace in .env
-        set_env() {
-            local key="$1"
-            local val="$2"
-            if grep -q "^${key}=" .env; then
-                sed -i.bak "s|^${key}=.*|${key}=${val}|" .env && rm -f .env.bak
-            else
-                printf "%s=%s\n" "$key" "$val" >> .env
-            fi
-        }
-
-        # Only set if empty or unset
-        if grep -E "^POSTGRES_PASSWORD=($|\s)" .env >/dev/null 2>&1; then set_env "POSTGRES_PASSWORD" "$POSTGRES_PASSWORD"; fi
-        if grep -E "^JWT_SECRET=($|\s)" .env >/dev/null 2>&1; then set_env "JWT_SECRET" "$JWT_SECRET"; fi
-        if grep -E "^ANON_KEY=($|\s)" .env >/dev/null 2>&1; then set_env "ANON_KEY" "$ANON_KEY"; fi
-        if grep -E "^SERVICE_ROLE_KEY=($|\s)" .env >/dev/null 2>&1; then set_env "SERVICE_ROLE_KEY" "$SERVICE_ROLE_KEY"; fi
-        if grep -E "^DASHBOARD_USERNAME=($|\s)" .env >/dev/null 2>&1; then set_env "DASHBOARD_USERNAME" "$DASHBOARD_USERNAME"; fi
-        if grep -E "^DASHBOARD_PASSWORD=($|\s)" .env >/dev/null 2>&1; then set_env "DASHBOARD_PASSWORD" "$DASHBOARD_PASSWORD"; fi
-        if grep -E "^SECRET_KEY_BASE=($|\s)" .env >/dev/null 2>&1; then set_env "SECRET_KEY_BASE" "$SECRET_KEY_BASE"; fi
-        if grep -E "^PG_META_CRYPTO_KEY=($|\s)" .env >/dev/null 2>&1; then set_env "PG_META_CRYPTO_KEY" "$PG_META_CRYPTO_KEY"; fi
-        if grep -E "^API_KEY_ENCRYPTION_KEY=($|\s)" .env >/dev/null 2>&1; then set_env "API_KEY_ENCRYPTION_KEY" "$API_KEY_ENCRYPTION_KEY"; fi
+        set_env_if_empty "ANON_KEY" "$(sign_jwt "{\"role\":\"anon\",\"iss\":\"socket\",\"iat\":$NOW,\"exp\":$EXP}" "$JWT_SECRET")"
+        set_env_if_empty "SERVICE_ROLE_KEY" "$(sign_jwt "{\"role\":\"service_role\",\"iss\":\"socket\",\"iat\":$NOW,\"exp\":$EXP}" "$JWT_SECRET")"
+        chmod 600 .env
     fi
 
     # 5. Pull & Start Containers
@@ -188,6 +187,7 @@ main() {
     printf "${BOLD}👉 Studio Dashboard:${RESET}    http://%s:8000\n" "$HOST_IP"
     printf "${BOLD}🔑 Username:${RESET}            %s\n" "$DB_USER"
     printf "${BOLD}🔒 Password:${RESET}            %s\n" "$DB_PASS"
+    printf "${BOLD}📖 Setup guide:${RESET}         https://trysocket.dev/docs/\n"
     echo "============================================================================="
     printf "${YELLOW}Next Step:${RESET} Add your OpenAI API key in ${BOLD}.env${RESET} for vector embeddings & AI agents:\n"
     printf "          OPENAI_API_KEY=sk-...\n\n"
