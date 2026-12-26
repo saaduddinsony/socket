@@ -30,6 +30,12 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Logs** · **[image]**
+
+- **Fixed: asking for logs no longer fails with "PROJECT_ANALYTICS_URL is required".**
+  Socket ships without a log service. The MCP `get_logs` tool now answers that logs are
+  not available on this server, and nothing is written to the Studio log.
+
 **Sign-in page** · **[config]** and **[image]**: update the Studio image first, or
 together with `docker-compose.yml` and `volumes/api/kong.yml`. The gateway no longer
 asks for the dashboard login. If the Studio image behind it is older than the sign-in
