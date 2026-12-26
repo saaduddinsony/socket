@@ -625,7 +625,7 @@ services:
   # No dollar signs in the script: compose would read them as variables.
   storage-migrate:
     container_name: default-storage-migrate
-    image: supabase/storage-api:v1.33.0
+    image: supabase/storage-api:v1.112.8
     restart: "no"
     network_mode: none
     volumes:
@@ -654,7 +654,7 @@ services:
 
   storage:
     container_name: default-storage
-    image: supabase/storage-api:v1.33.0
+    image: supabase/storage-api:v1.112.8
     restart: unless-stopped
     volumes:
       - storage-data:/var/lib/storage
@@ -686,6 +686,8 @@ services:
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
       POSTGREST_URL: http://rest:3000
       PGRST_JWT_SECRET: ${JWT_SECRET}
+      # Newer storage-api reads the signing secret from this name
+      AUTH_JWT_SECRET: ${JWT_SECRET}
       DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       REQUEST_ALLOW_X_FORWARDED_PATH: "true"
       FILE_SIZE_LIMIT: 52428800
@@ -733,7 +735,7 @@ services:
 
   realtime:
     container_name: default-realtime
-    image: supabase/realtime:v2.65.3
+    image: supabase/realtime:v2.190.20
     restart: unless-stopped
     networks:
       default:
@@ -769,7 +771,11 @@ services:
       DB_ENC_KEY: subabaserealtime
       API_JWT_SECRET: ${JWT_SECRET}
       SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      # Required by newer Realtime; protects its /metrics endpoint
+      METRICS_JWT_SECRET: ${JWT_SECRET}
       ERL_AFLAGS: -proto_dist inet_tcp
+      # Single node: keep the internal RPC listener on loopback
+      GEN_RPC_SOCKET_IP: 127.0.0.1
       DNS_NODES: "''"
       RLIMIT_NOFILE: "10000"
       APP_NAME: realtime
