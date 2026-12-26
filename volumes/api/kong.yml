@@ -892,6 +892,9 @@ services:
   # fork's apps/studio/Dockerfile (production target) EXPOSEs/binds 3001.
   - name: dashboard
     url: http://studio:3001/
+    # Restoring or copying a database answers when it is done. The default is 1 minute.
+    read_timeout: 3600000
+    write_timeout: 3600000
     routes:
       - name: dashboard-all
         strip_path: true
