@@ -1022,47 +1022,6 @@ export async function acceptSocketInvitation(token: string, userEmail?: string, 
   return { success: true }
 }
 
-export async function getSocketProjectAuthConfig(projectRef: string): Promise<Record<string, any>> {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{
-    project_ref: string
-    config: Record<string, any>
-  }>({
-    query: `SELECT config FROM _socket_metadata.project_auth_config WHERE project_ref = $1`,
-    parameters: [projectRef],
-  })
-
-  if (error || !data || data.length === 0) {
-    return {}
-  }
-
-  const row = data[0]
-  return typeof row.config === 'object' && row.config !== null ? row.config : {}
-}
-
-export async function updateSocketProjectAuthConfig(
-  projectRef: string,
-  updates: Record<string, any>
-): Promise<Record<string, any>> {
-  await ensureMetadataSchema()
-
-  const current = await getSocketProjectAuthConfig(projectRef)
-  const merged = { ...current, ...updates }
-
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.project_auth_config (project_ref, config, updated_at)
-      VALUES ($1, $2::jsonb, NOW())
-      ON CONFLICT (project_ref) DO UPDATE
-      SET config = EXCLUDED.config, updated_at = NOW()
-    `,
-    parameters: [projectRef, JSON.stringify(merged)],
-  })
-
-  return merged
-}
-
 export interface SocketUserProfile {
   id: number
   gotrue_id: string

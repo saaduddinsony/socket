@@ -29,6 +29,7 @@ import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
 import { useValidateSpamMutation, ValidateSpamResponse } from '@/data/auth/validate-spam-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { FormSchema } from '@/types'
 
 interface TemplateEditorProps {
@@ -96,6 +97,21 @@ export const TemplateEditor = ({ template }: TemplateEditorProps) => {
 
     const [subjectKey] = Object.keys(properties)
 
+    const save = () =>
+      updateAuthConfig(
+        { projectRef: projectRef, config: payload },
+        {
+          onSuccess: () => {
+            setIsSavingTemplate(false)
+            setHasUnsavedChanges(false) // Reset the unsaved changes state
+            toast.success('Successfully updated email template')
+          },
+        }
+      )
+
+    // The spam check is a hosted service, a self-hosted install has none to ask
+    if (!IS_PLATFORM) return save()
+
     validateSpam(
       {
         projectRef,
@@ -116,16 +132,7 @@ export const TemplateEditor = ({ template }: TemplateEditorProps) => {
               'Please rectify all spam warnings before saving while using the built-in email service'
             )
           } else {
-            updateAuthConfig(
-              { projectRef: projectRef, config: payload },
-              {
-                onSuccess: () => {
-                  setIsSavingTemplate(false)
-                  setHasUnsavedChanges(false) // Reset the unsaved changes state
-                  toast.success('Successfully updated email template')
-                },
-              }
-            )
+            save()
           }
         },
         onError: () => setIsSavingTemplate(false),
@@ -204,7 +211,7 @@ export const TemplateEditor = ({ template }: TemplateEditorProps) => {
   }, [authConfig, properties, messageSlug, form])
 
   useEffect(() => {
-    if (projectRef && id && !!authConfig) {
+    if (IS_PLATFORM && projectRef && id && !!authConfig) {
       const [subjectKey] = Object.keys(properties)
 
       validateSpam({

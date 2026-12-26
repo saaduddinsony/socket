@@ -1,11 +1,41 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { PermissionAction } from '@supabase/shared-types/out/constants'
+import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
+import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
-export default function RedirectToAuthUsers() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}/auth/users`)
-  }, [ref, router])
-  return null
+import { SmtpForm } from '@/components/interfaces/Auth/SmtpForm/SmtpForm'
+import { AuthEmailsLayout } from '@/components/layouts/AuthLayout/AuthEmailsLayout'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import NoPermission from '@/components/ui/NoPermission'
+import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import type { NextPageWithLayout } from '@/types'
+
+const SmtpPage: NextPageWithLayout = () => {
+  const { can: canReadAuthSettings, isSuccess: isPermissionsLoaded } = useAsyncCheckPermissions(
+    PermissionAction.READ,
+    'custom_config_gotrue'
+  )
+
+  if (!isPermissionsLoaded) {
+    return (
+      <PageSection>
+        <PageSectionContent>
+          <GenericSkeletonLoader />
+        </PageSectionContent>
+      </PageSection>
+    )
+  }
+
+  if (!canReadAuthSettings) {
+    return <NoPermission isFullPage resourceText="access your project's SMTP settings" />
+  }
+
+  return <SmtpForm />
 }
+
+SmtpPage.getLayout = (page) => (
+  <DefaultLayout>
+    <AuthEmailsLayout>{page}</AuthEmailsLayout>
+  </DefaultLayout>
+)
+
+export default SmtpPage

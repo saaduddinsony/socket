@@ -45,66 +45,37 @@ function findItem(menu: ReturnType<typeof generateAuthMenu>, name: string) {
 }
 
 describe('generateAuthMenu', () => {
-  it('platform with all features enabled includes all menu items', () => {
-    const menu = generateAuthMenu(allFeaturesEnabled)
-    const names = flatItemNames(menu)
-
-    expect(names).toContain('Overview')
-    expect(names).toContain('Users')
-    expect(names).toContain('OAuth Apps')
-    expect(names).toContain('Email')
-    expect(names).toContain('Sign In / Providers')
-    expect(names).toContain('OAuth Server')
-    expect(names).toContain('Passkeys')
-    expect(names).toContain('Sessions')
-    expect(names).toContain('Rate Limits')
-    expect(names).toContain('Multi-Factor')
-    expect(names).toContain('URL Configuration')
-    expect(names).toContain('Attack Protection')
-    expect(names).toContain('Auth Hooks')
-    expect(names).toContain('Audit Logs')
-    expect(names).toContain('Performance')
+  it('with all features enabled lists every page that works', () => {
+    expect(flatItemNames(generateAuthMenu(allFeaturesEnabled))).toEqual([
+      'Overview',
+      'Users',
+      'Email',
+      'Policies',
+      'Sign In / Providers',
+      'Sessions',
+      'Rate Limits',
+      'Multi-Factor',
+      'URL Configuration',
+      'Attack Protection',
+    ])
   })
 
-  it('platform with all features disabled shows only core items', () => {
-    const menu = generateAuthMenu(allFeaturesDisabled)
-    const names = flatItemNames(menu)
-
-    expect(names).toContain('Users')
-    expect(names).toContain('OAuth Apps')
-    expect(names).toContain('Policies')
-    expect(names).toContain('OAuth Server')
-    expect(names).toContain('Passkeys')
-    expect(names).toContain('Sessions')
-    expect(names).toContain('URL Configuration')
-    expect(names).toContain('Auth Hooks')
-    expect(names).toContain('Audit Logs')
-
-    expect(names).not.toContain('Overview')
-    expect(names).not.toContain('Email')
-    expect(names).not.toContain('Sign In / Providers')
-    expect(names).not.toContain('Rate Limits')
-    expect(names).not.toContain('Multi-Factor')
-    expect(names).not.toContain('Attack Protection')
-    expect(names).not.toContain('Performance')
+  it('with all features disabled shows only core items', () => {
+    expect(flatItemNames(generateAuthMenu(allFeaturesDisabled))).toEqual([
+      'Users',
+      'Policies',
+      'Sessions',
+      'URL Configuration',
+    ])
   })
 
-  it('self-hosted hides OAuth Apps, Notifications, and platform-only Configuration items', () => {
-    const menu = generateAuthMenu({
-      ...allFeaturesEnabled,
-      isPlatform: false,
-    })
-    const names = flatItemNames(menu)
-    const groupTitles = menu.map((g) => g.title)
-
-    expect(names).not.toContain('OAuth Apps')
-    expect(groupTitles).not.toContain('Notifications')
-
-    // Configuration should only have Policies
-    const configGroup = menu.find((g) => g.title === 'Configuration')!
-    expect(configGroup.items).toHaveLength(1)
-    expect(configGroup.items[0].name).toBe('Policies')
-  })
+  // These pages only redirect: nothing behind them works yet
+  it.each(['OAuth Apps', 'OAuth Server', 'Passkeys', 'Auth Hooks', 'Audit Logs', 'Performance'])(
+    'does not link to %s',
+    (name) => {
+      expect(flatItemNames(generateAuthMenu(allFeaturesEnabled))).not.toContain(name)
+    }
+  )
 
   it('shows Overview when showOverview is true', () => {
     const menu = generateAuthMenu({ ...allFeaturesDisabled, showOverview: true })
@@ -122,7 +93,6 @@ describe('generateAuthMenu', () => {
     ['emails', 'Email'],
     ['multiFactor', 'Multi-Factor'],
     ['attackProtection', 'Attack Protection'],
-    ['performance', 'Performance'],
   ] as const)('feature flag %s toggles %s', (flag, itemName) => {
     const withEnabled = generateAuthMenu({
       ...allFeaturesDisabled,
@@ -140,17 +110,9 @@ describe('generateAuthMenu', () => {
   it('generates correct URLs using the ref parameter', () => {
     const menu = generateAuthMenu({ ...allFeaturesEnabled, ref: 'my-project' })
     const users = findItem(menu, 'Users')
-    const oauthApps = findItem(menu, 'OAuth Apps')
+    const email = findItem(menu, 'Email')
 
     expect(users?.url).toBe('/project/my-project/auth/users')
-    expect(oauthApps?.url).toBe('/project/my-project/auth/oauth-apps')
-  })
-
-  it('hides Passkeys when passkeys feature is false', () => {
-    const menu = generateAuthMenu({
-      ...allFeaturesEnabled,
-      features: { ...allFeaturesEnabled.features, passkeys: false },
-    })
-    expect(flatItemNames(menu)).not.toContain('Passkeys')
+    expect(email?.url).toBe('/project/my-project/auth/templates')
   })
 })
