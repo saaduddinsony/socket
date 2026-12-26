@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  Socket BaaS — Production 1-Click Installer
+#  https://trysocket.dev
 #  https://github.com/saaduddinsony/socket
 #  License: Apache 2.0
 # =============================================================================
@@ -41,6 +42,7 @@ print_banner() {
  |____/ \___/ \___|_|\_\___|\__|
 
   Next-Gen Open-Source BaaS with Native Multi-Tenancy & AI
+  https://trysocket.dev
   https://github.com/saaduddinsony/socket
 EOF
     echo ""
@@ -185,6 +187,7 @@ main() {
     printf "${BOLD}👉 Studio Dashboard:${RESET}    http://%s:8000\n" "$HOST_IP"
     printf "${BOLD}🔑 Username:${RESET}            %s\n" "$DB_USER"
     printf "${BOLD}🔒 Password:${RESET}            %s\n" "$DB_PASS"
+    printf "${BOLD}📖 Setup guide:${RESET}         https://trysocket.dev/docs/\n"
     echo "============================================================================="
     printf "${YELLOW}Next Step:${RESET} Add your OpenAI API key in ${BOLD}.env${RESET} for vector embeddings & AI agents:\n"
     printf "          OPENAI_API_KEY=sk-...\n\n"
