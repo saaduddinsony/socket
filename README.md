@@ -142,7 +142,7 @@ Point your domain at the **`kong`** service on port **8000**, not at `studio`. K
 
 Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
 
-Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included: back up the folder `volumes/storage` yourself.
+Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
 
 To restore, run this on the server. Without a name it lists the backups:
 
