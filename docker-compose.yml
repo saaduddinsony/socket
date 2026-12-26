@@ -813,7 +813,9 @@ services:
       # The older app to continue with, when the server holds more than one
       SOCKET_ADOPT_FROM: ${SOCKET_ADOPT_FROM:-}
     volumes:
-      - /var/lib/docker/volumes:/host-volumes:ro
+      # Where Docker keeps its volumes on the server. Rootless Docker and a moved
+      # data folder keep them elsewhere: set SOCKET_DOCKER_VOLUMES_DIR in .env.
+      - ${SOCKET_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}:/host-volumes:ro
       - storage-data:/uploads
       - default_db-data:/new/db-data
       - default_db-config:/new/db-config
