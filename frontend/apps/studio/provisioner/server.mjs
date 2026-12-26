@@ -10,6 +10,8 @@ import { mergeKongConfig } from './kong.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
+  maxProjects,
+  projectRefsFromContainerNames,
   projectNames,
   projectVolumes,
   PROJECT_ROLES,
@@ -19,6 +21,7 @@ const PORT = Number(process.env.PROVISIONER_PORT || 3002)
 const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
 const KONG = process.env.KONG_CONTAINER || `${PREFIX}kong`
 const KONG_BASE_CONFIG = '/home/kong/kong.yml'
+const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
 
 export function provisionerToken(jwtSecret) {
   return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
@@ -238,6 +241,12 @@ function authorized(request, token) {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected)
 }
 
+async function existingProjectRefs() {
+  const filters = encodeURIComponent(JSON.stringify({ name: ['^/socket-'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  return projectRefsFromContainerNames((data ?? []).flatMap((container) => container.Names ?? []))
+}
+
 async function route(request) {
   const url = new URL(request.url, 'http://provisioner')
   const parts = url.pathname.split('/').filter(Boolean)
@@ -258,6 +267,19 @@ async function route(request) {
       throw new HttpError(409, `Project ${ref} is already being created`)
     if (await inspectContainer(projectNames(ref).db))
       throw new HttpError(409, `Project ${ref} already has a stack`)
+    // Paused projects count too: they keep their place and can be resumed at any time
+    const existing = await existingProjectRefs()
+    const beingCreated = [...jobs].filter(
+      ([other, job]) => job.state === 'running' && !existing.includes(other)
+    ).length
+    if (existing.length + beingCreated >= MAX_PROJECTS) {
+      throw new HttpError(
+        409,
+        MAX_PROJECTS === 0
+          ? 'Creating projects is turned off on this server (SOCKET_MAX_PROJECTS=0).'
+          : `This server is set to hold at most ${MAX_PROJECTS} projects besides the default one, and it has ${existing.length + beingCreated}. Delete a project, or raise SOCKET_MAX_PROJECTS in the .env file and run docker compose up -d. Each running project needs about 250 MB of memory.`
+      )
+    }
     // Fail on bad input now, not in the background
     const { base, network } = await baseStack()
     buildProjectContainers({ ...body, ref, base, network })

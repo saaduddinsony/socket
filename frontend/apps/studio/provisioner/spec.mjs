@@ -173,3 +173,26 @@ export function buildProjectContainers({
 
   return [db, auth, rest, storage]
 }
+
+/** How many projects with a stack of their own a server may hold, when the operator sets nothing. */
+export const DEFAULT_MAX_PROJECTS = 5
+
+/**
+ * The limit from SOCKET_MAX_PROJECTS. Every project costs memory, so there is always a limit:
+ * anything that is not a whole number of 0 or more falls back to the default. 0 turns creation off.
+ */
+export function maxProjects(value) {
+  const text = String(value ?? '').trim()
+  if (!/^\d{1,4}$/.test(text)) return DEFAULT_MAX_PROJECTS
+  return Number(text)
+}
+
+/** The refs of the projects whose database container exists, from Docker's container names. */
+export function projectRefsFromContainerNames(names) {
+  const refs = new Set()
+  for (const name of names) {
+    const match = /^\/?socket-([a-z][a-z0-9]{3,39})-db$/.exec(String(name))
+    if (match) refs.add(match[1])
+  }
+  return [...refs].sort()
+}

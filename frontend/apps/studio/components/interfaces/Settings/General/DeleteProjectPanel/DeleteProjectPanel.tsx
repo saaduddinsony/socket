@@ -18,12 +18,17 @@ export const DeleteProjectPanel = () => {
 
   if (project === undefined) return null
 
-  const title =
-    selectedOrganization?.managed_by === 'vercel-marketplace'
+  // Self-hosted, a project with a stack of its own: Studio cannot back it up yet
+  const hasOwnStack = (project as { stack_kind?: string }).stack_kind === 'stack'
+
+  const title = hasOwnStack
+    ? 'Deleting this project stops its database, Auth, API and storage at once.'
+    : selectedOrganization?.managed_by === 'vercel-marketplace'
       ? 'Deleting this project will also remove your database and uninstall the resource on Vercel.'
       : 'Deleting this project will also remove your database.'
-  const description =
-    selectedOrganization?.managed_by === 'vercel-marketplace'
+  const description = hasOwnStack
+    ? 'Studio cannot back up this project yet, so export anything you want to keep first. Its data stays on the server for 7 days and is then removed for good. During those days it can only be brought back by hand on the server, not from Studio.'
+    : selectedOrganization?.managed_by === 'vercel-marketplace'
       ? 'Make sure you have made a backup if you want to keep your data, and that no Vercel project is connected to this resource.'
       : 'Make sure you have made a backup if you want to keep your data.'
 

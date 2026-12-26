@@ -76,7 +76,10 @@ describe('apiWrapper on a self-hosted server', () => {
     await apiWrapper(data as unknown as NextApiRequest, res, handler)
     expect(handler).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(503)
-    expect(res.json).toHaveBeenCalledWith({ error: { message: 'This project is paused' } })
+    expect(res.json).toHaveBeenCalledWith({
+      message: 'This project is paused',
+      error: { message: 'This project is paused' },
+    })
 
     for (const url of [
       '/api/platform/projects/abcdefghij',

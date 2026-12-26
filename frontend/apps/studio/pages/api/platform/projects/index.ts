@@ -78,8 +78,10 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
     })
   } catch (error: any) {
     const status = error instanceof ProvisionerError ? error.status : 500
-    return res
-      .status(status)
-      .json({ error: { message: error.message || 'Failed to create project' } })
+    return res.status(status).json({
+      // The dashboard shows `message`; `error` is what the other routes answer with
+      message: error.message || 'Failed to create project',
+      error: { message: error.message || 'Failed to create project' },
+    })
   }
 }

@@ -44,6 +44,14 @@ Updating only some of them can lock you out of the dashboard.
   **[config]** This needs the new `provisioner` service in `docker-compose.yml`, which is
   the only service with access to Docker (`/var/run/docker.sock`). Without it Studio
   explains that projects cannot be created.
+  **The `provisioner` can start containers, which makes it as powerful as root on the
+  server.** It has no published port, takes a fixed set of requests from Studio only, and
+  runs with no extra privileges and a read-only filesystem. Leave the service out if you
+  do not want projects to be created on a server.
+  **[config]** `SOCKET_MAX_PROJECTS` (default 5) is how many such projects a server may
+  hold; paused ones count, and 0 turns creating projects off.
+  **Studio does not back up these projects yet.** The create screen asks you to confirm
+  that, and the delete warning says so. Backups per project come in a later release.
   Realtime, backups, observability, branches and the AI features still cover the default
   project only, and say so on other projects.
   Projects created before this release are not changed: their data stays in the default

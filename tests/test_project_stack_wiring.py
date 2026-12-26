@@ -33,3 +33,19 @@ def test_studio_knows_where_the_helper_is():
     studio = _service_block(_compose_text(), "studio")
     assert "SOCKET_PROVISIONER_URL: http://default-provisioner:3002" in studio
     assert "container_name: default-provisioner" in _service_block(_compose_text(), "provisioner")
+
+
+def test_helper_gets_nothing_beyond_the_docker_socket():
+    helper = _service_block(_compose_text(), "provisioner")
+    assert re.search(r"cap_drop:\s*\n\s+- ALL", helper)
+    assert "no-new-privileges:true" in helper
+    assert re.search(r"^\s+read_only: true", helper, re.M)
+    assert "privileged" not in helper
+    # The socket is its only mount
+    assert len(re.findall(r"^\s+- \S+:\S+", helper.split("volumes:")[1], re.M)) == 1
+
+
+def test_operator_can_set_the_project_limit():
+    helper = _service_block(_compose_text(), "provisioner")
+    assert "SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}" in helper
+    assert "SOCKET_MAX_PROJECTS=5" in (OSS / ".env.example").read_text()

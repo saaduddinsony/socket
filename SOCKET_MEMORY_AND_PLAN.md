@@ -188,6 +188,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    The provisioner finds `default-db`, `default-auth`, `default-rest`, `default-storage` and `default-kong` by name and copies their settings.
 19. **A deleted or paused project must never fall back to the default stack**:
    `apiWrapper` answers 404 for a deleted project and 503 "This project is paused" for the data of a paused one. Only the routes about the project itself (details, keys, status, resume, delete) still run. An unset value from `stackEnv()` is `undefined`, as in `process.env`, so `??` fallbacks keep working.
+20. **Do not put a generic Docker socket proxy in front of the provisioner and call it safe**:
+   The provisioner has to create containers, and whoever may create a container with any mount is root on the server. An allowlist of Docker endpoints does not change that. What limits it is its own fixed request set (names `socket-<ref>-…`, settings copied from the default containers, no image, command or mount from the caller), `cap_drop: ALL`, `no-new-privileges`, a read-only filesystem and no published port. `SOCKET_MAX_PROJECTS` (default 5) is enforced in the provisioner, not only in Studio.
 
 ---
 

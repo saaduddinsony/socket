@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import { mergeKongConfig, readCorsOrigin } from './kong.mjs'
-import { assertProjectRef, buildProjectContainers, projectNames, projectVolumes } from './spec.mjs'
+import {
+  assertProjectRef,
+  buildProjectContainers,
+  maxProjects,
+  projectNames,
+  projectRefsFromContainerNames,
+  projectVolumes,
+} from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
   Config: {
@@ -250,5 +257,35 @@ describe('mergeKongConfig', () => {
     expect(() => mergeKongConfig(KONG, [{ ...project, anonKey: 'key\n      - other' }])).toThrow()
     expect(() => mergeKongConfig(KONG, [project, project])).toThrow(/twice/)
     expect(() => mergeKongConfig('nothing here', [project])).toThrow(/consumers/)
+  })
+})
+
+describe('the limit on the number of projects', () => {
+  it('is 5 unless the operator sets a whole number', () => {
+    expect(maxProjects(undefined)).toBe(5)
+    expect(maxProjects('')).toBe(5)
+    expect(maxProjects('12')).toBe(12)
+    expect(maxProjects(' 3 ')).toBe(3)
+    expect(maxProjects('0')).toBe(0)
+  })
+
+  it('never becomes "no limit" through a wrong value', () => {
+    for (const value of ['-1', 'many', '2.5', '1e9', 'Infinity', '99999']) {
+      expect(maxProjects(value), value).toBe(5)
+    }
+  })
+
+  it('counts a project once, by its database container, and nothing else on the server', () => {
+    expect(
+      projectRefsFromContainerNames([
+        '/socket-bbbbbbbb-db',
+        '/socket-bbbbbbbb-auth',
+        '/socket-aaaaaaaa-db',
+        '/default-db',
+        '/socket-proxy',
+        '/my-socket-aaaaaaaa-db',
+        '/socket-UPPER-db',
+      ])
+    ).toEqual(['aaaaaaaa', 'bbbbbbbb'])
   })
 })

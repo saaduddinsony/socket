@@ -27,8 +27,16 @@ describe('NewProjectForm on a self-hosted server', () => {
     expect(screen.queryByText(/Bring your own LLM keys/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/AI service pods/i)).not.toBeInTheDocument()
 
+    // Nothing is created until the person has confirmed that there are no backups yet
+    const create = screen.getByRole('button', { name: /Create new project/i })
     fireEvent.change(screen.getByLabelText(/Project name/i), { target: { value: 'Shop' } })
-    fireEvent.click(screen.getByRole('button', { name: /Create new project/i }))
+    expect(create).toBeDisabled()
+    fireEvent.click(create)
+    expect(onCreate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByLabelText(/Socket does not back up this project yet/i))
+    expect(create).toBeEnabled()
+    fireEvent.click(create)
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Shop' }))
   })
 })

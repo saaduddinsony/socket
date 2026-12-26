@@ -50,7 +50,8 @@ async function apiWrapper(
       // A paused project has no services to ask. Only the routes about the project itself
       // (its details, keys, status, resume and delete) still answer.
       if (isProjectStackPaused(ref) && !PROJECT_ITSELF.test(req.url ?? '')) {
-        return res.status(503).json({ error: { message: 'This project is paused' } })
+        const message = 'This project is paused'
+        return res.status(503).json({ message, error: { message } })
       }
       return runWithProjectStack(stack, () => handler(req, res, claims))
     }

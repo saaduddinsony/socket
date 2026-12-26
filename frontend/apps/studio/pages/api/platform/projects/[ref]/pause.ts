@@ -26,6 +26,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(200).json({ ref, status: 'INACTIVE' })
   } catch (error: any) {
     const status = error instanceof ProvisionerError ? error.status : 400
-    return res.status(status).json({ error: { message: error.message } })
+    return res.status(status).json({ message: error.message, error: { message: error.message } })
   }
 }
