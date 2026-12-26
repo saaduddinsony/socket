@@ -3,7 +3,9 @@ import type { NextRequest } from 'next/server'
 import { IS_PLATFORM } from '@/lib/constants'
 
 export const config = {
-  matcher: '/api/:function*',
+  // Next.js buffers the body of every request that passes here and cuts it off at
+  // 10 MB, without an error. Database files to import are larger, so they skip it.
+  matcher: '/api/((?!platform/database/[^/]+/import$).*)',
 }
 
 // [Joshen] Return 404 for all next.js API endpoints EXCEPT the ones we use in hosted:

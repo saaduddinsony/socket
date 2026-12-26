@@ -1,50 +1,39 @@
+import { randomUUID } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { NextApiRequest, NextApiResponse } from 'next'
+
 import apiWrapper from '@/lib/api/apiWrapper'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { restoreFile } from '@/lib/api/self-hosted/pg-tools'
+
+// The body is the file itself, streamed to disk
+export const config = { api: { bodyParser: false } }
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
-
-// Allow large payloads up to 100MB for SQL dump restore
-export const config = {
-  api: {
-    bodyParser: {
-      sizeLimit: '100mb',
-    },
-  },
-}
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', ['POST'])
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
-
-  const { sql, fileName } = req.body
-
-  if (!sql || typeof sql !== 'string') {
-    return res.status(400).json({ error: { message: 'Missing SQL content to execute' } })
+  if (req.headers['content-type'] !== 'application/octet-stream') {
+    return res
+      .status(415)
+      .json({ error: { message: 'Send the file as the request body (application/octet-stream)' } })
   }
 
+  const filePath = path.join(tmpdir(), `socket-import-${randomUUID()}`)
   try {
-    // Execute SQL directly within user database transaction
-    const result = await executeQuery({
-      query: sql,
-      readOnly: false,
-    })
-
-    const statementsExecuted = (sql.match(/;/g) || []).length
-
-    return res.status(200).json({
-      success: true,
-      message: 'Database import completed successfully',
-      statementsExecuted: Math.max(1, statementsExecuted),
-      fileName: fileName || 'dump.sql',
-    })
-  } catch (err: any) {
-    return res.status(500).json({
-      error: {
-        message: err.message || 'An error occurred while restoring SQL statements',
-      },
-    })
+    await pipeline(req, createWriteStream(filePath, { mode: 0o600 }))
+    await restoreFile(filePath)
+    return res.status(200).json({ success: true })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to restore the file'
+    return res.status(400).json({ error: { message } })
+  } finally {
+    await rm(filePath, { force: true })
   }
 }

@@ -38,6 +38,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
         { name: 'Cron Jobs', key: 'cron', url: getDatabaseURL('cron') },
         { name: 'Queues', key: 'queues', url: getDatabaseURL('queues') },
         { name: 'Foreign Tables (MySQL)', key: 'mysql-connectors', url: getDatabaseURL('mysql-connectors'), label: 'FDW' },
+        { name: 'Backups', key: 'backups', url: getDatabaseURL('backups/scheduled') },
         { name: 'Import & Export / Migrations', key: 'import-export', url: getDatabaseURL('import-export'), label: 'NEW' },
         { name: 'Security & Performance Advisor', key: 'linter', url: getDatabaseURL('linter') },
       ],
@@ -60,7 +61,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
         // Settings — gated: needs Supabase cloud infra (pooling, SSL, network, disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },
-    // Platform section — gated: Replication, Backups, Migrations, Wrappers, Webhooks
+    // Platform section — gated: Replication, Migrations, Wrappers, Webhooks
     // (Wrappers and Webhooks redirect to /integrations which is cloud-only)
   ]
 }
