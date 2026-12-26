@@ -803,7 +803,7 @@ services:
   # No dollar signs in the script: compose would read them as variables.
   install-guard:
     container_name: default-install-guard
-    image: supabase/storage-api:v1.33.0
+    image: supabase/storage-api:v1.112.8
     restart: "no"
     network_mode: none
     environment:
