@@ -21,7 +21,7 @@ const MergeRequestsPage: NextPageWithLayout = () => {
         <div>
           <h1 className="text-xl font-semibold text-foreground">Merge Requests</h1>
           <p className="text-sm text-foreground-lighter">
-            Review schema differences and merge preview branches into production
+            Compare your branches with production. Merging from the dashboard is not available yet.
           </p>
         </div>
       </div>
@@ -36,9 +36,9 @@ const MergeRequestsPage: NextPageWithLayout = () => {
         {!isLoading && previewBranches.length === 0 && (
           <div className="p-12 text-center flex flex-col items-center justify-center gap-3">
             <GitPullRequest size={32} strokeWidth={1.5} className="text-foreground-lighter" />
-            <h3 className="text-sm font-medium text-foreground">No open merge requests</h3>
+            <h3 className="text-sm font-medium text-foreground">No branches to compare</h3>
             <p className="text-xs text-foreground-lighter max-w-sm">
-              Create a preview branch and test your schema changes. When you are ready, review and merge them back to main.
+              Create a branch and test your schema changes on it. Then compare its tables with production here.
             </p>
             <Button asChild size="tiny" type="default" icon={<ListTree size={14} />}>
               <Link href={`/project/${projectRef}/branches`}>View Branches</Link>
