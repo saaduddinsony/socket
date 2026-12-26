@@ -354,7 +354,7 @@ async function main() {
 
     progress('Restarting the services')
     restarted = true
-    await compose(['up', '-d', '--remove-orphans'], keepArg)
+    await compose(['up', '-d', '--pull', 'never', '--remove-orphans'], keepArg)
     // The gateway remembers the addresses of the services it had, and answers 502 for a
     // replaced one until it looks them up again
     await compose(['restart', 'kong'], keepArg).catch(() => {})
@@ -387,6 +387,8 @@ async function main() {
             [
               'up',
               '-d',
+              '--pull',
+              'never',
               '--remove-orphans',
               ...migrated.services.flatMap((service) => ['--scale', `${service}=0`]),
             ],
@@ -396,7 +398,7 @@ async function main() {
           // Whatever happens here, the services are started again below
           await restoreSchemas(backup, migrated.schemas).catch((cause) => (restoreError = cause))
         }
-        await compose(['up', '-d', '--remove-orphans'], oldKeep)
+        await compose(['up', '-d', '--pull', 'never', '--remove-orphans'], oldKeep)
         await compose(['restart', 'kong'], oldKeep).catch(() => {})
         if (restoreError) throw restoreError
         await waitForStack(project, 420, downBefore)

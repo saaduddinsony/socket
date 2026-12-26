@@ -81,7 +81,7 @@ main() {
             cd socket
         else
             log_info "Cloning Socket repository from GitHub..."
-            git clone https://github.com/saaduddinsony/socket.git socket
+            git clone --branch stable https://github.com/saaduddinsony/socket.git socket
             cd socket
         fi
     fi

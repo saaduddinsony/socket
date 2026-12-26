@@ -188,7 +188,13 @@ services:
   studio:
     container_name: default-studio
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-latest}
+    # The version this compose file was released with, so that the files and the image
+    # always match. `latest` was not enough: a server that already holds an older image
+    # under that name keeps it. Docker also asks the registry on every start, so a tag
+    # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
+    # without access to the registry.
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
       # Inert at runtime — see the build.args comment above; kept here only
@@ -374,7 +380,8 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-latest}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
     healthcheck:

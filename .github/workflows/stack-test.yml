@@ -38,17 +38,19 @@ jobs:
           file: frontend/apps/studio/Dockerfile
           target: production
           load: true
-          tags: ghcr.io/saaduddinsony/powabase-studio:latest
+          tags: ghcr.io/saaduddinsony/powabase-studio:stack-test
           build-args: |
             NEXT_PUBLIC_IS_PLATFORM=false
             NEXT_PUBLIC_SITE_URL=http://localhost:8000
-            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot
+            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
 
       - name: Create .env with fresh secrets
         run: |
           cp .env.example .env
           python3 -m pip install --quiet pyjwt cryptography
           python3 gen-keys.py >/dev/null
+          # The image built above, which no registry has
+          printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
 
       - name: Pull every other image for this machine
         run: |

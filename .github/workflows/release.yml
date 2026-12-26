@@ -47,6 +47,10 @@ jobs:
           if gh api "repos/${{ github.repository }}/releases/tags/v${VERSION}" >/dev/null 2>&1; then
             echo "::error::v${VERSION} is already released. Raise version.txt first."; exit 1
           fi
+          # The compose file names the image it belongs to. A release whose files ask for
+          # another version would never match its own image.
+          grep -qF "powabase-studio:\${SOCKET_STUDIO_VERSION:-${VERSION}}" docker-compose.yml || {
+            echo "::error::docker-compose.yml does not name version ${VERSION} as the Studio image. Raise it together with version.txt."; exit 1; }
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
 
   # Same shape as build-studio.yml: one runner per architecture, pushed by digest.
@@ -94,7 +98,7 @@ jobs:
           build-args: |
             NEXT_PUBLIC_IS_PLATFORM=false
             NEXT_PUBLIC_SITE_URL=http://localhost:8000
-            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot
+            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
             SOCKET_VERSION=${{ needs.version.outputs.version }}
 
       - name: Export digest
@@ -179,3 +183,8 @@ jobs:
           gh release create "v${VERSION}" --target "${GITHUB_SHA}" --title "Socket ${VERSION}" \
             --notes-file notes.md --latest \
             dist/socket-release.json "dist/socket-stack-${VERSION}.tar.gz"
+
+      # Servers that deploy from Git follow this branch. It only ever points at a commit
+      # whose image is published, so a deployment cannot pair new files with an older image.
+      - name: Move the stable branch to this release
+        run: git push --force origin "${GITHUB_SHA}:refs/heads/stable"

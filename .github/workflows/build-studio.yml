@@ -126,8 +126,9 @@ jobs:
         id: image
         run: echo "NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      # `latest` moves with every build. The version does not, so an install can go
-      # back to it with SOCKET_STUDIO_VERSION.
+      # A build of main for trying out, under `edge` and under a name of its own. It is
+      # not a release: `latest` and the version numbers are published by release.yml only,
+      # together with the files that belong to them.
       - name: Choose version
         id: version
         run: echo "VERSION=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
@@ -139,7 +140,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
           test "$(ls -1 | wc -l)" -eq 2 || { echo "::error::expected 2 digests, found: $(ls -1 | tr '\n' ' ')"; exit 1; }
-          docker buildx imagetools create -t "$NAME:latest" -t "$NAME:$VERSION" \
+          docker buildx imagetools create -t "$NAME:edge" -t "$NAME:$VERSION" \
             $(printf "$NAME@sha256:%s " *)
 
       - name: Check that both architectures are there
@@ -147,7 +148,7 @@ jobs:
           NAME: ${{ steps.image.outputs.NAME }}
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          for tag in latest "$VERSION"; do
+          for tag in edge "$VERSION"; do
             platforms=$(docker buildx imagetools inspect "$NAME:$tag" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
             echo "$tag: $platforms"
             for platform in linux/amd64 linux/arm64; do

@@ -11,7 +11,7 @@
 | --- | --- |
 | **Product** | **Socket** — Next-generation open-source self-hosted Backend-as-a-Service (BaaS) built on Supabase + Powabase data planes, extended with native multi-tenancy, the Bencho.dev design system, autonomous AI agents/RAG/workflows, bare-metal compute clustering, drop-in S3/MySQL gateways, database branching, and a full 10-page self-hosted observability suite. |
 | **GitHub Repo** | `https://github.com/saaduddinsony/socket` (branch: `main`, HEAD commit: `f83aa72`) |
-| **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:latest` and one `<yyyymmdd>-<sha7>` tag per build (`linux/amd64`). `SOCKET_STUDIO_VERSION` in `.env` selects one. The image includes the PostgreSQL 17 client tools. |
+| **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:<version>` for x86 and ARM, published by `release.yml`; `latest` is the newest release and `edge` a build of `main`. `docker-compose.yml` names the version; `SOCKET_STUDIO_VERSION` in `.env` overrides it. The image includes the PostgreSQL 17 client tools. |
 | **Default Gateway Port** | Kong API Gateway on port `:8000` (routing Studio, GoTrue Auth, PostgREST, Storage, Realtime, and Socket AI Engine) |
 | **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`) |
 | **Database Engine** | PostgreSQL 15 with `pgvector` and isolated `_socket_metadata` schema |
@@ -19,7 +19,7 @@
 ### Critical Safety Rules
 1. **NEVER run `docker compose down -v` or `smoke-test.sh` against a production deployment.** `smoke-test.sh` is **destructive** and wipes persistent Docker volumes (`default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`).
 2. **NEVER commit `.env` or `.env.local`**, and never print or expose secret values (`ANON_KEY`, `SERVICE_ROLE_KEY`, `JWT_SECRET`, `POSTGRES_PASSWORD`, `GH_TOKEN`, or SSH key contents).
-3. **Studio Image Builds**: Run via GitHub Actions (`.github/workflows/build-studio.yml`, `workflow_dispatch`, pushes `ghcr.io/saaduddinsony/powabase-studio:latest` for `linux/amd64`) or directly on your host.
+3. **Studio Image Builds**: Run via GitHub Actions (`.github/workflows/build-studio.yml`, `workflow_dispatch`, pushes `edge`; releases come from `release.yml`) or directly on your host.
 
 ---
 
@@ -222,8 +222,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 24. **Only the updater container changes the install folder, and requests never choose what it runs**:
    `POST /update` on the provisioner takes a version number and a backup name, both checked against a fixed pattern. The release source comes from the provisioner's own settings. Do not add a field that carries an image, a URL, a path or a command.
 25. **A one-shot service is not a broken service**: the updater's health wait treats a container that exited with 0 and has no restart policy (`storage-migrate`) as finished. A new compose variable needs a default (`tests/compose-bare-variables.txt`), because an update does not add lines to a server's `.env`.
-26. **Under Dokploy a redeploy clones `main` again**: the pin in `.env`, the keep file and `.socket-update/` are gone after it, and the server runs what `main` says. Keep `main` at or ahead of the newest release.
-27. **The database volumes carry the compose project name**: an app set up again under another name gets empty volumes. `install-guard` runs before `db` and copies the older app's database in when this app has none; it reads `/var/lib/docker/volumes` read-only and never changes the old volumes. Never rename the existing volume declarations: a rename would switch every running server to an empty database. Its inline script must hold no dollar sign (`tests/test_install_guard.py`).
+26. **The compose file and the Studio image are one release**:
+   `docker-compose.yml` names the Studio version it was released with (`${SOCKET_STUDIO_VERSION:-<version>}`, kept equal to `version.txt` by `tests/test_compose_pinned.py`) with `pull_policy` always, because a server that holds an older image under `latest` keeps it. Servers deploy from the `stable` branch, which `release.yml` moves to the released commit after the image is published. Never point servers at `main`, and run the Release workflow right after raising the version, since `main` then names an image that does not exist yet. `build-studio.yml` publishes `edge`. The updater starts services with `--pull never` after its own pull, so going back never fetches a moved tag.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
