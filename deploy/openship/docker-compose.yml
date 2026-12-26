@@ -46,7 +46,7 @@ services:
         if [ -z "$$self" ]; then self="$$(hostname)"; fi
         docker pull -q "$$image" || echo "[socket] Could not download $$image, using the copy on this server"
         if ! docker run --rm --entrypoint test "$$image" -f apps/studio/provisioner/launch.mjs; then
-          echo "[socket] $$image cannot be started this way yet: that arrives with the Socket release after 0.9.0. If SOCKET_STUDIO_VERSION is set, clear it to follow the newest release."
+          echo "[socket] $$image cannot be started this way yet: that needs a Socket release newer than 0.9.2. If SOCKET_STUDIO_VERSION is set, clear it to follow the newest release."
           sleep 300
           exit 1
         fi

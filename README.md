@@ -139,7 +139,7 @@ Point your domain at the **`kong`** service on port **8000**, not at `studio`. K
 ---
 
 ### 🚢 Option D: Deploy on OpenShip
-[OpenShip](https://github.com/oblien/openship) starts containers itself instead of running Docker Compose, so it gets a file of its own: [deploy/openship/docker-compose.yml](deploy/openship/docker-compose.yml), which `openship.json` in this repository selects for you. It starts one small service that sets Socket up as the ordinary install in `/opt/socket` on the server and passes requests on to it. This needs the Socket release after 0.9.0.
+[OpenShip](https://github.com/oblien/openship) starts containers itself instead of running Docker Compose, so it gets a file of its own: [deploy/openship/docker-compose.yml](deploy/openship/docker-compose.yml), which `openship.json` in this repository selects for you. It starts one small service that sets Socket up as the ordinary install in `/opt/socket` on the server and passes requests on to it. This needs a Socket release newer than 0.9.2.
 
 1. **Once on the OpenShip server**, allow services to use Docker. Socket needs this to create a stack per project and to update itself:
    ```bash
