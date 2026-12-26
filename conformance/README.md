@@ -53,6 +53,7 @@ tests/auth.test.mjs           Auth: users, passwords, tokens, links, signup sett
 tests/storage.test.mjs        Storage: buckets, files, policies, signed addresses, images
 tests/realtime.test.mjs       Realtime: broadcast, presence, table changes
 tests/socket.test.mjs         capabilities, admin API, project bundle
+tests/ai.test.mjs             AI routes: only the service key is let through
 src/                          clients, capabilities and set-up shared by the tests
 bundle.mjs                    moves a project bundle between an install and a folder
 ```

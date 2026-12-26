@@ -30,6 +30,16 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Gateway** · **[config]**
+
+- **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,
+  `/api/knowledge-bases`, `/api/workflows`, `/api/orchestrations`, `/api/tools`,
+  `/api/settings`, `/api/ai-provider-keys`, `/api/database` and the other AI routes now
+  answer 403 to the anon key and to a signed-in user's token. The dashboard is not
+  affected. An app that called these routes from the browser must call them from its own
+  server with the service key. Workflow webhooks (`/api/webhooks/...`) work as before.
+  Take the new `volumes/api/kong.yml` and restart Kong; nothing else changes.
+
 **Releases** · **[config]**
 
 - **Fixed: a deployment could pair new files with an older Studio image.** The compose
