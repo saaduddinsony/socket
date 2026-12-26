@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { open } from 'node:fs/promises'
-import type { Readable, Writable } from 'node:stream'
+import { Readable, type Writable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 
@@ -191,4 +191,34 @@ export async function restoreFile(path: string) {
     return restoreSql(gunzip, unzipped)
   }
   return restoreSql(file)
+}
+
+/**
+ * Runs a SQL script against this project's database as one transaction that stops at
+ * the first error. With `dryRun` the transaction is rolled back at the end, so the
+ * script is checked against the real database and changes nothing.
+ */
+export async function runSqlScript(sql: string, { dryRun = false }: { dryRun?: boolean } = {}) {
+  if (!dryRun) return restoreSql(Readable.from([Buffer.from(sql, 'utf8')]))
+
+  const psql = startPgTool('psql', [
+    '--no-psqlrc',
+    '--quiet',
+    '--set=ON_ERROR_STOP=1',
+    '--output=/dev/null',
+    `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
+    '--file=-',
+  ])
+  psql.process.stdout?.resume()
+  const stdin = psql.process.stdin as Writable
+  // psql sends the script as it reads it, so nothing of it is ever committed:
+  // an error ends the session inside the transaction, and the end rolls it back.
+  const feed = pipeline(
+    Readable.from([Buffer.from('BEGIN;\n'), Buffer.from(sql, 'utf8'), Buffer.from('\n;\nROLLBACK;\n')]),
+    new SqlRestoreFilter(),
+    stdin
+  )
+  const results = await Promise.allSettled([psql.done, feed])
+  const failure = results.find((result) => result.status === 'rejected')
+  if (failure) throw (failure as PromiseRejectedResult).reason
 }

@@ -1,0 +1,134 @@
+import { afterAll, describe, expect, test } from 'vitest'
+
+import { requires } from '../src/capabilities.mjs'
+import { anonClient, serviceClient } from '../src/clients.mjs'
+
+const admin = serviceClient()
+const clients = []
+
+function client() {
+  const made = anonClient()
+  clients.push(made)
+  return made
+}
+
+function subscribed(channel) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The channel never subscribed')), 15_000)
+    channel.subscribe((status, error) => {
+      if (status === 'SUBSCRIBED') {
+        clearTimeout(timer)
+        resolve()
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        clearTimeout(timer)
+        reject(new Error(`The channel answered ${status}: ${error?.message ?? ''}`))
+      }
+    })
+  })
+}
+
+function waitFor(register, what, ms = 15_000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Nothing arrived: ${what}`)), ms)
+    register((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
+}
+
+afterAll(async () => {
+  for (const made of clients) await made.removeAllChannels()
+  await admin.from('conf_events').delete().gte('id', 0)
+})
+
+describe('realtime', () => {
+  test('a broadcast reaches another client on the same channel', async (context) => {
+    await requires(context, 'realtime.broadcast')
+    const name = `conf-broadcast-${Date.now()}`
+    const listener = client().channel(name)
+    const received = waitFor(
+      (done) => listener.on('broadcast', { event: 'ping' }, (message) => done(message)),
+      'the broadcast'
+    )
+    await subscribed(listener)
+
+    const sender = client().channel(name)
+    await subscribed(sender)
+    const sent = await sender.send({ type: 'broadcast', event: 'ping', payload: { n: 7 } })
+    expect(sent).toBe('ok')
+    expect((await received).payload).toEqual({ n: 7 })
+  })
+
+  test('a broadcast does not come back to its sender unless asked', async (context) => {
+    await requires(context, 'realtime.broadcast')
+    const name = `conf-self-${Date.now()}`
+    const quiet = client().channel(name)
+    let echoed = false
+    quiet.on('broadcast', { event: 'ping' }, () => (echoed = true))
+    await subscribed(quiet)
+    await quiet.send({ type: 'broadcast', event: 'ping', payload: {} })
+
+    const loud = client().channel(`${name}-self`, { config: { broadcast: { self: true } } })
+    const received = waitFor(
+      (done) => loud.on('broadcast', { event: 'ping' }, done),
+      'the sender’s own broadcast'
+    )
+    await subscribed(loud)
+    await loud.send({ type: 'broadcast', event: 'ping', payload: { own: true } })
+    expect((await received).payload).toEqual({ own: true })
+    expect(echoed).toBe(false)
+  })
+
+  test('presence shows who is on a channel', async (context) => {
+    await requires(context, 'realtime.presence')
+    const name = `conf-presence-${Date.now()}`
+    const watcher = client().channel(name)
+    const joined = waitFor(
+      (done) =>
+        watcher.on('presence', { event: 'join' }, ({ newPresences }) => {
+          const found = newPresences.find((presence) => presence.name === 'second')
+          if (found) done(found)
+        }),
+      'the second client joining'
+    )
+    await subscribed(watcher)
+
+    const second = client().channel(name)
+    await subscribed(second)
+    expect(await second.track({ name: 'second' })).toBe('ok')
+    expect((await joined).name).toBe('second')
+    const state = Object.values(watcher.presenceState()).flat()
+    expect(state.map((presence) => presence.name)).toContain('second')
+  })
+
+  test('a change to a table reaches a client that may read it', async (context) => {
+    await requires(context, 'realtime.postgres_changes')
+    const channel = client().channel(`conf-changes-${Date.now()}`)
+    const inserted = waitFor(
+      (done) =>
+        channel.on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'conf_events' },
+          done
+        ),
+      'the inserted row'
+    )
+    await subscribed(channel)
+
+    // The service starts reading changes for a new subscriber a moment after it
+    // subscribes, so a row is written every two seconds until one is announced.
+    let arrived = false
+    inserted.then(() => (arrived = true)).catch(() => {})
+    for (let attempt = 0; attempt < 7 && !arrived; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      if (arrived) break
+      const { error } = await admin.from('conf_events').insert({ label: 'hello realtime' })
+      expect(error).toBeNull()
+    }
+    const change = await inserted
+    expect(change.eventType).toBe('INSERT')
+    expect(change.table).toBe('conf_events')
+    expect(change.new.label).toBe('hello realtime')
+  })
+})

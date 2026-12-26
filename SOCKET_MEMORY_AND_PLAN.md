@@ -142,6 +142,17 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Not per project yet**: Realtime, backups, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 
+### The Socket Contract (December 2026)
+- **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.
+- **Capabilities** (`lib/api/self-hosted/contract/capabilities.ts`): `GET /socket/v1/capabilities` reports each feature as `native`, `emulated`, `stored` or `unavailable`, read from the database, the Auth settings and the storage service. A project with its own stack reports Realtime as unavailable.
+- **Admin API** (`pages/api/socket/v1/admin/`, logic in `contract/admin.ts`): `settings`, `schema/apply` (one transaction, with `dry_run`), `export`, `import` (`create` or `replace`, with `dry_run`), `rows` and `users` (paged by key, resumable). Service key only.
+- **Project bundle** (`contract/bundle.ts`, `bundle-export.ts`): `socket.toml`, `schema/tables.json` (dialect-free), `schema/postgres.sql` (the `pg_dump` schema), `schema/postgres-only.json`, `policies/policies.json`, `storage/buckets.json`, `auth/settings.json`, `realtime/tables.json`, `functions/functions.json`, `seed/*.ndjson`. No secrets. A simple policy is also written as a rule (`who`, `action`, `rows`), and a bundle with only rules compiles to real row-level security.
+- **Routing**: no Kong route. `/socket/v1/*` and `/projects/<ref>/socket/v1/*` fall through to the dashboard route, Next.js rewrites them to `/api/socket/v1/*`, and they are in `PUBLIC_ROUTES` because each one checks a key of the project it is asked about (`contract/caller.ts`). An install gets the contract by updating its Studio image alone.
+- **Safety**: a bundle can never create, replace or drop a schema of Socket's own (`RESERVED_SCHEMAS`). Every import and every `schema/apply` is one `psql` transaction in restricted mode (`runSqlScript` in `pg-tools.ts`).
+- **Conformance suite** (`conformance/`): about 160 checks with `@supabase/supabase-js` over HTTP against any install: Data API, row security, Auth, Storage, Realtime, then capabilities, admin API and bundle. `pnpm report` writes the pass list per edition. `conformance/bundle.mjs` moves a bundle between an install and a folder.
+- **Known failures on the pinned images** (found by the suite with supabase-js 2.121): Realtime `v2.65.3` drops broadcasts sent with protocol 2.0.0, which supabase-js now uses by default, and Storage `v1.33.0` answers a missing file with HTTP 400, which makes `exists()` throw.
+- **Not in the contract yet**: server functions, applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
+
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
 - Project Home (`/project/default`)
@@ -200,6 +211,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
   - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)
+  - `frontend/apps/studio/lib/api/self-hosted/contract/` (`capabilities.ts`, `admin.ts`, `bundle.ts`, `bundle-export.ts`, `caller.ts`, `version.ts`: the Socket contract), `frontend/apps/studio/pages/api/socket/v1/` (its routes)
   - `frontend/apps/studio/lib/api/self-hosted/project-stack.ts`, `stack-client.ts` (which stack a request talks to), `frontend/apps/studio/provisioner/` (`server.mjs`, `spec.mjs`, `kong.mjs`, `docker.mjs`: the project helper)
 - **Platform API Routes (`frontend/apps/studio/pages/api/platform/`)**:
   - `database/[ref]/observability-stats.ts`, `backups/index.ts`, `backups/[name].ts`, `export.ts`, `import.ts`, `migrate.ts`, `pooling.ts`
@@ -219,7 +231,9 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
   - `.github/workflows/build-studio.yml`
   - `templates/dokploy.json`, `templates/coolify.yaml`
 - **Tests (`tests/`)**:
-  - `test_compose_pinned.py`, `test_env_compose_parity.py`, `test_gen_keys.py`, `test_licensing.py`, `test_readme_quickstart.py`, `test_studio_disabled_features.py`, `test_studio_self_host_wiring.py`, `test_volumes_detemplated.py`, `test_auth_settings_parity.py`, `test_storage_gateway_auth.py`
+  - `test_compose_pinned.py`, `test_env_compose_parity.py`, `test_gen_keys.py`, `test_licensing.py`, `test_readme_quickstart.py`, `test_studio_disabled_features.py`, `test_studio_self_host_wiring.py`, `test_volumes_detemplated.py`, `test_auth_settings_parity.py`, `test_storage_gateway_auth.py`, `test_installer_secrets.py`, `test_project_stack_wiring.py`, `test_contract_wiring.py`
+- **Conformance Suite & Docs**:
+  - `conformance/` (`tests/*.test.mjs`, `fixture/schema/postgres.sql`, `bundle.mjs`), `docs/socket-contract.md`
 
 ---
 
@@ -246,7 +260,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Add `mysql_fdw` to the Postgres image: the pinned image does not include it, so the MySQL connector cannot create foreign tables yet and Studio says so. Then extend it to bidirectional sync and additional foreign data wrappers.
 
 ### Phase 5 — Ecosystem Readiness & End-to-End QA
-- Expand automated end-to-end SDK verification across `@supabase/supabase-js` client flows: GoTrue Auth signup/login, PostgREST CRUD with RLS, Realtime subscriptions, private Storage bucket signed URLs, and Postgres RPC execution.
+- Done in December 2026: the conformance suite in `conformance/` checks Auth, the Data API with row security, Realtime, Storage signed addresses and RPC with `@supabase/supabase-js`, and the Socket contract on top. Still to do: run it in a GitHub workflow against a fresh stack, and publish the pass list with each release.
 - Continuously validate one-click deployment templates (`install.sh`, `templates/dokploy.json`, `templates/coolify.yaml`) on clean Linux hosts.
 - Upgrade the pinned services (Auth, PostgREST, Storage, Realtime, Postgres) to current releases, with a tested upgrade path for existing data.
 - Add Edge Functions and a connection pooler.

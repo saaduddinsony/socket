@@ -99,6 +99,7 @@ export function hasValidDashboardSession(
  * Everything here is either harmless or authenticates the caller itself:
  * - the sign-in page and its two API routes, which is where the login is entered
  * - `/mcp` checks for a service role key or a personal access token
+ * - `/socket/v1` checks for a key of the project it is asked about
  * - the compute routes check the worker's node token
  * - the Auth service downloads the email templates, which are no secret
  */
@@ -114,6 +115,8 @@ const PUBLIC_ROUTES = [
   /^\/monaco-editor\/[^?]+\.(js|css|ttf|map)$/,
   /^\/mcp$/,
   /^\/api\/mcp$/,
+  // The capabilities document and the admin API check the project's own keys
+  /^\/(projects\/[^/]+\/)?socket\/v1\/[^?]+$/,
   /^\/api\/get-utc-time$/, // container health check
   /^\/api\/v1\/projects\/[^/]+\/compute\/heartbeat$/,
   /^\/api\/v1\/projects\/[^/]+\/compute\/tasks\/[^/]+\/result$/,
