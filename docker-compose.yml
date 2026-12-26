@@ -158,10 +158,12 @@ services:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
       KONG_DNS_ORDER: LAST,A,CNAME
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # on the internal network only: this port is not published.
       KONG_STATUS_LISTEN: 0.0.0.0:8100
+      # The dashboard route's pre-function asks Studio whether it has a sign-in page
+      KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       SUPABASE_ANON_KEY: ${ANON_KEY}
@@ -172,7 +174,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "3"
+      KONG_CONFIG_REVISION: "4"
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-

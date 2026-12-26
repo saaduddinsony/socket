@@ -5,7 +5,13 @@ import { createContext, PropsWithChildren, useContext, useEffect, useMemo } from
 import { toast } from 'sonner'
 
 import { useSignOut } from './auth'
-import { GOOGLE_ADS_ID, GOOGLE_ADS_SIGNUP_LABEL, REDDIT_PIXEL_ID } from './constants'
+import {
+  BASE_PATH,
+  GOOGLE_ADS_ID,
+  GOOGLE_ADS_SIGNUP_LABEL,
+  IS_PLATFORM,
+  REDDIT_PIXEL_ID,
+} from './constants'
 import { getGitHubProfileImgUrl } from './github'
 import { usePermissionsQuery } from '@/data/permissions/permissions-query'
 import { useProfileCreateMutation } from '@/data/profile/profile-create-mutation'
@@ -37,6 +43,7 @@ export const ProfileProvider = ({ children }: PropsWithChildren<{}>) => {
   const { hasAccepted } = useConsentState()
   const router = useRouter()
   const signOut = useSignOut()
+  const isSelfHostedSignIn = !IS_PLATFORM && router.pathname === '/sign-in'
 
   const { mutate: sendEvent } = useSendEventMutation()
   const { mutate: createProfile, isPending: isCreatingProfile } = useProfileCreateMutation({
@@ -106,7 +113,8 @@ export const ProfileProvider = ({ children }: PropsWithChildren<{}>) => {
     isError,
     isSuccess,
   } = useProfileQuery({
-    enabled: isLoggedIn,
+    // The self-hosted sign-in page is shown before there is a session to load a profile with
+    enabled: isLoggedIn && !isSelfHostedSignIn,
   })
 
   useEffect(() => {
@@ -120,7 +128,11 @@ export const ProfileProvider = ({ children }: PropsWithChildren<{}>) => {
     // and will think the user is authenticated. Since fetching the profile happens
     // on every page load, we can check for a 401 here and sign the user out if
     // they have a bad token.
-    if (error?.code === 401) {
+    if (error?.code === 401 && !IS_PLATFORM) {
+      // Self-hosted: the dashboard session ended. Load the sign-in page and come back here after.
+      const returnTo = encodeURIComponent(router.asPath)
+      window.location.assign(`${BASE_PATH}/sign-in?returnTo=${returnTo}`)
+    } else if (error?.code === 401) {
       signOut().then(() => router.push('/sign-in'))
     }
   }, [error, signOut, router, createProfile, isError])

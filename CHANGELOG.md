@@ -30,6 +30,19 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Sign-in page** · **[config]** and **[image]**: update the Studio image first, or
+together with `docker-compose.yml` and `volumes/api/kong.yml`. The gateway no longer
+asks for the dashboard login. If the Studio image behind it is older than the sign-in
+page, has no dashboard login set, or is down, the dashboard address answers 503 until
+the image is updated. Your API, Auth and Storage addresses are not affected.
+
+- **Added: a sign-in page for the dashboard.** It replaces the browser's login prompt.
+  The username and password are still `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`. A
+  session lasts 7 days, changing the password signs everyone out, and "Sign out" is in
+  the account menu. After ten wrong attempts an address has to wait 15 minutes. Scripts
+  can keep sending the login with each request.
+- **Changed: importing a database file** accepts the sign-in session as well.
+
 **Studio and gateway** · **[config]** and **[image]**: update `docker-compose.yml`,
 `volumes/api/kong.yml` and the Studio image together, then run `docker compose up -d`.
 Updating only some of them can lock you out of the dashboard.

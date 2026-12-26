@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 import {
+  DASHBOARD_SESSION_COOKIE,
   hasValidDashboardCredentials,
+  hasValidDashboardSession,
   isDashboardAuthEnabled,
   isOAuthDiscoveryRoute,
   isPublicRoute,
@@ -79,18 +81,37 @@ function selfHostedProxy(request: NextRequest) {
     return
   }
 
-  if (!hasValidDashboardCredentials(request.headers.get('authorization'))) {
-    return Response.json(
-      { message: 'Unauthorized' },
-      {
-        status: 401,
-        headers: { 'WWW-Authenticate': 'Basic realm="Socket Studio"' },
-      }
-    )
+  const isSignedIn =
+    hasValidDashboardSession(request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value) ||
+    // Scripts and older gateways can still send the login with each request
+    hasValidDashboardCredentials(request.headers.get('authorization'))
+
+  if (!isSignedIn) {
+    const isPageRequest =
+      request.method === 'GET' &&
+      !pathname.startsWith('/api/') &&
+      !pathname.startsWith('/_next/') &&
+      (request.headers.get('accept') ?? '').includes('text/html')
+
+    if (!isPageRequest) return Response.json({ message: 'Unauthorized' }, { status: 401 })
+
+    const signIn = request.nextUrl.clone()
+    signIn.pathname = '/sign-in'
+    signIn.search = ''
+    const returnTo = `${pathname}${request.nextUrl.search}`
+    if (returnTo !== '/') signIn.searchParams.set('returnTo', returnTo)
+    return NextResponse.redirect(signIn)
   }
 
   // API routes forward some request headers upstream, so don't let them see the dashboard login
+  // or the session
   const headers = new Headers(request.headers)
   headers.delete('authorization')
+  const otherCookies = request.cookies
+    .getAll()
+    .filter((cookie) => cookie.name !== DASHBOARD_SESSION_COOKIE)
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+  if (otherCookies.length > 0) headers.set('cookie', otherCookies.join('; '))
+  else headers.delete('cookie')
   return NextResponse.next({ request: { headers } })
 }
