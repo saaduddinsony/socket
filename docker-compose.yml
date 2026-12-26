@@ -177,7 +177,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "5"
+      KONG_CONFIG_REVISION: "6"
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
@@ -798,8 +798,12 @@ services:
       DNS_NODES: "''"
       RLIMIT_NOFILE: "10000"
       APP_NAME: realtime
+      # On every start Realtime writes its settings again from the values above.
       SEED_SELF_HOST: "true"
       RUN_JANITOR: "true"
+      # Bump this to make `docker compose up -d` start Realtime again, which puts
+      # its stored settings back to the values above.
+      SOCKET_REALTIME_REVISION: "1"
 
   # The database volumes are named after the compose project. When the app is
   # deleted on the deployment platform and set up again under another name, the
