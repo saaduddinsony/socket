@@ -1,0 +1,63 @@
+# Socket on OpenShip, and on any platform that starts containers itself instead of
+# running Docker Compose.
+#
+# Such a platform ignores container names, volume names, networks and the files the
+# full stack mounts from this repository, so the full docker-compose.yml cannot run
+# there. It also owns what it starts: deleting or re-creating the project would take
+# the database along.
+#
+# This file starts one small service instead. It sets Socket up next to the platform
+# as the ordinary install in /opt/socket on the server, and passes requests on to it.
+# The database, uploaded files, keys and settings belong to that install: a redeploy
+# only starts this service again, and it finds everything as it was. A redeploy after
+# a new Socket release updates the install, with a backup first.
+#
+# Needed once on the platform: permission to mount the Docker socket (on OpenShip,
+# OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true in ~/.openship/compose/.env, then `openship up`).
+# See "Deploy on OpenShip" in README.md.
+
+services:
+  socket:
+    image: docker:28.5.2-cli
+    restart: unless-stopped
+    ports:
+      - "8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # No `environment:` here on purpose. The platform passes the project's variables to the
+    # service, and a value written here would be saved by the platform at import time and
+    # win over a variable set later. Variables this service reads:
+    #   SOCKET_STUDIO_VERSION  a version such as 1.2.3 keeps the server on that release;
+    #                          empty follows the newest release
+    #   SOCKET_INSTALL_DIR     the folder on the server that holds the install (/opt/socket)
+    #   SOCKET_PUBLIC_URL      the address people reach Socket at, such as https://api.example.com
+    #   and every setting of .env.example, such as DASHBOARD_PASSWORD or SMTP_HOST
+    # The launcher itself lives in the Studio image (apps/studio/provisioner/launch.mjs).
+    # That image does not run as root, and this platform cannot change the user of a
+    # service, so this container starts it as a helper that shares its network.
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        image="ghcr.io/saaduddinsony/powabase-studio:$${SOCKET_STUDIO_VERSION:-latest}"
+        dir="$${SOCKET_INSTALL_DIR:-/opt/socket}"
+        self="$$(sed -n 's#.*/containers/\([0-9a-f]\{64\}\)/.*#\1#p' /proc/self/mountinfo | head -n 1)"
+        if [ -z "$$self" ]; then self="$$(hostname)"; fi
+        docker pull -q "$$image" || echo "[socket] Could not download $$image, using the copy on this server"
+        if ! docker run --rm --entrypoint test "$$image" -f apps/studio/provisioner/launch.mjs; then
+          echo "[socket] $$image cannot be started this way yet: that arrives with the Socket release after 0.9.0. If SOCKET_STUDIO_VERSION is set, clear it to follow the newest release."
+          sleep 300
+          exit 1
+        fi
+        docker container rm --force socket-launcher >/dev/null 2>&1 || true
+        env | grep -vE '^(PATH|HOME|HOSTNAME|PWD|OLDPWD|SHLVL|TERM|_|DOCKER_[A-Z_]*)=' > /tmp/launcher.env
+        exec docker run --rm --name socket-launcher --user 0 --no-healthcheck \
+          --network "container:$$self" \
+          --env-file /tmp/launcher.env \
+          -e SOCKET_LAUNCHER_NAME=socket-launcher \
+          -e "SOCKET_LAUNCHER_NETWORK_CONTAINER=$$self" \
+          -e "SOCKET_INSTALL_DIR=$$dir" \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v "$$dir:$$dir" \
+          "$$image" node apps/studio/provisioner/launch.mjs

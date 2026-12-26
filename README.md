@@ -138,6 +138,32 @@ Point your domain at the **`kong`** service on port **8000**, not at `studio`. K
 
 ---
 
+### 🚢 Option D: Deploy on OpenShip
+[OpenShip](https://github.com/oblien/openship) starts containers itself instead of running Docker Compose, so it gets a file of its own: [deploy/openship/docker-compose.yml](deploy/openship/docker-compose.yml), which `openship.json` in this repository selects for you. It starts one small service that sets Socket up as the ordinary install in `/opt/socket` on the server and passes requests on to it. This needs the Socket release after 0.9.0.
+
+1. **Once on the OpenShip server**, allow services to use Docker. Socket needs this to create a stack per project and to update itself:
+   ```bash
+   echo 'OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true' >> ~/.openship/compose/.env
+   openship up
+   ```
+2. In OpenShip choose **New Project → Repositories**, pick this repository (or your fork) and deploy. No variables are required: Socket makes its own keys on the first deploy.
+3. Open the **socket** service, make it public and give it your domain. It listens on port **8000** and serves the dashboard and all APIs.
+
+The first deploy downloads the services and takes a few minutes; the address shows "Socket is starting" until it is done. The dashboard user and password are printed once in the log of the `socket` service and kept in `/opt/socket/.env`. To choose them yourself, set `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in the project's variables before the first deploy.
+
+| Variable (all optional) | Meaning |
+| --- | --- |
+| `SOCKET_PUBLIC_URL` | The address people reach Socket at, such as `https://api.example.com` |
+| `SOCKET_STUDIO_VERSION` | A version such as `1.2.3` keeps the server on that release. Empty follows the newest release |
+| `SOCKET_INSTALL_DIR` | The folder on the server that holds the install. Default `/opt/socket` |
+| any setting of `.env.example` | For example `SMTP_HOST` or `OPENAI_API_KEY`. Applied on every deploy |
+
+**What a redeploy does.** It starts the small service again, which finds the install as it was. The database, uploaded files, keys and settings belong to the install in `/opt/socket` and its Docker volumes, not to the OpenShip project, so a redeploy, a restart, or deleting and re-creating the project in OpenShip removes none of them. A redeploy after a new Socket release updates the install the same way **Settings → Updates** does: backup first, and back to the version before if the new one does not start. Keys are written once and never changed afterwards, also when a variable in OpenShip says otherwise.
+
+Deleting the project in OpenShip leaves Socket running. To stop it, run `docker compose stop` in `/opt/socket` on the server.
+
+---
+
 ## Backups
 
 Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
