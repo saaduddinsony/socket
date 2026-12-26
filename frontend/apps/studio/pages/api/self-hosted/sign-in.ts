@@ -7,19 +7,8 @@ import {
   isDashboardAuthEnabled,
   isValidDashboardLogin,
 } from '@/lib/api/self-hosted/dashboard-auth'
+import { callerAddresses, guardedLogin, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
 import { IS_PLATFORM } from '@/lib/constants'
-
-const MAX_FAILED_ATTEMPTS = 10
-const LOCK_WINDOW_MS = 15 * 60 * 1000
-
-// Failed attempts per address. Kept in memory: it only has to slow down password guessing.
-const failedAttempts = new Map<string, { count: number; firstAt: number }>()
-
-function clientAddress(req: NextApiRequest): string {
-  const forwarded = req.headers['x-forwarded-for']
-  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
-  return first || req.socket?.remoteAddress || 'unknown'
-}
 
 export function isSecureRequest(req: NextApiRequest): boolean {
   const proto = req.headers['x-forwarded-proto']
@@ -53,26 +42,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     })
   }
 
-  const address = clientAddress(req)
-  const now = Date.now()
-  const attempts = failedAttempts.get(address)
-  if (attempts && now - attempts.firstAt > LOCK_WINDOW_MS) failedAttempts.delete(address)
-
-  if ((failedAttempts.get(address)?.count ?? 0) >= MAX_FAILED_ATTEMPTS) {
-    return res
-      .status(429)
-      .json({ error: { message: 'Too many failed attempts. Try again in 15 minutes.' } })
-  }
-
   const { username, password } = req.body || {}
-  if (!isValidDashboardLogin(username, password)) {
-    const current = failedAttempts.get(address) ?? { count: 0, firstAt: now }
-    failedAttempts.set(address, { ...current, count: current.count + 1 })
-    if (failedAttempts.size > 10_000) failedAttempts.clear()
+  const check = guardedLogin(
+    callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress),
+    () => isValidDashboardLogin(username, password)
+  )
+  if (check === 'locked') return res.status(429).json({ error: { message: LOCKED_MESSAGE } })
+  if (check === 'wrong') {
     return res.status(401).json({ error: { message: 'Wrong username or password' } })
   }
 
-  failedAttempts.delete(address)
   res.setHeader(
     'Set-Cookie',
     sessionCookie(req, createDashboardSession() as string, DASHBOARD_SESSION_MAX_AGE_SECONDS)
