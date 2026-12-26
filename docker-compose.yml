@@ -785,10 +785,237 @@ services:
       SEED_SELF_HOST: "true"
       RUN_JANITOR: "true"
 
+  # The database volumes are named after the compose project. When the app is
+  # deleted on the deployment platform and set up again under another name, the
+  # new app gets new, empty volumes, while the old ones with all the data stay
+  # on the server unused. Before the database starts, this service looks for
+  # such an older Socket database and copies it, with its settings, backups and
+  # Auth configuration, into this app's volumes. The old volumes are only read.
+  # When it cannot do that safely it stops the start and says why in its log,
+  # and it never stands in the way of an app that already has its database.
+  # It remembers the project name in the uploads volume, whose name is fixed.
+  # No dollar signs in the script: compose would read them as variables.
+  install-guard:
+    container_name: default-install-guard
+    image: supabase/storage-api:v1.33.0
+    restart: "no"
+    network_mode: none
+    environment:
+      SOCKET_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-}
+      # yes: start with an empty database although an older one is on the server
+      SOCKET_NEW_DATABASE: ${SOCKET_NEW_DATABASE:-}
+      # The older app to continue with, when the server holds more than one
+      SOCKET_ADOPT_FROM: ${SOCKET_ADOPT_FROM:-}
+    volumes:
+      - /var/lib/docker/volumes:/host-volumes:ro
+      - storage-data:/uploads
+      - default_db-data:/new/db-data
+      - default_db-config:/new/db-config
+      - default_db-backups:/new/db-backups
+      - default_auth-config:/new/auth-config
+      - default_studio-snippets:/new/studio-snippets
+      - default_sparse-indexes:/new/sparse-indexes
+    entrypoint: ["python3", "-c"]
+    command:
+      - |
+        import json, os, shutil, sys
+
+        VOLUMES = ['db-data', 'db-config', 'db-backups', 'auth-config', 'studio-snippets', 'sparse-indexes']
+        HOST = '/host-volumes'
+        NOTE = '/uploads/.socket-install.json'
+        STAGE = '.socket-adopting'
+        state = {'adopting': False}
+
+
+        def say(*lines):
+            for line in lines:
+                print(line, flush=True)
+
+
+        def stop(*lines):
+            say('', 'SOCKET DID NOT START, TO KEEP YOUR DATA SAFE.', *lines, '')
+            sys.exit(1)
+
+
+        def old_path(app, volume):
+            return os.path.join(HOST, app + '_default_' + volume, '_data')
+
+
+        def remember(project, adopted_from=''):
+            with open(NOTE + '.new', 'w') as f:
+                json.dump({'project': project, 'adopted_from': adopted_from}, f)
+            os.replace(NOTE + '.new', NOTE)
+
+
+        def size_of(path):
+            total = 0
+            for folder, _, names in os.walk(path):
+                for name in names:
+                    try:
+                        total += os.lstat(os.path.join(folder, name)).st_size
+                    except OSError:
+                        pass
+            return total
+
+
+        def copy_tree(source, target):
+            os.makedirs(target, exist_ok=True)
+            for entry in os.scandir(source):
+                to = os.path.join(target, entry.name)
+                info = entry.stat(follow_symlinks=False)
+                if entry.is_symlink():
+                    os.symlink(os.readlink(entry.path), to)
+                elif entry.is_dir(follow_symlinks=False):
+                    copy_tree(entry.path, to)
+                elif entry.is_file(follow_symlinks=False):
+                    shutil.copy2(entry.path, to, follow_symlinks=False)
+                else:
+                    continue
+                os.chown(to, info.st_uid, info.st_gid, follow_symlinks=False)
+            info = os.stat(source)
+            os.chown(target, info.st_uid, info.st_gid)
+            shutil.copystat(source, target)
+
+
+        def move_in(source, target):
+            # The new volume can hold files already: Docker fills it from the image when it creates the
+            # database container. This app has no database yet, so the older app's files win.
+            for name in sorted(os.listdir(source)):
+                if name == '.copied':
+                    continue
+                here, there = os.path.join(source, name), os.path.join(target, name)
+                if os.path.isdir(here) and not os.path.islink(here) and os.path.isdir(there) and not os.path.islink(there):
+                    move_in(here, there)
+                    os.rmdir(here)
+                else:
+                    os.replace(here, there)
+
+
+        def adopt_volume(app, volume, last=''):
+            source, target = old_path(app, volume), '/new/' + volume
+            if not os.path.isdir(source):
+                return
+            stage = os.path.join(target, STAGE)
+            if os.path.isdir(stage) and not os.path.exists(os.path.join(stage, '.copied')):
+                shutil.rmtree(stage)
+            if not os.path.isdir(stage):
+                copy_tree(source, stage)
+                open(os.path.join(stage, '.copied'), 'w').close()
+            held = os.path.join(stage, last) if last else ''
+            if held and os.path.lexists(held):
+                os.replace(held, os.path.join(target, STAGE + '-last'))
+            move_in(stage, target)
+            info = os.stat(source)
+            os.chown(target, info.st_uid, info.st_gid)
+            os.chmod(target, info.st_mode & 0o7777)
+            os.remove(os.path.join(stage, '.copied'))
+            os.rmdir(stage)
+            if last and os.path.lexists(os.path.join(target, STAGE + '-last')):
+                os.replace(os.path.join(target, STAGE + '-last'), os.path.join(target, last))
+            say('install-guard: copied ' + volume)
+
+
+        def main():
+            project = os.environ.get('SOCKET_PROJECT_NAME', '').strip()
+            if not project:
+                return
+            if os.path.exists('/new/db-data/' + STAGE + '-last') and not os.path.isdir('/new/db-data/' + STAGE):
+                os.replace('/new/db-data/' + STAGE + '-last', '/new/db-data/PG_VERSION')
+            if os.path.exists('/new/db-data/PG_VERSION'):
+                remember(project)
+                return
+
+            before = ''
+            if os.path.exists(NOTE):
+                with open(NOTE) as f:
+                    before = str(json.load(f).get('project', '')).strip()
+            fresh = os.environ.get('SOCKET_NEW_DATABASE', '').strip().lower() in ('yes', 'true', '1')
+            chosen = os.environ.get('SOCKET_ADOPT_FROM', '').strip()
+
+            found = []
+            if os.path.isdir(HOST):
+                for name in sorted(os.listdir(HOST)):
+                    if name.endswith('_default_db-data'):
+                        app = name[: -len('_default_db-data')]
+                        if app != project and os.path.exists(os.path.join(old_path(app, 'db-data'), 'PG_VERSION')):
+                            found.append(app)
+
+            if fresh:
+                say('install-guard: SOCKET_NEW_DATABASE is set, starting with an empty database')
+                remember(project)
+                return
+            if chosen:
+                candidates = [chosen] if chosen in found else []
+            elif before and before != project and before in found:
+                candidates = [before]
+            else:
+                candidates = found
+            if not candidates:
+                if (before and before != project) or chosen:
+                    name = chosen or before
+                    stop(
+                        'This server holds a Socket database made by an app named "' + name + '",',
+                        'in the Docker volume "' + name + '_default_db-data", but it cannot be read from here.',
+                        'This app is named "' + project + '" and would start with a new, empty database.',
+                        'To use the old database, start this app with the compose project name "' + name + '":',
+                        '  docker compose -p ' + name + ' -f docker-compose.yml up -d --remove-orphans',
+                        'To start with an empty database on purpose, set SOCKET_NEW_DATABASE=yes once.',
+                    )
+                remember(project)
+                return
+            if len(candidates) > 1:
+                stop(
+                    'This server holds more than one older Socket database: ' + ', '.join(candidates) + '.',
+                    'This app is named "' + project + '" and would start with a new, empty database.',
+                    'Set SOCKET_ADOPT_FROM to the one this app should continue with, for example',
+                    '  SOCKET_ADOPT_FROM=' + candidates[0],
+                    'or set SOCKET_NEW_DATABASE=yes once to start with an empty database on purpose.',
+                )
+
+            app = candidates[0]
+            need = sum(size_of(old_path(app, volume)) for volume in VOLUMES if os.path.isdir(old_path(app, volume)))
+            free = shutil.disk_usage('/new/db-data').free
+            if free < need * 1.1 + 200 * 1024 * 1024:
+                stop(
+                    'The database of the older app "' + app + '" should be carried over to this app,',
+                    'but the disk has too little room for the copy: it needs about '
+                    + str(need // (1024 * 1024)) + ' MB and ' + str(free // (1024 * 1024)) + ' MB are free.',
+                    'Free some space and deploy again, or start this app with the compose project name "' + app + '".',
+                )
+            say(
+                'install-guard: this app is named "' + project + '" and has no database yet.',
+                'install-guard: carrying over the database of the older app "' + app + '" ('
+                + str(need // (1024 * 1024)) + ' MB). The old volumes are only read and stay as they are.',
+            )
+            state['adopting'] = True
+            for volume in VOLUMES[1:]:
+                adopt_volume(app, volume)
+            adopt_volume(app, 'db-data', last='PG_VERSION')
+            state['adopting'] = False
+            remember(project, adopted_from=app)
+            say(
+                'install-guard: done. Keep POSTGRES_PASSWORD, JWT_SECRET and the other secrets as they were',
+                'install-guard: in the older app, or the services cannot sign in to this database.',
+            )
+
+
+        try:
+            main()
+        except SystemExit:
+            raise
+        except Exception as error:
+            if state['adopting']:
+                stop('Carrying over the older database failed part way: ' + repr(error),
+                     'Nothing of the old data was changed. Deploy again to retry.')
+            say('install-guard: could not check, letting the start go on: ' + repr(error))
+
   db:
     container_name: default-db
     image: supabase/postgres:15.8.1.085
     restart: unless-stopped
+    depends_on:
+      install-guard:
+        condition: service_completed_successfully
     mem_limit: ${POSTGRES_MEM_LIMIT}
     cpus: "${POSTGRES_CPUS}"
     ports:

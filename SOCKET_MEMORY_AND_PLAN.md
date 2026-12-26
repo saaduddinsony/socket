@@ -212,6 +212,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    `POST /update` on the provisioner takes a version number and a backup name, both checked against a fixed pattern. The release source comes from the provisioner's own settings. Do not add a field that carries an image, a URL, a path or a command.
 25. **A one-shot service is not a broken service**: the updater's health wait treats a container that exited with 0 and has no restart policy (`storage-migrate`) as finished. A new compose variable needs a default (`tests/compose-bare-variables.txt`), because an update does not add lines to a server's `.env`.
 26. **Under Dokploy a redeploy clones `main` again**: the pin in `.env`, the keep file and `.socket-update/` are gone after it, and the server runs what `main` says. Keep `main` at or ahead of the newest release.
+27. **The database volumes carry the compose project name**: an app set up again under another name gets empty volumes. `install-guard` runs before `db` and copies the older app's database in when this app has none; it reads `/var/lib/docker/volumes` read-only and never changes the old volumes. Never rename the existing volume declarations: a rename would switch every running server to an empty database. Its inline script must hold no dollar sign (`tests/test_install_guard.py`).
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)

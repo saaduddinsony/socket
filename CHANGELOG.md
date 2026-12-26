@@ -41,6 +41,28 @@ from the repository.
   deletes a file. `--project <project id>` does the same for a project with a stack of
   its own.
 
+> **Updating a server installed before 0.9.0 on Dokploy? Copy the uploaded files first**, with
+> the command under "Uploaded files" below. The deployment itself deletes them otherwise,
+> before the new version can save them. Servers updated by `git pull` need nothing.
+
+**Setting an app up again** · **[config]**
+
+- **New: an app that was deleted and set up again finds its database.** The database
+  volumes carry the app's name, so an app set up again under another name used to start
+  with an empty database while the old one sat on the server unused. A new `install-guard`
+  service now runs before the database: when this app has no database yet and the server
+  holds the database of one older Socket app, it copies that database, its settings,
+  backups and encryption key into the new app. The old volumes are only read.
+- An app that already has its database is never touched, and no volume is renamed.
+- It stops the start and explains itself in its log when the server holds more than one
+  older database (`SOCKET_ADOPT_FROM=<app name>` picks one) or the disk has no room.
+  `SOCKET_NEW_DATABASE=yes` starts empty on purpose. Both settings are optional.
+- The database container is recreated once by this update, because it now waits for the
+  new service.
+- Still deletes data, because Docker is told to: "also delete volumes" when deleting an
+  app, "Deploy with fresh volumes", `docker compose down -v`. See "What a redeploy keeps"
+  in the README.
+
 **Updates** · **[config]** · **[image]**
 
 - **New: update Socket from the dashboard.** Settings → Updates shows the installed
@@ -75,10 +97,7 @@ by Dokploy or another platform that clones the repository on each deployment.
     --entrypoint python3 supabase/storage-api:v1.33.0 \
     -c "import shutil; shutil.copytree('/var/lib/storage', '/new', dirs_exist_ok=True)"
   ```
-- The database is not affected. It is in the volume `<app name>_default_db-data`. Its
-  name starts with the compose project name, so do not delete the app in Dokploy and
-  set it up again under a new name: the new app starts with an empty database, while
-  the old volume stays on the server.
+- The database is not affected. It is in the volume `<app name>_default_db-data`.
 
 **Logs** · **[image]**
 
