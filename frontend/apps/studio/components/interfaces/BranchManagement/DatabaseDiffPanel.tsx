@@ -55,9 +55,9 @@ export const DatabaseDiffPanel = ({
     return (
       <div className="p-6 text-center">
         <Wind size={32} strokeWidth={1.5} className="text-foreground-muted mx-auto mb-8" />
-        <h3 className="mb-1">No changes detected between branches</h3>
+        <h3 className="mb-1">No tables added or removed</h3>
         <p className="text-sm text-foreground-light">
-          Any changes to your database schema will be shown here for review
+          Tables this branch adds or removes compared with production are listed here
         </p>
       </div>
     )

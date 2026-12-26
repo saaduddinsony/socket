@@ -32,13 +32,13 @@
 - **Bencho.dev Design System**: High-contrast monochrome dark/light aesthetic (`#000000` / `#FFFFFF` / `#141414`), smooth corner circular-reveal theme toggle, full-radius pill CTAs (`9999px`), flat `24–28px` cards, zero "Upgrade from Free" upsell clutter, and interactive 3D eye-tracking bot avatar.
 - **Bare-Metal Compute & Interactive Infrastructure Topology**:
   - Live VPS/server resource telemetry (`/api/platform/infrastructure/server-resources.ts`).
-  - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary + Read Replicas + `+ Add Location`, theme-aware latency pills, connector edges, Reset View, copy controls).
+  - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary node, Reset View, copy controls; the read replica boxes and `+ Add Location` are drawn but switched off until a real replica can be deployed).
   - Interactive pan/zoom `RegionalWorldMap.tsx` showing live server location.
   - **Multi-Node Compute & Remote Worker Clustering Engine** (`gateways/compute/socket-worker.sh`, no-root agent, heartbeat ingestion, distributed task dispatcher).
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
   - Remote MySQL/cPanel connector via `mysql_fdw` with foreign schema auto-sync and live table/data explorer.
-- **Full Self-Hosted Database Branching**: Sandbox schemas, `BranchDropdown` in top navigation breadcrumbs, and custom domain preview environment routing.
+- **Full Self-Hosted Database Branching**: Sandbox schemas and `BranchDropdown` in top navigation breadcrumbs. Merging and a preview address per branch are not built yet.
 - **Native AI, RAG & Visual Workflows**:
   - Integrated Sources, RAG Knowledge Bases (`pgvector`, hybrid dense + sparse vectors, GraphIndex), Autonomous AI Agents, Orchestrations, and Runs.
   - StackAI/Opal-inspired infinite canvas **Workflows** (draggable Bencho expandable action cards, multiple Webhook/Response nodes, `Cmd+K` pill search).
@@ -165,6 +165,17 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Going back**: the saved files and the old image tags. If the Storage or Realtime image changed and a backup was made, their schemas (`storage`; `realtime`, `_realtime`) are restored from it in one transaction (`provisioner/restore-schemas.mjs`), because both services change their tables forward and the old versions do not start on them.
 - **Release file**: `requires.updater` (raise `UPDATER_CONTRACT` when a release needs an updater that knows more), `requires.manual`, and `moved_mounts` for mounts a release moves on purpose.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
+
+### Not Built Yet, and What the Dashboard Shows Instead
+The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
+- **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
+- **Branch address, certificate, custom domain, logs, reset, type switch**: nothing routes a branch to an address of its own, so these are shown only when `IS_PLATFORM` (`BranchManagement/BranchPanels.tsx`, `Overview.tsx`).
+- **Read replicas / Add Location**: `READ_REPLICAS_AVAILABLE = false` in `InfrastructureDiagramCanvas.tsx` hides the button and ignores replica boxes an older version kept in the browser. The drawing code stays for a real replica.
+- **Audit logs**: nothing records dashboard actions. `getSocketAuditLogs()` returns an empty list, `/account/audit` and `/org/[slug]/audit` redirect, and the account menu has no Audit Logs entry.
+- **Third-party auth** (Clerk, Firebase, Auth0, Cognito, WorkOS): no service checks such tokens. The tab is hidden, the page redirects to the providers list, and the API lists nothing and answers 501 to a write.
+- **Team invitations**: the dashboard has one shared login, so the Team page explains that instead of offering invitations. The invitation tables and API remain for the per-member login.
+- **Realtime settings**: shown read-only with a note (values are set in `docker-compose.yml`).
+- Tests: `tests/pages/honest-pages.test.tsx`, `tests/pages/api/honest-pages/`.
 
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
