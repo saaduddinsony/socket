@@ -1,3 +1,4 @@
+import { currentStack } from '@/lib/api/self-hosted/project-stack'
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
@@ -25,9 +26,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 async function handlePatch(req: NextApiRequest, res: NextApiResponse) {
   try {
-    if (req.query.ref !== DEFAULT_PROJECT.ref) {
+    // A project with a stack of its own has an Auth service of its own. Older projects,
+    // which are a schema of the default database, share the default one.
+    if (req.query.ref !== DEFAULT_PROJECT.ref && currentStack().kind === 'default') {
       throw new AuthConfigError(
-        'All projects on this server share one Auth service. Change its settings in the default project.'
+        'This project shares the Auth service of the default project. Change its settings in the default project.'
       )
     }
     return res.status(200).json(updateAuthConfig(req.body ?? {}))

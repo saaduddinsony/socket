@@ -4,7 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { IS_PLATFORM } from '../constants'
 import { apiAuthenticate } from './apiAuthenticate'
 import { isResponseOk } from './isResponseOk'
-import { getProjectStack } from './self-hosted/metadata'
+import { getProjectStack, ProjectRemovedError } from './self-hosted/metadata'
 import { runWithProjectStack } from './self-hosted/project-stack'
 import { ResponseError, ResponseFailure } from '@/types'
 
@@ -49,6 +49,9 @@ async function apiWrapper(
 
     return handler(req, res, claims)
   } catch (error) {
+    if (error instanceof ProjectRemovedError) {
+      return res.status(404).json({ error: { message: error.message } })
+    }
     return res.status(500).json({ error })
   }
 }

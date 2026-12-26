@@ -10,6 +10,7 @@ import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creat
 import { useIsBillingUiEnabled } from '@/hooks/misc/useIsBillingUiEnabled'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
 
@@ -146,35 +147,59 @@ export const NewProjectForm = ({
       >
         <Panel.Content>
           <div className="space-y-4">
-            <Admonition
-              type="default"
-              title="Setting up a project can take a few minutes"
-              description={
-                <div className="space-y-3">
-                  <p className="text-sm leading-normal">
-                    After you click Create, we provision dedicated, isolated
-                    infrastructure for your project:
-                  </p>
-                  <ul className="pl-5 list-disc space-y-1">
-                    <li>
-                      Your own isolated PostgreSQL database (with pgvector) on dedicated storage.
-                    </li>
-                    <li>
-                      The backend API surface — PostgREST (auto-generated REST), Auth (GoTrue),
-                      Realtime, and Storage.
-                    </li>
-                    <li>
-                      The AI service pods that run your agents, RAG pipelines, and workflows: the
-                      project API plus a background worker for indexing and long-running runs.
-                    </li>
-                  </ul>
-                  <p className="text-sm leading-normal">
-                    You&apos;ll see a setup screen until everything is healthy, usually within a
-                    couple of minutes.
-                  </p>
-                </div>
-              }
-            />
+            {IS_PLATFORM ? (
+              <Admonition
+                type="default"
+                title="Setting up a project can take a few minutes"
+                description={
+                  <div className="space-y-3">
+                    <p className="text-sm leading-normal">
+                      After you click Create, we provision dedicated, isolated infrastructure for
+                      your project:
+                    </p>
+                    <ul className="pl-5 list-disc space-y-1">
+                      <li>
+                        Your own isolated PostgreSQL database (with pgvector) on dedicated storage.
+                      </li>
+                      <li>
+                        The backend API surface — PostgREST (auto-generated REST), Auth (GoTrue),
+                        Realtime, and Storage.
+                      </li>
+                      <li>
+                        The AI service pods that run your agents, RAG pipelines, and workflows: the
+                        project API plus a background worker for indexing and long-running runs.
+                      </li>
+                    </ul>
+                    <p className="text-sm leading-normal">
+                      You&apos;ll see a setup screen until everything is healthy, usually within a
+                      couple of minutes.
+                    </p>
+                  </div>
+                }
+              />
+            ) : (
+              <Admonition
+                type="default"
+                title="Every project runs on its own, on this server"
+                description={
+                  <div className="space-y-3">
+                    <p className="text-sm leading-normal">
+                      After you click Create, Socket starts a separate set of services for this
+                      project, with its own keys:
+                    </p>
+                    <ul className="pl-5 list-disc space-y-1">
+                      <li>Its own PostgreSQL database (with pgvector), on its own storage.</li>
+                      <li>Its own REST API, Auth and file Storage.</li>
+                    </ul>
+                    <p className="text-sm leading-normal">
+                      It is usually ready in under a minute and needs about 250 MB of memory.
+                      Realtime, the AI features, backups and metrics cover the default project only,
+                      for now.
+                    </p>
+                  </div>
+                }
+              />
+            )}
             <div className="space-y-1">
               <Label_Shadcn_ htmlFor="projectName">Project name</Label_Shadcn_>
               <Input_Shadcn_
@@ -206,20 +231,24 @@ export const NewProjectForm = ({
                 <ComputeUpgradeUpsell planTier={planTier} />
               </div>
             )}
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">Bring your own LLM keys (optional)</h3>
-              <p className="text-xs text-foreground-light">
-                {aiOnUsEnabled
-                  ? 'Add keys to bill your provider directly (reduces cost ~25%). Leave blank to use your platform balance.'
-                  : 'Add keys to enable agent + chat features. You can add them later in Settings → LLM Provider Keys.'}
-              </p>
-            </div>
-            <AIProviderKeysInput
-              value={aiProviderKeys}
-              onChange={setAiProviderKeys}
-              fieldErrors={keyFieldErrors}
-              hideHeader
-            />
+            {IS_PLATFORM && (
+              <>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-medium">Bring your own LLM keys (optional)</h3>
+                  <p className="text-xs text-foreground-light">
+                    {aiOnUsEnabled
+                      ? 'Add keys to bill your provider directly (reduces cost ~25%). Leave blank to use your platform balance.'
+                      : 'Add keys to enable agent + chat features. You can add them later in Settings → LLM Provider Keys.'}
+                  </p>
+                </div>
+                <AIProviderKeysInput
+                  value={aiProviderKeys}
+                  onChange={setAiProviderKeys}
+                  fieldErrors={keyFieldErrors}
+                  hideHeader
+                />
+              </>
+            )}
           </div>
         </Panel.Content>
       </Panel>

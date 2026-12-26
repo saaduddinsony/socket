@@ -726,7 +726,10 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
   return data
 }
 
-export async function getSocketProjectByRef(ref: string): Promise<SocketProject | null> {
+export async function getSocketProjectByRef(
+  ref: string,
+  { includeRemoved = false }: { includeRemoved?: boolean } = {}
+): Promise<SocketProject | null> {
   await ensureMetadataSchema()
 
   const { data, error } = await executeQuery<SocketProject>({
@@ -734,7 +737,7 @@ export async function getSocketProjectByRef(ref: string): Promise<SocketProject 
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
              db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
       FROM _socket_metadata.projects
-      WHERE ref = $1
+      WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
     parameters: [ref],
   })
@@ -912,6 +915,13 @@ export async function createSocketProject({
 // Project stacks
 // ---------------------------------------------------------------------------
 
+/** The project of the request was deleted. Its data is kept for a while, but nothing reads it. */
+export class ProjectRemovedError extends Error {
+  constructor() {
+    super('Project not found')
+  }
+}
+
 const stackCache = new Map<string, { stack: ProjectStack; at: number }>()
 
 /** The stack a project's requests go to. Projects of the old kind use the default stack. */
@@ -920,7 +930,9 @@ export async function getProjectStack(ref: string | undefined): Promise<ProjectS
   const cached = stackCache.get(ref)
   if (cached && Date.now() - cached.at < 15_000) return cached.stack
 
-  const project = await getSocketProjectByRef(ref).catch(() => null)
+  const project = await getSocketProjectByRef(ref, { includeRemoved: true }).catch(() => null)
+  // A deleted project must never fall back to the default stack and show its data
+  if (project?.removed_at) throw new ProjectRemovedError()
   const stack = project ? stackOfProject(project) : defaultStack()
   stackCache.set(ref, { stack, at: Date.now() })
   return stack

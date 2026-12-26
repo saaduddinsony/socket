@@ -49,7 +49,7 @@ export const DefaultProjectOnlyState = ({
   <div className="flex h-full w-full items-center justify-center p-6">
     <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-default bg-surface-100 p-8 text-center">
       <p className="text-sm font-medium text-foreground">
-        {feature} cover the default project only for now
+        {feature}: for the default project only, for now
       </p>
       <p className="text-sm text-foreground-light">
         {projectName ? `"${projectName}"` : 'This project'} runs on a stack of its own. Its
