@@ -112,13 +112,15 @@ export function runWithDefaultStack<T>(fn: () => T): T {
  */
 export function stackEnv() {
   const stack = currentStack()
+  // An unset value stays undefined, as in `process.env`, so that `??` fallbacks keep working
+  const value = (text: string): string | undefined => text || undefined
   return {
-    SUPABASE_URL: stack.apiUrl,
-    SUPABASE_PUBLIC_URL: stack.publicUrl,
-    SUPABASE_ANON_KEY: stack.anonKey,
-    SUPABASE_SERVICE_KEY: stack.serviceKey,
-    AUTH_JWT_SECRET: stack.jwtSecret,
-    POSTGRES_PASSWORD: stack.postgresPassword,
+    SUPABASE_URL: value(stack.apiUrl),
+    SUPABASE_PUBLIC_URL: value(stack.publicUrl),
+    SUPABASE_ANON_KEY: value(stack.anonKey),
+    SUPABASE_SERVICE_KEY: value(stack.serviceKey),
+    AUTH_JWT_SECRET: value(stack.jwtSecret),
+    POSTGRES_PASSWORD: value(stack.postgresPassword),
   }
 }
 

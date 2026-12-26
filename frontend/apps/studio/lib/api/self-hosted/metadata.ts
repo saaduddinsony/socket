@@ -922,7 +922,7 @@ export class ProjectRemovedError extends Error {
   }
 }
 
-const stackCache = new Map<string, { stack: ProjectStack; at: number }>()
+const stackCache = new Map<string, { stack: ProjectStack; paused: boolean; at: number }>()
 
 /** The stack a project's requests go to. Projects of the old kind use the default stack. */
 export async function getProjectStack(ref: string | undefined): Promise<ProjectStack> {
@@ -934,8 +934,18 @@ export async function getProjectStack(ref: string | undefined): Promise<ProjectS
   // A deleted project must never fall back to the default stack and show its data
   if (project?.removed_at) throw new ProjectRemovedError()
   const stack = project ? stackOfProject(project) : defaultStack()
-  stackCache.set(ref, { stack, at: Date.now() })
+  const paused =
+    stack.kind === 'stack' && (project?.status === 'INACTIVE' || project?.status === 'PAUSING')
+  stackCache.set(ref, { stack, paused, at: Date.now() })
   return stack
+}
+
+/**
+ * Whether the stack of a project is stopped, as `getProjectStack` last saw it. Requests for
+ * its data are answered with this fact, instead of failing on a database that is not there.
+ */
+export function isProjectStackPaused(ref: string): boolean {
+  return stackCache.get(ref)?.paused ?? false
 }
 
 type HelperStatus = {

@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import apiWrapper from './apiWrapper'
-import { getProjectStack, ProjectRemovedError } from './self-hosted/metadata'
+import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
 import { currentStack, type ProjectStack } from './self-hosted/project-stack'
 
 vi.mock('@/lib/constants', () => ({ IS_PLATFORM: false, API_URL: '' }))
@@ -13,7 +13,7 @@ vi.mock('./self-hosted/metadata', () => {
       super('Project not found')
     }
   }
-  return { ProjectRemovedError, getProjectStack: vi.fn() }
+  return { ProjectRemovedError, getProjectStack: vi.fn(), isProjectStackPaused: vi.fn(() => false) }
 })
 
 const response = () =>
@@ -61,5 +61,34 @@ describe('apiWrapper on a self-hosted server', () => {
     expect(handler).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(404)
     expect(res.json).toHaveBeenCalledWith({ error: { message: 'Project not found' } })
+  })
+
+  it('answers 503 for the data of a paused project, and still lets it be resumed', async () => {
+    vi.mocked(getProjectStack).mockResolvedValue({
+      kind: 'stack',
+      ref: 'abcdefghij',
+    } as ProjectStack)
+    vi.mocked(isProjectStackPaused).mockReturnValue(true)
+    const handler = vi.fn()
+
+    const res = response()
+    const data = { query: { ref: 'abcdefghij' }, url: '/api/platform/pg-meta/abcdefghij/query' }
+    await apiWrapper(data as unknown as NextApiRequest, res, handler)
+    expect(handler).not.toHaveBeenCalled()
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith({ error: { message: 'This project is paused' } })
+
+    for (const url of [
+      '/api/platform/projects/abcdefghij',
+      '/api/platform/projects/abcdefghij/restore',
+      '/api/platform/projects/abcdefghij/status?x=1',
+      '/api/platform/props/project/abcdefghij/api',
+      '/api/v1/projects/abcdefghij/branches',
+    ]) {
+      handler.mockClear()
+      const request = { query: { ref: 'abcdefghij' }, url }
+      await apiWrapper(request as unknown as NextApiRequest, response(), handler)
+      expect(handler, url).toHaveBeenCalledTimes(1)
+    }
   })
 })

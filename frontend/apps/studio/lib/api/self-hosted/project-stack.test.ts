@@ -96,4 +96,10 @@ describe('project stacks', () => {
     expect(provisionerToken('secret')).not.toBe(provisionerToken('other'))
     expect(provisionerToken('secret')).not.toContain('secret')
   })
+
+  it('leaves an unset value undefined, so fallbacks written with ?? still apply', () => {
+    vi.stubEnv('AUTH_JWT_SECRET', '')
+    expect(stackEnv().AUTH_JWT_SECRET).toBeUndefined()
+    expect(stackEnv().AUTH_JWT_SECRET ?? 'fallback').toBe('fallback')
+  })
 })

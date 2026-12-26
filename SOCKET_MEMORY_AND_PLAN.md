@@ -186,6 +186,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Never mount the Docker socket into Studio. Kong's admin port stays on loopback inside the Kong container; the provisioner reaches it with `docker exec`.
 18. **Never change or remove what the default containers are named**:
    The provisioner finds `default-db`, `default-auth`, `default-rest`, `default-storage` and `default-kong` by name and copies their settings.
+19. **A deleted or paused project must never fall back to the default stack**:
+   `apiWrapper` answers 404 for a deleted project and 503 "This project is paused" for the data of a paused one. Only the routes about the project itself (details, keys, status, resume, delete) still run. An unset value from `stackEnv()` is `undefined`, as in `process.env`, so `??` fallbacks keep working.
 
 ---
 

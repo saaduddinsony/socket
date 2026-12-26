@@ -4,12 +4,15 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { IS_PLATFORM } from '../constants'
 import { apiAuthenticate } from './apiAuthenticate'
 import { isResponseOk } from './isResponseOk'
-import { getProjectStack, ProjectRemovedError } from './self-hosted/metadata'
+import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
 import { runWithProjectStack } from './self-hosted/project-stack'
 import { ResponseError, ResponseFailure } from '@/types'
 
 // Lives in its own file, so that browser code can use it without the server-only parts below
 export { isResponseOk } from './isResponseOk'
+
+const PROJECT_ITSELF =
+  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches))?\/?(\?.*)?$/
 
 // Purpose of this apiWrapper is to function like a global catchall for ANY errors
 // It's a safety net as the API service should never drop, nor fail
@@ -44,6 +47,11 @@ async function apiWrapper(
     const ref = !IS_PLATFORM && typeof req.query?.ref === 'string' ? req.query.ref : undefined
     if (ref && ref !== 'default') {
       const stack = await getProjectStack(ref)
+      // A paused project has no services to ask. Only the routes about the project itself
+      // (its details, keys, status, resume and delete) still answer.
+      if (isProjectStackPaused(ref) && !PROJECT_ITSELF.test(req.url ?? '')) {
+        return res.status(503).json({ error: { message: 'This project is paused' } })
+      }
       return runWithProjectStack(stack, () => handler(req, res, claims))
     }
 
