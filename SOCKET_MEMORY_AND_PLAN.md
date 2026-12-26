@@ -77,7 +77,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 16 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 17 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -94,6 +94,7 @@
 14. `compute_nodes`
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
+17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -228,12 +229,20 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Every `project-api-*` service in `volumes/api/kong.yml` except webhooks and health carries the `acl` plugin with `allow: [admin]`, and only the `service_role` consumer is in that group. The AI service itself accepts any signed-in user's token and works with full database rights, so the gateway is what keeps app users out. Studio reaches it through its own proxy with the service key. A new AI route needs the same two plugins (`tests/test_ai_routes_service_key_only.py`, `conformance/tests/ai.test.mjs`).
 28. **Realtime's management API takes the service key only**:
    Realtime's `/api/tenants` routes accept any token signed with the JWT secret, whatever its role, so the gateway is what keeps app keys out. In `volumes/api/kong.yml`, `realtime-v1-rest-broadcast` (`/realtime/v1/api/broadcast`) allows `anon` and `admin`, and `realtime-v1-rest` (the rest of `/realtime/v1/api`) allows `admin` only. Realtime writes its tenant row again from the compose values on every start (`SEED_SELF_HOST`), so raising `SOCKET_REALTIME_REVISION` in `docker-compose.yml` restores them on the next `docker compose up -d` (`tests/test_realtime_management_service_key_only.py`, `conformance/tests/realtime.test.mjs`).
+29. **Files from Storage come from the dashboard's address**:
+   Storage serves an uploaded SVG or XML file with its own content type, and a browser that opens it would run a script inside it with the dashboard's session. The gateway therefore adds `Content-Security-Policy: script-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff` to every Storage answer: for the default project in `volumes/api/kong.yml` (`pre-function`, `header_filter`), for project stacks in `provisioner/kong.mjs` (`fileHeaders`). Both carry the same policy (`tests/test_storage_files_cannot_run_scripts.py`).
+30. **One guard for every place that takes the dashboard login**:
+   `lib/api/self-hosted/login-guard.ts` counts wrong logins for the sign-in page, for a `Basic` header on any route (`proxy.ts`, the import route) and for `/mcp`, in memory shared through `globalThis`. It counts per claimed address (10 in 15 minutes) and per address the gateway saw (30), because the first entry of `X-Forwarded-For` can be made up. A new route that accepts the dashboard login must go through `guardedLogin`.
+31. **Signing out ends the session on the server**:
+   Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
+32. **Only the dashboard's own pages may write with the session**:
+   `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
 
 - **Metadata & Self-Hosted Backend Engine**:
-  - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (15 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
+  - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (17 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
   - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)

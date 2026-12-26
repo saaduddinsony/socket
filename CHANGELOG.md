@@ -46,6 +46,24 @@ untested; the pins are validated together.
   to them. The update also starts Realtime again, which writes its settings afresh from
   the server's own values. Take the new `volumes/api/kong.yml` and `docker-compose.yml`
   together and run `docker compose up -d`.
+- **Changed: files from Storage cannot run scripts in a browser.** Every Storage answer
+  now carries `Content-Security-Policy: script-src 'none'; form-action 'none';
+  object-src 'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff`, for the
+  default project and for projects with their own stack. Images, downloads and previews
+  work as before. An SVG that relied on a script inside it no longer runs that script
+  when opened directly.
+
+**Dashboard** · **[image]**
+
+- **Changed: wrong dashboard logins count everywhere.** Ten wrong logins from an address
+  within 15 minutes lock it out, whether they are typed into the sign-in page, sent as a
+  `Basic` header with a request, or sent to `/mcp`. Thirty wrong logins through the same
+  gateway or proxy address lock that address out as well.
+- **Changed: signing out ends the session on the server.** A copy of the session cookie
+  stops working at once and stays ended after a restart.
+- **Changed: only the dashboard's own pages can change things with your session.** A
+  request from a page of another site, also one on the same domain, is answered with 403.
+  Scripts that send the login or call the API without a browser are not affected.
 
 **Releases** · **[config]**
 

@@ -10,10 +10,14 @@ import apiWrapper from '@/lib/api/apiWrapper'
 import { explainImportError } from '@/lib/api/self-hosted/import-error'
 import {
   DASHBOARD_SESSION_COOKIE,
+  FOREIGN_WRITE_MESSAGE,
   hasValidDashboardCredentials,
   hasValidDashboardSession,
   isDashboardAuthEnabled,
+  isForeignWrite,
+  writeSourceOf,
 } from '@/lib/api/self-hosted/dashboard-auth'
+import { callerAddresses, guardedLogin, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
 import { restoreFile } from '@/lib/api/self-hosted/pg-tools'
 
 // The body is the file itself, streamed to disk
@@ -23,11 +27,26 @@ export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, re
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   // proxy.ts does this for all other routes, but it cannot pass on large bodies
-  const isSignedIn =
-    hasValidDashboardSession(req.cookies[DASHBOARD_SESSION_COOKIE]) ||
-    hasValidDashboardCredentials(String(req.headers.authorization ?? ''))
-  if (isDashboardAuthEnabled() && !isSignedIn) {
-    return res.status(401).json({ error: { message: 'Unauthorized' } })
+  if (isDashboardAuthEnabled()) {
+    let isSignedIn = hasValidDashboardSession(req.cookies[DASHBOARD_SESSION_COOKIE])
+    const authorization = String(req.headers.authorization ?? '')
+    if (!isSignedIn && /^Basic\s/i.test(authorization)) {
+      const check = guardedLogin(
+        callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress),
+        () => hasValidDashboardCredentials(authorization)
+      )
+      if (check === 'locked') return res.status(429).json({ error: { message: LOCKED_MESSAGE } })
+      isSignedIn = check === 'ok'
+    }
+    if (!isSignedIn) return res.status(401).json({ error: { message: 'Unauthorized' } })
+
+    const header = (name: string) => {
+      const value = req.headers[name]
+      return Array.isArray(value) ? value[0] : value
+    }
+    if (isForeignWrite(writeSourceOf(req.method, header))) {
+      return res.status(403).json({ error: { message: FOREIGN_WRITE_MESSAGE } })
+    }
   }
 
   if (req.method !== 'POST') {
