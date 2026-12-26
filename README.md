@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="https://trysocket.dev"><strong>trysocket.dev</strong></a> •
+  <a href="https://trysocket.dev/docs/"><strong>Setup guide</strong></a>
+</p>
+
+<p align="center">
   <a href="#features">Features</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#quickstart">Quickstart</a> •

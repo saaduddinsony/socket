@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import { executeQuery } from './query'
+import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
 export interface SocketOrganization {
@@ -1548,6 +1549,20 @@ export interface SocketBranch {
   updated_at: string
 }
 
+/**
+ * Preview address of a branch on this installation. Always derived from SUPABASE_PUBLIC_URL and
+ * never read back from the database: older releases stored another deployment's domain there.
+ */
+export function getBranchAddress(name: string, isDefault = false) {
+  const subdomain = isDefault
+    ? `main.${PROJECT_ENDPOINT}`
+    : `${name.toLowerCase()}-preview.${PROJECT_ENDPOINT}`
+  return {
+    subdomain,
+    apiUrl: `${PROJECT_ENDPOINT_PROTOCOL}://${isDefault ? PROJECT_ENDPOINT : subdomain}`,
+  }
+}
+
 export async function getSocketBranches(projectRef: string = 'default'): Promise<any[]> {
   await ensureMetadataSchema()
 
@@ -1591,10 +1606,10 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
         preview_project_status: 'ACTIVE_HEALTHY',
         persistent: true,
         with_data: true,
-        subdomain: 'main.backend.freightsolution.xyz',
+        subdomain: getBranchAddress('main', true).subdomain,
         custom_domain: null,
         ssl_status: 'active',
-        api_url: 'https://backend.freightsolution.xyz',
+        api_url: getBranchAddress('main', true).apiUrl,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       },
@@ -1612,10 +1627,10 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
     preview_project_status: b.preview_project_status || 'ACTIVE_HEALTHY',
     persistent: b.persistent ?? true,
     with_data: b.with_data ?? true,
-    subdomain: b.subdomain || (b.is_default ? 'main.backend.freightsolution.xyz' : `${b.name.toLowerCase()}-preview.backend.freightsolution.xyz`),
+    subdomain: getBranchAddress(b.name, b.is_default).subdomain,
     custom_domain: b.custom_domain,
     ssl_status: b.ssl_status || 'active',
-    api_url: b.api_url || (b.is_default ? 'https://backend.freightsolution.xyz' : `https://${b.name.toLowerCase()}-preview.backend.freightsolution.xyz`),
+    api_url: getBranchAddress(b.name, b.is_default).apiUrl,
     created_at: b.created_at,
     updated_at: b.updated_at,
   }))
@@ -1660,9 +1675,7 @@ export async function createSocketBranch({
   const branchSchema = `branch_${cleanName.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
   const branchId = `branch_${cleanName}_${Math.random().toString(36).substring(2, 8)}`
   const childProjectRef = `${projectRef}-${cleanName.toLowerCase()}`
-  const hostDomain = 'backend.freightsolution.xyz'
-  const autoSubdomain = `${cleanName.toLowerCase()}-preview.${hostDomain}`
-  const autoApiUrl = `https://${autoSubdomain}`
+  const { subdomain: autoSubdomain, apiUrl: autoApiUrl } = getBranchAddress(cleanName)
 
   // 1. Provision isolated Postgres schema
   await executeQuery({

@@ -550,7 +550,7 @@ const PreviewBranchActions = ({
               <Label_Shadcn_>Auto-Assigned Subdomain</Label_Shadcn_>
               <div className="flex items-center gap-2 p-2 rounded border border-border bg-surface-200/50 font-mono text-xs text-foreground">
                 <span className="truncate flex-1">
-                  {(branch as any).subdomain || `${branch.name.toLowerCase()}-preview.backend.freightsolution.xyz`}
+                  {(branch as any).subdomain || `${branch.name.toLowerCase()}-preview.${window.location.host}`}
                 </span>
                 <Badge variant="success" className="text-[9px] uppercase font-mono">
                   SSL Active
@@ -568,7 +568,7 @@ const PreviewBranchActions = ({
                 className="font-mono text-xs"
               />
               <p className="text-[11px] text-foreground-lighter">
-                Point a DNS CNAME record for your custom domain to <code className="font-mono text-foreground">backend.freightsolution.xyz</code>. Automated Let&apos;s Encrypt SSL certificates are managed dynamically.
+                Point a DNS CNAME record for your custom domain to <code className="font-mono text-foreground">{window.location.host}</code>. Automated Let&apos;s Encrypt SSL certificates are managed dynamically.
               </p>
             </div>
           </DialogSection>

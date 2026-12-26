@@ -232,9 +232,10 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
   const totalMemGB = Math.round(24 + nodes.reduce((sum, n) => sum + (n.memory_total_mb || 1024) / 1024, 0))
   const onlineCount = 1 + nodes.filter((n) => n.status === 'online').length
 
+  const hubUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'
   const joinCommand = generatedNode
-    ? `curl -sSL https://backend.freightsolution.xyz/download/socket-worker.sh | bash -s -- --hub=https://backend.freightsolution.xyz --token=${generatedNode.auth_token} --name="${generatedNode.name}"`
-    : `curl -sSL https://backend.freightsolution.xyz/download/socket-worker.sh | bash -s -- --hub=https://backend.freightsolution.xyz --token=<WORKER_TOKEN> --name="Remote-Node"`
+    ? `curl -sSL ${hubUrl}/download/socket-worker.sh | bash -s -- --hub=${hubUrl} --token=${generatedNode.auth_token} --name="${generatedNode.name}"`
+    : `curl -sSL ${hubUrl}/download/socket-worker.sh | bash -s -- --hub=${hubUrl} --token=<WORKER_TOKEN> --name="Remote-Node"`
 
   return (
     <div className="flex flex-col gap-y-6 p-6 max-w-6xl mx-auto">
