@@ -48,3 +48,12 @@ def test_studio_image_is_published_for_x86_and_arm():
     # One tag for both, and the publish fails if either is missing
     assert "imagetools create" in workflow
     assert "has no $platform image" in workflow
+
+
+def test_whole_stack_is_tried_on_x86_and_arm():
+    workflow = (COMPOSE.parent / ".github/workflows/stack-test.yml").read_text()
+    assert "runner: ubuntu-24.04-arm" in workflow and "runner: ubuntu-latest" in workflow
+    assert "tests/stack/check.sh" in workflow
+    check = (COMPOSE.parent / "tests/stack/check.sh").read_text()
+    # It creates and restores a project, so it must refuse to run unless told the install is a throwaway
+    assert check.index("SOCKET_STACK_CHECK") < check.index("docker compose")

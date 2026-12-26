@@ -36,6 +36,10 @@ untested; the pins are validated together.
   Until now it was published for x86 only, so `docker compose pull` failed on an ARM
   server with "no matching manifest for linux/arm64". The `provisioner` service uses the
   same image. The other images of the stack already had both.
+- **New: `tests/stack/check.sh`** runs a fresh install through sign-in, creating a
+  project, a file upload, and a backup and restore, and the "Stack test" workflow runs it
+  on an x86 and an ARM machine. **It creates and restores projects: never run it on a
+  server with real data.** It refuses to start unless `SOCKET_STACK_CHECK=throwaway` is set.
 
 **Backups per project** · **[image]**, and **[config]** only for `restore-backup.sh`:
 pull the new Studio image. Take the new `restore-backup.sh` from the repository if you

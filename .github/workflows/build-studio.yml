@@ -8,6 +8,11 @@ on:
         required: true
         type: boolean
         default: true
+      stack_test:
+        description: 'Also run the whole stack on x86 and ARM (about 20 minutes)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,6 +89,13 @@ jobs:
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
+
+  # Optional: starts the whole stack with the Studio of this commit on a real x86 and a
+  # real ARM machine. It does not hold the publish back; run it before a release.
+  stack-test:
+    name: Stack test
+    if: ${{ inputs.stack_test }}
+    uses: ./.github/workflows/stack-test.yml
 
   # Runs only when both builds passed, so a tag never points at an image that lacks an
   # architecture.
