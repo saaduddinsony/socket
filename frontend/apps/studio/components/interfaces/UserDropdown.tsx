@@ -1,4 +1,4 @@
-import { FileText, FlaskConical, Loader2, User } from 'lucide-react'
+import { CircleArrowUp, FileText, FlaskConical, Loader2, User } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
@@ -22,6 +22,9 @@ import { ButtonTooltip } from '../ui/ButtonTooltip'
 import { useFeaturePreviewModal } from '@/components/interfaces/App/FeaturePreview/FeaturePreviewContext'
 import { ProfileImage } from '@/components/ui/ProfileImage'
 import { useIsPlatformAdminQuery } from '@/data/admin/use-is-platform-admin-query'
+import { useUpdateStatusQuery } from '@/data/updates/updates-query'
+import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useProfileNameAndPicture } from '@/lib/profile'
 import { executeThemeTransition } from '@/lib/theme-transition'
 
@@ -55,6 +58,8 @@ export function UserDropdown({
   const { data: whoami } = useIsPlatformAdminQuery()
   const isAdmin = whoami?.is_admin ?? false
   const { toggleFeaturePreviewModal } = useFeaturePreviewModal()
+  const { data: selectedOrganization } = useSelectedOrganizationQuery()
+  const { data: updates } = useUpdateStatusQuery()
 
   const [mounted, setMounted] = useState(false)
   const [selectedTimezone, setSelectedTimezone] = useState<string>('auto')
@@ -140,6 +145,21 @@ export function UserDropdown({
             <FileText size={14} className="text-foreground-lighter" />
             <span>Changelog</span>
           </DropdownMenuItem>
+
+          {!IS_PLATFORM && (
+            <DropdownMenuItem
+              className="cursor-pointer flex items-center gap-2 text-xs"
+              onSelect={() => {
+                router.push(`/org/${selectedOrganization?.slug ?? 'default-org-slug'}/updates`)
+              }}
+            >
+              <CircleArrowUp size={14} className="text-foreground-lighter" />
+              <span>{updates?.updateAvailable ? 'Update available' : 'Check for updates'}</span>
+              {updates?.updateAvailable && (
+                <span className="ml-auto h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />
+              )}
+            </DropdownMenuItem>
+          )}
 
           {isAdmin && (
             <DropdownMenuItem

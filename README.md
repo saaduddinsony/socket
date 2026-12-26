@@ -220,11 +220,37 @@ The key gives full access to your database. Add `?read_only=true` to the URL to 
 
 ## Updating Socket
 
+**From the dashboard.** Open **Settings → Updates** (or **Check for updates** in the account menu). Studio shows the installed version, the newest release and its notes. **Update** then:
+
+1. backs up the database (the backup appears under Database → Backups),
+2. downloads the release and checks its checksum,
+3. saves the current `docker-compose.yml`, gateway file and `.env` in `.socket-update/`,
+4. writes the new files, pulls the images and restarts the services,
+5. waits until every service is healthy and the dashboard answers.
+
+If the new version does not start, Socket goes back to the version it had: the saved files, the old images and, where the new Storage or Realtime had already changed their tables, those tables from the backup. Your database, uploaded files, keys and settings are not touched by an update. An update that would move data to another place is refused before anything changes.
+
+The update is carried out by a short-lived container, so it also works when Studio itself is replaced. Under Dokploy and Coolify it keeps the domains and networks the platform added. Projects with their own stack keep running the service versions they were created with.
+
+Studio looks for a new release every 6 hours by reading one file from this repository's releases. Nothing about your server is sent. Settings in `.env`:
+
+| Setting | Meaning |
+| --- | --- |
+| `SOCKET_UPDATE_CHECK=false` | Do not look for releases |
+| `SOCKET_UPDATE_REPO=owner/name` | Take releases from a fork |
+| `SOCKET_UPDATE_MIRROR=https://…` | Take releases from your own server (for servers without access to GitHub) |
+
+The Updates page arrived with version 0.9.0. A server on an older version needs one update by hand first.
+
+**By hand.**
+
 ```bash
 git pull origin main
 docker compose pull
 docker compose up -d
 ```
+
+**Publishing a release (maintainers).** Raise `version.txt`, merge, and run the **Release** workflow on `main`. It builds the Studio image for x86 and ARM under the version number, then publishes a GitHub release with the two files servers download: `socket-release.json` and `socket-stack-<version>.tar.gz`. A published version never changes.
 
 > **Note on Data Safety:** Never run `docker compose down -v` or `smoke-test.sh` against a production deployment — `smoke-test.sh` is **destructive** and wipes persistent Docker volumes.
 

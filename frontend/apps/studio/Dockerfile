@@ -146,6 +146,9 @@ COPY --from=builder /app/apps/studio/.next/standalone ./
 COPY --from=builder /app/apps/studio/.next/static ./apps/studio/.next/static
 # The project helper: plain Node, no dependencies. It runs as its own service from this image.
 COPY --from=builder /app/apps/studio/provisioner ./apps/studio/provisioner
+# Docker Compose as one program, for the updater (provisioner/update.mjs). It restarts the
+# services with the same tool that started them. Studio itself never runs it.
+COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-compose
 
 # SQL Editor saved queries persist to the filesystem (SNIPPETS_MANAGEMENT_FOLDER).
 # Pre-create the dir so the chown below makes it writable by the runtime user; a
@@ -156,6 +159,11 @@ RUN mkdir -p /app/snippets /app/backups /app/auth-config
 
 RUN chown -R nextjs:nodejs /app
 USER nextjs
+
+# The release this image belongs to, e.g. 1.2.3. Empty for a build that is not a release.
+# Last, so that a new version number does not rebuild the layers above.
+ARG SOCKET_VERSION=
+ENV SOCKET_VERSION=$SOCKET_VERSION
 
 EXPOSE 3001
 ENV HOSTNAME="0.0.0.0"

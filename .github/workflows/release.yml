@@ -1,0 +1,181 @@
+name: Release
+
+# Publishes a version that running servers can install from Settings > Updates:
+# the Studio image under the version number, and a GitHub release with the files
+# the updater downloads. Run it by hand on main once version.txt holds the new number.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, such as 1.2.3. Empty uses version.txt'
+        required: false
+        type: string
+      moved_mounts:
+        description: 'Only when this version moves data on purpose and carries it over itself: the mounts, such as "storage:/var/lib/storage imgproxy:/var/lib/storage"'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/powabase-studio
+
+jobs:
+  # Its own job: the builds and the release all need the same number.
+  version:
+    name: Choose version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Choose version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION:-$(tr -d '[:space:]' < version.txt)}"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::'$VERSION' is not a version like 1.2.3"; exit 1; }
+          # A published version never changes: servers compare by number and would not see it
+          if gh api "repos/${{ github.repository }}/releases/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::v${VERSION} is already released. Raise version.txt first."; exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  # Same shape as build-studio.yml: one runner per architecture, pushed by digest.
+  build:
+    name: Build Studio (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase image name
+        id: image
+        run: echo "NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/apps/studio/Dockerfile
+          target: production
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.image.outputs.NAME }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            NEXT_PUBLIC_IS_PLATFORM=false
+            NEXT_PUBLIC_SITE_URL=http://localhost:8000
+            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot
+            SOCKET_VERSION=${{ needs.version.outputs.version }}
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          test -n "$digest" || { echo "::error::build produced no digest"; exit 1; }
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish image and release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase image name
+        id: image
+        run: echo "NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Publish both architectures under the version
+        working-directory: /tmp/digests
+        env:
+          NAME: ${{ steps.image.outputs.NAME }}
+        run: |
+          set -euo pipefail
+          test "$(ls -1 | wc -l)" -eq 2 || { echo "::error::expected 2 digests, found: $(ls -1 | tr '\n' ' ')"; exit 1; }
+          docker buildx imagetools create -t "$NAME:$VERSION" -t "$NAME:latest" \
+            $(printf "$NAME@sha256:%s " *)
+          for tag in "$VERSION" latest; do
+            platforms=$(docker buildx imagetools inspect "$NAME:$tag" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
+            echo "$tag: $platforms"
+            for platform in linux/amd64 linux/arm64; do
+              case " $platforms " in *" $platform "*) ;; *) echo "::error::$tag has no $platform image"; exit 1 ;; esac
+            done
+          done
+
+      # After the image, on purpose: servers learn about a version from the release, and
+      # must never be offered one whose image is not there yet.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOVED_MOUNTS: ${{ inputs.moved_mounts }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="v${VERSION}" -f target_commitish="${GITHUB_SHA}" --jq .body > notes.md
+          moved=()
+          for mount in ${MOVED_MOUNTS}; do moved+=(--moved "$mount"); done
+          python3 .github/scripts/build-release-bundle.py "${VERSION}" dist \
+            --notes notes.md \
+            --url "https://github.com/${{ github.repository }}/releases/tag/v${VERSION}" \
+            "${moved[@]}"
+          gh release create "v${VERSION}" --target "${GITHUB_SHA}" --title "Socket ${VERSION}" \
+            --notes-file notes.md --latest \
+            dist/socket-release.json "dist/socket-stack-${VERSION}.tar.gz"

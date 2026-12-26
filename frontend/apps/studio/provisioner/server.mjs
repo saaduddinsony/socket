@@ -1,12 +1,20 @@
 // Socket's project helper: the only service that may talk to Docker.
 // It creates, starts, stops and removes the containers of a project's own stack,
-// and tells the gateway about them. Studio is its only caller.
+// tells the gateway about them, and starts the updater. Studio is its only caller.
 
 import crypto from 'node:crypto'
+import { existsSync } from 'node:fs'
 import http from 'node:http'
 
-import { docker, DockerError, execIn, inspectContainer } from './docker.mjs'
+import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
+import {
+  assertBackupName,
+  assertRepo,
+  assertVersion,
+  releaseSource,
+  updateStatus,
+} from './update-lib.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
@@ -22,6 +30,9 @@ const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
 const KONG = process.env.KONG_CONTAINER || `${PREFIX}kong`
 const KONG_BASE_CONFIG = '/home/kong/kong.yml'
 const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
+const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
+const UPDATER = `${PREFIX}updater`
+const COMPOSE_BIN = process.env.SOCKET_COMPOSE_BIN || '/usr/local/bin/docker-compose'
 
 export function provisionerToken(jwtSecret) {
   return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
@@ -214,6 +225,88 @@ async function syncGateway(projects) {
   return { applied: true }
 }
 
+async function readUpdate() {
+  const info = await inspectContainer(UPDATER)
+  if (!info) return updateStatus(null)
+  const { body } = await dockerRaw(
+    'GET',
+    `/containers/${UPDATER}/logs?stdout=true&stderr=true&tail=400`
+  )
+  return updateStatus(info, demux(body))
+}
+
+/**
+ * Starts the updater in a container of its own. The only things a caller chooses are the
+ * version number and which of Studio's backups was made for it: where releases come from, which folder is updated and what the updater may touch are
+ * all read from this service's own settings and from how Docker Compose started it.
+ */
+async function startUpdate(version, backupName) {
+  assertVersion(version)
+  const backup = assertBackupName(backupName)
+  const repo = assertRepo(process.env.SOCKET_UPDATE_REPO || 'saaduddinsony/socket')
+  const mirror = process.env.SOCKET_UPDATE_MIRROR || ''
+  releaseSource({ repo, mirror })
+
+  const running = await inspectContainer(UPDATER)
+  if (running?.State?.Running) throw new HttpError(409, 'An update is already running')
+  if (!existsSync(COMPOSE_BIN)) {
+    throw new HttpError(
+      409,
+      'This version of Socket cannot update itself yet. Update it by hand once, and the button works from then on.'
+    )
+  }
+
+  const self = await inspectContainer(SELF)
+  const labels = self?.Config?.Labels ?? {}
+  const project = labels['com.docker.compose.project']
+  const workdir = labels['com.docker.compose.project.working_dir']
+  const configFiles = labels['com.docker.compose.project.config_files']
+  if (!project || !workdir || !configFiles) {
+    throw new HttpError(
+      409,
+      'This install was not started with Docker Compose, so it cannot update itself. Update it the way it was installed.'
+    )
+  }
+  const socket =
+    (self.HostConfig?.Binds ?? [])
+      .map((bind) => bind.split(':'))
+      .find((parts) => parts[1] === '/var/run/docker.sock')?.[0] ?? '/var/run/docker.sock'
+
+  if (running) await docker('DELETE', `/containers/${UPDATER}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${UPDATER}`, {
+    // The image this service runs from: already on the server, and the same version as Studio
+    Image: self.Image,
+    User: '0',
+    WorkingDir: '/app',
+    Entrypoint: ['node'],
+    Cmd: ['apps/studio/provisioner/update.mjs'],
+    Env: [
+      `SOCKET_UPDATE_VERSION=${version}`,
+      `SOCKET_UPDATE_FROM=${process.env.SOCKET_VERSION || ''}`,
+      `SOCKET_UPDATE_BACKUP=${backup}`,
+      `SOCKET_UPDATE_REPO=${repo}`,
+      `SOCKET_UPDATE_MIRROR=${mirror}`,
+      `SOCKET_UPDATE_PROJECT=${project}`,
+      `SOCKET_UPDATE_WORKDIR=${workdir}`,
+      `SOCKET_UPDATE_CONFIG_FILES=${configFiles}`,
+      `SOCKET_UPDATE_ENV_FILES=${labels['com.docker.compose.project.environment_file'] || ''}`,
+      `SOCKET_DEFAULT_PREFIX=${PREFIX}`,
+      `SOCKET_COMPOSE_BIN=${COMPOSE_BIN}`,
+    ],
+    Labels: { 'socket.updater': version },
+    HostConfig: {
+      // Not part of the compose project, so the restart it performs leaves it alone
+      Binds: [`${socket}:/var/run/docker.sock`, `${workdir}:${workdir}`],
+      RestartPolicy: { Name: 'no' },
+      SecurityOpt: ['no-new-privileges:true'],
+      ReadonlyRootfs: true,
+      Tmpfs: { '/tmp': 'rw,nosuid,size=256m' },
+    },
+  })
+  await docker('POST', `/containers/${UPDATER}/start`)
+  return { started: true, version }
+}
+
 function readBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0
@@ -256,6 +349,19 @@ async function route(request) {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
     return [200, await syncGateway(body.projects)]
+  }
+
+  if (url.pathname === '/update') {
+    if (method === 'GET') return [200, await readUpdate()]
+    if (method === 'POST') {
+      const body = await readBody(request)
+      try {
+        return [202, await startUpdate(body.version, body.backup)]
+      } catch (error) {
+        if (error instanceof HttpError || error instanceof DockerError) throw error
+        throw new HttpError(400, error.message)
+      }
+    }
   }
 
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
