@@ -1,6 +1,8 @@
 import { accessSync, constants, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
+import { currentStack } from './project-stack'
+
 import {
   AUTH_FIELDS,
   PROVIDERS_WITH_ADDITIONAL_CLIENT_IDS,
@@ -26,7 +28,13 @@ const NO_LIMIT = '876000h'
 const UNAVAILABLE =
   'Auth settings are read-only on this server. Update docker-compose.yml to the current version, which connects Studio to the Auth service, then run docker compose up -d.'
 
-const getDir = () => process.env.AUTH_CONFIG_DIR
+/** The folder the Auth service of the current request's project reads. */
+const getDir = () => {
+  const dir = process.env.AUTH_CONFIG_DIR
+  const stack = currentStack()
+  if (!dir || stack.kind === 'default') return dir
+  return path.join(dir, 'projects', stack.ref)
+}
 
 export function isAuthConfigWritable() {
   const dir = getDir()

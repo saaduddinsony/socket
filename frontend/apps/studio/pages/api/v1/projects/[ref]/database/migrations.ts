@@ -1,6 +1,6 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
-import { constructHeaders } from '@/lib/api/apiHelpers'
+import { pgMetaHeaders } from '@/lib/api/self-hosted/util'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { applyAndTrackMigrations, listMigrationVersions } from '@/lib/api/self-hosted/migrations'
 import { PgMetaDatabaseError } from '@/lib/api/self-hosted/types'
@@ -23,7 +23,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 }
 
 const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
-  const headers = constructHeaders(req.headers)
+  const headers = pgMetaHeaders(req.headers)
   const { data, error } = await listMigrationVersions(headers)
 
   if (error) {
@@ -39,7 +39,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handlePost = async (req: NextApiRequest, res: NextApiResponse) => {
-  const headers = constructHeaders(req.headers)
+  const headers = pgMetaHeaders(req.headers)
   const { query, name } = req.body
 
   const { data, error } = await applyAndTrackMigrations({ query, name, headers })

@@ -3,6 +3,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { getSocketProjectByRef } from '@/lib/api/self-hosted/metadata'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
+import { stackEndpoint, stackEnv } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -33,18 +34,18 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
     }
 
     const kongUrl =
-      process.env.SUPABASE_PUBLIC_URL ||
+      stackEnv().SUPABASE_PUBLIC_URL ||
       process.env.API_EXTERNAL_URL ||
-      `${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}`
+      `${PROJECT_ENDPOINT_PROTOCOL}://${stackEndpoint()}`
 
-    const anonKey = project.anon_key || process.env.SUPABASE_ANON_KEY || ''
-    const serviceRoleKey = project.service_role_key || process.env.SUPABASE_SERVICE_KEY || ''
-    const jwtSecret = project.jwt_secret || process.env.AUTH_JWT_SECRET || ''
+    const anonKey = project.anon_key || stackEnv().SUPABASE_ANON_KEY || ''
+    const serviceRoleKey = project.service_role_key || stackEnv().SUPABASE_SERVICE_KEY || ''
+    const jwtSecret = project.jwt_secret || stackEnv().AUTH_JWT_SECRET || ''
 
     const dbHost = process.env.POSTGRES_PUBLIC_HOST || process.env.POSTGRES_HOST || 'localhost'
     const dbPort = process.env.POSTGRES_PORT || '5432'
     const dbUser = process.env.POSTGRES_USER || 'postgres'
-    const dbPassword = process.env.POSTGRES_PASSWORD || ''
+    const dbPassword = stackEnv().POSTGRES_PASSWORD || ''
     const dbName = process.env.POSTGRES_DB || 'postgres'
 
     const postgresUrl = dbPassword
@@ -59,6 +60,8 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
       postgres_url: postgresUrl,
     })
   } catch (error: any) {
-    return res.status(500).json({ error: { message: error.message || 'Failed to get connection info' } })
+    return res
+      .status(500)
+      .json({ error: { message: error.message || 'Failed to get connection info' } })
   }
 }

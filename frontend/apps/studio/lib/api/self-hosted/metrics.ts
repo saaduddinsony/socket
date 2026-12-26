@@ -9,7 +9,13 @@ import {
   type MetricRange,
   type Metrics,
 } from './metrics.types'
-import { executeQuery } from './query'
+import { runWithDefaultStack } from './project-stack'
+import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+
+// These numbers and files are about the default database, also on another project's pages
+function executeQuery<T = unknown>(options: QueryOptions) {
+  return runWithDefaultStack(() => executeProjectQuery<T>(options))
+}
 
 const RETENTION_DAYS = 7
 const SECTOR_BYTES = 512

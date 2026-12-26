@@ -27,7 +27,9 @@ export function dockerRaw(method, path, body) {
       (response) => {
         const chunks = []
         response.on('data', (chunk) => chunks.push(chunk))
-        response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks) }))
+        response.on('end', () =>
+          resolve({ status: response.statusCode, body: Buffer.concat(chunks) })
+        )
       }
     )
     request.on('error', (error) =>
@@ -54,9 +56,14 @@ export async function docker(method, path, body, { allow = [] } = {}) {
 }
 
 export async function inspectContainer(name) {
-  const { status, data } = await docker('GET', `/containers/${encodeURIComponent(name)}/json`, undefined, {
-    allow: [404],
-  })
+  const { status, data } = await docker(
+    'GET',
+    `/containers/${encodeURIComponent(name)}/json`,
+    undefined,
+    {
+      allow: [404],
+    }
+  )
   return status === 404 ? null : data
 }
 

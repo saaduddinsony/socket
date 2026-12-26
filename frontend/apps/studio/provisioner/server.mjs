@@ -7,7 +7,13 @@ import http from 'node:http'
 
 import { docker, DockerError, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
-import { assertProjectRef, buildProjectContainers, projectNames, projectVolumes, PROJECT_ROLES } from './spec.mjs'
+import {
+  assertProjectRef,
+  buildProjectContainers,
+  projectNames,
+  projectVolumes,
+  PROJECT_ROLES,
+} from './spec.mjs'
 
 const PORT = Number(process.env.PROVISIONER_PORT || 3002)
 const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
@@ -34,10 +40,13 @@ async function baseStack() {
   const base = {}
   for (const role of PROJECT_ROLES) {
     base[role] = await inspectContainer(`${PREFIX}${role}`)
-    if (!base[role]) throw new HttpError(503, `The default ${role} container (${PREFIX}${role}) was not found`)
+    if (!base[role])
+      throw new HttpError(503, `The default ${role} container (${PREFIX}${role}) was not found`)
   }
   const networks = base.db.NetworkSettings?.Networks || {}
-  const network = Object.keys(networks).find((name) => (networks[name].Aliases || []).includes('db'))
+  const network = Object.keys(networks).find((name) =>
+    (networks[name].Aliases || []).includes('db')
+  )
   if (!network) throw new HttpError(503, 'The network of the default stack was not found')
   return { base, network }
 }
@@ -76,7 +85,14 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
   const createdVolumes = []
   try {
     const { base, network } = await baseStack()
-    const containers = buildProjectContainers({ ref, base, network, secrets, apiExternalUrl, dbMemoryMb })
+    const containers = buildProjectContainers({
+      ref,
+      base,
+      network,
+      secrets,
+      apiExternalUrl,
+      dbMemoryMb,
+    })
 
     for (const volume of projectVolumes(ref)) {
       if (await volumeExists(volume)) continue
@@ -109,7 +125,11 @@ async function projectStatus(ref) {
   for (const role of PROJECT_ROLES) {
     const info = await inspectContainer(names[role])
     containers[role] = info
-      ? { state: info.State.Status, health: info.State.Health?.Status ?? null, memoryLimit: info.HostConfig.Memory || 0 }
+      ? {
+          state: info.State.Status,
+          health: info.State.Health?.Status ?? null,
+          memoryLimit: info.HostConfig.Memory || 0,
+        }
       : null
   }
   const volumes = {}
@@ -121,9 +141,14 @@ async function setRunning(ref, running) {
   const names = projectNames(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
   for (const role of order) {
-    const { status } = await docker('POST', `/containers/${names[role]}/${running ? 'start' : 'stop'}`, undefined, {
-      allow: [304, 404],
-    })
+    const { status } = await docker(
+      'POST',
+      `/containers/${names[role]}/${running ? 'start' : 'stop'}`,
+      undefined,
+      {
+        allow: [304, 404],
+      }
+    )
     if (status === 404) throw new HttpError(404, `Project ${ref} has no ${role} container`)
     if (running) await waitHealthy(names[role], role === 'db' ? 240 : 120)
   }
@@ -145,7 +170,11 @@ async function syncGateway(projects) {
   if (hash === appliedHash) {
     // The gateway forgets project routes when it restarts
     if (!first) return { applied: false }
-    const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/services/p-${first.ref}-rest`])
+    const check = await execIn(KONG, [
+      'wget',
+      '-qO-',
+      `http://127.0.0.1:8001/services/p-${first.ref}-rest`,
+    ])
     if (check.exitCode === 0) return { applied: false }
   } else if (!first && appliedHash === null) {
     return { applied: false }
@@ -159,10 +188,13 @@ async function syncGateway(projects) {
   const target = '/tmp/socket-kong.yml'
   await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
   for (let at = 0; at < encoded.length; at += 60000) {
-    const write = await execIn(KONG, ['sh', '-c', `printf %s "$PART" >> ${target}.b64`], [
-      `PART=${encoded.slice(at, at + 60000)}`,
-    ])
-    if (write.exitCode !== 0) throw new HttpError(502, 'The gateway configuration could not be written')
+    const write = await execIn(
+      KONG,
+      ['sh', '-c', `printf %s "$PART" >> ${target}.b64`],
+      [`PART=${encoded.slice(at, at + 60000)}`]
+    )
+    if (write.exitCode !== 0)
+      throw new HttpError(502, 'The gateway configuration could not be written')
   }
   const load = await execIn(KONG, [
     'sh',
@@ -170,7 +202,10 @@ async function syncGateway(projects) {
     `base64 -d ${target}.b64 > ${target} && wget -qO /dev/null --header 'Content-Type: text/yaml' --post-file ${target} http://127.0.0.1:8001/config`,
   ])
   if (load.exitCode !== 0) {
-    throw new HttpError(502, `The gateway refused the new configuration: ${load.output.trim().slice(0, 300)}`)
+    throw new HttpError(
+      502,
+      `The gateway refused the new configuration: ${load.output.trim().slice(0, 300)}`
+    )
   }
   appliedHash = hash
   return { applied: true }
@@ -219,8 +254,10 @@ async function route(request) {
   if (method === 'POST' && parts.length === 1) {
     const body = await readBody(request)
     const ref = assertProjectRef(body.ref)
-    if (jobs.get(ref)?.state === 'running') throw new HttpError(409, `Project ${ref} is already being created`)
-    if (await inspectContainer(projectNames(ref).db)) throw new HttpError(409, `Project ${ref} already has a stack`)
+    if (jobs.get(ref)?.state === 'running')
+      throw new HttpError(409, `Project ${ref} is already being created`)
+    if (await inspectContainer(projectNames(ref).db))
+      throw new HttpError(409, `Project ${ref} already has a stack`)
     // Fail on bad input now, not in the background
     const { base, network } = await baseStack()
     buildProjectContainers({ ...body, ref, base, network })
@@ -230,10 +267,13 @@ async function route(request) {
 
   const ref = assertProjectRef(parts[1])
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
-  if (method === 'POST' && parts[2] === 'stop') return [200, (await setRunning(ref, false), { ref, running: false })]
-  if (method === 'POST' && parts[2] === 'start') return [200, (await setRunning(ref, true), { ref, running: true })]
+  if (method === 'POST' && parts[2] === 'stop')
+    return [200, (await setRunning(ref, false), { ref, running: false })]
+  if (method === 'POST' && parts[2] === 'start')
+    return [200, (await setRunning(ref, true), { ref, running: true })]
   if (method === 'DELETE' && parts.length === 2) {
-    if (jobs.get(ref)?.state === 'running') throw new HttpError(409, `Project ${ref} is still being created`)
+    if (jobs.get(ref)?.state === 'running')
+      throw new HttpError(409, `Project ${ref} is still being created`)
     await removeProject(ref, url.searchParams.get('data') === 'delete')
     jobs.delete(ref)
     return [200, { ref, removed: true }]

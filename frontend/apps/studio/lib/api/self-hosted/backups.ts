@@ -3,7 +3,13 @@ import { access, readdir, readFile, rename, rm, stat, statfs, writeFile } from '
 import path from 'node:path'
 
 import { pipeTool, startPgTool } from './pg-tools'
-import { executeQuery } from './query'
+import { runWithDefaultStack } from './project-stack'
+import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+
+// These numbers and files are about the default database, also on another project's pages
+function executeQuery<T = unknown>(options: QueryOptions) {
+  return runWithDefaultStack(() => executeProjectQuery<T>(options))
+}
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -181,7 +187,7 @@ export async function createBackup(kind: BackupKind): Promise<BackupFile> {
 
     await assertEnoughDiskSpace(dir)
     await pipeTool(
-      startPgTool('pg_dump', ['--format=custom']),
+      runWithDefaultStack(() => startPgTool('pg_dump', ['--format=custom'])),
       createWriteStream(partialPath, { mode: 0o600 })
     )
     const check = startPgTool('pg_restore', ['--list', partialPath])

@@ -34,6 +34,21 @@ untested; the pins are validated together.
 `volumes/api/kong.yml` and the Studio image together, then run `docker compose up -d`.
 Updating only some of them can lock you out of the dashboard.
 
+- **New: every project has a stack of its own.** A project created in Studio now gets
+  its own database, Auth service, Data API, storage and API keys, as containers named
+  `socket-<ref>-…` on the same server. Its users, files and tables are separate from every
+  other project, and its keys work only for it. Apps reach it at
+  `<your API address>/projects/<ref>`. **Each project needs about 250 MB of memory**, and
+  its database is limited to 512 MB. Pausing a project in Studio frees the memory and keeps
+  the data. Deleting one removes its containers at once and its data after 7 days.
+  **[config]** This needs the new `provisioner` service in `docker-compose.yml`, which is
+  the only service with access to Docker (`/var/run/docker.sock`). Without it Studio
+  explains that projects cannot be created.
+  Realtime, backups, observability, branches and the AI features still cover the default
+  project only, and say so on other projects.
+  Projects created before this release are not changed: their data stays in the default
+  database and they work as before.
+
 - **Security: Studio now asks for the dashboard login itself.** Until now only Kong
   did. A domain pointed directly at the `studio` container served the dashboard, its
   keys and SQL access to anyone. If yours was set up that way, point it at `kong` port

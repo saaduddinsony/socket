@@ -57,11 +57,12 @@
 
 ## 3. Stack Architecture
 
-### The 12 Docker Services (`docker-compose.yml`)
+### The 13 Docker Services (`docker-compose.yml`)
 
 | Service | Pinned Image | Role |
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
+| `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
 | `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
 | `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | Background worker (ingestion, chunking, embeddings) |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
@@ -132,6 +133,15 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Security**: Studio checks the dashboard login itself (`proxy.ts`), compute workers need a token issued by Studio, the PHP storage gateway verifies signatures, and the MCP server accepts the service role key or a personal access token.
 - **Installation**: works without Dokploy (`SOCKET_PROXY_NETWORK`) and without an `OPENAI_API_KEY`.
 
+### One Stack per Project
+- **What a project is**: every project created from now on has containers of its own, `socket-<ref>-db`, `-auth`, `-rest` and `-storage`, with its own volumes, JWT secret, keys and database password. Kong, `meta`, `imgproxy` and Studio are shared. Measured cost: about 250 MB per idle project.
+- **How it is made** (`frontend/apps/studio/provisioner/`): the helper copies the settings of the default containers (`docker inspect`) and changes names, secrets and volumes (`spec.mjs`), so a project always runs the versions of the server it is on. It is plain Node without dependencies and is copied into the Studio image.
+- **Addresses and keys** (`provisioner/kong.mjs`): `/projects/<ref>/rest/v1`, `/auth/v1` and `/storage/v1` on the existing API domain. The helper loads the routes into Kong through Kong's local admin port, without a restart, and loads them again after Kong restarts. A project's keys reach only that project.
+- **How Studio finds the stack** (`lib/api/self-hosted/project-stack.ts`): `apiWrapper` runs every API route inside the stack of the `ref` in its address. Code reads `stackEnv()`, `currentStack()` and `stackSupabase` instead of `process.env`. Socket's own tables stay in the default database (`runWithDefaultStack`).
+- **Lifecycle**: creating returns at once and the status goes `COMING_UP` → `ACTIVE_HEALTHY`; pausing stops the containers; deleting removes the containers and keeps the volumes for 7 days.
+- **Not per project yet**: Realtime, backups, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
+- **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
+
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
 - Project Home (`/project/default`)
@@ -168,6 +178,15 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 14. **Organization slugs**:
    Slugs are editable. The first organization (`id = 1`) always answers to `default-org-slug` as well, so old links, invite links and scripts keep working. Look organizations up through the helpers in `metadata.ts` instead of comparing with the literal slug.
 
+15. **Read a project's addresses and keys through `stackEnv()`, never `process.env`**:
+   `process.env.SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_ANON_KEY`, `AUTH_JWT_SECRET` and `POSTGRES_PASSWORD` are the default project's. In an API route under `[ref]` use `stackEnv()` inside the handler (not at module level) and `stackSupabase` for a client, or the route silently serves the default project's data for every project.
+16. **`_socket_metadata` lives in the default database only**:
+   `metadata.ts`, `metrics.ts` and `backups.ts` pin their queries with `runWithDefaultStack`. A project's own data is queried with `executeQuery` from `./query`.
+17. **Only the provisioner may talk to Docker**:
+   Never mount the Docker socket into Studio. Kong's admin port stays on loopback inside the Kong container; the provisioner reaches it with `docker exec`.
+18. **Never change or remove what the default containers are named**:
+   The provisioner finds `default-db`, `default-auth`, `default-rest`, `default-storage` and `default-kong` by name and copies their settings.
+
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
@@ -177,6 +196,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
   - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)
+  - `frontend/apps/studio/lib/api/self-hosted/project-stack.ts`, `stack-client.ts` (which stack a request talks to), `frontend/apps/studio/provisioner/` (`server.mjs`, `spec.mjs`, `kong.mjs`, `docker.mjs`: the project helper)
 - **Platform API Routes (`frontend/apps/studio/pages/api/platform/`)**:
   - `database/[ref]/observability-stats.ts`, `backups/index.ts`, `backups/[name].ts`, `export.ts`, `import.ts`, `migrate.ts`, `pooling.ts`
   - `infrastructure/server-resources.ts`
@@ -212,7 +232,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Done: scheduled `pg_dump` backups on a local persistent volume. Still open: uploading each backup to a remote S3 Gateway, so that losing the server does not lose the backups too.
 
 ### Phase 3 — Multi-Tenancy & Branching Automation
-- Give every project its own full stack (database, Auth, keys) on the same self-hosted server, started from Studio. Today extra projects share one database, one Auth service and one signing key with the default project, and their own keys are rejected by Kong and PostgREST.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, backups, Realtime and observability per project, a domain per project, and a limit on the number of projects per server.
 - Automate dynamic Kong/Traefik routing for branch custom domains (`updateSocketBranchDomain`) and per-project isolated PostgREST endpoints without manual restarts.
 - Add schema diff and dry-run SQL merge/promote workflows from sandbox branches into `public` (`main`).
 

@@ -1,6 +1,6 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
-import { constructHeaders } from '@/lib/api/apiHelpers'
+import { pgMetaHeaders } from '@/lib/api/self-hosted/util'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { DEFAULT_EXPOSED_SCHEMAS } from '@/lib/api/self-hosted/constants'
 import { getLints } from '@/lib/api/self-hosted/lints'
@@ -13,7 +13,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   switch (method) {
     case 'GET':
       const { data, error } = await getLints({
-        headers: constructHeaders(req.headers),
+        headers: pgMetaHeaders(req.headers),
         exposedSchemas: DEFAULT_EXPOSED_SCHEMAS,
       })
 

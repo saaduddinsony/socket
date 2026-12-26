@@ -3,6 +3,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { getSocketProjectByRef } from '@/lib/api/self-hosted/metadata'
+import { stackEnv } from '@/lib/api/self-hosted/project-stack'
 
 type ProjectAppConfig = components['schemas']['ProjectSettingsResponse']['app_config'] & {
   protocol?: string
@@ -29,8 +30,8 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   const { ref } = req.query
   const projectRef = typeof ref === 'string' ? ref : ref?.[0]
 
-  let anonKey = process.env.SUPABASE_ANON_KEY ?? ''
-  let serviceKey = process.env.SUPABASE_SERVICE_KEY ?? ''
+  let anonKey = stackEnv().SUPABASE_ANON_KEY ?? ''
+  let serviceKey = stackEnv().SUPABASE_SERVICE_KEY ?? ''
 
   if (projectRef && projectRef !== 'default') {
     try {

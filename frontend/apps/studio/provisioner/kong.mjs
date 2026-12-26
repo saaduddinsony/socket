@@ -4,17 +4,47 @@
 import { assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
-  'Accept', 'Authorization', 'Content-Type', 'X-Requested-With', 'apikey',
-  'x-supabase-api-version', 'x-client-info', 'accept-profile', 'content-profile', 'prefer', 'Range',
+  'Accept',
+  'Authorization',
+  'Content-Type',
+  'X-Requested-With',
+  'apikey',
+  'x-supabase-api-version',
+  'x-client-info',
+  'accept-profile',
+  'content-profile',
+  'prefer',
+  'Range',
 ]
 const STORAGE_HEADERS = [
-  'Accept', 'Authorization', 'Content-Type', 'X-Requested-With', 'apikey',
-  'x-supabase-api-version', 'x-client-info', 'x-upsert', 'tus-resumable', 'upload-length',
-  'upload-metadata', 'upload-offset', 'upload-defer-length', 'upload-concat', 'x-source',
+  'Accept',
+  'Authorization',
+  'Content-Type',
+  'X-Requested-With',
+  'apikey',
+  'x-supabase-api-version',
+  'x-client-info',
+  'x-upsert',
+  'tus-resumable',
+  'upload-length',
+  'upload-metadata',
+  'upload-offset',
+  'upload-defer-length',
+  'upload-concat',
+  'x-source',
 ]
 const STORAGE_EXPOSED = [
-  'Content-Length', 'Content-Range', 'Location', 'Tus-Resumable', 'Tus-Version', 'Tus-Extension',
-  'Tus-Max-Size', 'Upload-Offset', 'Upload-Length', 'Upload-Expires', 'Upload-Metadata',
+  'Content-Length',
+  'Content-Range',
+  'Location',
+  'Tus-Resumable',
+  'Tus-Version',
+  'Tus-Extension',
+  'Tus-Max-Size',
+  'Upload-Offset',
+  'Upload-Length',
+  'Upload-Expires',
+  'Upload-Metadata',
 ]
 
 const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
@@ -97,13 +127,23 @@ export function mergeKongConfig(baseYaml, projects) {
       `  - consumer: p_${ref}_anon\n    group: p_${ref}_anon`,
       `  - consumer: p_${ref}_service\n    group: p_${ref}_admin`
     )
-    const restCors = cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range', 'Content-Profile'])
+    const restCors = cors(origin, REST_HEADERS, [
+      'Content-Length',
+      'Content-Range',
+      'Content-Profile',
+    ])
     const authCors = cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range'])
     services.push(
       // Links in emails and sign-in with other providers arrive without an API key
-      service(ref, 'auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [authCors]),
-      service(ref, 'auth-callback', `http://${names.auth}:9999/callback`, '/auth/v1/callback', [authCors]),
-      service(ref, 'auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [authCors]),
+      service(ref, 'auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [
+        authCors,
+      ]),
+      service(ref, 'auth-callback', `http://${names.auth}:9999/callback`, '/auth/v1/callback', [
+        authCors,
+      ]),
+      service(ref, 'auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [
+        authCors,
+      ]),
       service(ref, 'auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref)]),
       service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // Storage checks the token itself, as it does for the default project
@@ -114,7 +154,11 @@ export function mergeKongConfig(baseYaml, projects) {
   }
 
   let merged = baseYaml
-  for (const [key, items] of [['consumers', consumers], ['acls', acls], ['services', services]]) {
+  for (const [key, items] of [
+    ['consumers', consumers],
+    ['acls', acls],
+    ['services', services],
+  ]) {
     const pattern = new RegExp(`^${key}:[ \\t]*$`, 'm')
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
     merged = merged.replace(pattern, `${key}:\n${items.join('\n')}`)

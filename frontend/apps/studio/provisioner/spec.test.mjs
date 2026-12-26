@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest'
+
+import { mergeKongConfig, readCorsOrigin } from './kong.mjs'
+import { assertProjectRef, buildProjectContainers, projectNames, projectVolumes } from './spec.mjs'
+
+const container = (image, env, extra = {}) => ({
+  Config: {
+    Image: image,
+    Env: env,
+    Cmd: ['run'],
+    Entrypoint: null,
+    Healthcheck: { Test: ['CMD', 'ok'] },
+  },
+  Mounts: [],
+  ...extra,
+})
+
+const base = {
+  db: container(
+    'supabase/postgres:15',
+    [
+      'POSTGRES_PASSWORD=default-password',
+      'PGPASSWORD=default-password',
+      'JWT_SECRET=default-secret',
+      'POSTGRES_DB=postgres',
+    ],
+    {
+      Mounts: [
+        {
+          Type: 'bind',
+          Source: '/srv/socket/volumes/db/roles.sql',
+          Destination: '/docker-entrypoint-initdb.d/init-scripts/099-roles.sql',
+        },
+        {
+          Type: 'bind',
+          Source: '/srv/socket/volumes/db/ai_schema.sql',
+          Destination: '/docker-entrypoint-initdb.d/init-scripts/100-ai-schema.sql',
+        },
+        { Type: 'volume', Name: 'default_db-data', Destination: '/var/lib/postgresql/data' },
+      ],
+    }
+  ),
+  auth: container(
+    'supabase/gotrue:v2',
+    [
+      'API_EXTERNAL_URL=https://api.example.com',
+      'GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:default-password@db:5432/postgres',
+      'GOTRUE_JWT_SECRET=default-secret',
+      'GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI=https://api.example.com/auth/v1/callback',
+      'GOTRUE_SITE_URL=https://app.example.com',
+    ],
+    { Mounts: [{ Type: 'volume', Name: 'default_auth-config', Destination: '/etc/auth.d' }] }
+  ),
+  rest: container('postgrest/postgrest:v14', [
+    'PGRST_DB_URI=postgres://authenticator:default-password@db:5432/postgres',
+    'PGRST_JWT_SECRET=default-secret',
+    'PGRST_APP_SETTINGS_JWT_SECRET=default-secret',
+    'PGRST_DB_SCHEMAS=public,storage,graphql_public,project_old',
+  ]),
+  storage: container('supabase/storage-api:v1', [
+    'ANON_KEY=default-anon-key-000000',
+    'SERVICE_KEY=default-service-key-0000',
+    'POSTGREST_URL=http://rest:3000',
+    'PGRST_JWT_SECRET=default-secret',
+    'DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres',
+    'ENABLE_IMAGE_TRANSFORMATION=true',
+    'FILE_STORAGE_BACKEND_PATH=/var/lib/storage',
+  ]),
+}
+
+const secrets = {
+  jwtSecret: 'a'.repeat(64),
+  dbPassword: 'b'.repeat(48),
+  anonKey: 'anon.key.of-the-project',
+  serviceKey: 'service.key.of-the-project',
+}
+
+const build = (overrides = {}) =>
+  buildProjectContainers({
+    ref: 'acmeshop',
+    base,
+    network: 'default-network',
+    secrets,
+    apiExternalUrl: 'https://api.example.com/',
+    ...overrides,
+  })
+
+const env = (item) =>
+  Object.fromEntries(
+    item.body.Env.map((line) => [
+      line.slice(0, line.indexOf('=')),
+      line.slice(line.indexOf('=') + 1),
+    ])
+  )
+
+describe('project refs', () => {
+  it('accepts lowercase letters and digits only', () => {
+    expect(assertProjectRef('acmeshop')).toBe('acmeshop')
+    for (const bad of ['default', 'Acme', 'a-b-c-d', 'abc', '1abcd', '../etc', 'a b c d', '']) {
+      expect(() => assertProjectRef(bad)).toThrow()
+    }
+  })
+
+  it('names every container and volume after the project', () => {
+    expect(projectNames('acmeshop').db).toBe('socket-acmeshop-db')
+    expect(projectVolumes('acmeshop')).toEqual([
+      'socket-acmeshop-db-data',
+      'socket-acmeshop-db-config',
+      'socket-acmeshop-storage-data',
+    ])
+  })
+})
+
+describe('buildProjectContainers', () => {
+  it('starts the database first and gives every container its own name on the shared network', () => {
+    const containers = build()
+    expect(containers.map((item) => item.role)).toEqual(['db', 'auth', 'rest', 'storage'])
+    for (const item of containers) {
+      expect(item.name).toBe(`socket-acmeshop-${item.role}`)
+      expect(item.body.Labels).toEqual({ 'socket.project': 'acmeshop', 'socket.role': item.role })
+      expect(item.body.HostConfig.NetworkMode).toBe('default-network')
+      expect(item.body.NetworkingConfig.EndpointsConfig['default-network'].Aliases).toEqual([
+        item.name,
+      ])
+    }
+  })
+
+  it('leaves none of the default secrets or hosts in a project container', () => {
+    const all = JSON.stringify(build())
+    expect(all).not.toContain('default-password')
+    expect(all).not.toContain('default-secret')
+    expect(all).not.toContain('default-anon-key')
+    expect(all).not.toContain('default-service-key')
+    expect(all).not.toContain('@db:')
+    expect(all).not.toContain('http://rest:3000')
+  })
+
+  it('gives the database its own data, the start scripts without the AI tables, and a memory limit', () => {
+    const [db] = build({ dbMemoryMb: 768 })
+    expect(db.body.HostConfig.Binds).toEqual([
+      '/srv/socket/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/099-roles.sql:ro,z',
+      'socket-acmeshop-db-data:/var/lib/postgresql/data',
+      'socket-acmeshop-db-config:/etc/postgresql-custom',
+    ])
+    expect(db.body.HostConfig.Memory).toBe(768 * 1024 * 1024)
+    expect(env(db).POSTGRES_PASSWORD).toBe(secrets.dbPassword)
+    expect(env(db).JWT_SECRET).toBe(secrets.jwtSecret)
+  })
+
+  it('points Auth at the project database, its public address and its own settings folder', () => {
+    const auth = build()[1]
+    expect(env(auth).GOTRUE_DB_DATABASE_URL).toBe(
+      `postgres://supabase_auth_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`
+    )
+    expect(env(auth).API_EXTERNAL_URL).toBe('https://api.example.com/projects/acmeshop')
+    expect(env(auth).GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI).toBe(
+      'https://api.example.com/projects/acmeshop/auth/v1/callback'
+    )
+    expect(env(auth).GOTRUE_SITE_URL).toBe('https://app.example.com')
+    expect(auth.body.HostConfig.Binds).toEqual(['default_auth-config:/etc/auth-config:ro'])
+    expect(auth.body.Cmd).toEqual(['auth', '-d', '/etc/auth-config/projects/acmeshop'])
+  })
+
+  it('exposes only the standard schemas and keeps files in the project volume', () => {
+    const [, , rest, storage] = build()
+    expect(env(rest).PGRST_DB_SCHEMAS).toBe('public,storage,graphql_public')
+    expect(env(storage).POSTGREST_URL).toBe('http://socket-acmeshop-rest:3000')
+    expect(env(storage).ENABLE_IMAGE_TRANSFORMATION).toBe('false')
+    expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
+  })
+
+  it('refuses weak secrets and a database too small to start', () => {
+    expect(() => build({ secrets: { ...secrets, dbPassword: 'short' } })).toThrow(/dbPassword/)
+    expect(() =>
+      build({ secrets: { ...secrets, jwtSecret: 'has spaces and "quotes" in it' } })
+    ).toThrow(/jwtSecret/)
+    expect(() => build({ dbMemoryMb: 64 })).toThrow(/256 MB/)
+  })
+})
+
+const KONG = `_format_version: '2.1'
+
+consumers:
+  - username: anon
+    keyauth_credentials:
+      - key: default-anon
+
+acls:
+  - consumer: anon
+    group: anon
+
+services:
+  - name: rest-v1
+    url: http://rest:3000
+    routes:
+      - name: rest-v1-route
+        paths:
+          - /rest/v1
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - 'https://app.example.com'
+`
+
+describe('mergeKongConfig', () => {
+  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+
+  it('returns the configuration unchanged when there are no projects', () => {
+    expect(mergeKongConfig(KONG, [])).toBe(KONG)
+  })
+
+  it('adds keys, groups and routes of a project and keeps the default ones', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    expect(merged).toContain('  - username: anon\n')
+    expect(merged).toContain('          - /rest/v1\n')
+    expect(merged).toContain(
+      `  - username: p_acmeshop_anon\n    keyauth_credentials:\n      - key: ${secrets.anonKey}`
+    )
+    expect(merged).toContain('  - consumer: p_acmeshop_service\n    group: p_acmeshop_admin')
+    expect(merged).toContain('    url: http://socket-acmeshop-rest:3000\n')
+    expect(merged).toContain('          - /projects/acmeshop/rest/v1\n')
+    expect(merged).toContain('          - /projects/acmeshop/auth/v1/verify\n')
+    expect(merged).toContain('          - /projects/acmeshop/storage/v1\n')
+    // each top-level section still appears once
+    for (const key of ['consumers', 'acls', 'services']) {
+      expect(merged.match(new RegExp(`^${key}:`, 'gm'))).toHaveLength(1)
+    }
+  })
+
+  it('lets only the project groups through the project routes', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    const rest = merged.slice(
+      merged.indexOf('- name: p-acmeshop-rest'),
+      merged.indexOf('- name: p-acmeshop-storage')
+    )
+    expect(rest).toContain('            - p_acmeshop_admin\n            - p_acmeshop_anon')
+    expect(rest).not.toMatch(/^\s+- (admin|anon)$/m)
+  })
+
+  it('uses the cross-origin setting of the default routes', () => {
+    expect(readCorsOrigin(KONG)).toBe('https://app.example.com')
+    expect(mergeKongConfig(KONG, [project])).toContain(
+      "            - 'https://app.example.com'\n          methods:"
+    )
+  })
+
+  it('refuses refs and keys that could change the configuration', () => {
+    expect(() => mergeKongConfig(KONG, [{ ...project, ref: 'x\n  - evil' }])).toThrow()
+    expect(() => mergeKongConfig(KONG, [{ ...project, anonKey: 'key\n      - other' }])).toThrow()
+    expect(() => mergeKongConfig(KONG, [project, project])).toThrow(/twice/)
+    expect(() => mergeKongConfig('nothing here', [project])).toThrow(/consumers/)
+  })
+})

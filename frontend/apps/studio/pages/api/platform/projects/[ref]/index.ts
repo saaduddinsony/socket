@@ -7,6 +7,12 @@ import {
   updateSocketProject,
 } from '@/lib/api/self-hosted/metadata'
 import { DEFAULT_PROJECT, PROJECT_REST_URL } from '@/lib/constants/api'
+import {
+  hasOwnStack,
+  projectContainerHost,
+  stackEnv,
+  stackRestUrl,
+} from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -38,21 +44,28 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
     const dbHost = process.env.POSTGRES_PUBLIC_HOST || process.env.POSTGRES_HOST || 'localhost'
     const dbPort = process.env.POSTGRES_PORT || '5432'
     const dbUser = process.env.POSTGRES_USER || 'postgres'
-    const dbPassword = process.env.POSTGRES_PASSWORD || ''
+    const dbPassword = stackEnv().POSTGRES_PASSWORD || ''
     const dbName = process.env.POSTGRES_DB || 'postgres'
     const connectionString = dbPassword
       ? `postgresql://${dbUser}:${encodeURIComponent(dbPassword)}@${dbHost}:${dbPort}/${dbName}`
       : `postgresql://${dbUser}:[YOUR-PASSWORD]@${dbHost}:${dbPort}/${dbName}`
 
-    const anonKey = project.anon_key || process.env.SUPABASE_ANON_KEY || ''
-    const serviceKey = project.service_role_key || process.env.SUPABASE_SERVICE_KEY || ''
+    const anonKey = project.anon_key || stackEnv().SUPABASE_ANON_KEY || ''
+    const serviceKey = project.service_role_key || stackEnv().SUPABASE_SERVICE_KEY || ''
+
+    // The database password stays on the server
+    const { db_password: _dbPassword, ...publicProject } = project
+    const ownStack = hasOwnStack(project)
 
     const response = {
       ...DEFAULT_PROJECT,
-      ...project,
+      ...publicProject,
       is_branch_enabled: true,
-      connectionString,
-      restUrl: PROJECT_REST_URL,
+      // A project's own database listens inside Socket's network only
+      connectionString: ownStack
+        ? `postgresql://postgres:[YOUR-PASSWORD]@${projectContainerHost(ref, 'db')}:5432/${dbName}`
+        : connectionString,
+      restUrl: stackRestUrl(),
       service_api_keys: [
         {
           api_key: serviceKey,
@@ -82,12 +95,12 @@ const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 
   try {
-    const updated = await updateSocketProject(ref, { name })
+    const { db_password: _dbPassword, ...updated } = await updateSocketProject(ref, { name })
     return res.status(200).json({
       ...DEFAULT_PROJECT,
       ...updated,
       connectionString: '',
-      restUrl: PROJECT_REST_URL,
+      restUrl: stackRestUrl(),
     })
   } catch (error: any) {
     return res.status(500).json({ error: { message: error.message || 'Failed to update project' } })

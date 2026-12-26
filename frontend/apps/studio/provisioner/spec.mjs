@@ -8,7 +8,9 @@ export const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 
 export function assertProjectRef(ref) {
   if (typeof ref !== 'string' || !PROJECT_REF_PATTERN.test(ref) || ref === 'default') {
-    throw new Error('A project ref has 4 to 40 lowercase letters and digits and starts with a letter')
+    throw new Error(
+      'A project ref has 4 to 40 lowercase letters and digits and starts with a letter'
+    )
   }
   return ref
 }
@@ -72,7 +74,14 @@ function networking(network, name) {
  * @param {number} [input.dbMemoryMb]
  * @returns {{role: string, name: string, body: object}[]}  in the order they must start
  */
-export function buildProjectContainers({ ref, base, network, secrets, apiExternalUrl, dbMemoryMb = 512 }) {
+export function buildProjectContainers({
+  ref,
+  base,
+  network,
+  secrets,
+  apiExternalUrl,
+  dbMemoryMb = 512,
+}) {
   const names = projectNames(ref)
   const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
   const dbPassword = assertSecret('dbPassword', secrets.dbPassword)

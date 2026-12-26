@@ -26,6 +26,7 @@ import { useMobileSheet } from '../Navigation/NavigationBar/MobileSheetContext'
 import ProductMenuBar from '../Navigation/ProductMenuBar'
 import BuildingState from './BuildingState'
 import ConnectingState from './ConnectingState'
+import { DefaultProjectOnlyState, defaultProjectOnlyFeature } from './DefaultProjectOnlyState'
 import { getSectionKeyFromPathname, MobileMenuContent } from './LayoutHeader/MobileMenuContent'
 import { LoadingState } from './LoadingState'
 import { ProjectPausedState } from './PausedState/ProjectPausedState'
@@ -413,6 +414,14 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
   // trip. `isLoading` is "no data yet AND fetching": a detail that has failed,
   // or a route that skips the detail request, still falls through as before.
   if (!isHomePage && isProjectDetailLoading) return <LogoLoader />
+
+  // Self-hosted: a project with a stack of its own does not borrow the default project's data
+  const defaultOnlyFeature = defaultProjectOnlyFeature(router.pathname)
+  if (defaultOnlyFeature && (selectedProject as { stack_kind?: string })?.stack_kind === 'stack') {
+    return (
+      <DefaultProjectOnlyState feature={defaultOnlyFeature} projectName={selectedProject?.name} />
+    )
+  }
 
   if (isRestarting && !isBackupsPage) {
     return <RestartingState />
