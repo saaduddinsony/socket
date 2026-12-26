@@ -7,16 +7,25 @@ import { Badge, Button, Tooltip, TooltipContent, TooltipTrigger } from 'ui'
 import { DatabaseInfrastructureSection } from './DatabaseInfrastructureSection'
 import { useObservabilityOverviewData } from './ObservabilityOverview.utils'
 import { ObservabilityOverviewFooter } from './ObservabilityOverviewFooter'
+import { ServiceTable } from './ServerMetrics/ServiceTable'
 import { ServiceHealthTable } from './ServiceHealthTable'
 import { useSlowQueriesCount } from './useSlowQueriesCount'
 import ReportHeader from '@/components/interfaces/Reports/ReportHeader'
 import ReportPadding from '@/components/interfaces/Reports/ReportPadding'
 import { ChartIntervalDropdown } from '@/components/ui/Logs/ChartIntervalDropdown'
 import { CHART_INTERVALS } from '@/components/ui/Logs/logs.utils'
+import { useServerMetricsQuery } from '@/data/analytics/server-metrics-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 
 type ChartIntervalKey = '1hr' | '1day' | '7day'
+
+const METRIC_RANGES_BY_INTERVAL = {
+  '1hr': '60m',
+  '1day': '24h',
+  '7day': '7d',
+} as const
 
 export const ObservabilityOverview = () => {
   const { ref: projectRef } = useParams()
@@ -43,13 +52,22 @@ export const ObservabilityOverview = () => {
     refreshKey
   )
 
+  // Self-hosted servers have no log service to ask, the API gateway counts the requests
+  const { data: serverMetrics } = useServerMetricsQuery(
+    IS_PLATFORM ? undefined : projectRef,
+    METRIC_RANGES_BY_INTERVAL[interval]
+  )
+
   const handleRefresh = useCallback(() => {
     setRefreshKey((prev) => prev + 1)
     queryClient.invalidateQueries({ queryKey: ['project-metrics'] })
     queryClient.invalidateQueries({ queryKey: ['postgrest-overview-metrics'] })
     queryClient.invalidateQueries({ queryKey: ['infra-monitoring'] })
     queryClient.invalidateQueries({ queryKey: ['max-connections'] })
-  }, [queryClient])
+    queryClient.invalidateQueries({
+      queryKey: ['projects', projectRef, 'server-metrics'],
+    })
+  }, [queryClient, projectRef])
 
   const serviceBase = useMemo(
     () => [
@@ -141,17 +159,26 @@ export const ObservabilityOverview = () => {
           slowQueriesLoading={slowQueriesLoading}
         />
 
-        <ServiceHealthTable
-          services={enabledServices.map((service) => ({
-            key: service.key,
-            name: service.name,
-            description: '',
-            reportUrl: service.hasReport ? service.reportUrl : undefined,
-          }))}
-          serviceData={overviewData.services}
-          interval={interval}
-          datetimeFormat={datetimeFormat}
-        />
+        {IS_PLATFORM ? (
+          <ServiceHealthTable
+            services={enabledServices.map((service) => ({
+              key: service.key,
+              name: service.name,
+              description: '',
+              reportUrl: service.hasReport ? service.reportUrl : undefined,
+            }))}
+            serviceData={overviewData.services}
+            interval={interval}
+            datetimeFormat={datetimeFormat}
+          />
+        ) : (
+          serverMetrics && (
+            <div>
+              <h2 className="mb-4">APIs</h2>
+              <ServiceTable metrics={serverMetrics} />
+            </div>
+          )
+        )}
       </div>
 
       <ObservabilityOverviewFooter />

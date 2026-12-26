@@ -34,7 +34,6 @@ import { z } from 'zod'
 import { TEMPLATES_SCHEMAS } from '../AuthTemplatesValidation'
 import { slugifyTitle } from './EmailTemplates.utils'
 import AlertError from '@/components/ui/AlertError'
-import { InlineLink } from '@/components/ui/InlineLink'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
@@ -86,10 +85,7 @@ export const EmailTemplates = () => {
     },
   })
 
-  const builtInSMTP =
-    isSuccess &&
-    authConfig &&
-    (!authConfig.SMTP_HOST || !authConfig.SMTP_USER || !authConfig.SMTP_PASS)
+  const isMissingSmtp = isSuccess && !authConfig?.SMTP_HOST
 
   const defaultValues = notificationEnabledKeys.reduce(
     (acc, key) => {
@@ -135,21 +131,11 @@ export const EmailTemplates = () => {
       {isSuccess && (
         <>
           <PageSection>
-            {builtInSMTP && (
+            {isMissingSmtp && (
               <Admonition
                 type="warning"
-                title="Set up custom SMTP"
-                description={
-                  <p>
-                    You’re using the built-in email service. This service has rate limits and is not
-                    meant to be used for production apps.{' '}
-                    <InlineLink
-                      href={`${DOCS_URL}/guides/platform/going-into-prod#auth-rate-limits`}
-                    >
-                      Learn more
-                    </InlineLink>{' '}
-                  </p>
-                }
+                title="No email server is set up"
+                description="Auth cannot send any of these emails until you add an SMTP server."
                 layout="horizontal"
                 className="mb-4"
                 actions={
@@ -224,9 +210,7 @@ export const EmailTemplates = () => {
                         </p>
                       </div>
                       <p className="text-sm text-foreground-lighter text-balance">
-                        We’ve expanded our email templates to handle security-sensitive actions. The
-                        list of templates will continue to grow as our feature-set changes, and as
-                        we gather feedback from our community.
+                        We’ve expanded our email templates to handle security-sensitive actions.
                       </p>
                     </div>
                     <Button

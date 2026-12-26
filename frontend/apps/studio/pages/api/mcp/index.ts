@@ -9,11 +9,13 @@ import {
   fromNodeHeaders,
   zBooleanString,
 } from '@/lib/api/apiHelpers'
+import { hasValidDashboardCredentials, safeEqual } from '@/lib/api/self-hosted/dashboard-auth'
 import {
   getDatabaseOperations,
   getDebuggingOperations,
   getDevelopmentOperations,
 } from '@/lib/api/self-hosted/mcp'
+import { verifySocketPersonalAccessToken } from '@/lib/api/self-hosted/metadata'
 import { DEFAULT_PROJECT } from '@/lib/constants/api'
 
 const supportedFeatureGroupSchema = z.enum(['docs', 'database', 'development', 'debugging'])
@@ -38,7 +40,36 @@ const mcpQuerySchema = z.object({
     ),
 })
 
+/**
+ * MCP tools can run any SQL, so callers need the service role key, a personal access token with
+ * full access, or the dashboard login.
+ */
+async function isAuthorized(req: NextApiRequest): Promise<boolean> {
+  const authorization = req.headers.authorization as string | undefined
+  const apikey = req.headers.apikey
+  if (hasValidDashboardCredentials(authorization)) return true
+
+  const bearer = /^Bearer\s+(.+)$/i.exec(authorization ?? '')?.[1].trim()
+  const token = bearer || (typeof apikey === 'string' ? apikey.trim() : undefined)
+  if (!token) return false
+
+  const serviceKey = process.env.SUPABASE_SERVICE_KEY
+  if (serviceKey && safeEqual(token, serviceKey)) return true
+
+  return await verifySocketPersonalAccessToken(token)
+}
+
 const handler = async (req: NextApiRequest, res: NextApiResponse) => {
+  if (!(await isAuthorized(req))) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="Socket MCP"')
+    return res.status(401).json({
+      error: {
+        message:
+          'Send the service role key or a personal access token as "Authorization: Bearer <key>"',
+      },
+    })
+  }
+
   switch (req.method) {
     case 'POST':
       return handlePost(req, res)

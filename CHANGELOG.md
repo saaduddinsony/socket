@@ -28,6 +28,70 @@ untested; the pins are validated together.
 
 ---
 
+## Unreleased
+
+**Studio and gateway** · **[config]** and **[image]**: update `docker-compose.yml`,
+`volumes/api/kong.yml` and the Studio image together, then run `docker compose up -d`.
+Updating only some of them can lock you out of the dashboard.
+
+- **Security: Studio now asks for the dashboard login itself.** Until now only Kong
+  did. A domain pointed directly at the `studio` container served the dashboard, its
+  keys and SQL access to anyone. If yours was set up that way, point it at `kong` port
+  8000 and change your database password and keys.
+- **Security: compute workers must use a token issued by Studio.** Any made-up token
+  used to be accepted. Download `socket-worker.sh` again on every worker: older copies
+  cannot report task results any more.
+- **Security: the PHP storage gateway did not check signatures.** Anyone who had seen
+  one presigned link could write and delete files. Replace `socket-storage.php` on your
+  hosting with the new version, keep your own keys in it, and change the secret key if
+  you still use the default. Its web page now asks for the admin password.
+- **Fixed: the MCP server was unreachable.** `/mcp` now works with the service role
+  key or a personal access token as `Authorization: Bearer`.
+- **Fixed: the Connect dialog showed keys the gateway rejects** for the default
+  project. It now shows the real ones from `.env`.
+- **Fixed: organization settings could not be saved**, and organizations could not be
+  deleted. The organization holding the default project is protected from deletion.
+- **Added: the organization slug can be changed** in the organization's settings. Links
+  that use `default-org-slug` keep opening the first organization.
+
+- **New: automatic backups.** Studio backs up the database every 24 hours and keeps
+  each backup for 7 days. **This needs disk space**, about the size of the compressed
+  database per day. Studio skips a backup that would leave less than 1 GB free. Set
+  `SOCKET_BACKUP_INTERVAL_HOURS=0` to turn it off. `restore-backup.sh` restores one.
+- **Fixed: Auth settings in Studio had no effect.** They were saved, but Auth never read
+  them. They now apply within seconds, without a restart. Settings that you saved before
+  this update are **not** applied, because nobody has seen them work: your `.env` stays
+  in force until you change something in Studio. SMTP, email texts and sessions have
+  their own pages now.
+- **Fixed: exports were incomplete.** They stopped at 5,000 rows per table and left out
+  keys, policies and functions. **Do not rely on an export made before this update.**
+- **Fixed: imports reported success when statements had failed.** An import now either
+  runs completely or changes nothing.
+- **Fixed: migration from Supabase copied at most 2,000 rows per table**, without keys
+  or policies, and still reported success. It now copies the whole schema.
+- **Fixed: migration from MySQL only created an empty schema.** It now copies every table
+  with all rows, primary keys, indexes and foreign keys from MySQL or MariaDB, and converts
+  the column types. Row level security is on for the copied tables. Views, triggers and
+  stored procedures are not copied.
+- **Fixed: Observability showed invented numbers.** CPU, memory, disk, connections and
+  API traffic are now measured once a minute and kept for 7 days. The Edge Functions
+  page says that Socket does not run Edge Functions yet.
+- **Fixed: deleting a branch could drop another project's branch** when both had the same
+  name, because branches with the same name share one schema.
+- **Fixed: storage gateways could not be edited**, and a gateway that did not answer
+  showed three buckets that do not exist. Studio now shows the error.
+- **Fixed: foreign MySQL tables reported success without connecting.** The Postgres image
+  that Socket uses has no `mysql_fdw`, and Studio now says so.
+- **Security: the API roles no longer have rights on Studio's own tables**, which hold
+  storage keys. They could not reach them before either, this is a second barrier.
+- **Changed: Socket starts without an `OPENAI_API_KEY`.** Only agents and knowledge bases
+  need a key.
+- **Changed: a server without Dokploy no longer needs a `dokploy-network`.** Set
+  `SOCKET_PROXY_NETWORK=socket-proxy` and `SOCKET_PROXY_NETWORK_EXTERNAL=false` in `.env`.
+  Existing installs keep using `dokploy-network` as long as you do not.
+- **New: Studio images have versions.** Set `SOCKET_STUDIO_VERSION` in `.env` to stay on
+  one or to go back.
+
 ## 0.1.0rc5 — 2026-07-31
 
 **AI service** `ghcr.io/powabase-ai/powabase-ai:0.1.0rc3` · **[image]**

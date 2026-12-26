@@ -315,12 +315,15 @@ const StorageS3GatewaysPage: NextPageWithLayout = () => {
     try {
       const res = await fetch(`/api/v1/projects/${projectRef}/storage/gateways/${gw.id}/buckets`)
       const bucketsData = await res.json()
-      const bucketList = Array.isArray(bucketsData) && bucketsData.length > 0 ? bucketsData : ['default']
+      if (!res.ok) throw new Error(bucketsData.error?.message)
+      const bucketList = bucketsData.length > 0 ? bucketsData : ['default']
       setRemoteBuckets(bucketList)
       setSelectedBucket(bucketList[0])
       fetchRemoteFiles(gw.id, bucketList[0])
-    } catch (err) {
-      toast.error('Failed to load remote buckets')
+    } catch (err: any) {
+      toast.error(`Failed to load remote buckets: ${err.message}`)
+      setRemoteBuckets([])
+      setRemoteFiles([])
       setIsLoadingFiles(false)
     }
   }
@@ -332,13 +335,10 @@ const StorageS3GatewaysPage: NextPageWithLayout = () => {
         `/api/v1/projects/${projectRef}/storage/gateways/${gatewayId}/files?bucket=${encodeURIComponent(bucket)}`
       )
       const data = await res.json()
-      if (Array.isArray(data)) {
-        setRemoteFiles(data)
-      } else {
-        setRemoteFiles([])
-      }
-    } catch (err) {
-      toast.error('Failed to load files from gateway')
+      if (!res.ok) throw new Error(data.error?.message)
+      setRemoteFiles(data)
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to load files from gateway')
       setRemoteFiles([])
     } finally {
       setIsLoadingFiles(false)

@@ -323,7 +323,7 @@ export const SmtpForm = () => {
                       <div className="col-span-4">
                         <h3 className="text-sm mb-1">SMTP provider settings</h3>
                         <p className="text-sm text-foreground-lighter text-balance">
-                          Your SMTP credentials will always be encrypted in our database.
+                          Saved on your server, in a volume that only Studio and Auth can read.
                         </p>
                       </div>
                       <div className="col-span-8 space-y-4">

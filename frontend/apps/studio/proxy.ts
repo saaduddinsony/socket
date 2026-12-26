@@ -1,9 +1,18 @@
-import type { NextRequest } from 'next/server'
+import { NextResponse, type NextRequest } from 'next/server'
 
+import {
+  hasValidDashboardCredentials,
+  isDashboardAuthEnabled,
+  isOAuthDiscoveryRoute,
+  isPublicRoute,
+} from '@/lib/api/self-hosted/dashboard-auth'
 import { IS_PLATFORM } from '@/lib/constants'
 
 export const config = {
-  matcher: '/api/:function*',
+  // Everything except the compiled static assets, and the import of database files:
+  // Next.js buffers the body of every request that passes here and cuts it off at
+  // 10 MB, without an error. The import route checks the login itself.
+  matcher: '/((?!_next/static/|api/platform/database/[^/]+/import$).*)',
 }
 
 // [Joshen] Return 404 for all next.js API endpoints EXCEPT the ones we use in hosted:
@@ -31,8 +40,10 @@ const HOSTED_SUPPORTED_API_URLS = [
 ]
 
 export function proxy(request: NextRequest) {
+  if (!IS_PLATFORM) return selfHostedProxy(request)
+
   if (
-    IS_PLATFORM &&
+    request.nextUrl.pathname.startsWith('/api/') &&
     !HOSTED_SUPPORTED_API_URLS.some((url) => request.nextUrl.pathname.endsWith(url))
   ) {
     return Response.json(
@@ -40,4 +51,46 @@ export function proxy(request: NextRequest) {
       { status: 404 }
     )
   }
+}
+
+let hasWarnedAboutMissingCredentials = false
+
+/**
+ * Self-hosted Studio has full access to the database, so it must never be served without a login.
+ * Kong asks for one, but a domain can be pointed directly at the Studio container (easy to do in
+ * Dokploy or Coolify), which skips Kong. So Studio checks the same credentials itself.
+ */
+function selfHostedProxy(request: NextRequest) {
+  const { pathname } = request.nextUrl
+
+  if (isOAuthDiscoveryRoute(pathname)) {
+    return Response.json({ error: 'not_found' }, { status: 404 })
+  }
+
+  if (isPublicRoute(pathname)) return
+
+  if (!isDashboardAuthEnabled()) {
+    if (!hasWarnedAboutMissingCredentials) {
+      hasWarnedAboutMissingCredentials = true
+      console.warn(
+        'DASHBOARD_USERNAME and DASHBOARD_PASSWORD are not set for Studio. Anyone who can reach this container directly has full access to the database.'
+      )
+    }
+    return
+  }
+
+  if (!hasValidDashboardCredentials(request.headers.get('authorization'))) {
+    return Response.json(
+      { message: 'Unauthorized' },
+      {
+        status: 401,
+        headers: { 'WWW-Authenticate': 'Basic realm="Socket Studio"' },
+      }
+    )
+  }
+
+  // API routes forward some request headers upstream, so don't let them see the dashboard login
+  const headers = new Headers(request.headers)
+  headers.delete('authorization')
+  return NextResponse.next({ request: { headers } })
 }

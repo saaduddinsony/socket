@@ -11,7 +11,7 @@
 | --- | --- |
 | **Product** | **Socket** — Next-generation open-source self-hosted Backend-as-a-Service (BaaS) built on Supabase + Powabase data planes, extended with native multi-tenancy, the Bencho.dev design system, autonomous AI agents/RAG/workflows, bare-metal compute clustering, drop-in S3/MySQL gateways, database branching, and a full 10-page self-hosted observability suite. |
 | **GitHub Repo** | `https://github.com/saaduddinsony/socket` (branch: `main`, HEAD commit: `f83aa72`) |
-| **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:latest` (`linux/amd64`) |
+| **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:latest` and one `<yyyymmdd>-<sha7>` tag per build (`linux/amd64`). `SOCKET_STUDIO_VERSION` in `.env` selects one. The image includes the PostgreSQL 17 client tools. |
 | **Default Gateway Port** | Kong API Gateway on port `:8000` (routing Studio, GoTrue Auth, PostgREST, Storage, Realtime, and Socket AI Engine) |
 | **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`) |
 | **Database Engine** | PostgreSQL 15 with `pgvector` and isolated `_socket_metadata` schema |
@@ -45,13 +45,13 @@
   - **Project Copilot** (draggable physics avatar ball with surface collisions, Gemini-inspired speech-to-text chat tray, page-aware tutorial engine).
 - **Full 10-Page Self-Hosted Observability Suite** (unlocked where Supabase hides Product reports, API Gateway, Database Connections, and Custom Reports in self-hosted mode):
   - Overview (`index.tsx`)
-  - Database (`database.tsx` — Memory usage, Memory commitment, CPU usage, Network throughput, Database Size + Large Objects; all 4 time-series charts have interactive hover crosshairs, dynamic headline updates, gradient area fills, `Asia/Dhaka` popovers, and `(-o-)` marker toggle buttons)
+  - Database (`database.tsx` — CPU, memory, database connections, disk speed, database size and disk space, measured once a minute, with hover values and a period picker from 60 minutes to 7 days)
   - Query Performance (`query-performance.tsx`) & Query Insights (`query-insights.tsx`)
   - API Gateway (`api-overview.tsx`)
   - Database Connections (`connections.tsx` — live sessions, filter pills, root-blocker filter)
   - Data API (`postgrest.tsx`), Auth (`auth.tsx`), Edge Functions (`edge-functions.tsx`), Storage (`storage.tsx`), Realtime (`realtime.tsx`)
   - Custom Reports (`[id].tsx`)
-- **Zero-Lock-In Database Import/Export & Migrations**: Bencho dropzone for `.SQL`, `.DUMP`, and `.CSV`, direct Supabase/Powabase/MySQL migration using native Node `net` socket + `pg-meta` (zero external CLI dependency), plus full Database Migrations history view.
+- **Zero-Lock-In Database Import/Export & Migrations**: Bencho dropzone for `.SQL`, `.DUMP`, and `.CSV`, direct Supabase/Powabase/MySQL migration, plus full Database Migrations history view. Nothing has to be installed on the server: the Studio image carries `pg_dump`, `pg_restore` and `psql` for PostgreSQL sources, and a built-in MySQL reader for MySQL and MariaDB. Every import and migration is one transaction, so it runs completely or changes nothing.
 
 ---
 
@@ -74,9 +74,9 @@
 | `realtime` | `supabase/realtime:v2.65.3` | WebSocket CDC broadcasts |
 | `db` | `supabase/postgres:15.8.1.085` | PostgreSQL 15 with `pgvector` and `_socket_metadata` |
 
-**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`.
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 15 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 16 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -92,6 +92,9 @@
 13. `remote_mysql_servers`
 14. `compute_nodes`
 15. `compute_tasks`
+16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
+
+Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
 ### Deployment Tooling & Templates
 - **1-Line Installer**: `install.sh` (verifies Docker, generates keys, starts the 12-service stack)
@@ -121,6 +124,14 @@
 | `5fec465` | Replaced stub redirects on `database/migrations.tsx` and `realtime/settings.tsx` with full components; fixed logical redirects for backups, compute/infrastructure, database settings, and GitHub integrations; updated `README.md` data-safety docs (`tests/test_readme_quickstart.py` passing). |
 | `f83aa72` | Fixed React hook deps, replaced render-time `canvasRef.current` reads with reactive `canvasSize` via `ResizeObserver`, and tightened pointer event typing in `InfrastructureDiagramCanvas.tsx`. |
 
+### December 2026 — Data Safety, Auth Settings and Real Telemetry
+- **Automatic backups**: Studio runs `pg_dump -Fc` every `SOCKET_BACKUP_INTERVAL_HOURS` (default 24), keeps backups for `SOCKET_BACKUP_RETENTION_DAYS` (default 7) in the `default_db-backups` volume, and skips a backup that would leave less than 1 GB free. `restore-backup.sh` restores one. Page: `database/backups/scheduled.tsx`.
+- **Export, import and migration** (`lib/api/self-hosted/pg-tools.ts`, `mysql-migration.ts`): complete `pg_dump` exports; imports of `.sql`, `.sql.gz` and `pg_dump -Fc` files of any size in one transaction through `psql` in restricted mode; Supabase/Powabase migration of the whole `public` schema; MySQL/MariaDB migration with type conversion, keys, indexes and row level security turned on.
+- **Auth settings** (`lib/api/self-hosted/auth-config.ts`): Studio writes them to the `default_auth-config` volume, which GoTrue reloads within seconds. Email templates are served to GoTrue by Studio. Pages for SMTP, email templates and sessions.
+- **Real telemetry** (`lib/api/self-hosted/metrics.ts`, `scheduler.ts`): CPU, memory, disk, connections and Kong's request counters are sampled once a minute into `_socket_metadata.metric_samples`. The Observability pages for Overview, Database, Data API, Auth, Storage, Realtime, API Gateway and Database Connections read from it. The charts are `components/interfaces/Observability/ServerMetrics/`. The Edge Functions page states that Socket does not run Edge Functions yet.
+- **Security**: Studio checks the dashboard login itself (`proxy.ts`), compute workers need a token issued by Studio, the PHP storage gateway verifies signatures, and the MCP server accepts the service role key or a personal access token.
+- **Installation**: works without Dokploy (`SOCKET_PROXY_NETWORK`) and without an `OPENAI_API_KEY`.
+
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
 - Project Home (`/project/default`)
@@ -143,8 +154,19 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Default `NEXT_PUBLIC_IS_PLATFORM=false` and `API_URL=/api`. Note that `.github/workflows/build-studio.yml` currently sets `NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot` — check this explicitly before enabling or disabling Project Copilot in CI builds.
 5. **React hooks & ref safety in `InfrastructureDiagramCanvas.tsx`**:
    Always derive container dimensions from reactive `canvasSize` state updated by `ResizeObserver` rather than reading `canvasRef.current` during render (`f83aa72`), and keep `getDefaultPositions` memoized via `useCallback`.
-6. **Repository test suite**:
+6. **Release order**: `docker-compose.yml`, `volumes/api/kong.yml` and the Studio image must be updated together. Updating only some of them can lock people out of the dashboard. The Studio image is only published when the `Build and Publish Studio Image` workflow is run by hand.
+7. **Large request bodies**: `proxy.ts` cuts request bodies at 10 MB, so `database/[ref]/import` is excluded from it and checks the dashboard login itself. Keep both in step.
+8. **Auth settings**: a key that is not listed in `auth-config.fields.ts` is refused, never silently dropped. Add new GoTrue settings there, with the default of the pinned GoTrue version.
+9. **No invented data**: a page shows measured values or says that there are none. Do not add placeholder numbers, sample rows or success messages for work that did not happen.
+10. **Powabase licence**: `powabase-ai` up to and including 0.15.0 and the `powabase` stack up to and including 0.8.0 are Apache 2.0. Later releases are not. Do not pin a later image or copy later source. Newer features are rebuilt from public documentation.
+11. **Repository test suite**:
    Run `pytest tests/` from the repo root to validate compose pinning, env/compose parity, key generation, licensing, README quickstart, disabled features, self-host wiring, and detemplated volumes.
+12. **Dashboard login is enforced in Studio, not only in Kong**:
+   `frontend/apps/studio/proxy.ts` checks `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` on every Studio route except the ones listed in `lib/api/self-hosted/dashboard-auth.ts` (`/mcp`, compute worker callbacks, the worker script and the health check). Kong forwards the login (`hide_credentials: false`), so `docker-compose.yml`, `volumes/api/kong.yml` and the Studio image must be updated together. Bump `KONG_CONFIG_REVISION` when `kong.yml` changes, and never use backticks or `$` in it: the Kong entrypoint passes the file through the shell.
+13. **`/mcp` authentication**:
+   MCP clients send the service role key or a full-scope personal access token as `Authorization: Bearer`. The anon key is rejected.
+14. **Organization slugs**:
+   Slugs are editable. The first organization (`id = 1`) always answers to `default-org-slug` as well, so old links, invite links and scripts keep working. Look organizations up through the helpers in `metadata.ts` instead of comparing with the literal slug.
 
 ---
 
@@ -153,12 +175,13 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - **Metadata & Self-Hosted Backend Engine**:
   - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (15 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
+  - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)
 - **Platform API Routes (`frontend/apps/studio/pages/api/platform/`)**:
-  - `database/[ref]/observability-stats.ts`, `backups.ts`, `export.ts`, `import.ts`, `migrate.ts`, `pooling.ts`
+  - `database/[ref]/observability-stats.ts`, `backups/index.ts`, `backups/[name].ts`, `export.ts`, `import.ts`, `migrate.ts`, `pooling.ts`
   - `infrastructure/server-resources.ts`
   - `notifications/index.ts`
-  - `projects/[ref]/infra-monitoring.ts`, `connection.ts`, `settings.ts`, `run-lints.ts`
+  - `projects/[ref]/infra-monitoring.ts`, `metrics/index.ts`, `metrics/auth.ts`, `metrics/storage.ts`, `connection.ts`, `settings.ts`, `run-lints.ts`
   - `organizations/`, `auth/[ref]/`, `storage/[ref]/`, `pg-meta/[ref]/`, `project-api/[ref]/`
 - **Observability Pages (`frontend/apps/studio/pages/project/[ref]/observability/`)**:
   - `index.tsx`, `database.tsx`, `connections.tsx`, `api-overview.tsx`, `query-performance.tsx`, `query-insights.tsx`, `postgrest.tsx`, `auth.tsx`, `edge-functions.tsx`, `storage.tsx`, `realtime.tsx`, `[id].tsx`
@@ -168,11 +191,11 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
   - `gateways/compute/socket-worker.sh` (no-root remote compute worker agent)
   - `gateways/storage/socket-storage.php` (drop-in PHP S3-compatible gateway for cPanel/shared hosting)
 - **Docker, CI & Templates**:
-  - `docker-compose.yml`, `.env.example`, `install.sh`, `gen-keys.py`, `smoke-test.sh` (DESTRUCTIVE — never run on prod)
+  - `docker-compose.yml`, `.env.example`, `install.sh`, `gen-keys.py`, `smoke-test.sh` (DESTRUCTIVE — never run on prod), `restore-backup.sh`
   - `.github/workflows/build-studio.yml`
   - `templates/dokploy.json`, `templates/coolify.yaml`
 - **Tests (`tests/`)**:
-  - `test_compose_pinned.py`, `test_env_compose_parity.py`, `test_gen_keys.py`, `test_licensing.py`, `test_readme_quickstart.py`, `test_studio_disabled_features.py`, `test_studio_self_host_wiring.py`, `test_volumes_detemplated.py`
+  - `test_compose_pinned.py`, `test_env_compose_parity.py`, `test_gen_keys.py`, `test_licensing.py`, `test_readme_quickstart.py`, `test_studio_disabled_features.py`, `test_studio_self_host_wiring.py`, `test_volumes_detemplated.py`, `test_auth_settings_parity.py`, `test_storage_gateway_auth.py`
 
 ---
 
@@ -184,20 +207,24 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Align `NEXT_PUBLIC_DISABLED_FEATURES` in `.github/workflows/build-studio.yml` with the intended Project Copilot availability (currently disables `ai:project_copilot` in CI builds).
 
 ### Phase 2 — Real Telemetry Pipelines & Automated Backups
-- Wire real service metrics/log streams (Kong, PostgREST, GoTrue, Storage, Realtime) via a lightweight Postgres ring-buffer or Vector/Logflare sidecar into `api-overview`, `postgrest`, `auth`, `edge-functions`, `storage`, and `realtime` observability pages.
+- Done: real service metrics from Kong and the server, kept in a Postgres table (see section 4). Still open: service logs (Vector/Logflare or a lighter store), which the log pages and the audit log need.
 - Persist Custom Observability Reports (`observability/[id].tsx`) into `_socket_metadata` instead of ephemeral state.
-- Implement real scheduled `pg_dump` backups (local persistent volume + optional remote S3 Gateway upload) backed by `/api/platform/database/[ref]/backups.ts` and `database/backups/scheduled.tsx`.
+- Done: scheduled `pg_dump` backups on a local persistent volume. Still open: uploading each backup to a remote S3 Gateway, so that losing the server does not lose the backups too.
 
 ### Phase 3 — Multi-Tenancy & Branching Automation
+- Give every project its own full stack (database, Auth, keys) on the same self-hosted server, started from Studio. Today extra projects share one database, one Auth service and one signing key with the default project, and their own keys are rejected by Kong and PostgREST.
 - Automate dynamic Kong/Traefik routing for branch custom domains (`updateSocketBranchDomain`) and per-project isolated PostgREST endpoints without manual restarts.
 - Add schema diff and dry-run SQL merge/promote workflows from sandbox branches into `public` (`main`).
 
 ### Phase 4 — Distributed Compute & Gateway Hardening
 - Add mTLS/HMAC request signing, auto-reconnect backoff, live streaming task logs, and cron/queue execution to `gateways/compute/socket-worker.sh`.
 - Add multipart uploads, bucket policies, and signed URL expiry enforcement to `gateways/storage/socket-storage.php`.
-- Extend the `mysql_fdw` connector to bidirectional sync and additional foreign data wrappers.
+- Add `mysql_fdw` to the Postgres image: the pinned image does not include it, so the MySQL connector cannot create foreign tables yet and Studio says so. Then extend it to bidirectional sync and additional foreign data wrappers.
 
 ### Phase 5 — Ecosystem Readiness & End-to-End QA
 - Expand automated end-to-end SDK verification across `@supabase/supabase-js` client flows: GoTrue Auth signup/login, PostgREST CRUD with RLS, Realtime subscriptions, private Storage bucket signed URLs, and Postgres RPC execution.
 - Continuously validate one-click deployment templates (`install.sh`, `templates/dokploy.json`, `templates/coolify.yaml`) on clean Linux hosts.
+- Upgrade the pinned services (Auth, PostgREST, Storage, Realtime, Postgres) to current releases, with a tested upgrade path for existing data.
+- Add Edge Functions and a connection pooler.
+- Bring `pnpm typecheck` and the Studio unit tests to zero failures on `main`, and run them in a GitHub workflow.
 - Expand contributor documentation, API reference guides, and versioned release packaging for the open-source community.

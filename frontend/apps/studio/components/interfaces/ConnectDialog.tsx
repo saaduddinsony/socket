@@ -17,11 +17,7 @@ import {
   TabsTrigger_Shadcn_ as TabsTrigger,
 } from 'ui'
 
-import {
-  CONNECTION_FORMATS,
-  parsePostgresUrl,
-  ProjectConnectionInfo,
-} from './ConnectDialog.utils'
+import { CONNECTION_FORMATS, parsePostgresUrl, ProjectConnectionInfo } from './ConnectDialog.utils'
 import { McpTabContent } from './Connect/McpTabContent'
 import { fetchGet } from '@/data/fetchers'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
@@ -55,9 +51,12 @@ export const ConnectDialog = () => {
     queryFn: async () => {
       if (!projectRef) throw new Error('Missing project')
 
+      // The hosted API_URL already ends in /platform, the self-hosted one does not
+      const platformUrl = IS_PLATFORM ? API_URL : `${API_URL}/platform`
+
       try {
         const result = await fetchGet<ProjectConnectionInfo>(
-          `${API_URL}/organizations/${orgSlug}/projects/${projectRef}/connection`
+          `${platformUrl}/organizations/${orgSlug}/projects/${projectRef}/connection`
         )
         if (result && !('error' in (result as any) && (result as any).error)) {
           return result as ProjectConnectionInfo
@@ -68,7 +67,7 @@ export const ConnectDialog = () => {
 
       try {
         const result = await fetchGet<ProjectConnectionInfo>(
-          `${API_URL}/projects/${projectRef}/connection`
+          `${platformUrl}/projects/${projectRef}/connection`
         )
         if (result && !('error' in (result as any) && (result as any).error)) {
           return result as ProjectConnectionInfo
@@ -119,7 +118,7 @@ export const ConnectDialog = () => {
 
   return (
     <Dialog open={showConnect} onOpenChange={(open) => setShowConnect(open ? true : null)}>
-      <DialogContent size="large">
+      <DialogContent size="large" className="min-w-0">
         <DialogHeader>
           <DialogTitle>Connect to your project</DialogTitle>
         </DialogHeader>
@@ -185,7 +184,11 @@ export const ConnectDialog = () => {
               {showMcpTab && (
                 <TabsContent value="mcp" className="mt-4">
                   <McpTabContent
-                    projectKeys={{ apiUrl: data.kong_url, anonKey: data.anon_key, publishableKey: data.anon_key }}
+                    projectKeys={{
+                      apiUrl: data.kong_url,
+                      anonKey: data.anon_key,
+                      publishableKey: data.anon_key,
+                    }}
                   />
                 </TabsContent>
               )}

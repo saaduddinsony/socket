@@ -36,6 +36,12 @@ jobs:
         id: repo_owner
         run: echo "OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
+      # `latest` moves with every build. The version does not, so an install can go
+      # back to it with SOCKET_STUDIO_VERSION.
+      - name: Choose version
+        id: version
+        run: echo "VERSION=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Build and Push
         uses: docker/build-push-action@v6
         with:
@@ -46,6 +52,7 @@ jobs:
           push: ${{ inputs.push_image }}
           tags: |
             ghcr.io/${{ steps.repo_owner.outputs.OWNER }}/powabase-studio:latest
+            ghcr.io/${{ steps.repo_owner.outputs.OWNER }}/powabase-studio:${{ steps.version.outputs.VERSION }}
           build-args: |
             NEXT_PUBLIC_IS_PLATFORM=false
             NEXT_PUBLIC_SITE_URL=http://localhost:8000

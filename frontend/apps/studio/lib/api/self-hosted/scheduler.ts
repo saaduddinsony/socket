@@ -1,0 +1,17 @@
+import { runBackupIfDue } from './backups'
+import { recordSample } from './metrics'
+
+const TICK = 60 * 1000
+
+const shared = globalThis as unknown as { __socketScheduler?: NodeJS.Timeout }
+
+/** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
+export function startScheduler() {
+  if (shared.__socketScheduler) return
+
+  shared.__socketScheduler = setInterval(() => {
+    runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
+    recordSample().catch((error) => console.error('Could not record metrics:', error))
+  }, TICK)
+  shared.__socketScheduler.unref()
+}

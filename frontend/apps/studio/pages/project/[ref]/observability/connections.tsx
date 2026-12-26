@@ -25,6 +25,7 @@ import {
 
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import ObservabilityLayout from '@/components/layouts/ObservabilityLayout/ObservabilityLayout'
+import AlertError from '@/components/ui/AlertError'
 import type { NextPageWithLayout } from '@/types'
 
 interface SessionItem {
@@ -61,7 +62,7 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   const [onlyRootBlockers, setOnlyRootBlockers] = useState(false)
   const [showSummary, setShowSummary] = useState(false)
 
-  const { data, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
+  const { data, error, isError, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
     queryKey: ['database-connections-stats', projectRef],
     queryFn: async () => {
       const res = await fetch(
@@ -74,10 +75,10 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   })
 
   const stats = data?.connections || {
-    total: 7,
-    max: 60,
+    total: 0,
+    max: 0,
     active: 0,
-    idle: 5,
+    idle: 0,
     idleInTransaction: 0,
     blocked: 0,
     topBlocker: '-',
@@ -102,6 +103,13 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
 
   return (
     <div className="flex flex-col grow gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
+      {isError && (
+        <AlertError
+          error={{ message: error.message }}
+          subject="Failed to retrieve the database connections"
+        />
+      )}
+
       {/* 1. Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -109,7 +117,9 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
             Database Connections
           </h1>
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-xs font-mono">
-            <span className={cn('w-2 h-2 rounded-full bg-emerald-500', !isPaused && 'animate-pulse')} />
+            <span
+              className={cn('w-2 h-2 rounded-full bg-emerald-500', !isPaused && 'animate-pulse')}
+            />
             {isPaused ? 'PAUSED' : 'LIVE'}
           </div>
         </div>
@@ -148,11 +158,17 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
             <div className="space-y-1">
               <p className="font-medium text-foreground m-0">Connection Pool Activity Summary</p>
               <p className="m-0">
-                Using <span className="font-mono text-foreground">{stats.total}/{stats.max}</span> connections ({poolUsagePct}% capacity):{' '}
+                Using{' '}
+                <span className="font-mono text-foreground">
+                  {stats.total}/{stats.max}
+                </span>{' '}
+                connections ({poolUsagePct}% capacity):{' '}
                 <span className="font-mono text-emerald-500">{stats.active} active</span>,{' '}
                 <span className="font-mono text-foreground">{stats.idle} idle</span>,{' '}
-                <span className="font-mono text-foreground">{stats.idleInTransaction} idle in transaction</span>, and{' '}
-                <span className="font-mono text-foreground">{stats.blocked} blocked</span>.{' '}
+                <span className="font-mono text-foreground">
+                  {stats.idleInTransaction} idle in transaction
+                </span>
+                , and <span className="font-mono text-foreground">{stats.blocked} blocked</span>.{' '}
                 {stats.blocked === 0 && poolUsagePct < 75
                   ? 'Connection health is nominal with no lock contention detected.'
                   : 'Monitor connection usage or long-running transactions closely.'}
@@ -377,4 +393,3 @@ DatabaseConnectionsPage.getLayout = (page) => (
 )
 
 export default DatabaseConnectionsPage
-

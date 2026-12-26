@@ -8,6 +8,8 @@ import type { ResponseError, UseCustomMutationOptions } from '@/types'
 
 export type OrganizationUpdateVariables = {
   slug: string
+  /** Self-hosted only: gives the organization a new slug. */
+  new_slug?: string
   name?: string
   billing_email?: string
   additional_billing_emails?: string[]
@@ -16,6 +18,7 @@ export type OrganizationUpdateVariables = {
 
 export async function updateOrganization({
   slug,
+  new_slug,
   name,
   billing_email,
   opt_in_tags,
@@ -24,6 +27,7 @@ export async function updateOrganization({
   // @ts-ignore [Joshen] API spec is wrong
   const payload: components['schemas']['UpdateOrganizationBody'] = {}
   if (name) payload.name = name
+  if (new_slug) (payload as { slug?: string }).slug = new_slug
   if (billing_email) payload.billing_email = billing_email
   if (opt_in_tags) payload.opt_in_tags = opt_in_tags as any
   if (additional_billing_emails) payload.additional_billing_emails = additional_billing_emails
@@ -66,6 +70,7 @@ export const useOrganizationUpdateMutation = ({
             return {
               ...org,
               name: variables.name || org.name,
+              slug: data?.slug || org.slug,
               billing_email: variables.billing_email || org.billing_email,
               opt_in_tags: variables.opt_in_tags || org.opt_in_tags,
             }

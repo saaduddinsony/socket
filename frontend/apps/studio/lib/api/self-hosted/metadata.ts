@@ -55,6 +55,13 @@ export interface SocketInvitation {
 
 let isInitialized = false
 
+/** executeQuery returns errors, so a step that must not fail silently uses this. */
+async function executeOrThrow<T = unknown>(options: Parameters<typeof executeQuery>[0]) {
+  const { data, error } = await executeQuery<T>(options)
+  if (error) throw error
+  return data
+}
+
 function base64url(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input) : input
   return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
@@ -336,17 +343,46 @@ export async function ensureMetadataSchema(): Promise<void> {
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organization_invitations', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organization_invitations;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.personal_access_tokens', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.personal_access_tokens;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.user_profiles', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.user_profiles;
-    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, authenticated, service_role, anon;
-    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, authenticated, service_role, anon;
+    -- These tables hold access keys and passwords, only Studio may read them
+    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, service_role;
+    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, service_role;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM anon, authenticated;
+    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM anon, authenticated;
   `
 
   try {
-    await executeQuery({ query: initSql })
+    await executeOrThrow({ query: initSql })
     isInitialized = true
   } catch (err) {
     console.error('Failed to initialize _socket_metadata schema:', err)
   }
 }
+
+// Every install starts with this slug, and bookmarks, invite links and scripts use it. It keeps
+// pointing at the first organization after that organization gets a new slug.
+export const DEFAULT_ORGANIZATION_SLUG = 'default-org-slug'
+const DEFAULT_ORGANIZATION_ALIASES = [DEFAULT_ORGANIZATION_SLUG, 'default']
+const DEFAULT_ORGANIZATION_ID = 1
+
+/** SQL condition matching an organization by its slug or, for the first one, by its old default slug. */
+const organizationSlugMatch = (column: string, parameter: string) =>
+  `(${column}slug = ${parameter} OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
+
+export class InvalidOrganizationSlugError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidOrganizationSlugError'
+  }
+}
+
+export class OrganizationSlugTakenError extends Error {
+  constructor(slug: string) {
+    super(`The slug "${slug}" is already used by another organization`)
+    this.name = 'OrganizationSlugTakenError'
+  }
+}
+
+const ORGANIZATION_SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 function slugify(text: string): string {
   return text
@@ -407,12 +443,12 @@ export async function getSocketOrganizationBySlug(slug: string): Promise<SocketO
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE slug = $1`,
+    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
     parameters: [slug],
   })
 
   if (error || !data || data.length === 0) {
-    if (slug === 'default-org-slug' || slug === 'default') {
+    if (DEFAULT_ORGANIZATION_ALIASES.includes(slug)) {
       return {
         id: 1,
         name: 'Socket Organization',
@@ -488,6 +524,127 @@ export async function createSocketOrganization(
   }
 }
 
+export async function updateSocketOrganization(
+  slug: string,
+  {
+    name,
+    billing_email,
+    slug: newSlug,
+  }: { name?: string; billing_email?: string; slug?: string }
+): Promise<SocketOrganization | null> {
+  await ensureMetadataSchema()
+
+  const nextSlug = newSlug?.trim()
+  if (nextSlug !== undefined) {
+    if (nextSlug.length < 3 || nextSlug.length > 63 || !ORGANIZATION_SLUG_PATTERN.test(nextSlug)) {
+      throw new InvalidOrganizationSlugError(
+        'The slug must be 3 to 63 characters long and use only lowercase letters, numbers and single hyphens'
+      )
+    }
+
+    const { data: taken, error: takenError } = await executeQuery<{ id: number; current: boolean }>(
+      {
+        query: `
+          SELECT o.id, o.id = (
+            SELECT id FROM _socket_metadata.organizations
+            WHERE ${organizationSlugMatch('', '$2')} ORDER BY (slug = $2) DESC LIMIT 1
+          ) AS current
+          FROM _socket_metadata.organizations o
+          WHERE ${organizationSlugMatch('o.', '$1')}
+        `,
+        parameters: [nextSlug, slug],
+      }
+    )
+    if (takenError) throw new Error(takenError.message || 'Failed to update organization')
+    if (taken?.some((organization) => !organization.current)) {
+      throw new OrganizationSlugTakenError(nextSlug)
+    }
+  }
+
+  const { data, error } = await executeQuery<{
+    id: number
+    name: string
+    slug: string
+    billing_email: string
+    plan_id: string
+  }>({
+    query: `
+      UPDATE _socket_metadata.organizations
+      SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email),
+          slug = COALESCE($4, slug)
+      WHERE id = (
+        SELECT id FROM _socket_metadata.organizations
+        WHERE ${organizationSlugMatch('', '$3')} ORDER BY (slug = $3) DESC LIMIT 1
+      )
+      RETURNING id, name, slug, billing_email, plan_id
+    `,
+    parameters: [name?.trim() || null, billing_email?.trim() || null, slug, nextSlug || null],
+  })
+
+  if (error) throw new Error(error.message || 'Failed to update organization')
+  if (!data || data.length === 0) return null
+
+  const org = data[0]
+  return {
+    id: org.id,
+    name: org.name,
+    slug: org.slug,
+    billing_email: org.billing_email || 'admin@socket.dev',
+    plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
+  }
+}
+
+export class DefaultProjectOrganizationError extends Error {
+  constructor() {
+    super(
+      "This organization contains the default project, which is this server's main database, so it cannot be deleted. You can delete its other projects from their settings."
+    )
+    this.name = 'DefaultProjectOrganizationError'
+  }
+}
+
+/**
+ * Deletes an organization together with its projects and their isolated schemas.
+ * Returns false when the organization does not exist.
+ */
+export async function deleteSocketOrganization(slug: string): Promise<boolean> {
+  await ensureMetadataSchema()
+
+  // Read the rows directly. The getters above substitute the default organization or project when a
+  // query fails, which must never decide what gets deleted.
+  const { data: orgs, error: orgError } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
+    parameters: [slug],
+  })
+  if (orgError) throw new Error(orgError.message || 'Failed to load organization')
+  if (!orgs || orgs.length === 0) return false
+
+  const { data: projects, error: projectsError } = await executeQuery<{
+    ref: string
+  }>({
+    query: `SELECT ref FROM _socket_metadata.projects WHERE organization_id = $1 ORDER BY id ASC`,
+    parameters: [orgs[0].id],
+  })
+  if (projectsError || !projects) {
+    throw new Error(projectsError?.message || 'Failed to load the projects of the organization')
+  }
+  if (projects.some((project) => project.ref === 'default')) {
+    throw new DefaultProjectOrganizationError()
+  }
+
+  for (const project of projects) {
+    await deleteSocketProject(project.ref)
+  }
+
+  const { error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.organizations WHERE id = $1`,
+    parameters: [orgs[0].id],
+  })
+  if (error) throw new Error(error.message || 'Failed to delete organization')
+
+  return true
+}
+
 export async function getSocketProjects(orgSlug?: string): Promise<SocketProject[]> {
   await ensureMetadataSchema()
 
@@ -501,7 +658,10 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
   if (orgSlug) {
     sql += `
       JOIN _socket_metadata.organizations o ON p.organization_id = o.id
-      WHERE o.slug = $1
+      WHERE o.id = (
+        SELECT id FROM _socket_metadata.organizations
+        WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1
+      )
     `
     params.push(orgSlug)
   }
@@ -512,6 +672,15 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     query: sql,
     parameters: params.length > 0 ? params : undefined,
   })
+
+  // Only the default organization owns the default project. Any other one can simply be empty.
+  if (orgSlug) {
+    const organization = await getSocketOrganizationBySlug(orgSlug)
+    if (organization?.id !== DEFAULT_ORGANIZATION_ID) {
+      if (error) throw new Error(error.message || 'Failed to list projects')
+      return data ?? []
+    }
+  }
 
   if (error || !data || data.length === 0) {
     return [
@@ -568,6 +737,20 @@ export async function getSocketProjectByRef(ref: string): Promise<SocketProject 
   }
 
   const project = data[0]
+
+  // The default project is the stack itself, so its keys are the ones Kong, Auth and PostgREST were
+  // started with. Never generate keys for it: the gateway would reject them. Rows written by older
+  // versions can hold such generated keys, so the environment always wins.
+  if (project.ref === 'default') {
+    return {
+      ...project,
+      db_schema: project.db_schema || 'public',
+      anon_key: process.env.SUPABASE_ANON_KEY,
+      service_role_key: process.env.SUPABASE_SERVICE_KEY,
+      jwt_secret: process.env.AUTH_JWT_SECRET,
+    }
+  }
+
   if (!project.jwt_secret || !project.anon_key || !project.service_role_key) {
     const jwtSecret = project.jwt_secret || crypto.randomBytes(32).toString('hex')
     const now = Math.floor(Date.now() / 1000)
@@ -584,11 +767,7 @@ export async function getSocketProjectByRef(ref: string): Promise<SocketProject 
         { role: 'service_role', iss: 'supabase', iat: now, exp: now + tenYears },
         jwtSecret
       )
-    const dbSchema =
-      project.db_schema ||
-      (project.ref === 'default'
-        ? 'public'
-        : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
+    const dbSchema = project.db_schema || `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`
 
     await executeQuery({
       query: `
@@ -624,7 +803,7 @@ export async function createSocketProject({
   let orgId = 1
   if (organizationSlug) {
     const { data: orgData } = await executeQuery<{ id: number }>({
-      query: `SELECT id FROM _socket_metadata.organizations WHERE slug = $1`,
+      query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
       parameters: [organizationSlug],
     })
     if (orgData && orgData.length > 0) {
@@ -731,10 +910,12 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (project?.db_schema && project.db_schema !== 'public') {
     const safeSchema = project.db_schema.replace(/[^a-zA-Z0-9_]/g, '')
     if (safeSchema.startsWith('project_')) {
-      try {
-        await executeQuery({ query: `DROP SCHEMA IF EXISTS "${safeSchema}" CASCADE; NOTIFY pgrst, 'reload schema';` })
-      } catch (dropErr) {
-        console.warn(`Could not drop isolated schema ${safeSchema}:`, dropErr)
+      // Keep the project listed when this fails, otherwise its data is orphaned with no way to reach it
+      const { error: dropError } = await executeQuery({
+        query: `DROP SCHEMA IF EXISTS "${safeSchema}" CASCADE; NOTIFY pgrst, 'reload schema';`,
+      })
+      if (dropError) {
+        throw new Error(`Failed to delete the data of project ${ref}: ${dropError.message}`)
       }
     }
   }
@@ -1023,47 +1204,6 @@ export async function acceptSocketInvitation(token: string, userEmail?: string, 
   return { success: true }
 }
 
-export async function getSocketProjectAuthConfig(projectRef: string): Promise<Record<string, any>> {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{
-    project_ref: string
-    config: Record<string, any>
-  }>({
-    query: `SELECT config FROM _socket_metadata.project_auth_config WHERE project_ref = $1`,
-    parameters: [projectRef],
-  })
-
-  if (error || !data || data.length === 0) {
-    return {}
-  }
-
-  const row = data[0]
-  return typeof row.config === 'object' && row.config !== null ? row.config : {}
-}
-
-export async function updateSocketProjectAuthConfig(
-  projectRef: string,
-  updates: Record<string, any>
-): Promise<Record<string, any>> {
-  await ensureMetadataSchema()
-
-  const current = await getSocketProjectAuthConfig(projectRef)
-  const merged = { ...current, ...updates }
-
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.project_auth_config (project_ref, config, updated_at)
-      VALUES ($1, $2::jsonb, NOW())
-      ON CONFLICT (project_ref) DO UPDATE
-      SET config = EXCLUDED.config, updated_at = NOW()
-    `,
-    parameters: [projectRef, JSON.stringify(merged)],
-  })
-
-  return merged
-}
-
 export interface SocketUserProfile {
   id: number
   gotrue_id: string
@@ -1206,6 +1346,29 @@ export async function createSocketPersonalAccessToken(params: {
     ...data[0],
     token: rawTokenSecret,
   }
+}
+
+/**
+ * Checks a raw personal access token and records when it was used.
+ * Only unexpired tokens with full access are accepted.
+ */
+export async function verifySocketPersonalAccessToken(token: string): Promise<boolean> {
+  if (!token.startsWith('skt_')) return false
+  await ensureMetadataSchema()
+
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `
+      UPDATE _socket_metadata.personal_access_tokens
+      SET last_used_at = NOW()
+      WHERE token_hash = $1
+        AND COALESCE(scope, 'all') = 'all'
+        AND (expires_at IS NULL OR expires_at > NOW())
+      RETURNING id
+    `,
+    parameters: [crypto.createHash('sha256').update(token).digest('hex')],
+  })
+
+  return !error && !!data && data.length > 0
 }
 
 export async function deleteSocketPersonalAccessToken(id: number | string): Promise<boolean> {
@@ -1611,23 +1774,32 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
       SELECT id, project_ref, name, is_default, db_schema
       FROM _socket_metadata.branches
       WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
-      LIMIT 1
+      ORDER BY id = $1 DESC
     `,
     parameters: [branchIdOrRef],
   })
 
   if (!data || data.length === 0) return false
   const branch = data[0]
+  if (branch.id !== branchIdOrRef && data.length > 1) {
+    throw new Error(`Several branches are called "${branchIdOrRef}". Delete the branch by its id.`)
+  }
 
   if (branch.is_default || branch.name === 'main') {
     throw new Error('Cannot delete the default production branch')
   }
 
-  // 1. Drop isolated schema
+  // 1. Drop isolated schema, unless a branch of the same name in another project uses it too
   if (branch.db_schema && branch.db_schema !== 'public') {
-    await executeQuery({
-      query: `DROP SCHEMA IF EXISTS "${branch.db_schema}" CASCADE;`,
+    const sharing = await executeOrThrow<{ id: string }>({
+      query: `SELECT id FROM _socket_metadata.branches WHERE db_schema = $1 AND id <> $2 LIMIT 1`,
+      parameters: [branch.db_schema, branch.id],
     })
+    if (!sharing?.length) {
+      await executeOrThrow({
+        query: `DROP SCHEMA IF EXISTS "${branch.db_schema}" CASCADE;`,
+      })
+    }
   }
 
   // 2. Delete branch record
@@ -1656,6 +1828,7 @@ export async function getSocketBranchByIdOrRef(branchIdOrRef: string): Promise<a
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
+      ORDER BY id = $1 DESC
       LIMIT 1
     `,
     parameters: [branchIdOrRef],
@@ -1758,8 +1931,7 @@ export async function updateSocketStorageGateway(
         endpoint_url = COALESCE($3, endpoint_url),
         region = COALESCE($4, region),
         access_key = COALESCE($5, access_key),
-        secret_key = COALESCE($6, secret_key),
-        updated_at = NOW()
+        secret_key = COALESCE($6, secret_key)
       WHERE id = $1
       RETURNING *;
     `,
@@ -1863,22 +2035,18 @@ export async function listRemoteGatewayBuckets(id: number): Promise<string[]> {
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
-  try {
-    const res = await fetch(`${cleanUrl}/`, {
-      headers: {
-        Accept: 'application/xml',
-        Authorization: `Bearer ${gw.secret_key}`,
-      },
-    })
-    const text = await res.text()
-    const matches = Array.from(text.matchAll(/<Name>(.*?)<\/Name>/g)).map((m) => m[1])
-    if (matches.length > 0) {
-      return Array.from(new Set(matches))
-    }
-  } catch (err) {
-    // fallback
-  }
-  return ['default', 'uploads', 'media']
+  const res = await fetch(`${cleanUrl}/`, {
+    headers: {
+      Accept: 'application/xml',
+      Authorization: `Bearer ${gw.secret_key}`,
+    },
+  }).catch((error) => {
+    throw new Error(`Could not reach ${cleanUrl}: ${error.cause?.message ?? error.message}`)
+  })
+  if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
+
+  const text = await res.text()
+  return Array.from(new Set(Array.from(text.matchAll(/<Name>(.*?)<\/Name>/g)).map((m) => m[1])))
 }
 
 export interface RemoteGatewayFile {
@@ -1907,6 +2075,7 @@ export async function listRemoteGatewayFiles(
         Authorization: `Bearer ${gw.secret_key}`,
       },
     })
+    if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
     const text = await res.text()
 
     const files: RemoteGatewayFile[] = []
@@ -1943,7 +2112,7 @@ export async function listRemoteGatewayFiles(
 
     return files
   } catch (err: any) {
-    return []
+    throw new Error(`Failed to list the files of ${bucket}: ${err.cause?.message ?? err.message}`)
   }
 }
 
@@ -1962,7 +2131,8 @@ export async function deleteRemoteGatewayFile(
       Authorization: `Bearer ${gw.secret_key}`,
     },
   })
-  return res.ok || res.status === 204
+  if (!res.ok) throw new Error(`${cleanUrl} answered with status ${res.status}`)
+  return true
 }
 
 export interface SocketMySQLConnector {
@@ -1997,6 +2167,19 @@ export async function getSocketMySQLConnectors(projectRef: string): Promise<Sock
   })
   if (error || !data) return []
   return data
+}
+
+/** The Postgres image of docker-compose.yml comes without this extension. */
+async function requireMySqlFdw(): Promise<void> {
+  const available = await executeOrThrow<{ name: string }>({
+    query: `SELECT name FROM pg_available_extensions WHERE name = 'mysql_fdw'`,
+  })
+  if (!available?.length) {
+    throw new Error(
+      'This Postgres server does not have the mysql_fdw extension, which foreign MySQL tables need. Install it on the database server first.'
+    )
+  }
+  await executeOrThrow({ query: `CREATE EXTENSION IF NOT EXISTS mysql_fdw` })
 }
 
 export async function syncSocketMySQLConnector(id: number): Promise<{
@@ -2034,9 +2217,9 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
 
   try {
     // 1. Ensure foreign server and mapping exist
-    await executeQuery({
+    await requireMySqlFdw()
+    await executeOrThrow({
       query: `
-        CREATE EXTENSION IF NOT EXISTS mysql_fdw;
         CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
         DROP SERVER IF EXISTS "${serverName}" CASCADE;
         CREATE SERVER "${serverName}"
@@ -2052,7 +2235,7 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
     })
 
     // 2. Re-import Foreign Schema
-    await executeQuery({
+    await executeOrThrow({
       query: `
         IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
           FROM SERVER "${serverName}"
@@ -2225,15 +2408,15 @@ export async function createSocketMySQLConnector(
   const serverName = `mysql_srv_${safeSchema}`
 
   // 1. Ensure mysql_fdw extension and foreign schema exist
-  await executeQuery({
+  await requireMySqlFdw()
+  await executeOrThrow({
     query: `
-      CREATE EXTENSION IF NOT EXISTS mysql_fdw;
       CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
     `,
   })
 
   // 2. Create Foreign Server
-  await executeQuery({
+  await executeOrThrow({
     query: `
       DROP SERVER IF EXISTS "${serverName}" CASCADE;
       CREATE SERVER "${serverName}"
@@ -2243,7 +2426,7 @@ export async function createSocketMySQLConnector(
   })
 
   // 3. Create User Mappings for both postgres and supabase_admin
-  await executeQuery({
+  await executeOrThrow({
     query: `
       CREATE USER MAPPING FOR postgres
         SERVER "${serverName}"
@@ -2347,9 +2530,9 @@ export async function testSocketMySQLConnector(connector: {
   const testSchema = `_test_${Date.now().toString(36)}`
 
   try {
-    await executeQuery({
+    await requireMySqlFdw()
+    await executeOrThrow({
       query: `
-        CREATE EXTENSION IF NOT EXISTS mysql_fdw;
         CREATE SCHEMA IF NOT EXISTS "${testSchema}";
         CREATE SERVER "${testServer}"
           FOREIGN DATA WRAPPER mysql_fdw
@@ -2474,6 +2657,19 @@ export async function deleteSocketComputeNode(id: number): Promise<boolean> {
   })
   if (error) throw new Error(error.message)
   return true
+}
+
+/**
+ * True when the token was issued by registering a compute node in Studio.
+ */
+export async function isKnownComputeToken(authToken: string): Promise<boolean> {
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.compute_nodes WHERE auth_token = $1 LIMIT 1`,
+    parameters: [authToken],
+  })
+  if (error) throw new Error(error.message)
+  return !!data && data.length > 0
 }
 
 export async function recordSocketComputeHeartbeat(heartbeat: {
@@ -2626,8 +2822,12 @@ export async function pullPendingComputeTasks(nodeId: string): Promise<SocketCom
   return data || []
 }
 
+/**
+ * Stores a task result. Returns false unless the token belongs to the node that ran the task.
+ */
 export async function completeSocketComputeTask(
   taskId: string,
+  authToken: string,
   result: {
     status: 'completed' | 'failed'
     output: string
@@ -2635,16 +2835,18 @@ export async function completeSocketComputeTask(
   }
 ): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
+  const { data, error } = await executeQuery<{ id: number }>({
     query: `
-      UPDATE _socket_metadata.compute_tasks
+      UPDATE _socket_metadata.compute_tasks t
       SET status = $2, output = $3, exit_code = $4, completed_at = NOW()
-      WHERE task_id = $1
+      FROM _socket_metadata.compute_nodes n
+      WHERE t.task_id = $1 AND n.node_id = t.node_id AND n.auth_token = $5
+      RETURNING t.id
     `,
-    parameters: [taskId, result.status, result.output, result.exit_code ?? 0],
+    parameters: [taskId, result.status, result.output, result.exit_code ?? 0, authToken],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data && data.length > 0
 }
 
 

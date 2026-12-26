@@ -95,7 +95,7 @@ ARG NEXT_PUBLIC_GOOGLE_ADS_PAID_LABEL=
 # Self-host Socket builds enable Project Copilot with self-hosted LLM keys and accidental deletion safeguards.
 ARG NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
 # Per-project subdomain base: each project is served at `<ref>.${PROJECT_DOMAIN_BASE}`.
-# csp.js reads this while `next build` evaluates next.config.js headers(), so the
+# csp.js reads this while the build evaluates next.config.js headers(), so the
 # CSP allow-list for the per-project hosts (Storage uploads, Realtime WS) is fixed
 # at image-build time. Override it for a deployment whose projects live under a
 # different domain; setting the same variable at runtime cannot change the CSP.
@@ -126,8 +126,17 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 RUN pnpm --filter studio exec next build
 
-# Copy only compiled code and dependencies
-FROM base AS production
+# Copy only compiled code and dependencies. Not from `base`, which holds compilers
+# that the running container has no use for. Debian trixie has the PostgreSQL 17
+# client tools, which export, import and backups need; they work with older servers.
+FROM node:22-trixie-slim AS production
+
+RUN apt-get update -qq && \
+  apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 && \
+  rm -rf /var/lib/apt/lists/* && \
+  pg_dump --version
+
+WORKDIR /app
 
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
@@ -140,7 +149,8 @@ COPY --from=builder /app/apps/studio/.next/static ./apps/studio/.next/static
 # Pre-create the dir so the chown below makes it writable by the runtime user; a
 # named volume mounted here then inherits that ownership on first mount (a fresh
 # volume would otherwise be root-owned → EACCES / 500 on the first save).
-RUN mkdir -p /app/snippets
+# The same goes for the backups and the Auth settings.
+RUN mkdir -p /app/snippets /app/backups /app/auth-config
 
 RUN chown -R nextjs:nodejs /app
 USER nextjs
@@ -149,5 +159,5 @@ EXPOSE 3001
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3001
 ENV SNIPPETS_MANAGEMENT_FOLDER=/app/snippets
-HEALTHCHECK --interval=5s --timeout=5s --retries=3 CMD node -e "fetch('http://localhost:3001/api/platform/profile').then((r) => {if (r.status !== 200) throw new Error(r.status)})"
+HEALTHCHECK --interval=5s --timeout=5s --retries=3 CMD node -e "fetch('http://localhost:3001/api/get-utc-time').then((r) => {if (r.status !== 200) throw new Error(r.status)})"
 CMD ["node", "apps/studio/server.js"]

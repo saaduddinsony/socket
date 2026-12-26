@@ -15,9 +15,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
   const { ref } = useParams()
   const { data: project } = useSelectedProjectQuery()
 
-  const {
-    databaseRoles: showRoles,
-  } = useIsFeatureEnabled(['database:roles'])
+  const { databaseRoles: showRoles } = useIsFeatureEnabled(['database:roles'])
 
   const columnLevelPrivileges = useIsColumnLevelPrivilegesEnabled()
 
@@ -27,25 +25,72 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
     {
       title: 'Database Management',
       items: [
-        { name: 'Schema Visualizer', key: 'schemas', url: getDatabaseURL('schemas') },
+        {
+          name: 'Schema Visualizer',
+          key: 'schemas',
+          url: getDatabaseURL('schemas'),
+        },
         { name: 'Tables', key: 'tables', url: getDatabaseURL('tables') },
-        { name: 'Functions', key: 'functions', url: getDatabaseURL('functions') },
-        { name: 'Triggers', key: 'triggers', url: getDatabaseURL('triggers/data') },
-        { name: 'Enumerated Types', key: 'types', url: getDatabaseURL('types') },
-        { name: 'Extensions', key: 'extensions', url: getDatabaseURL('extensions') },
+        {
+          name: 'Functions',
+          key: 'functions',
+          url: getDatabaseURL('functions'),
+        },
+        {
+          name: 'Triggers',
+          key: 'triggers',
+          url: getDatabaseURL('triggers/data'),
+        },
+        {
+          name: 'Enumerated Types',
+          key: 'types',
+          url: getDatabaseURL('types'),
+        },
+        {
+          name: 'Extensions',
+          key: 'extensions',
+          url: getDatabaseURL('extensions'),
+        },
         { name: 'Indexes', key: 'indexes', url: getDatabaseURL('indexes') },
-        { name: 'Publications', key: 'publications', url: getDatabaseURL('publications') },
+        {
+          name: 'Publications',
+          key: 'publications',
+          url: getDatabaseURL('publications'),
+        },
         { name: 'Cron Jobs', key: 'cron', url: getDatabaseURL('cron') },
         { name: 'Queues', key: 'queues', url: getDatabaseURL('queues') },
-        { name: 'Foreign Tables (MySQL)', key: 'mysql-connectors', url: getDatabaseURL('mysql-connectors'), label: 'FDW' },
-        { name: 'Import & Export / Migrations', key: 'import-export', url: getDatabaseURL('import-export'), label: 'NEW' },
-        { name: 'Security & Performance Advisor', key: 'linter', url: getDatabaseURL('linter') },
+        {
+          name: 'Foreign Tables (MySQL)',
+          key: 'mysql-connectors',
+          url: getDatabaseURL('mysql-connectors'),
+          label: 'FDW',
+        },
+        {
+          name: 'Backups',
+          key: 'backups',
+          url: getDatabaseURL('backups/scheduled'),
+        },
+        {
+          name: 'Import & Export / Migrations',
+          key: 'import-export',
+          url: getDatabaseURL('import-export'),
+          label: 'NEW',
+        },
+        {
+          name: 'Security & Performance Advisor',
+          key: 'linter',
+          url: getDatabaseURL('linter'),
+        },
       ],
     },
     {
       title: 'Configuration',
       items: [
-        showRoles && { name: 'Roles', key: 'roles', url: getDatabaseURL('roles') },
+        showRoles && {
+          name: 'Roles',
+          key: 'roles',
+          url: getDatabaseURL('roles'),
+        },
         columnLevelPrivileges && {
           name: 'Column Privileges',
           key: 'column-privileges',
@@ -60,7 +105,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
         // Settings — gated: needs Supabase cloud infra (pooling, SSL, network, disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },
-    // Platform section — gated: Replication, Backups, Migrations, Wrappers, Webhooks
+    // Platform section — gated: Replication, Migrations, Wrappers, Webhooks
     // (Wrappers and Webhooks redirect to /integrations which is cloud-only)
   ]
 }

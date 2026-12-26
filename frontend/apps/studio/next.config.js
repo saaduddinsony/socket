@@ -43,6 +43,10 @@ const nextConfig = {
         destination: `https://supabase.com/.well-known/vercel/flags`,
         basePath: false,
       },
+      // The MCP URL shown in the Connect dialog, for domains that reach Studio without Kong
+      ...(process.env.NEXT_PUBLIC_IS_PLATFORM === 'true'
+        ? []
+        : [{ source: '/mcp', destination: '/api/mcp' }]),
     ]
   },
   async redirects() {

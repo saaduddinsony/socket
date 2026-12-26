@@ -69,6 +69,14 @@ export const RouteValidationWrapper = ({ children }: PropsWithChildren<{}>) => {
       const organizations = organizationsRef.current ?? []
       const isValidOrg = organizations.some((org) => org.slug === slug)
 
+      // Self-hosted: every install starts with the slug default-org-slug, and old links keep using it
+      // after the first organization was given another one. Send those to the current address.
+      const firstOrg = organizations.find((org) => org.id === 1)
+      if (!isValidOrg && !IS_PLATFORM && slug === 'default-org-slug' && firstOrg) {
+        router.replace(router.asPath.replace(`/org/${slug}`, `/org/${firstOrg.slug}`))
+        return
+      }
+
       if (!isValidOrg) {
         toast.error('You do not have access to this organization')
         router.push(`${DEFAULT_HOME}?error=org_not_found&org=${slug}`)

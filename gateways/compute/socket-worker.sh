@@ -136,6 +136,7 @@ execute_task() {
     # Post result back to hub
     local result_json=$(cat <<EOF
 {
+  "auth_token": "$WORKER_TOKEN",
   "status": "$status",
   "output": $escaped_output,
   "exit_code": $exit_code

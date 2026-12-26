@@ -886,12 +886,49 @@ services:
             - '${CORS_ALLOW_ORIGIN}'
           credentials: true
 
+  # MCP server. No key-auth here: MCP clients send the key as a bearer token,
+  # which key-auth cannot read. Studio checks the key itself (pages/api/mcp).
+  - name: mcp
+    url: http://studio:3001/api/mcp
+    routes:
+      - name: mcp-route
+        strip_path: true
+        paths:
+          - /mcp
+
+  # MCP clients look here for an OAuth server. Studio answers 404, which tells
+  # them to use the API key. The dashboard login would answer 401 instead and
+  # send them into a sign-in flow that does not exist.
+  - name: mcp-oauth-discovery
+    url: http://studio:3001
+    routes:
+      - name: mcp-oauth-discovery-route
+        strip_path: false
+        paths:
+          - /.well-known/oauth-protected-resource
+          - /.well-known/oauth-authorization-server
+          - /.well-known/openid-configuration
+
+  # Remote compute workers. Studio checks the worker's node token.
+  - name: compute-workers
+    url: http://studio:3001
+    routes:
+      - name: compute-workers-route
+        strip_path: false
+        paths:
+          - /api/v1/projects/[^/]+/compute/heartbeat$
+          - /api/v1/projects/[^/]+/compute/tasks/[^/]+/result$
+          - /download/socket-worker.sh
+
   # Studio dashboard - catch-all route for everything not matched above,
   # gated by HTTP basic-auth (DASHBOARD consumer + credential above).
   # NOTE: studio:3001, not the upstream Supabase default of :3000 — this
   # fork's apps/studio/Dockerfile (production target) EXPOSEs/binds 3001.
   - name: dashboard
     url: http://studio:3001/
+    # Restoring or copying a database answers when it is done. The default is 1 minute.
+    read_timeout: 3600000
+    write_timeout: 3600000
     routes:
       - name: dashboard-all
         strip_path: true
@@ -901,4 +938,5 @@ services:
       - name: cors
       - name: basic-auth
         config:
-          hide_credentials: true
+          # Studio checks the same login again, so it needs to receive it
+          hide_credentials: false
