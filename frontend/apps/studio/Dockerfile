@@ -149,5 +149,5 @@ EXPOSE 3001
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3001
 ENV SNIPPETS_MANAGEMENT_FOLDER=/app/snippets
-HEALTHCHECK --interval=5s --timeout=5s --retries=3 CMD node -e "fetch('http://localhost:3001/api/platform/profile').then((r) => {if (r.status !== 200) throw new Error(r.status)})"
+HEALTHCHECK --interval=5s --timeout=5s --retries=3 CMD node -e "fetch('http://localhost:3001/api/get-utc-time').then((r) => {if (r.status !== 200) throw new Error(r.status)})"
 CMD ["node", "apps/studio/server.js"]

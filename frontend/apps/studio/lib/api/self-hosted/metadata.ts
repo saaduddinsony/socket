@@ -487,6 +487,92 @@ export async function createSocketOrganization(
   }
 }
 
+export async function updateSocketOrganization(
+  slug: string,
+  { name, billing_email }: { name?: string; billing_email?: string }
+): Promise<SocketOrganization | null> {
+  await ensureMetadataSchema()
+
+  const { data, error } = await executeQuery<{
+    id: number
+    name: string
+    slug: string
+    billing_email: string
+    plan_id: string
+  }>({
+    query: `
+      UPDATE _socket_metadata.organizations
+      SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email)
+      WHERE slug = $3
+      RETURNING id, name, slug, billing_email, plan_id
+    `,
+    parameters: [name?.trim() || null, billing_email?.trim() || null, slug],
+  })
+
+  if (error) throw new Error(error.message || 'Failed to update organization')
+  if (!data || data.length === 0) return null
+
+  const org = data[0]
+  return {
+    id: org.id,
+    name: org.name,
+    slug: org.slug,
+    billing_email: org.billing_email || 'admin@socket.dev',
+    plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
+  }
+}
+
+export class DefaultProjectOrganizationError extends Error {
+  constructor() {
+    super(
+      "This organization contains the default project, which is this server's main database, so it cannot be deleted. You can delete its other projects from their settings."
+    )
+    this.name = 'DefaultProjectOrganizationError'
+  }
+}
+
+/**
+ * Deletes an organization together with its projects and their isolated schemas.
+ * Returns false when the organization does not exist.
+ */
+export async function deleteSocketOrganization(slug: string): Promise<boolean> {
+  await ensureMetadataSchema()
+
+  // Read the rows directly. The getters above substitute the default organization or project when a
+  // query fails, which must never decide what gets deleted.
+  const { data: orgs, error: orgError } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.organizations WHERE slug = $1`,
+    parameters: [slug],
+  })
+  if (orgError) throw new Error(orgError.message || 'Failed to load organization')
+  if (!orgs || orgs.length === 0) return false
+
+  const { data: projects, error: projectsError } = await executeQuery<{
+    ref: string
+  }>({
+    query: `SELECT ref FROM _socket_metadata.projects WHERE organization_id = $1 ORDER BY id ASC`,
+    parameters: [orgs[0].id],
+  })
+  if (projectsError || !projects) {
+    throw new Error(projectsError?.message || 'Failed to load the projects of the organization')
+  }
+  if (projects.some((project) => project.ref === 'default')) {
+    throw new DefaultProjectOrganizationError()
+  }
+
+  for (const project of projects) {
+    await deleteSocketProject(project.ref)
+  }
+
+  const { error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.organizations WHERE id = $1`,
+    parameters: [orgs[0].id],
+  })
+  if (error) throw new Error(error.message || 'Failed to delete organization')
+
+  return true
+}
+
 export async function getSocketProjects(orgSlug?: string): Promise<SocketProject[]> {
   await ensureMetadataSchema()
 
@@ -511,6 +597,12 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     query: sql,
     parameters: params.length > 0 ? params : undefined,
   })
+
+  // Only the default organization owns the default project. Any other one can simply be empty.
+  if (orgSlug && orgSlug !== 'default-org-slug') {
+    if (error) throw new Error(error.message || 'Failed to list projects')
+    return data ?? []
+  }
 
   if (error || !data || data.length === 0) {
     return [
@@ -567,6 +659,20 @@ export async function getSocketProjectByRef(ref: string): Promise<SocketProject 
   }
 
   const project = data[0]
+
+  // The default project is the stack itself, so its keys are the ones Kong, Auth and PostgREST were
+  // started with. Never generate keys for it: the gateway would reject them. Rows written by older
+  // versions can hold such generated keys, so the environment always wins.
+  if (project.ref === 'default') {
+    return {
+      ...project,
+      db_schema: project.db_schema || 'public',
+      anon_key: process.env.SUPABASE_ANON_KEY,
+      service_role_key: process.env.SUPABASE_SERVICE_KEY,
+      jwt_secret: process.env.AUTH_JWT_SECRET,
+    }
+  }
+
   if (!project.jwt_secret || !project.anon_key || !project.service_role_key) {
     const jwtSecret = project.jwt_secret || crypto.randomBytes(32).toString('hex')
     const now = Math.floor(Date.now() / 1000)
@@ -583,11 +689,7 @@ export async function getSocketProjectByRef(ref: string): Promise<SocketProject 
         { role: 'service_role', iss: 'supabase', iat: now, exp: now + tenYears },
         jwtSecret
       )
-    const dbSchema =
-      project.db_schema ||
-      (project.ref === 'default'
-        ? 'public'
-        : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
+    const dbSchema = project.db_schema || `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`
 
     await executeQuery({
       query: `
@@ -730,10 +832,12 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (project?.db_schema && project.db_schema !== 'public') {
     const safeSchema = project.db_schema.replace(/[^a-zA-Z0-9_]/g, '')
     if (safeSchema.startsWith('project_')) {
-      try {
-        await executeQuery({ query: `DROP SCHEMA IF EXISTS "${safeSchema}" CASCADE; NOTIFY pgrst, 'reload schema';` })
-      } catch (dropErr) {
-        console.warn(`Could not drop isolated schema ${safeSchema}:`, dropErr)
+      // Keep the project listed when this fails, otherwise its data is orphaned with no way to reach it
+      const { error: dropError } = await executeQuery({
+        query: `DROP SCHEMA IF EXISTS "${safeSchema}" CASCADE; NOTIFY pgrst, 'reload schema';`,
+      })
+      if (dropError) {
+        throw new Error(`Failed to delete the data of project ${ref}: ${dropError.message}`)
       }
     }
   }
@@ -1205,6 +1309,29 @@ export async function createSocketPersonalAccessToken(params: {
     ...data[0],
     token: rawTokenSecret,
   }
+}
+
+/**
+ * Checks a raw personal access token and records when it was used.
+ * Only unexpired tokens with full access are accepted.
+ */
+export async function verifySocketPersonalAccessToken(token: string): Promise<boolean> {
+  if (!token.startsWith('skt_')) return false
+  await ensureMetadataSchema()
+
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `
+      UPDATE _socket_metadata.personal_access_tokens
+      SET last_used_at = NOW()
+      WHERE token_hash = $1
+        AND COALESCE(scope, 'all') = 'all'
+        AND (expires_at IS NULL OR expires_at > NOW())
+      RETURNING id
+    `,
+    parameters: [crypto.createHash('sha256').update(token).digest('hex')],
+  })
+
+  return !error && !!data && data.length > 0
 }
 
 export async function deleteSocketPersonalAccessToken(id: number | string): Promise<boolean> {
@@ -2463,6 +2590,19 @@ export async function deleteSocketComputeNode(id: number): Promise<boolean> {
   return true
 }
 
+/**
+ * True when the token was issued by registering a compute node in Studio.
+ */
+export async function isKnownComputeToken(authToken: string): Promise<boolean> {
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.compute_nodes WHERE auth_token = $1 LIMIT 1`,
+    parameters: [authToken],
+  })
+  if (error) throw new Error(error.message)
+  return !!data && data.length > 0
+}
+
 export async function recordSocketComputeHeartbeat(heartbeat: {
   node_id: string
   name?: string
@@ -2613,8 +2753,12 @@ export async function pullPendingComputeTasks(nodeId: string): Promise<SocketCom
   return data || []
 }
 
+/**
+ * Stores a task result. Returns false unless the token belongs to the node that ran the task.
+ */
 export async function completeSocketComputeTask(
   taskId: string,
+  authToken: string,
   result: {
     status: 'completed' | 'failed'
     output: string
@@ -2622,16 +2766,18 @@ export async function completeSocketComputeTask(
   }
 ): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
+  const { data, error } = await executeQuery<{ id: number }>({
     query: `
-      UPDATE _socket_metadata.compute_tasks
+      UPDATE _socket_metadata.compute_tasks t
       SET status = $2, output = $3, exit_code = $4, completed_at = NOW()
-      WHERE task_id = $1
+      FROM _socket_metadata.compute_nodes n
+      WHERE t.task_id = $1 AND n.node_id = t.node_id AND n.auth_token = $5
+      RETURNING t.id
     `,
-    parameters: [taskId, result.status, result.output, result.exit_code ?? 0],
+    parameters: [taskId, result.status, result.output, result.exit_code ?? 0, authToken],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data && data.length > 0
 }
 
 

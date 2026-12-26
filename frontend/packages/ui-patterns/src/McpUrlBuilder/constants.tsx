@@ -8,7 +8,9 @@ import type {
   GeminiMcpConfig,
   GooseMcpConfig,
   McpClient,
+  McpClientBaseConfig,
   McpFeatureGroup,
+  McpHeaders,
   OpenCodeMcpConfig,
   VSCodeMcpConfig,
   WindsurfMcpConfig,
@@ -62,6 +64,23 @@ export const FEATURE_GROUPS_NON_PLATFORM = FEATURE_GROUPS_PLATFORM.filter((group
   ['docs', 'database', 'development', 'debugging'].includes(group.id)
 )
 
+/** Placeholder the user replaces with their own key. Studio never fills in the real secret here. */
+export const MCP_KEY_PLACEHOLDER = '<SERVICE_ROLE_KEY>'
+export const SELF_HOSTED_MCP_HEADERS: McpHeaders = {
+  Authorization: `Bearer ${MCP_KEY_PLACEHOLDER}`,
+}
+const CODEX_KEY_ENV_VAR = 'SOCKET_MCP_KEY'
+
+const getHeaders = ({ headers }: { headers?: McpHeaders }) => (headers ? { headers } : {})
+
+/** Formats the headers as repeated CLI flags, with a leading space */
+const getHeaderFlags = (flag: string, isPlatform?: boolean) =>
+  isPlatform
+    ? ''
+    : Object.entries(SELF_HOSTED_MCP_HEADERS)
+        .map(([name, value]) => ` ${flag} "${name}: ${value}"`)
+        .join('')
+
 /** Only set hasDistinctDarkIcon: true when the client has a separate -icon-dark.svg that looks different. Otherwise the same -icon.svg is used for both themes. */
 export const MCP_CLIENTS: McpClient[] = [
   {
@@ -75,6 +94,7 @@ export const MCP_CLIENTS: McpClient[] = [
       const mcpUrl = getMcpUrl(config)
       const serverConfig = {
         url: mcpUrl,
+        ...getHeaders((config as McpClientBaseConfig).mcpServers.powabase),
       }
       const base64Config = Buffer.from(JSON.stringify(serverConfig)).toString('base64')
       return `cursor://anysphere.cursor-deeplink/mcp/install?name=${name}&config=${encodeURIComponent(base64Config)}`
@@ -82,6 +102,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'claude-code',
+    alternateInstructionsPlatformOnly: true,
     label: 'Claude Code',
     icon: 'claude',
     configFile: '.mcp.json',
@@ -92,13 +113,14 @@ export const MCP_CLIENTS: McpClient[] = [
           powabase: {
             type: 'http',
             url: config.mcpServers.powabase.url,
+            ...getHeaders(config.mcpServers.powabase),
           },
         },
       }
     },
-    primaryInstructions: (_config, onCopy) => {
+    primaryInstructions: (_config, onCopy, options) => {
       const config = _config as ClaudeCodeMcpConfig
-      const command = `claude mcp add --scope project --transport http powabase "${config.mcpServers.powabase.url}"`
+      const command = `claude mcp add --scope project --transport http powabase "${config.mcpServers.powabase.url}"${getHeaderFlags('--header', options?.isPlatform)}`
       return (
         <div className="space-y-2">
           <p className="text-xs text-foreground-light">
@@ -147,6 +169,7 @@ export const MCP_CLIENTS: McpClient[] = [
           powabase: {
             type: 'http',
             url: config.mcpServers.powabase.url,
+            ...getHeaders(config.mcpServers.powabase),
           },
         },
       }
@@ -160,6 +183,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'codex',
+    alternateInstructionsPlatformOnly: true,
     label: 'Codex',
     icon: 'openai',
     hasDistinctDarkIcon: true,
@@ -170,13 +194,18 @@ export const MCP_CLIENTS: McpClient[] = [
         mcp_servers: {
           powabase: {
             url: config.mcpServers.powabase.url,
+            ...(config.mcpServers.powabase.headers && {
+              bearer_token_env_var: CODEX_KEY_ENV_VAR,
+            }),
           },
         },
       }
     },
-    primaryInstructions: (config, onCopy) => {
+    primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
-      const command = `codex mcp add powabase --url ${mcpUrl}`
+      const command = options?.isPlatform
+        ? `codex mcp add powabase --url ${mcpUrl}`
+        : `export ${CODEX_KEY_ENV_VAR}="${MCP_KEY_PLACEHOLDER}"\ncodex mcp add powabase --url "${mcpUrl}" --bearer-token-env-var ${CODEX_KEY_ENV_VAR}`
       return (
         <div className="space-y-2">
           <p className="text-xs text-foreground-light">Add the Powabase MCP server to Codex:</p>
@@ -218,6 +247,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'gemini-cli',
+    alternateInstructionsPlatformOnly: true,
     label: 'Gemini CLI',
     icon: 'gemini-cli',
     configFile: '.gemini/settings.json',
@@ -227,13 +257,14 @@ export const MCP_CLIENTS: McpClient[] = [
         mcpServers: {
           powabase: {
             httpUrl: config.mcpServers.powabase.url,
+            ...getHeaders(config.mcpServers.powabase),
           },
         },
       }
     },
     primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
-      const mcpCommand = `gemini mcp add -t http powabase ${mcpUrl}`
+      const mcpCommand = `gemini mcp add -t http${getHeaderFlags('-H', options?.isPlatform)} powabase "${mcpUrl}"`
       return (
         <div className="space-y-2">
           <p className="text-xs text-warning">
@@ -279,6 +310,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'antigravity',
+    alternateInstructionsPlatformOnly: true,
     label: 'Antigravity',
     icon: 'antigravity',
     configFile: '~/.gemini/antigravity/mcp_config.json',
@@ -288,6 +320,7 @@ export const MCP_CLIENTS: McpClient[] = [
         mcpServers: {
           powabase: {
             serverUrl: config.mcpServers.powabase.url,
+            ...getHeaders(config.mcpServers.powabase),
           },
         },
       }
@@ -325,7 +358,14 @@ export const MCP_CLIENTS: McpClient[] = [
         mcpServers: {
           powabase: {
             command: 'npx',
-            args: ['-y', 'mcp-remote', config.mcpServers.powabase.url],
+            args: [
+              '-y',
+              'mcp-remote',
+              config.mcpServers.powabase.url,
+              ...Object.entries(config.mcpServers.powabase.headers ?? {}).flatMap(
+                ([name, value]) => ['--header', `${name}: ${value}`]
+              ),
+            ],
           },
         },
       }
@@ -360,7 +400,7 @@ export const MCP_CLIENTS: McpClient[] = [
             enabled: true,
             env_keys: [],
             envs: {},
-            headers: {},
+            headers: config.mcpServers.powabase.headers ?? {},
             name: 'Powabase',
             timeout: 300,
             type: 'streamable_http',
@@ -411,6 +451,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'factory',
+    alternateInstructionsPlatformOnly: true,
     label: 'Factory',
     icon: 'factory',
     hasDistinctDarkIcon: true,
@@ -422,13 +463,14 @@ export const MCP_CLIENTS: McpClient[] = [
           powabase: {
             type: 'http',
             url: config.mcpServers.powabase.url,
+            ...getHeaders(config.mcpServers.powabase),
           },
         },
       }
     },
-    primaryInstructions: (config, onCopy) => {
+    primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
-      const command = `droid mcp add powabase ${mcpUrl} --type http`
+      const command = `droid mcp add powabase "${mcpUrl}" --type http${getHeaderFlags('--header', options?.isPlatform)}`
       return (
         <div className="space-y-2">
           <p className="text-xs text-foreground-light">Add Powabase MCP server to Factory:</p>
@@ -453,6 +495,7 @@ export const MCP_CLIENTS: McpClient[] = [
   },
   {
     key: 'opencode',
+    alternateInstructionsPlatformOnly: true,
     label: 'OpenCode',
     icon: 'opencode',
     hasDistinctDarkIcon: true,
@@ -466,6 +509,7 @@ export const MCP_CLIENTS: McpClient[] = [
           powabase: {
             type: 'remote',
             url: mcpUrl,
+            ...getHeaders(config.mcpServers.powabase),
             enabled: true,
           },
         },

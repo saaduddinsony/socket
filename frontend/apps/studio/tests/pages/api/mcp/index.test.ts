@@ -25,18 +25,67 @@ vi.mock('@supabase/mcp-server-supabase', () => ({
   }),
 }))
 
+const { verifySocketPersonalAccessToken } = vi.hoisted(() => ({
+  verifySocketPersonalAccessToken: vi.fn(),
+}))
+
+vi.mock('@/lib/api/self-hosted/metadata', () => ({
+  verifySocketPersonalAccessToken,
+  getSocketProjectByRef: vi.fn(),
+}))
+
+const SERVICE_KEY = 'test-service-key'
+const headers = { authorization: `Bearer ${SERVICE_KEY}` }
+
 describe('/api/mcp', () => {
   beforeEach(() => {
+    vi.stubEnv('SUPABASE_SERVICE_KEY', SERVICE_KEY)
+    verifySocketPersonalAccessToken.mockResolvedValue(false)
     // Disable MSW for these tests
     mswServer.close()
     // Clear mock state between tests
     vi.clearAllMocks()
   })
 
+  describe('Authentication', async () => {
+    const send = async (requestHeaders: Record<string, string>) => {
+      const { req, res } = createMocks({ method: 'POST', headers: requestHeaders, body: {} })
+      await handler(req, res)
+      return res
+    }
+
+    it('should reject requests without a valid key', async () => {
+      const attempts = [{}, { authorization: 'Bearer wrong' }, { apikey: 'wrong' }]
+      for (const requestHeaders of attempts) {
+        const res = await send(requestHeaders as Record<string, string>)
+        expect(res._getStatusCode()).toBe(401)
+        expect(res.getHeader('www-authenticate')).toMatch(/^Bearer/)
+      }
+    })
+
+    it('should reject every key when no service key is configured', async () => {
+      vi.stubEnv('SUPABASE_SERVICE_KEY', '')
+      expect((await send({ authorization: 'Bearer ' }))._getStatusCode()).toBe(401)
+      expect((await send(headers))._getStatusCode()).toBe(401)
+    })
+
+    it('should accept the service role key as bearer token or apikey header', async () => {
+      expect((await send(headers))._getStatusCode()).toBe(200)
+      expect((await send({ apikey: SERVICE_KEY }))._getStatusCode()).toBe(200)
+    })
+
+    it('should accept a valid personal access token', async () => {
+      verifySocketPersonalAccessToken.mockResolvedValue(true)
+      expect((await send({ authorization: 'Bearer skt_abc' }))._getStatusCode()).toBe(200)
+      expect(verifySocketPersonalAccessToken).toHaveBeenCalledWith('skt_abc')
+    })
+  })
+
   describe('Method handling', async () => {
     it('should handle POST requests', async () => {
       const { req, res } = createMocks({
         method: 'POST',
+        headers,
         query: {},
         body: {},
       })
@@ -49,6 +98,7 @@ describe('/api/mcp', () => {
     it('should return 405 for non-POST methods', async () => {
       const { req, res } = createMocks({
         method: 'GET',
+        headers,
       })
 
       await handler(req, res)
@@ -65,6 +115,7 @@ describe('/api/mcp', () => {
     it('should accept valid feature groups', async () => {
       const { req, res } = createMocks({
         method: 'POST',
+        headers,
         query: { features: 'docs,database' },
         body: {},
       })
@@ -77,6 +128,7 @@ describe('/api/mcp', () => {
     it('should reject invalid feature groups', async () => {
       const { req, res } = createMocks({
         method: 'POST',
+        headers,
         query: { features: 'invalid,unknown' },
         body: {},
       })
@@ -90,6 +142,7 @@ describe('/api/mcp', () => {
     it('should work without features parameter', async () => {
       const { req, res } = createMocks({
         method: 'POST',
+        headers,
         query: {},
         body: {},
       })

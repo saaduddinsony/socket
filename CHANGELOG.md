@@ -28,6 +28,26 @@ untested; the pins are validated together.
 
 ---
 
+## Unreleased
+
+**Studio and gateway** · **[config]** and **[image]**: update `docker-compose.yml`,
+`volumes/api/kong.yml` and the Studio image together, then run `docker compose up -d`.
+Updating only some of them can lock you out of the dashboard.
+
+- **Security: Studio now asks for the dashboard login itself.** Until now only Kong
+  did. A domain pointed directly at the `studio` container served the dashboard, its
+  keys and SQL access to anyone. If yours was set up that way, point it at `kong` port
+  8000 and change your database password and keys.
+- **Security: compute workers must use a token issued by Studio.** Any made-up token
+  used to be accepted. Download `socket-worker.sh` again on every worker: older copies
+  cannot report task results any more.
+- **Fixed: the MCP server was unreachable.** `/mcp` now works with the service role
+  key or a personal access token as `Authorization: Bearer`.
+- **Fixed: the Connect dialog showed keys the gateway rejects** for the default
+  project. It now shows the real ones from `.env`.
+- **Fixed: organization settings could not be saved**, and organizations could not be
+  deleted. The organization holding the default project is protected from deletion.
+
 ## 0.1.0rc5 — 2026-07-31
 
 **AI service** `ghcr.io/powabase-ai/powabase-ai:0.1.0rc3` · **[image]**

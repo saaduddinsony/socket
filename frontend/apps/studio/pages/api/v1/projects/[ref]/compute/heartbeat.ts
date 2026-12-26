@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import {
+  isKnownComputeToken,
   pullPendingComputeTasks,
   recordSocketComputeHeartbeat,
 } from '@/lib/api/self-hosted/metadata'
@@ -31,8 +32,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
+    if (!(await isKnownComputeToken(String(auth_token)))) {
+      return res.status(401).json({ error: { message: 'Unknown worker token' } })
+    }
+
     const forwarded = req.headers['x-forwarded-for']
-    const ip = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : req.socket.remoteAddress
+    const ip =
+      typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : req.socket.remoteAddress
 
     await recordSocketComputeHeartbeat({
       node_id,
@@ -57,6 +63,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       tasks,
     })
   } catch (err: any) {
-    return res.status(500).json({ error: { message: err.message || 'Heartbeat processing failed' } })
+    return res.status(500).json({
+      error: { message: err.message || 'Heartbeat processing failed' },
+    })
   }
 }

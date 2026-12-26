@@ -13,6 +13,8 @@ import { useOrgProjectsInfiniteQuery } from '@/data/projects/org-projects-infini
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
+import { DEFAULT_PROJECT } from '@/lib/constants/api'
 
 const MAX_PROJECT_ACKNOWLEDGEMENTS = 10
 
@@ -42,7 +44,8 @@ export const DeleteOrganizationButton = () => {
       limit: MAX_PROJECT_ACKNOWLEDGEMENTS + 1,
     },
     {
-      enabled: isOpen,
+      // Self-hosted needs the projects up front to know if the organization can be deleted at all
+      enabled: isOpen || !IS_PLATFORM,
       refetchOnMount: 'always',
     }
   )
@@ -58,6 +61,10 @@ export const DeleteOrganizationButton = () => {
     !isProjectsDataPending && projectsData !== undefined
       ? projectsData.pages.flatMap((page) => page.projects ?? [])
       : undefined
+
+  // On self-hosted the default project is the server's main database and cannot be deleted
+  const hasDefaultProject =
+    !IS_PLATFORM && !!projects?.some((project) => project.ref === DEFAULT_PROJECT.ref)
 
   const shouldRenderChecklist =
     projects !== undefined && projects.length > 0 && projects.length <= MAX_PROJECT_ACKNOWLEDGEMENTS
@@ -142,7 +149,7 @@ export const DeleteOrganizationButton = () => {
       <div className="mt-2">
         <ButtonTooltip
           type="danger"
-          disabled={!canDeleteOrganization || !orgSlug}
+          disabled={!canDeleteOrganization || !orgSlug || hasDefaultProject}
           loading={!orgSlug}
           onClick={() => {
             setCheckedProjects({})
@@ -160,6 +167,12 @@ export const DeleteOrganizationButton = () => {
         >
           Delete organization
         </ButtonTooltip>
+        {hasDefaultProject && (
+          <p className="mt-2 text-sm text-foreground-lighter">
+            This organization contains the default project, which is this server's main database, so
+            it cannot be deleted. You can delete its other projects from their settings.
+          </p>
+        )}
       </div>
 
       <TextConfirmModal

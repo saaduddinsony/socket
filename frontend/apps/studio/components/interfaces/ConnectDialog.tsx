@@ -55,9 +55,12 @@ export const ConnectDialog = () => {
     queryFn: async () => {
       if (!projectRef) throw new Error('Missing project')
 
+      // The hosted API_URL already ends in /platform, the self-hosted one does not
+      const platformUrl = IS_PLATFORM ? API_URL : `${API_URL}/platform`
+
       try {
         const result = await fetchGet<ProjectConnectionInfo>(
-          `${API_URL}/organizations/${orgSlug}/projects/${projectRef}/connection`
+          `${platformUrl}/organizations/${orgSlug}/projects/${projectRef}/connection`
         )
         if (result && !('error' in (result as any) && (result as any).error)) {
           return result as ProjectConnectionInfo
@@ -68,7 +71,7 @@ export const ConnectDialog = () => {
 
       try {
         const result = await fetchGet<ProjectConnectionInfo>(
-          `${API_URL}/projects/${projectRef}/connection`
+          `${platformUrl}/projects/${projectRef}/connection`
         )
         if (result && !('error' in (result as any) && (result as any).error)) {
           return result as ProjectConnectionInfo
