@@ -42,7 +42,7 @@ def test_every_bare_compose_var_is_declared():
 
 def test_compose_config_is_schema_valid(tmp_path):
     work = tmp_path / "oss"
-    shutil.copytree(OSS, work, ignore=shutil.ignore_patterns(".env", "__pycache__"))
+    shutil.copytree(OSS, work, ignore=shutil.ignore_patterns(".env", "__pycache__", ".git", "frontend"))
     shutil.copy(work / ".env.example", work / ".env")
     subprocess.run(["python", "gen-keys.py"], cwd=work, check=True)
     # OPENAI_API_KEY has a `${...:?}` fail-fast guard in the compose (empty = hard

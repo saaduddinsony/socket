@@ -183,7 +183,7 @@ services:
   studio:
     container_name: default-studio
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:latest
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-latest}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
       # Inert at runtime — see the build.args comment above; kept here only

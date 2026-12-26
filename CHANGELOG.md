@@ -52,6 +52,41 @@ Updating only some of them can lock you out of the dashboard.
 - **Fixed: organization settings could not be saved**, and organizations could not be
   deleted. The organization holding the default project is protected from deletion.
 
+- **New: automatic backups.** Studio backs up the database every 24 hours and keeps
+  each backup for 7 days. **This needs disk space**, about the size of the compressed
+  database per day. Studio skips a backup that would leave less than 1 GB free. Set
+  `SOCKET_BACKUP_INTERVAL_HOURS=0` to turn it off. `restore-backup.sh` restores one.
+- **Fixed: Auth settings in Studio had no effect.** They were saved, but Auth never read
+  them. They now apply within seconds, without a restart. Settings that you saved before
+  this update are **not** applied, because nobody has seen them work: your `.env` stays
+  in force until you change something in Studio. SMTP, email texts and sessions have
+  their own pages now.
+- **Fixed: exports were incomplete.** They stopped at 5,000 rows per table and left out
+  keys, policies and functions. **Do not rely on an export made before this update.**
+- **Fixed: imports reported success when statements had failed.** An import now either
+  runs completely or changes nothing.
+- **Fixed: migration from Supabase copied at most 2,000 rows per table**, without keys
+  or policies, and still reported success. It now copies the whole schema.
+- **Removed: migration from MySQL.** It only created an empty schema.
+- **Fixed: Observability showed invented numbers.** CPU, memory, disk, connections and
+  API traffic are now measured once a minute and kept for 7 days. The Edge Functions
+  page is gone, because Socket does not run Edge Functions yet.
+- **Fixed: deleting a branch could drop another project's branch** when both had the same
+  name, because branches with the same name share one schema.
+- **Fixed: storage gateways could not be edited**, and a gateway that did not answer
+  showed three buckets that do not exist. Studio now shows the error.
+- **Fixed: foreign MySQL tables reported success without connecting.** The Postgres image
+  that Socket uses has no `mysql_fdw`, and Studio now says so.
+- **Security: the API roles no longer have rights on Studio's own tables**, which hold
+  storage keys. They could not reach them before either, this is a second barrier.
+- **Changed: Socket starts without an `OPENAI_API_KEY`.** Only agents and knowledge bases
+  need a key.
+- **Changed: a server without Dokploy no longer needs a `dokploy-network`.** Set
+  `SOCKET_PROXY_NETWORK=socket-proxy` and `SOCKET_PROXY_NETWORK_EXTERNAL=false` in `.env`.
+  Existing installs keep using `dokploy-network` as long as you do not.
+- **New: Studio images have versions.** Set `SOCKET_STUDIO_VERSION` in `.env` to stay on
+  one or to go back.
+
 ## 0.1.0rc5 — 2026-07-31
 
 **AI service** `ghcr.io/powabase-ai/powabase-ai:0.1.0rc3` · **[image]**
