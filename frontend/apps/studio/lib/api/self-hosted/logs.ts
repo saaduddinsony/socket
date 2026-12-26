@@ -1,4 +1,3 @@
-import assert from 'node:assert'
 import { LogsService } from '@supabase/mcp-server-supabase/platform'
 import { stripIndent } from 'common-tags'
 
@@ -20,6 +19,17 @@ export type AnalyticsResult = {
   [key: string]: any
 }
 
+export const LOGS_NOT_AVAILABLE_MESSAGE =
+  'Logs are not available on this server: no log service is set up (LOGFLARE_URL and LOGFLARE_PRIVATE_ACCESS_TOKEN).'
+
+/** Socket ships without a log service, so this is the normal answer and not a failure of the request. */
+export class LogsNotAvailableError extends Error {
+  constructor() {
+    super(LOGS_NOT_AVAILABLE_MESSAGE)
+    this.name = 'LogsNotAvailableError'
+  }
+}
+
 /**
  * Retrieves analytics data from Logflare.
  *
@@ -31,8 +41,11 @@ export async function retrieveAnalyticsData({
   params,
 }: RetrieveAnalyticsDataOptions): Promise<WrappedResult<AnalyticsResult>> {
   assertSelfHosted()
-  assert(PROJECT_ANALYTICS_URL, 'PROJECT_ANALYTICS_URL is required')
-  assert(process.env.LOGFLARE_PRIVATE_ACCESS_TOKEN, 'LOGFLARE_PRIVATE_ACCESS_TOKEN is required')
+
+  const accessToken = process.env.LOGFLARE_PRIVATE_ACCESS_TOKEN
+  if (!PROJECT_ANALYTICS_URL || !accessToken) {
+    return { data: undefined, error: new LogsNotAvailableError() }
+  }
 
   const url = new URL(`${PROJECT_ANALYTICS_URL}endpoints/query/${name}`)
   url.searchParams.set('project', projectRef)
@@ -48,7 +61,7 @@ export async function retrieveAnalyticsData({
     const response = await fetch(url, {
       method: 'GET',
       headers: {
-        'x-api-key': process.env.LOGFLARE_PRIVATE_ACCESS_TOKEN,
+        'x-api-key': accessToken,
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
