@@ -78,3 +78,12 @@ def test_install_writes_what_the_full_stack_needs():
     bare = set(re.findall(r"\$\{([A-Z_]+)\}", MAIN_COMPOSE.read_text()))
     missing = bare - secrets - example
     assert not missing, f"a new install would start without: {sorted(missing)}"
+
+
+def test_readme_says_what_the_host_mount_setting_allows():
+    """The setting opens the whole OpenShip server, so the README must say so where it is set."""
+    readme = (ROOT / "README.md").read_text()
+    section = readme[readme.index("Option D: Deploy on OpenShip") : readme.index("## Backups")]
+    assert "OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true" in section
+    assert "every project on it" in section
+    assert "controls the server" in section

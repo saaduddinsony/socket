@@ -146,6 +146,7 @@ Point your domain at the **`kong`** service on port **8000**, not at `studio`. K
    echo 'OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true' >> ~/.openship/compose/.env
    openship up
    ```
+   **Read this before you turn it on.** The setting is not limited to Socket. It applies to the whole OpenShip server: from then on every project on it, and so every person who is allowed to deploy there, can mount any folder of the server into a container, and the Docker socket as well. Whoever can do that controls the server and can read the data of every other app on it, Socket's database and keys included. Turn it on only on a server where you trust everyone who can deploy. A server that runs only Socket, or only your own apps, is fine. Do not turn it on where clients or outside people deploy their own projects; give Socket a server of its own instead, or install it with Option A next to OpenShip.
 2. In OpenShip choose **New Project → Repositories**, pick this repository (or your fork) and deploy. No variables are required: Socket makes its own keys on the first deploy.
 3. Open the **socket** service, make it public and give it your domain. It listens on port **8000** and serves the dashboard and all APIs.
 
