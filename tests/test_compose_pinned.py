@@ -37,3 +37,14 @@ def test_powabase_images_are_pinned_ghcr():
     assert studio.startswith("ghcr.io/saaduddinsony/powabase-studio:"), studio
     # project-worker shares the powabase-ai image
     assert svcs["project-worker"]["image"] == ai
+
+
+def test_studio_image_is_published_for_x86_and_arm():
+    """Clients run Socket on ARM servers too. An image with one architecture breaks their pull."""
+    workflow = (OSS / ".github/workflows/build-studio.yml").read_text()
+    assert "platform: linux/amd64" in workflow and "platform: linux/arm64" in workflow
+    # Built on a runner of the same kind: a Node build under QEMU crashes
+    assert "runner: ubuntu-24.04-arm" in workflow and "setup-qemu-action" not in workflow
+    # One tag for both, and the publish fails if either is missing
+    assert "imagetools create" in workflow
+    assert "has no $platform image" in workflow

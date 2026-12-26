@@ -30,6 +30,13 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Studio image for ARM servers** · **[image]**
+
+- **Fixed: the Studio image now runs on ARM servers (linux/arm64) as well as x86.**
+  Until now it was published for x86 only, so `docker compose pull` failed on an ARM
+  server with "no matching manifest for linux/arm64". The `provisioner` service uses the
+  same image. The other images of the stack already had both.
+
 **Backups per project** · **[image]**, and **[config]** only for `restore-backup.sh`:
 pull the new Studio image. Take the new `restore-backup.sh` from the repository if you
 want to restore a project from the server.
