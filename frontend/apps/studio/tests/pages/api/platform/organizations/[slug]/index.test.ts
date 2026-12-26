@@ -43,9 +43,9 @@ describe('/api/platform/organizations/[slug]', () => {
   })
 
   it('renames an organization', async () => {
-    const { status, body } = await send('PATCH', { name: ' Murgi Farm ' })
+    const { status, body } = await send('PATCH', { name: ' Acme Foods ' })
     expect(status).toBe(200)
-    expect(body).toMatchObject({ slug: 'acme', name: 'Murgi Farm' })
+    expect(body).toMatchObject({ slug: 'acme', name: 'Acme Foods' })
   })
 
   it('rejects an empty name and an unknown organization', async () => {
