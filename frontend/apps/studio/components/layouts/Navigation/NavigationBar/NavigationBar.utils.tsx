@@ -1,5 +1,5 @@
 import { Auth, Database, Realtime, SqlEditor, Storage, TableEditor } from 'icons'
-import { Activity, Blocks, BookOpen, Bot, Code, FileText, GitBranch, Play, Server, Settings } from 'lucide-react'
+import { Activity, Blocks, Bot, Code, Settings } from 'lucide-react'
 
 import { ICON_SIZE, ICON_STROKE_WIDTH } from '@/components/interfaces/Sidebar'
 import type { Route } from '@/components/ui/ui.types'
@@ -133,65 +133,30 @@ export const generateProductRoutes = (
   ]
 }
 
-export const generateDataRoutes = (ref?: string, project?: Project): Route[] => {
-  const { isProjectActive, isProjectBuilding, buildingUrl } = getRouteContext(ref, project)
+// The six AI pages share one sidebar entry. Their own menu (AILayout) lists
+// them in the order a project is built: documents in, agents out, runs to check.
+export const AI_SECTION_KEYS = [
+  'sources',
+  'knowledge-bases',
+  'agents',
+  'workflows',
+  'orchestrations',
+  'runs',
+] as const
 
-  return [
-    {
-      key: 'sources',
-      label: 'Sources',
-      disabled: !isProjectActive,
-      icon: <FileText size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/sources`),
-    },
-    {
-      key: 'knowledge-bases',
-      label: 'Knowledge Bases',
-      disabled: !isProjectActive,
-      icon: <BookOpen size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/knowledge-bases`),
-    },
-  ]
-}
+export const isAISection = (segment?: string): boolean =>
+  !!segment && (AI_SECTION_KEYS as readonly string[]).includes(segment)
 
 export const generateAIRoutes = (ref?: string, project?: Project): Route[] => {
   const { isProjectActive, isProjectBuilding, buildingUrl } = getRouteContext(ref, project)
 
   return [
     {
-      key: 'agents',
-      label: 'Agents',
+      key: 'ai',
+      label: 'AI',
       disabled: !isProjectActive,
       icon: <Bot size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
       link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/agents`),
-    },
-    {
-      key: 'orchestrations',
-      label: 'Orchestrations',
-      disabled: !isProjectActive,
-      icon: <Blocks size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/orchestrations`),
-    },
-    {
-      key: 'runs',
-      label: 'Runs',
-      disabled: !isProjectActive,
-      icon: <Play size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/runs`),
-    },
-  ]
-}
-
-export const generateWorkflowRoutes = (ref?: string, project?: Project): Route[] => {
-  const { isProjectActive, isProjectBuilding, buildingUrl } = getRouteContext(ref, project)
-
-  return [
-    {
-      key: 'workflows',
-      label: 'Workflows',
-      disabled: !isProjectActive,
-      icon: <GitBranch size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/workflows`),
     },
   ]
 }
@@ -229,10 +194,10 @@ export const generateSettingsRoutes = (ref?: string, project?: Project, features
     {
       key: 'api-docs',
       label: 'API Docs',
-      disabled: false,
+      disabled: !isProjectActive,
       icon: <Code size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: 'https://github.com/saaduddinsony/socket',
-      linkElement: <a target="_blank" rel="noreferrer" />,
+      link:
+        ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/integrations/data_api/docs`),
     },
     {
       key: 'settings',
@@ -243,13 +208,6 @@ export const generateSettingsRoutes = (ref?: string, project?: Project, features
         (isProjectBuilding
           ? buildingUrl
           : `/project/${ref}/settings/general`),
-      disabled: false,
-    },
-    {
-      key: 'infrastructure',
-      label: 'Infrastructure',
-      icon: <Server size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
-      link: ref ? `/project/${ref}/infrastructure` : undefined,
       disabled: false,
     },
   ]

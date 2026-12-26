@@ -30,6 +30,8 @@ import {
   Button_Shadcn_ as Button,
 } from "ui";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LayersIcon, Sparkles, Trash2Icon, XCircleIcon } from "lucide-react";
+import { EntityLink } from "@/components/interfaces/AI/Shared/EntityLink";
+import { KnowledgeBaseAgents } from "@/components/interfaces/AI/KnowledgeBases/KnowledgeBaseAgents";
 import { MarkdownText } from "@/components/interfaces/AI/Shared/MarkdownText";
 import { MarkdownToggle } from "@/components/interfaces/AI/Shared/MarkdownToggle";
 import { JsonSyntaxHighlight } from "@/components/interfaces/AI/Shared/JsonSyntaxHighlight";
@@ -1439,6 +1441,7 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
           </Link>
           <h1 className="heading-title">{kb.name}</h1>
         </div>
+        <KnowledgeBaseAgents kbId={kbId} />
 
         {error && (
           <div className="mb-6 p-4 bg-red-500/25 border border-red-300/60 rounded-lg text-red-50">
@@ -1721,7 +1724,14 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
                 >
                 <div className="flex items-center justify-between p-3 bg-surface-200 rounded-lg">
                   <div className="flex-1 min-w-0">
-                    <p className="text-foreground-light">{is.source_name || is.source_id}</p>
+                    <p className="truncate">
+                      <EntityLink
+                        href={`/project/${ref}/sources/${is.source_id}`}
+                        className="text-foreground-light"
+                      >
+                        {is.source_name || is.source_id}
+                      </EntityLink>
+                    </p>
                     <p className="text-xs text-foreground-muted">{is.file_type ? shortFileType(is.file_type) : null}</p>
                     {currentStrategy === "graph_index" && is.index_status === "indexed" && (() => {
                       const counts = graphErrorCounts[is.id];

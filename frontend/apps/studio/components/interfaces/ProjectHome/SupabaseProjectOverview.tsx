@@ -22,6 +22,7 @@ import { Badge, cn, Skeleton } from 'ui'
 import dynamic from 'next/dynamic'
 import { ClientLibrary } from '@/components/interfaces/Home/ClientLibrary'
 import { EXAMPLE_PROJECTS } from '@/components/interfaces/Home/Home.constants'
+import { FirstStepsChecklist } from '@/components/interfaces/ProjectHome/FirstStepsChecklist'
 import { OverviewStats } from '@/components/interfaces/ProjectHome/OverviewStats'
 import { summarizeRequests } from '@/components/interfaces/ProjectHome/requestSummary'
 import { ProjectConnectionPopover } from '@/components/interfaces/ProjectHome/ProjectConnectionPopover'
@@ -161,6 +162,8 @@ export function SupabaseProjectOverview() {
                 <ProjectConnectionPopover projectRef={projectRef} />
               </div>
             </div>
+
+            <FirstStepsChecklist projectRef={projectRef} />
 
             {/* Main 2-Column Hero Grid: 6 Status Cards (Left) + Topology Canvas (Right) */}
             <div

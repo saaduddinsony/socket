@@ -37,11 +37,12 @@ export const MOBILE_PRODUCT_MENU_REGISTRY: Record<string, ComponentType | null> 
       default: m.RealtimeProductMenu,
     }))
   ),
-  // 'observability' has no entry (like the sibling AI-section keys — agents,
-  // orchestrations, knowledge-bases, runs, workflows): it renders under AILayout,
-  // which doesn't use this per-product submenu. The old entry pointed at
-  // ObservabilityLayout/ObservabilityMenu, the pre-rebuild per-service Reports menu
-  // that pages/project/[ref]/observability/index.tsx no longer uses.
+  ai: React.lazy(() =>
+    import('@/components/layouts/AILayout/AILayout').then((m) => ({
+      default: m.AIProductMenu,
+    }))
+  ),
+  // 'observability' has no entry: its pages carry their own tabs.
   api: null,
   integrations: React.lazy(() =>
     import('@/components/layouts/Integrations/IntegrationsProductMenu').then((m) => ({

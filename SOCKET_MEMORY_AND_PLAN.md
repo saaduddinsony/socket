@@ -166,6 +166,12 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Release file**: `requires.updater` (raise `UPDATER_CONTRACT` when a release needs an updater that knows more), `requires.manual`, and `moved_mounts` for mounts a release moves on purpose.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Dashboard Navigation and First Steps
+- **One AI entry in the sidebar**: Sources, Knowledge Bases, Agents, Workflows, Orchestrations and Runs share the `AI` entry (`generateAIRoutes`, `AI_SECTION_KEYS` in `NavigationBar.utils.tsx`) and their own menu in `AILayout` (`AIProductMenu`, also in the phone menu). Every page address is unchanged. A new AI page needs its key in `AI_SECTION_KEYS` and a row in `AILayout.utils.ts`.
+- **Infrastructure sits in Project Settings** (same address, `SettingsLayout`), and **API Docs** opens the project's own docs at `integrations/data_api/docs`.
+- **Related things are links**: `components/interfaces/AI/Shared/EntityLink.tsx` is the link with an optional hover preview. Use it wherever a page names an agent, knowledge base or source.
+- **First steps on the project home**: `ProjectHome/FirstStepsChecklist.tsx` ticks from the database (`FIRST_STEPS_SQL`), and hides itself when done or dismissed. No slide tour.
+
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
 - Project Home (`/project/default`)
