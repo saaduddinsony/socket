@@ -75,8 +75,9 @@ export const SchemaGraph = () => {
 
   const [isDownloading, setIsDownloading] = useState(false)
 
-  const miniMapNodeColor = '#111318'
-  const miniMapMaskColor = resolvedTheme?.includes('dark')
+  const isDarkTheme = !!resolvedTheme?.includes('dark')
+  const miniMapNodeColor = isDarkTheme ? '#4d4d4d' : '#111318'
+  const miniMapMaskColor = isDarkTheme
     ? 'rgb(17, 19, 24, .8)'
     : 'rgb(237, 237, 237, .8)'
 
@@ -441,6 +442,7 @@ export const SchemaGraph = () => {
                     zoomable
                     nodeColor={miniMapNodeColor}
                     maskColor={miniMapMaskColor}
+                    style={{ backgroundColor: 'hsl(var(--background-surface-100))' }}
                     className="border rounded-md shadow-sm"
                   />
                   <SchemaGraphLegend />

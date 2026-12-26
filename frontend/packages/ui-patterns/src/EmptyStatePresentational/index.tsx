@@ -73,7 +73,7 @@ export const EmptyStatePresentational = ({
   return (
     <aside
       className={cn(
-        'border border-dashed w-full bg-surface-100 rounded-lg px-4 py-10 flex flex-col items-center gap-y-3',
+        'border border-dashed w-full bg-surface-100 rounded-[24px] px-4 py-10 flex flex-col items-center gap-y-3',
         className
       )}
     >

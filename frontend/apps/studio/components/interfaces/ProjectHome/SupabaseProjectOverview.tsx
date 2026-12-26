@@ -13,13 +13,11 @@ import {
   Layers,
   Network,
   Sparkles,
-  X,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useRouter } from 'next/router'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Badge, Button, cn, Skeleton } from 'ui'
+import { Badge, cn, Skeleton } from 'ui'
 
 import dynamic from 'next/dynamic'
 import { ClientLibrary } from '@/components/interfaces/Home/ClientLibrary'
@@ -80,36 +78,14 @@ interface ServerResourcesResponse {
 }
 
 export function SupabaseProjectOverview() {
-  const router = useRouter()
   const { ref } = useParams()
   const projectRef = typeof ref === 'string' ? ref : ref?.[0]
   const { data: project } = useSelectedProjectQuery()
   const { data: organization } = useSelectedOrganizationQuery()
 
-  const [showExplorerCallout, setShowExplorerCallout] = useState(false)
   const [canvasMode, setCanvasMode] = useState<'node' | 'map'>('node')
   const { activeSidebar } = useSidebarManagerSnapshot()
   const isSidebarOpen = Boolean(activeSidebar)
-
-  useEffect(() => {
-    try {
-      const dismissed = typeof window !== 'undefined' ? localStorage.getItem('socket-overview-explorer-dismissed') : null
-      if (!dismissed) {
-        setShowExplorerCallout(true)
-      }
-    } catch {
-      // noop
-    }
-  }, [])
-
-  const handleDismissCallout = () => {
-    setShowExplorerCallout(false)
-    try {
-      localStorage.setItem('socket-overview-explorer-dismissed', 'true')
-    } catch {
-      // noop
-    }
-  }
 
   // Fetch real-time hardware telemetry from Socket server
   const { data: serverResources, isPending: isLoadingResources } = useQuery<ServerResourcesResponse>({
@@ -639,57 +615,6 @@ export function SupabaseProjectOverview() {
           </div>
         </ScaffoldSection>
       </ScaffoldContainer>
-
-      {/* Floating Preview Callout: Explorer & Notebooks */}
-      {showExplorerCallout && (
-        <div className="fixed bottom-6 right-6 z-40 max-w-sm w-full rounded-2xl border border-default bg-surface-100/95 backdrop-blur-md p-4 shadow-2xl transition-all animate-in fade-in slide-in-from-bottom-4 duration-300">
-          <div className="flex items-center justify-between mb-2">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 uppercase tracking-wider">
-              PREVIEW
-            </span>
-            <button
-              type="button"
-              onClick={handleDismissCallout}
-              className="text-foreground-lighter hover:text-foreground transition-colors p-1 rounded-md"
-              title="Dismiss"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          <div className="text-[11px] font-medium text-foreground-lighter mb-1">
-            User growth
-          </div>
-          <p className="text-[11px] text-foreground-light m-0 mb-2">
-            Track how your user base is trending.
-          </p>
-
-          {/* Mini SQL code preview */}
-          <div className="rounded-lg bg-surface-200/90 border border-default p-2.5 font-mono text-[11px] text-foreground-light overflow-x-auto select-all">
-            <span className="text-brand-600 font-semibold">select</span><br />
-            &nbsp;&nbsp;date_trunc(&apos;week&apos;, last_sign_in_at) as week,<br />
-            &nbsp;&nbsp;count(distinct id) as active_users
-          </div>
-
-          <div className="mt-3">
-            <div className="text-xs font-semibold text-foreground">
-              Explorer & Notebooks
-            </div>
-            <p className="text-xs text-foreground-light mt-0.5 m-0">
-              New unified workspace for querying data and chatting with Assistant.
-            </p>
-          </div>
-
-          <Button
-            type="default"
-            size="tiny"
-            className="w-full mt-3 font-medium"
-            onClick={() => router.push(`/project/${projectRef}/sql/new`)}
-          >
-            Enable Explorer
-          </Button>
-        </div>
-      )}
     </div>
   )
 }

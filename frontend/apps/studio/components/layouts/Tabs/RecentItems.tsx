@@ -31,7 +31,7 @@ export function RecentItems() {
           <motion.div
             layout
             initial={false}
-            className="flex flex-col items-center justify-center p-8 text-center border rounded-md border-muted gap-3"
+            className="flex flex-col items-center justify-center p-8 text-center border rounded-[24px] border-muted gap-3"
           >
             <EntityTypeIcon type={'r' as ENTITY_TYPE} />
             <div>

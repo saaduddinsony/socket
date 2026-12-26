@@ -1722,7 +1722,7 @@ const RunsPage: NextPageWithLayout = () => {
             type="button"
             onClick={() => { setSelectedType("agent"); setSelectedOrchId(null); setSelectedSessionId(null); setMessages([]); }}
             className={cn(
-              "flex-1 text-xs py-1.5 rounded-md border transition-colors",
+              "flex-1 text-xs py-1.5 rounded-full border transition-colors",
               selectedType === "agent"
                 ? "bg-brand-200 border-brand-400 text-brand-600"
                 : "bg-surface-200 border-default text-foreground-muted hover:text-foreground"
@@ -1734,7 +1734,7 @@ const RunsPage: NextPageWithLayout = () => {
             type="button"
             onClick={() => { setSelectedType("orchestration"); setSelectedAgentId(null); setSelectedSessionId(null); setMessages([]); }}
             className={cn(
-              "flex-1 text-xs py-1.5 rounded-md border transition-colors",
+              "flex-1 text-xs py-1.5 rounded-full border transition-colors",
               selectedType === "orchestration"
                 ? "bg-brand-200 border-brand-400 text-brand-600"
                 : "bg-surface-200 border-default text-foreground-muted hover:text-foreground"
@@ -1835,7 +1835,7 @@ const RunsPage: NextPageWithLayout = () => {
         <button
           onClick={handleNewConversation}
           disabled={!(selectedType === "agent" ? selectedAgentId : selectedOrchId)}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md text-sm font-medium
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full text-sm font-medium
             bg-transparent hover:bg-brand-200
             text-brand-600 hover:text-brand-600
             disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent

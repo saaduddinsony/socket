@@ -19,14 +19,14 @@ const MergeRequestsPage: NextPageWithLayout = () => {
     <div className="flex flex-col gap-y-4 p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-foreground">Merge Requests</h1>
+          <h1 className="heading-title">Merge Requests</h1>
           <p className="text-sm text-foreground-lighter">
             Review schema differences and merge preview branches into production
           </p>
         </div>
       </div>
 
-      <div className="rounded-lg border border-border bg-surface-100 divide-y divide-border overflow-hidden">
+      <div className="rounded-[24px] border border-border bg-surface-100 divide-y divide-border overflow-hidden">
         {isLoading && (
           <div className="p-6 text-center text-sm text-foreground-lighter">
             Loading branches...

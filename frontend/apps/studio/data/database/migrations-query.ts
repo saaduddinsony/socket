@@ -25,6 +25,19 @@ export async function getMigrations(
   const sql = getMigrationsSql()
 
   try {
+    // A project that has never run a migration has no migrations table. Asking first
+    // keeps a failed request out of the browser console on every visit to the home page.
+    const { result: check } = await executeSql(
+      {
+        projectRef,
+        connectionString,
+        sql: `select to_regclass('supabase_migrations.schema_migrations') is not null as "exists"`,
+        queryKey: ['migrations-table'],
+      },
+      signal
+    )
+    if ((check as { exists: boolean }[])?.[0]?.exists === false) return []
+
     const { result } = await executeSql(
       { projectRef, connectionString, sql, queryKey: ['migrations'] },
       signal

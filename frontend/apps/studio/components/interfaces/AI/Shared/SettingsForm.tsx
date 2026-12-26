@@ -250,7 +250,7 @@ export function SettingsForm({ category }: SettingsFormProps) {
         <div className="max-w-2xl mx-auto py-8 px-6 space-y-8">
           {/* Header */}
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-foreground">
+            <h2 className="heading-title">
               {categoryData?.label ?? category}
             </h2>
             <button

@@ -22,7 +22,7 @@ export const BranchManagementSection = ({
   children,
 }: PropsWithChildren<BranchManagementSectionProps>) => {
   return (
-    <div className="border rounded-lg overflow-hidden">
+    <div className="border rounded-[24px] overflow-hidden">
       <div className="bg-surface-100 shadow-sm flex justify-between items-center px-4 py-3 rounded-t-lg text-xs font-mono uppercase">
         {typeof header === 'string' ? <span>{header}</span> : header}
       </div>
@@ -149,7 +149,7 @@ export const BranchRow = ({
             >
               <Globe size={11} className="text-primary" />
               <span className="truncate max-w-[200px]">{previewDomain}</span>
-              <span className="text-[9px] text-emerald-400 font-semibold uppercase">SSL</span>
+              <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase">SSL</span>
             </a>
           )
         })()}
