@@ -55,6 +55,22 @@ untested; the pins are validated together.
 - The image build no longer lists Project Copilot as switched off. Studio ignored that
   entry, so nothing changes: Copilot stays on.
 
+**Realtime and Storage for current supabase-js** · **[config]** and **[image]**: update
+`docker-compose.yml` and the Studio image together, and **take a database backup first**.
+
+- **Fixed: Realtime Broadcast messages were dropped.** supabase-js now connects with
+  protocol 2.0.0. Realtime v2.65.3 answered a `send()` with "ok" and delivered it to
+  nobody. Realtime is now v2.190.20 and needs `METRICS_JWT_SECRET`, which the compose
+  file sets from `JWT_SECRET`.
+- **Fixed: `storage.exists()` failed for a missing file.** Storage is now v1.112.8 and
+  reads its signing secret from `AUTH_JWT_SECRET`, which the compose file sets. Studio
+  sets it for each project with a stack of its own; a project created before this
+  update keeps its old Storage container.
+- **Going back is not a tag switch.** Both services change their own tables on first
+  start. On the changed tables the old Storage does not start and the old Realtime no
+  longer delivers database changes. To go back, restore the backup you took before the
+  update with `restore-backup.sh`.
+
 > **Updating a server installed before 0.9.0 on Dokploy? Copy the uploaded files first**, with
 > the command under "Uploaded files" below. The deployment itself deletes them otherwise,
 > before the new version can save them. Servers updated by `git pull` need nothing.

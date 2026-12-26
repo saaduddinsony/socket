@@ -69,6 +69,7 @@ const base = {
     'SERVICE_KEY=default-service-key-0000',
     'POSTGREST_URL=http://rest:3000',
     'PGRST_JWT_SECRET=default-secret',
+    'AUTH_JWT_SECRET=default-secret',
     'DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres',
     'ENABLE_IMAGE_TRANSFORMATION=true',
     'FILE_STORAGE_BACKEND_PATH=/var/lib/storage',
@@ -172,6 +173,7 @@ describe('buildProjectContainers', () => {
     const [, , rest, storage] = build()
     expect(env(rest).PGRST_DB_SCHEMAS).toBe('public,storage,graphql_public')
     expect(env(storage).POSTGREST_URL).toBe('http://socket-acmeshop-rest:3000')
+    expect(env(storage).AUTH_JWT_SECRET).toBe(secrets.jwtSecret)
     expect(env(storage).ENABLE_IMAGE_TRANSFORMATION).toBe('false')
     expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
   })
