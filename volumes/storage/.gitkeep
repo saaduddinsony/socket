@@ -1,4 +1,5 @@
-# Keeps ./volumes/storage in the repo. docker-compose.yml's storage service
-# bind-mounts this path; without it in the repo, Docker auto-creates it
-# root-owned on first `up`. Tracking it means it's created with your user's
-# ownership on clone instead.
+# Nothing is stored here any more. Uploaded files live in the Docker volume
+# `socket-storage` (docker-compose.yml, storage-data), because platforms that
+# clone the repository again on every deployment clear this folder.
+# The folder stays so that the storage-migrate service can copy files that an
+# older install still has here into the volume. It never deletes them.

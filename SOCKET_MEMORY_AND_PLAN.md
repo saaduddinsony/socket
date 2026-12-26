@@ -190,6 +190,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    `apiWrapper` answers 404 for a deleted project and 503 "This project is paused" for the data of a paused one. Only the routes about the project itself (details, keys, status, resume, delete) still run. An unset value from `stackEnv()` is `undefined`, as in `process.env`, so `??` fallbacks keep working.
 20. **Do not put a generic Docker socket proxy in front of the provisioner and call it safe**:
    The provisioner has to create containers, and whoever may create a container with any mount is root on the server. An allowlist of Docker endpoints does not change that. What limits it is its own fixed request set (names `socket-<ref>-…`, settings copied from the default containers, no image, command or mount from the caller), `cap_drop: ALL`, `no-new-privileges`, a read-only filesystem and no published port. `SOCKET_MAX_PROJECTS` (default 5) is enforced in the provisioner, not only in Studio.
+21. **Nothing a service writes may live in the code folder**:
+   Dokploy clears the code folder and clones it again on every deployment, also on a failed one. A `./` bind mount is only for files the repository ships, or read-only. Uploaded files are in the volume `socket-storage` (fixed name, `SOCKET_STORAGE_VOLUME`); the `storage-migrate` service copies files from the old `./volumes/storage` folder into it and must never delete or overwrite. The other volumes are named after the compose project, so an app set up again under a new name starts with an empty database.
 
 ---
 

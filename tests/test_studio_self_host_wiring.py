@@ -138,3 +138,43 @@ def test_kong_config_survives_shell_expansion():
     # The kong entrypoint runs the file through `eval "echo ..."`, so a backtick
     # anywhere, comments included, is executed as a command.
     assert "`" not in (OSS / "volumes/api/kong.yml").read_text()
+
+
+def test_uploaded_files_are_not_kept_in_the_code_folder():
+    # Dokploy clears the code folder and clones it again on every deployment.
+    # Anything a service writes into a ./ bind mount is deleted by that.
+    compose = _compose_text()
+    for service in ("storage", "imgproxy"):
+        block = _service_block(compose, service)
+        assert "- storage-data:/var/lib/storage" in block
+        assert "./volumes/storage" not in block
+    assert "name: ${SOCKET_STORAGE_VOLUME:-socket-storage}" in compose
+
+
+def test_no_service_writes_into_the_code_folder():
+    # Every ./ mount must be read-only or a file that the repository ships.
+    compose = _compose_text()
+    shipped = {
+        "./volumes/api/kong.yml",
+        "./volumes/db/realtime.sql",
+        "./volumes/db/webhooks.sql",
+        "./volumes/db/roles.sql",
+        "./volumes/db/jwt.sql",
+        "./volumes/db/ai_schema.sql",
+        "./volumes/db/mark-ready.sql",
+    }
+    for source, options in re.findall(r"^\s+- (\./[^:\s]+):[^:\s]+(?::(\S+))?$", compose, re.M):
+        read_only = "ro" in (options or "").split(",")
+        assert source in shipped or read_only, f"{source} is writable and inside the code folder"
+
+
+def test_old_uploads_are_copied_and_never_deleted():
+    migrate = _service_block(_compose_text(), "storage-migrate")
+    assert "- ./volumes/storage:/old:ro,z" in migrate
+    assert "- storage-data:/new" in migrate
+    for forbidden in ("os.remove", "os.unlink", "rmtree", "shutil.move", "os.rename("):
+        assert forbidden not in migrate
+    # A dollar sign would be read by compose as a variable
+    assert "$" not in migrate
+    storage = _service_block(_compose_text(), "storage")
+    assert "storage-migrate:\n        condition: service_completed_successfully" in storage

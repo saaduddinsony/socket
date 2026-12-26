@@ -30,6 +30,32 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Uploaded files** · **[config]**: read this before you update a server that is deployed
+by Dokploy or another platform that clones the repository on each deployment.
+
+- **Fixed: a redeploy could delete every uploaded file.** Storage kept its files in
+  `volumes/storage`, inside the code folder. Dokploy clears that folder on every
+  deployment, also on one that fails. The database kept the file names, so the files
+  were still listed but could not be opened. Files now live in the Docker volume
+  `socket-storage`, outside the code folder.
+- **Existing files are copied, never moved.** On each start a `storage-migrate` service
+  copies what the old folder still holds into the volume, skips what is already there,
+  and leaves the old folder as it is. With `git pull` and `docker compose up -d` that
+  is all you need.
+- **On Dokploy, copy the files before you redeploy**, because the deployment clears the
+  old folder before the new version starts. This command only reads the running
+  storage container and writes to the new volume:
+
+  ```bash
+  docker run --rm --volumes-from default-storage:ro -v socket-storage:/new --network none \
+    --entrypoint python3 supabase/storage-api:v1.33.0 \
+    -c "import shutil; shutil.copytree('/var/lib/storage', '/new', dirs_exist_ok=True)"
+  ```
+- The database is not affected. It is in the volume `<app name>_default_db-data`. Its
+  name starts with the compose project name, so do not delete the app in Dokploy and
+  set it up again under a new name: the new app starts with an empty database, while
+  the old volume stays on the server.
+
 **Logs** · **[image]**
 
 - **Fixed: asking for logs no longer fails with "PROJECT_ANALYTICS_URL is required".**
