@@ -33,6 +33,7 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
       'database',
       'postgrest',
       'auth',
+      'edge-functions',
       'storage',
       'realtime',
     ])
@@ -64,7 +65,13 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
 
     const productSection = findSection(menu, 'PRODUCT')
     expect(itemKeys(productSection)).not.toContain('storage')
-    expect(itemKeys(productSection)).toEqual(['database', 'postgrest', 'auth', 'realtime'])
+    expect(itemKeys(productSection)).toEqual([
+      'database',
+      'postgrest',
+      'auth',
+      'edge-functions',
+      'realtime',
+    ])
   })
 
   it('includes Storage in PRODUCT when storageSupported is true', () => {
@@ -218,6 +225,7 @@ describe('generateObservabilityMenuItems - complete structure', () => {
       'database',
       'postgrest',
       'auth',
+      'edge-functions',
       'storage',
       'realtime',
     ])
