@@ -1,0 +1,15 @@
+import { importModeOf, importProject } from '@/lib/api/self-hosted/contract/admin'
+import { contractRoute } from '@/lib/api/self-hosted/contract/caller'
+
+export const config = { api: { bodyParser: { sizeLimit: '8mb' } } }
+
+/**
+ * POST /socket/v1/admin/import?mode=create|replace&dry_run=true   body: a bundle
+ * Writes a bundle into the project as one transaction. "create" stops if something
+ * of the same name is already there. "replace" first drops the schemas the bundle
+ * brings, with everything in them.
+ */
+export default contractRoute({ needs: 'service', methods: ['POST'] }, async (req, res) => {
+  const mode = importModeOf(req.query.mode)
+  res.status(200).json(await importProject(req.body, mode, req.query.dry_run === 'true'))
+})

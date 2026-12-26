@@ -46,7 +46,16 @@ const nextConfig = {
       // The MCP URL shown in the Connect dialog, for domains that reach Studio without Kong
       ...(process.env.NEXT_PUBLIC_IS_PLATFORM === 'true'
         ? []
-        : [{ source: '/mcp', destination: '/api/mcp' }]),
+        : [
+            { source: '/mcp', destination: '/api/mcp' },
+            // The Socket contract: capabilities and the admin API, for the default
+            // project and for a project with its own stack
+            { source: '/socket/v1/:path*', destination: '/api/socket/v1/:path*' },
+            {
+              source: '/projects/:ref/socket/v1/:path*',
+              destination: '/api/socket/v1/:path*?ref=:ref',
+            },
+          ]),
     ]
   },
   async redirects() {
