@@ -33,7 +33,6 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
       'database',
       'postgrest',
       'auth',
-      'edge-functions',
       'storage',
       'realtime',
     ])
@@ -69,7 +68,6 @@ describe('generateObservabilityMenuItems - PRODUCT section', () => {
       'database',
       'postgrest',
       'auth',
-      'edge-functions',
       'realtime',
     ])
   })
@@ -225,7 +223,6 @@ describe('generateObservabilityMenuItems - complete structure', () => {
       'database',
       'postgrest',
       'auth',
-      'edge-functions',
       'storage',
       'realtime',
     ])

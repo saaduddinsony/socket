@@ -82,11 +82,6 @@ export function generateObservabilityMenuItems(
       key: 'auth',
       url: `/project/${ref}/observability/auth${preservedQueryParams}`,
     },
-    {
-      name: 'Edge Functions',
-      key: 'edge-functions',
-      url: `/project/${ref}/observability/edge-functions${preservedQueryParams}`,
-    },
     ...(storageSupported
       ? [
           {

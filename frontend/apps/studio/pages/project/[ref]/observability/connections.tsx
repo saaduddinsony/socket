@@ -25,6 +25,7 @@ import {
 
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import ObservabilityLayout from '@/components/layouts/ObservabilityLayout/ObservabilityLayout'
+import AlertError from '@/components/ui/AlertError'
 import type { NextPageWithLayout } from '@/types'
 
 interface SessionItem {
@@ -61,7 +62,7 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   const [onlyRootBlockers, setOnlyRootBlockers] = useState(false)
   const [showSummary, setShowSummary] = useState(false)
 
-  const { data, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
+  const { data, error, isError, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
     queryKey: ['database-connections-stats', projectRef],
     queryFn: async () => {
       const res = await fetch(
@@ -74,10 +75,10 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   })
 
   const stats = data?.connections || {
-    total: 7,
-    max: 60,
+    total: 0,
+    max: 0,
     active: 0,
-    idle: 5,
+    idle: 0,
     idleInTransaction: 0,
     blocked: 0,
     topBlocker: '-',
@@ -102,6 +103,13 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
 
   return (
     <div className="flex flex-col grow gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
+      {isError && (
+        <AlertError
+          error={{ message: error.message }}
+          subject="Failed to retrieve the database connections"
+        />
+      )}
+
       {/* 1. Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">

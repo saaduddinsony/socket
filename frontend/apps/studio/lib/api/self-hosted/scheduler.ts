@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { recordSample } from './metrics'
 
 const TICK = 60 * 1000
 
@@ -10,6 +11,7 @@ export function startScheduler() {
 
   shared.__socketScheduler = setInterval(() => {
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
+    recordSample().catch((error) => console.error('Could not record metrics:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 }
