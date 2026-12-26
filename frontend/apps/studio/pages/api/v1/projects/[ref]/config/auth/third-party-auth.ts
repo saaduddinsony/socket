@@ -4,37 +4,21 @@ import apiWrapper from '@/lib/api/apiWrapper'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
-// In-memory / mock store for self-hosted third-party auth integrations
-const integrationsStore: Record<string, any[]> = {}
+const THIRD_PARTY_AUTH_UNAVAILABLE =
+  'Third-party auth is not available on this server yet. Socket has no service that checks sign-in tokens of another provider.'
 
+// The list is always empty and nothing can be added. An earlier version kept providers in
+// the memory of the dashboard: they were lost at a restart and no service ever read them.
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { method } = req
-  const { ref } = req.query
-  const projectRef = (typeof ref === 'string' ? ref : ref?.[0]) || 'default'
-
-  if (!integrationsStore[projectRef]) {
-    integrationsStore[projectRef] = []
-  }
 
   switch (method) {
     case 'GET':
-      return res.status(200).json(integrationsStore[projectRef])
+      return res.status(200).json([])
 
-    case 'POST': {
-      const integration = {
-        id: `tpa-${Date.now()}`,
-        ...req.body,
-        inserted_at: new Date().toISOString(),
-      }
-      integrationsStore[projectRef].push(integration)
-      return res.status(201).json(integration)
-    }
-
-    case 'DELETE': {
-      const { id } = req.body || {}
-      integrationsStore[projectRef] = integrationsStore[projectRef].filter((item) => item.id !== id)
-      return res.status(200).json({ success: true })
-    }
+    case 'POST':
+    case 'DELETE':
+      return res.status(501).json({ data: null, error: { message: THIRD_PARTY_AUTH_UNAVAILABLE } })
 
     default:
       res.setHeader('Allow', ['GET', 'POST', 'DELETE'])
