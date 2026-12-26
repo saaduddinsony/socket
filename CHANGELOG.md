@@ -55,6 +55,17 @@ untested; the pins are validated together.
 - The image build no longer lists Project Copilot as switched off. Studio ignored that
   entry, so nothing changes: Copilot stays on.
 
+**Uploaded files after a copy or restore** · **[config]**: take `repair-storage-files.sh`
+from the repository.
+
+- **New: `repair-storage-files.sh`.** Uploaded files that were copied to another server
+  with a tool that drops extended attributes (plain `tar`, `scp`, `rsync` without `-X`)
+  were listed but answered every download with "500 Internal Server Error". The script
+  checks each file against the database, reports files that are missing from disk, and
+  with `--fix` writes the content type and cache setting back. It never changes or
+  deletes a file. `--project <project id>` does the same for a project with a stack of
+  its own.
+
 **Realtime and Storage for current supabase-js** · **[config]** and **[image]**: update
 `docker-compose.yml` and the Studio image together, and **take a database backup first**.
 
