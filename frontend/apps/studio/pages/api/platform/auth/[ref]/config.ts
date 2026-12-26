@@ -16,9 +16,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return handlePatch(req, res)
     default:
       res.setHeader('Allow', ['GET', 'PATCH'])
-      return res
-        .status(405)
-        .json({ data: null, error: { message: `Method ${method} Not Allowed` } })
+      return res.status(405).json({
+        data: null,
+        error: { message: `Method ${method} Not Allowed` },
+      })
   }
 }
 

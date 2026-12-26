@@ -3,6 +3,7 @@ import { useParams } from 'common'
 import { ArrowLeft } from 'lucide-react'
 import Link from 'next/link'
 import { Button, Card } from 'ui'
+import { PageContainer } from 'ui-patterns/PageContainer'
 import {
   PageSection,
   PageSectionContent,
@@ -39,32 +40,34 @@ const EmailTemplatePage: NextPageWithLayout = () => {
   }
 
   return (
-    <PageSection>
-      <PageSectionMeta>
-        <PageSectionSummary>
-          <PageSectionTitle>{template?.title ?? 'Email template not found'}</PageSectionTitle>
-          {template?.purpose && (
-            <PageSectionDescription>{template.purpose}</PageSectionDescription>
+    <PageContainer size="default">
+      <PageSection>
+        <PageSectionMeta>
+          <PageSectionSummary>
+            <PageSectionTitle>{template?.title ?? 'Email template not found'}</PageSectionTitle>
+            {template?.purpose && (
+              <PageSectionDescription>{template.purpose}</PageSectionDescription>
+            )}
+          </PageSectionSummary>
+          <Button asChild type="default" icon={<ArrowLeft />}>
+            <Link href={`/project/${ref}/auth/templates`}>All templates</Link>
+          </Button>
+        </PageSectionMeta>
+        <PageSectionContent>
+          {isError ? (
+            <AlertError error={error} subject="Failed to retrieve auth configuration" />
+          ) : !isSuccess ? (
+            <GenericSkeletonLoader />
+          ) : (
+            template && (
+              <Card>
+                <TemplateEditor key={template.id} template={template} />
+              </Card>
+            )
           )}
-        </PageSectionSummary>
-        <Button asChild type="default" icon={<ArrowLeft />}>
-          <Link href={`/project/${ref}/auth/templates`}>All templates</Link>
-        </Button>
-      </PageSectionMeta>
-      <PageSectionContent>
-        {isError ? (
-          <AlertError error={error} subject="Failed to retrieve auth configuration" />
-        ) : !isSuccess ? (
-          <GenericSkeletonLoader />
-        ) : (
-          template && (
-            <Card>
-              <TemplateEditor key={template.id} template={template} />
-            </Card>
-          )
-        )}
-      </PageSectionContent>
-    </PageSection>
+        </PageSectionContent>
+      </PageSection>
+    </PageContainer>
   )
 }
 

@@ -1,4 +1,5 @@
 import { PermissionAction } from '@supabase/shared-types/out/constants'
+import { PageContainer } from 'ui-patterns/PageContainer'
 import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
@@ -17,11 +18,13 @@ const EmailTemplatesPage: NextPageWithLayout = () => {
 
   if (!isPermissionsLoaded) {
     return (
-      <PageSection>
-        <PageSectionContent>
-          <GenericSkeletonLoader />
-        </PageSectionContent>
-      </PageSection>
+      <PageContainer size="default">
+        <PageSection>
+          <PageSectionContent>
+            <GenericSkeletonLoader />
+          </PageSectionContent>
+        </PageSection>
+      </PageContainer>
     )
   }
 
@@ -29,7 +32,11 @@ const EmailTemplatesPage: NextPageWithLayout = () => {
     return <NoPermission isFullPage resourceText="access your project's email templates" />
   }
 
-  return <EmailTemplates />
+  return (
+    <PageContainer size="default">
+      <EmailTemplates />
+    </PageContainer>
+  )
 }
 
 EmailTemplatesPage.getLayout = (page) => (

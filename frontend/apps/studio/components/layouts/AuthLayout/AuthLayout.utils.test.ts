@@ -78,12 +78,18 @@ describe('generateAuthMenu', () => {
   )
 
   it('shows Overview when showOverview is true', () => {
-    const menu = generateAuthMenu({ ...allFeaturesDisabled, showOverview: true })
+    const menu = generateAuthMenu({
+      ...allFeaturesDisabled,
+      showOverview: true,
+    })
     expect(flatItemNames(menu)).toContain('Overview')
   })
 
   it('hides Overview when showOverview is false', () => {
-    const menu = generateAuthMenu({ ...allFeaturesEnabled, showOverview: false })
+    const menu = generateAuthMenu({
+      ...allFeaturesEnabled,
+      showOverview: false,
+    })
     expect(flatItemNames(menu)).not.toContain('Overview')
   })
 

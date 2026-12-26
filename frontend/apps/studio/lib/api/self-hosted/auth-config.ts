@@ -1,7 +1,11 @@
 import { accessSync, constants, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-import { AUTH_FIELDS, PROVIDERS_WITH_ADDITIONAL_CLIENT_IDS, type AuthField } from './auth-config.fields'
+import {
+  AUTH_FIELDS,
+  PROVIDERS_WITH_ADDITIONAL_CLIENT_IDS,
+  type AuthField,
+} from './auth-config.fields'
 
 type AuthValue = string | number | boolean
 export type AuthConfig = Record<string, AuthValue>
@@ -130,7 +134,10 @@ function validate(key: string, field: AuthField, value: unknown): AuthValue {
     case 'integer': {
       const number = typeof value === 'string' && value !== '' ? Number(value) : value
       const { min = 0, max = Infinity } = field
-      return typeof number === 'number' && Number.isInteger(number) && number >= min && number <= max
+      return typeof number === 'number' &&
+        Number.isInteger(number) &&
+        number >= min &&
+        number <= max
         ? number
         : fail(`a whole number from ${min} to ${max}`)
     }
@@ -251,7 +258,7 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
       const valid = validate(key, field, value)
       if (key in saved || valid !== current[key]) saved[key] = valid
       // Forms send all their fields. Only a change that would be lost is a problem.
-    } else if (value !== null && value !== undefined && value !== '' && value !== current[key]) {
+    } else if (![null, undefined, '', false, current[key]].includes(value as AuthValue)) {
       unsupported.push(key)
     }
   }

@@ -29,7 +29,14 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
       title: 'Manage',
       items: [
         ...(showOverview
-          ? [{ name: 'Overview', key: 'overview', url: `${baseUrl}/overview`, items: [] }]
+          ? [
+              {
+                name: 'Overview',
+                key: 'overview',
+                url: `${baseUrl}/overview`,
+                items: [],
+              },
+            ]
           : []),
         { name: 'Users', key: 'users', url: `${baseUrl}/users`, items: [] },
         // OAuth Apps — gated: no backend support
@@ -71,7 +78,12 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
               },
             ]
           : []),
-        { name: 'Sessions', key: 'sessions', url: `${baseUrl}/sessions`, items: [] },
+        {
+          name: 'Sessions',
+          key: 'sessions',
+          url: `${baseUrl}/sessions`,
+          items: [],
+        },
         ...(features.rateLimits
           ? [
               {

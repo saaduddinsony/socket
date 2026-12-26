@@ -20,7 +20,10 @@ export type AuthField = { env?: string } & (
   | { type: 'email-template'; default: string }
 )
 
-const boolean = (value = false): AuthField => ({ type: 'boolean', default: value })
+const boolean = (value = false): AuthField => ({
+  type: 'boolean',
+  default: value,
+})
 const integer = (value: number, min = 0, max = 2 ** 31 - 1): AuthField => ({
   type: 'integer',
   default: value,
@@ -228,7 +231,10 @@ export const AUTH_FIELDS: Record<string, AuthField> = {
   SESSIONS_TIMEBOX: { type: 'hours', default: 0 },
   SESSIONS_INACTIVITY_TIMEOUT: { type: 'hours', default: 0 },
   SESSIONS_SINGLE_PER_USER: boolean(),
-  SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: boolean(true),
+  REFRESH_TOKEN_ROTATION_ENABLED: {
+    ...boolean(true),
+    env: 'SECURITY_REFRESH_TOKEN_ROTATION_ENABLED',
+  },
   SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: integer(0),
   SECURITY_MANUAL_LINKING_ENABLED: boolean(),
   SECURITY_CAPTCHA_ENABLED: boolean(),

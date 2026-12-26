@@ -298,7 +298,11 @@ export const TemplateEditor = ({ template }: TemplateEditorProps) => {
                         setBodyValue(e ?? '')
                         if (bodyValue !== e) setHasUnsavedChanges(true)
                       }}
-                      options={{ wordWrap: 'on', contextmenu: false, padding: { top: 16 } }}
+                      options={{
+                        wordWrap: 'on',
+                        contextmenu: false,
+                        padding: { top: 16 },
+                      }}
                       value={bodyValue}
                       editorRef={editorRef}
                     />
