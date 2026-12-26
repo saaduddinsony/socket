@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 import { Button } from 'ui'
 
 import { LastSignInWrapper } from '@/components/interfaces/SignIn/LastSignInWrapper'
+import { SelfHostedSignIn } from '@/components/interfaces/SignIn/SelfHostedSignIn'
 import { SignInForm } from '@/components/interfaces/SignIn/SignInForm'
 import { SignInWithCustom } from '@/components/interfaces/SignIn/SignInWithCustom'
 import { SignInWithGitHub } from '@/components/interfaces/SignIn/SignInWithGitHub'
@@ -80,15 +81,16 @@ const SignInPage: NextPageWithLayout = () => {
   )
 }
 
-SignInPage.getLayout = (page) => (
-  <AuthenticationLayout>
-    <SignInLayout
-      heading="Welcome back"
-      subheading="Sign in to your account"
-    >
-      {page}
-    </SignInLayout>
-  </AuthenticationLayout>
-)
+SignInPage.getLayout = (page) =>
+  // Self-hosted dashboards sign in with the server's own login, without the hosted account flows
+  !IS_PLATFORM ? (
+    <SelfHostedSignIn />
+  ) : (
+    <AuthenticationLayout>
+      <SignInLayout heading="Welcome back" subheading="Sign in to your account">
+        {page}
+      </SignInLayout>
+    </AuthenticationLayout>
+  )
 
 export default SignInPage

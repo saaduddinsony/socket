@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 /**
  * Compares two secrets without leaking their contents or length through timing.
@@ -30,15 +30,88 @@ export function hasValidDashboardCredentials(authorization: string | null | unde
   return safeEqual(Buffer.from(match[1], 'base64').toString('utf8'), `${username}:${password}`)
 }
 
+/** Checks a username and password typed into the sign-in page. */
+export function isValidDashboardLogin(username: unknown, password: unknown): boolean {
+  const expectedUsername = process.env.DASHBOARD_USERNAME
+  const expectedPassword = process.env.DASHBOARD_PASSWORD
+  if (!expectedUsername || !expectedPassword) return false
+  if (typeof username !== 'string' || typeof password !== 'string') return false
+
+  // Compare both in every case, so the time taken does not reveal which one was wrong
+  const usernameMatches = safeEqual(username, expectedUsername)
+  const passwordMatches = safeEqual(password, expectedPassword)
+  return usernameMatches && passwordMatches
+}
+
+export const DASHBOARD_SESSION_COOKIE = 'socket_session'
+export const DASHBOARD_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
+/**
+ * The key that signs sessions. It is derived from the dashboard login, so changing the password
+ * signs everyone out, and from the JWT secret, so it cannot be computed from the login alone.
+ */
+function sessionKey(): Buffer | null {
+  const username = process.env.DASHBOARD_USERNAME
+  const password = process.env.DASHBOARD_PASSWORD
+  if (!username || !password) return null
+
+  return createHmac('sha256', process.env.AUTH_JWT_SECRET || 'socket-dashboard')
+    .update(`socket-dashboard-session:${username}:${password}`)
+    .digest()
+}
+
+const sign = (key: Buffer, payload: string) =>
+  createHmac('sha256', key).update(payload).digest('base64url')
+
+/** Creates the value of the session cookie, or null when no dashboard login is configured. */
+export function createDashboardSession(now = Date.now()): string | null {
+  const key = sessionKey()
+  if (!key) return null
+
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(now / 1000) + DASHBOARD_SESSION_MAX_AGE_SECONDS })
+  ).toString('base64url')
+  return `v1.${payload}.${sign(key, payload)}`
+}
+
+export function hasValidDashboardSession(
+  session: string | null | undefined,
+  now = Date.now()
+): boolean {
+  const key = sessionKey()
+  if (!key || !session) return false
+
+  const [version, payload, signature, ...rest] = session.split('.')
+  if (version !== 'v1' || !payload || !signature || rest.length > 0) return false
+  if (!safeEqual(signature, sign(key, payload))) return false
+
+  try {
+    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    return typeof exp === 'number' && exp * 1000 > now
+  } catch {
+    return false
+  }
+}
+
 /**
  * Routes that stay reachable without the dashboard login.
  *
  * Everything here is either harmless or authenticates the caller itself:
+ * - the sign-in page and its two API routes, which is where the login is entered
  * - `/mcp` checks for a service role key or a personal access token
  * - the compute routes check the worker's node token
  * - the Auth service downloads the email templates, which are no secret
  */
 const PUBLIC_ROUTES = [
+  /^\/sign-in$/,
+  /^\/_next\/data\/[^/]+\/sign-in\.json$/,
+  /^\/api\/self-hosted\/sign-(in|out)$/,
+  /^\/api\/self-hosted\/gateway-check$/, // asked by Kong, see volumes/api/kong.yml
+  // Icons and images the sign-in page shows
+  /^\/(favicon|img)\/[^?]+\.(png|svg|ico|webp)$/,
+  /^\/[a-z0-9-]+\.(png|ico|svg)$/,
+  // The code editor's files, which every page preloads
+  /^\/monaco-editor\/[^?]+\.(js|css|ttf|map)$/,
   /^\/mcp$/,
   /^\/api\/mcp$/,
   /^\/api\/get-utc-time$/, // container health check

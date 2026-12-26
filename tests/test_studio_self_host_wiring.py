@@ -83,14 +83,51 @@ def _kong_service(name: str) -> str:
     return match.group(1)
 
 
-def test_kong_passes_the_dashboard_login_on_to_studio():
-    # Studio checks the same login again, so stripping it locks everyone out.
-    assert "hide_credentials: false" in _kong_service("dashboard")
+def test_kong_leaves_the_dashboard_login_to_studio():
+    # Studio shows its own sign-in page. A basic-auth plugin here would bring
+    # the browser's login prompt back in front of it.
+    assert "basic-auth" not in _kong_service("dashboard")
+
+
+def test_studio_has_a_sign_in_page_behind_the_open_kong_route():
+    # Kong no longer guards the dashboard, so Studio must.
+    studio = OSS / "frontend/apps/studio"
+    proxy = (studio / "proxy.ts").read_text()
+    assert "hasValidDashboardSession" in proxy
+    assert "/sign-in" in proxy
+    assert (studio / "pages/api/self-hosted/sign-in.ts").exists()
+
+
+def test_kong_keeps_the_dashboard_closed_in_front_of_an_older_studio():
+    # A Studio image from before the sign-in page would be served with no login
+    # at all. Kong asks Studio first, and only Studio images that guard the
+    # dashboard themselves answer that question.
+    dashboard = _kong_service("dashboard")
+    assert "- name: pre-function" in dashboard
+    assert "http://studio:3001/api/self-hosted/gateway-check" in dashboard
+    assert "kong.response.exit(503" in dashboard
+
+    kong_env = _service_block(_compose_text(), "kong")
+    assert "pre-function" in re.search(r"KONG_PLUGINS: (.*)", kong_env).group(1)
+    assert "KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http" in kong_env
+
+    studio = OSS / "frontend/apps/studio"
+    assert (studio / "pages/api/self-hosted/gateway-check.ts").exists()
+    assert "gateway-check" in (studio / "lib/api/self-hosted/dashboard-auth.ts").read_text()
+
+
+def test_kong_dashboard_check_survives_shell_expansion():
+    # The Lua in the dashboard service goes through `eval "echo \"...\""`:
+    # a double quote ends the string, a dollar sign is expanded.
+    dashboard = _kong_service("dashboard")
+    lua = dashboard[dashboard.index("- name: pre-function") : dashboard.index("- name: cors")]
+    assert '"' not in lua
+    assert "$" not in lua
+    assert "\\" not in lua
 
 
 def test_kong_routes_mcp_to_studio_without_the_dashboard_login():
-    # MCP clients authenticate with a bearer token, which the dashboard's
-    # basic-auth catch-all rejects.
+    # MCP clients authenticate with a bearer token, not the dashboard login.
     mcp = _kong_service("mcp")
     assert "url: http://studio:3001/api/mcp" in mcp
     assert "- /mcp" in mcp

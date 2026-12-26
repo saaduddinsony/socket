@@ -134,7 +134,7 @@ Log in using the `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in your `.env`.
   Remove `SOCKET_PROXY_NETWORK` and `SOCKET_PROXY_NETWORK_EXTERNAL` from the environment, so that Socket joins Dokploy's own network.
 - **Coolify**: Deploy using the [templates/coolify.yaml](templates/coolify.yaml) template.
 
-Point your domain at the **`kong`** service on port **8000**, not at `studio`. Kong serves the dashboard and all APIs (`/rest/v1`, `/auth/v1`, `/storage/v1`, `/mcp`) on one domain and asks for the dashboard login.
+Point your domain at the **`kong`** service on port **8000**, not at `studio`. Kong serves the dashboard and all APIs (`/rest/v1`, `/auth/v1`, `/storage/v1`, `/mcp`) on one domain. Studio shows the sign-in page for the dashboard.
 
 ---
 

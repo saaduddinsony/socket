@@ -8,7 +8,9 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import {
+  DASHBOARD_SESSION_COOKIE,
   hasValidDashboardCredentials,
+  hasValidDashboardSession,
   isDashboardAuthEnabled,
 } from '@/lib/api/self-hosted/dashboard-auth'
 import { restoreFile } from '@/lib/api/self-hosted/pg-tools'
@@ -20,8 +22,10 @@ export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, re
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   // proxy.ts does this for all other routes, but it cannot pass on large bodies
-  if (isDashboardAuthEnabled() && !hasValidDashboardCredentials(String(req.headers.authorization ?? ''))) {
-    res.setHeader('WWW-Authenticate', 'Basic realm="Socket Studio"')
+  const isSignedIn =
+    hasValidDashboardSession(req.cookies[DASHBOARD_SESSION_COOKIE]) ||
+    hasValidDashboardCredentials(String(req.headers.authorization ?? ''))
+  if (isDashboardAuthEnabled() && !isSignedIn) {
     return res.status(401).json({ error: { message: 'Unauthorized' } })
   }
 

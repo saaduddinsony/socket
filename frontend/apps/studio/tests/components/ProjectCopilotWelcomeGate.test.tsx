@@ -111,7 +111,7 @@ describe('project copilot welcome modal gate', () => {
     })
 
     expect(
-      screen.queryByRole('heading', { name: /Welcome to your Powabase project/i })
+      screen.queryByRole('heading', { name: /Welcome to your Socket project/i })
     ).not.toBeInTheDocument()
   })
 
@@ -120,7 +120,7 @@ describe('project copilot welcome modal gate', () => {
     renderProvider()
 
     expect(
-      await screen.findByRole('heading', { name: /Welcome to your Powabase project/i })
+      await screen.findByRole('heading', { name: /Welcome to your Socket project/i })
     ).toBeInTheDocument()
   })
 })

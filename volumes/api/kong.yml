@@ -920,8 +920,10 @@ services:
           - /api/v1/projects/[^/]+/compute/tasks/[^/]+/result$
           - /download/socket-worker.sh
 
-  # Studio dashboard - catch-all route for everything not matched above,
-  # gated by HTTP basic-auth (DASHBOARD consumer + credential above).
+  # Studio dashboard - catch-all route for everything not matched above.
+  # Kong does not ask for a login here. Studio does, on its own sign-in page
+  # (frontend/apps/studio/proxy.ts), so this route needs a Studio image that
+  # has that page. The pre-function plugin below keeps the route closed otherwise.
   # NOTE: studio:3001, not the upstream Supabase default of :3000 — this
   # fork's apps/studio/Dockerfile (production target) EXPOSEs/binds 3001.
   - name: dashboard
@@ -935,8 +937,29 @@ services:
         paths:
           - /
     plugins:
-      - name: cors
-      - name: basic-auth
+      # Kong asks for no login on this route, so it must never sit in front of
+      # a Studio image from before the sign-in page: that image would serve the
+      # dashboard to anyone. Before a request goes on, Kong asks Studio whether
+      # it has the page (kept for 2 seconds), and answers 503 itself when
+      # Studio does not say yes. Keep this plugin while the route has no login.
+      # No double quotes, dollar signs or backticks here: the file goes through
+      # a shell before Kong reads it.
+      - name: pre-function
         config:
-          # Studio checks the same login again, so it needs to receive it
-          hide_credentials: false
+          access:
+            - |
+              local ok = kong.cache:get('socket:studio-has-sign-in', { ttl = 2, neg_ttl = 1 }, function()
+                local client = require('resty.http').new()
+                client:set_timeout(2000)
+                local res = client:request_uri('http://studio:3001/api/self-hosted/gateway-check')
+                if res and res.status == 200 then
+                  return true
+                end
+                return nil
+              end)
+              if not ok then
+                return kong.response.exit(503, {
+                  message = 'The dashboard is closed. Studio is not answering, its image is from before the sign-in page, or it has no dashboard login set.',
+                })
+              end
+      - name: cors
