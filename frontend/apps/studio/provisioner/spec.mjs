@@ -163,6 +163,9 @@ export function buildProjectContainers({
   storageEnv.set('SERVICE_KEY', serviceKey)
   storageEnv.set('POSTGREST_URL', `http://${names.rest}:3000`)
   storageEnv.set('PGRST_JWT_SECRET', jwtSecret)
+  // Newer storage-api reads the signing secret from this name. Set both, so a
+  // project never inherits the default project's secret from the copied settings.
+  storageEnv.set('AUTH_JWT_SECRET', jwtSecret)
   storageEnv.set('DATABASE_URL', dbUrl('supabase_storage_admin'))
   // The image resizer reads the default project's files only
   storageEnv.set('ENABLE_IMAGE_TRANSFORMATION', 'false')
