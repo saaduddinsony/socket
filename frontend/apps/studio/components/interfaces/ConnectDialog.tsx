@@ -118,7 +118,7 @@ export const ConnectDialog = () => {
 
   return (
     <Dialog open={showConnect} onOpenChange={(open) => setShowConnect(open ? true : null)}>
-      <DialogContent size="large">
+      <DialogContent size="large" className="min-w-0">
         <DialogHeader>
           <DialogTitle>Connect to your project</DialogTitle>
         </DialogHeader>
