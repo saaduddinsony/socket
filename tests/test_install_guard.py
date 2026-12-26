@@ -68,7 +68,7 @@ def test_script_has_no_dollar_sign_and_never_writes_to_the_old_volumes():
     script = _script()
     assert "$" not in script
     compose = (OSS / "docker-compose.yml").read_text()
-    assert "- /var/lib/docker/volumes:/host-volumes:ro" in compose
+    assert "- ${SOCKET_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}:/host-volumes:ro" in compose
 
 
 def test_fresh_install_starts(server):
