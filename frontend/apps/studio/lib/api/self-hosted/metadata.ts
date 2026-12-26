@@ -1621,51 +1621,13 @@ export async function deleteSocketPersonalAccessToken(id: number | string): Prom
   return true
 }
 
+/**
+ * Socket does not record dashboard actions yet, so the audit log is empty. It used to
+ * return two made-up entries, one always dated "now". Fill this from a real table when
+ * actions are recorded.
+ */
 export async function getSocketAuditLogs(): Promise<any[]> {
-  return [
-    {
-      action: {
-        name: 'user.login',
-        metadata: [{ method: 'POST', route: '/api/login', status: 200 }],
-      },
-      actor: {
-        id: '00000000-0000-0000-0000-000000000001',
-        type: 'user',
-        metadata: [{ email: 'admin@socket.dev', tokenType: 'session' }],
-      },
-      occurred_at: new Date().toISOString(),
-      target: {
-        description: 'Default Project',
-        metadata: {
-          project_ref: 'default',
-          ref: 'default',
-          org_slug: 'default-org-slug',
-          slug: 'default-org-slug',
-        },
-      },
-    },
-    {
-      action: {
-        name: 'project.access',
-        metadata: [{ method: 'GET', route: '/project/default', status: 200 }],
-      },
-      actor: {
-        id: '00000000-0000-0000-0000-000000000001',
-        type: 'user',
-        metadata: [{ email: 'admin@socket.dev', tokenType: 'session' }],
-      },
-      occurred_at: new Date(Date.now() - 3600000).toISOString(),
-      target: {
-        description: 'Default Project',
-        metadata: {
-          project_ref: 'default',
-          ref: 'default',
-          org_slug: 'default-org-slug',
-          slug: 'default-org-slug',
-        },
-      },
-    },
-  ]
+  return []
 }
 
 export async function getOrCreateCopilotSession(
