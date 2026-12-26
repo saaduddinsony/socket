@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { PermissionAction } from '@supabase/shared-types/out/constants'
-import { useParams } from 'common'
+import { IS_PLATFORM, useParams } from 'common'
 import Link from 'next/link'
 import { useState } from 'react'
 import { SubmitHandler, useForm } from 'react-hook-form'
@@ -46,10 +46,14 @@ export const RealtimeSettings = () => {
   const { data: project } = useSelectedProjectQuery()
   const { data: organization, isSuccess: isSuccessOrganization } = useSelectedOrganizationQuery()
   const {
-    can: canUpdateConfig,
+    can: hasUpdatePermission,
     isLoading: isLoadingPermissions,
     isSuccess: isPermissionsLoaded,
   } = useAsyncCheckPermissions(PermissionAction.REALTIME_ADMIN_READ, '*')
+
+  // A self-hosted server has no service that stores these values yet, so the form is
+  // shown for reference and cannot be saved.
+  const canUpdateConfig = IS_PLATFORM && hasUpdatePermission
 
   const [isConfirmNextModalOpen, setIsConfirmNextModalOpen] = useState(false)
 
@@ -157,6 +161,15 @@ export const RealtimeSettings = () => {
             <AlertError error={error} subject="Failed to retrieve realtime settings" />
           ) : (
             <Card>
+              {!IS_PLATFORM && (
+                <CardContent>
+                  <Admonition
+                    type="default"
+                    title="These settings cannot be changed from Studio yet"
+                    description="The values below are the defaults Realtime starts with. On a self-hosted server Realtime is configured where Socket is installed, in docker-compose.yml."
+                  />
+                </CardContent>
+              )}
               <CardContent className="space-y-4">
                 <FormField_Shadcn_
                   control={form.control}
@@ -355,7 +368,7 @@ export const RealtimeSettings = () => {
                         </FormItemLayout>
                       )}
                     />
-                    {isSuccessOrganization && !isUsageBillingEnabled && (
+                    {IS_PLATFORM && isSuccessOrganization && !isUsageBillingEnabled && (
                       <Admonition showIcon={false} type="default">
                         <div className="flex items-center gap-x-2">
                           <div>
@@ -409,7 +422,7 @@ export const RealtimeSettings = () => {
                         </FormItemLayout>
                       )}
                     />
-                    {isSuccessOrganization && !isUsageBillingEnabled && (
+                    {IS_PLATFORM && isSuccessOrganization && !isUsageBillingEnabled && (
                       <Admonition showIcon={false} type="default">
                         <div className="flex items-center gap-x-2">
                           <div>
@@ -463,7 +476,7 @@ export const RealtimeSettings = () => {
                         </FormItemLayout>
                       )}
                     />
-                    {isSuccessOrganization && !isUsageBillingEnabled && (
+                    {IS_PLATFORM && isSuccessOrganization && !isUsageBillingEnabled && (
                       <Admonition showIcon={false} type="default">
                         <div className="flex items-center gap-x-2">
                           <div>
@@ -496,7 +509,7 @@ export const RealtimeSettings = () => {
 
               <CardFooter className="justify-between">
                 <div>
-                  {isPermissionsLoaded && !canUpdateConfig && (
+                  {isPermissionsLoaded && !hasUpdatePermission && (
                     <p className="text-sm text-foreground-light">
                       You need additional permissions to update realtime settings
                     </p>

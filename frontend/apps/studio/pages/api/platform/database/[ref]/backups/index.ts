@@ -6,7 +6,6 @@ import {
   createBackup,
   getBackupStatus,
 } from '@/lib/api/self-hosted/backups'
-import { currentStack } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -25,18 +24,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 }
 
 async function handleGet(res: NextApiResponse) {
-  // Backups are of the default database. A project with its own stack has none yet,
-  // and must not be shown another project's.
-  if (currentStack().kind !== 'default') {
-    return res.status(200).json({
-      region: process.env.DEFAULT_REGION || 'local',
-      walg_enabled: false,
-      pitr_enabled: false,
-      backups: [],
-      physical_backup_data: {},
-    })
-  }
-
   const status = await getBackupStatus()
 
   return res.status(200).json({
@@ -58,12 +45,6 @@ async function handleGet(res: NextApiResponse) {
 
 /** Starts a backup and answers at once: a large database outlasts any proxy timeout. */
 async function handlePost(res: NextApiResponse) {
-  if (currentStack().kind !== 'default') {
-    return res.status(409).json({
-      error: { message: 'Backups cover the default project only for now.' },
-    })
-  }
-
   const { enabled, running } = await getBackupStatus()
   if (!enabled || running) {
     return res.status(409).json({

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'common'
 import {
   Activity,
@@ -44,6 +45,8 @@ import {
 } from 'ui'
 import { CodeBlock } from 'ui-patterns/CodeBlock'
 
+import { clusterTotals, describePrimaryNode } from '@/components/interfaces/Infrastructure/primaryNode'
+import type { ServerResourcesData } from '@/components/interfaces/Infrastructure/ServerResourcesDashboard'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
 import type { NextPageWithLayout } from '@/types'
@@ -108,6 +111,17 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
 
   // View Task Output State
   const [viewTask, setViewTask] = useState<ComputeTask | null>(null)
+
+  // This server's own CPU, memory and system, as it measures them.
+  const { data: serverResources } = useQuery<ServerResourcesData>({
+    queryKey: ['server-infrastructure-resources'],
+    queryFn: async () => {
+      const res = await fetch('/api/platform/infrastructure/server-resources')
+      if (!res.ok) throw new Error('Failed to fetch server infrastructure resources')
+      return res.json()
+    },
+    staleTime: 60_000,
+  })
 
   const fetchNodes = async () => {
     try {
@@ -228,8 +242,8 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
   }
 
   // Aggregate stats
-  const totalCores = 4 + nodes.reduce((sum, n) => sum + (n.cpu_cores || 1), 0)
-  const totalMemGB = Math.round(24 + nodes.reduce((sum, n) => sum + (n.memory_total_mb || 1024) / 1024, 0))
+  const primaryNode = describePrimaryNode(serverResources)
+  const { cores: totalCores, memoryGb: totalMemGB } = clusterTotals(primaryNode, nodes)
   const onlineCount = 1 + nodes.filter((n) => n.status === 'online').length
 
   const hubUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'
@@ -307,10 +321,12 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
             <Cpu size={15} className="text-primary" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-foreground">{totalCores}</span>
+            <span className="text-2xl font-bold text-foreground">
+              {primaryNode.known ? totalCores : '–'}
+            </span>
             <span className="text-xs text-foreground-lighter">vCPU / Cores</span>
           </div>
-          <p className="text-[11px] text-foreground-lighter mt-1">ARM64 + x86_64 mixed architecture</p>
+          <p className="text-[11px] text-foreground-lighter mt-1">This server and connected workers</p>
         </Card>
 
         <Card className="p-4 border-border/80">
@@ -319,7 +335,9 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
             <Activity size={15} className="text-primary" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-foreground">{totalMemGB}</span>
+            <span className="text-2xl font-bold text-foreground">
+              {primaryNode.known ? totalMemGB : '–'}
+            </span>
             <span className="text-xs text-foreground-lighter">GB Cluster Memory</span>
           </div>
           <p className="text-[11px] text-foreground-lighter mt-1">Distributed memory pool</p>
@@ -429,22 +447,31 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
                   <Badge variant="success" className="text-[10px] py-0 px-1.5">
                     Controller & DB
                   </Badge>
-                  <Badge variant="outline" className="text-[10px] py-0 px-1.5 font-mono text-primary border-primary/30">
-                    Host: 161.118.224.130
-                  </Badge>
+                  {primaryNode.host && (
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] py-0 px-1.5 font-mono text-primary border-primary/30"
+                    >
+                      Host: {primaryNode.host}
+                    </Badge>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-foreground-lighter font-mono">
                   <span className="flex items-center gap-1 text-foreground-light">
-                    <Cpu size={12} /> 4 OCPU ARM64
+                    <Cpu size={12} /> {primaryNode.cpuLabel}
                   </span>
                   <span>•</span>
                   <span className="flex items-center gap-1">
-                    <Activity size={12} /> 24 GB RAM
+                    <Activity size={12} /> {primaryNode.memoryLabel}
                   </span>
-                  <span>•</span>
-                  <span className="flex items-center gap-1">
-                    <Globe size={12} /> Ubuntu 24.04 LTS (Docker Swarm)
-                  </span>
+                  {primaryNode.osLabel && (
+                    <>
+                      <span>•</span>
+                      <span className="flex items-center gap-1">
+                        <Globe size={12} /> {primaryNode.osLabel}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 

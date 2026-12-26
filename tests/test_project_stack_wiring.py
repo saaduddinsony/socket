@@ -49,3 +49,30 @@ def test_operator_can_set_the_project_limit():
     helper = _service_block(_compose_text(), "provisioner")
     assert "SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}" in helper
     assert "SOCKET_MAX_PROJECTS=5" in (OSS / ".env.example").read_text()
+
+
+def test_a_project_can_be_restored_by_its_id_only():
+    """restore-backup.sh builds container names from --project, so it must check the ID first."""
+    script = (OSS / "restore-backup.sh").read_text()
+    check = script.index("[[ $project =~ ^[a-z][a-z0-9]{3,39}$ ]]")
+    assert check < script.index("DB=socket-$project-db")
+    assert "BACKUP_DIR=/app/backups/projects/$project" in script
+    # Only that project's services are stopped
+    assert 'services_pattern="^socket-$project-(auth|rest|storage)\\$"' in script
+
+
+def test_scheduler_backs_up_projects_with_their_own_stack():
+    studio = OSS / "frontend/apps/studio/lib/api/self-hosted"
+    assert "runProjectBackupsIfDue()" in (studio / "scheduler.ts").read_text()
+    assert "removeProjectBackups(project.ref)" in (studio / "metadata.ts").read_text()
+
+
+def test_restore_reads_the_backup_with_studios_tools():
+    """The database containers cannot read a dump written by Studio's newer pg_dump."""
+    script = (OSS / "restore-backup.sh").read_text()
+    assert 'docker exec -i "$STUDIO" sh -s' in script
+    assert 'docker exec "$DB" pg_restore' not in script
+    assert "transaction_timeout" in script and "restrict" in script
+    # A step that fails has to reach undo: set -e does not apply before ||
+    assert "restore_database || undo" in script
+    assert script.count("|| return 1") >= 5

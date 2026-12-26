@@ -963,7 +963,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                 <Label_Shadcn_ htmlFor="m-host">MySQL Server Host / IP</Label_Shadcn_>
                 <Input_Shadcn_
                   id="m-host"
-                  placeholder="e.g. 161.118.224.130 or mysql.myhost.com"
+                  placeholder="e.g. 203.0.113.10 or mysql.myhost.com"
                   value={formHost}
                   onChange={(e) => setFormHost(e.target.value)}
                 />

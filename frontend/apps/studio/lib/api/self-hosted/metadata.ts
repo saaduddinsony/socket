@@ -9,8 +9,10 @@ import {
   type ProjectStack,
   provisionerConfigured,
   runWithDefaultStack,
+  runWithProjectStack,
   stackOfProject,
 } from './project-stack'
+import { removeProjectBackups, runBackupIfDue } from './backups'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
@@ -1039,7 +1041,23 @@ export async function syncProjectStacks(): Promise<void> {
       })
       const authDir = projectAuthConfigDir(project.ref)
       if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
+      await removeProjectBackups(project.ref).catch(() => {})
     }
+  }
+}
+
+/**
+ * Scheduled backups of every running project with a stack of its own, one after the other.
+ * A project that fails does not stop the others; its Backups page shows the reason.
+ */
+export async function runProjectBackupsIfDue(): Promise<void> {
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+    await runWithProjectStack(stackOfProject(project), () => runBackupIfDue()).catch((error) =>
+      console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+    )
   }
 }
 

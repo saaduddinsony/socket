@@ -30,6 +30,83 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Uploaded files** · **[config]**: read this before you update a server that is deployed
+by Dokploy or another platform that clones the repository on each deployment.
+
+- **Fixed: a redeploy could delete every uploaded file.** Storage kept its files in
+  `volumes/storage`, inside the code folder. Dokploy clears that folder on every
+  deployment, also on one that fails. The database kept the file names, so the files
+  were still listed but could not be opened. Files now live in the Docker volume
+  `socket-storage`, outside the code folder.
+- **Existing files are copied, never moved.** On each start a `storage-migrate` service
+  copies what the old folder still holds into the volume, skips what is already there,
+  and leaves the old folder as it is. With `git pull` and `docker compose up -d` that
+  is all you need.
+- **On Dokploy, copy the files before you redeploy**, because the deployment clears the
+  old folder before the new version starts. This command only reads the running
+  storage container and writes to the new volume:
+
+  ```bash
+  docker run --rm --volumes-from default-storage:ro -v socket-storage:/new --network none \
+    --entrypoint python3 supabase/storage-api:v1.33.0 \
+    -c "import shutil; shutil.copytree('/var/lib/storage', '/new', dirs_exist_ok=True)"
+  ```
+- The database is not affected. It is in the volume `<app name>_default_db-data`. Its
+  name starts with the compose project name, so do not delete the app in Dokploy and
+  set it up again under a new name: the new app starts with an empty database, while
+  the old volume stays on the server.
+
+**Logs** · **[image]**
+
+- **Fixed: asking for logs no longer fails with "PROJECT_ANALYTICS_URL is required".**
+  Socket ships without a log service. The MCP `get_logs` tool now answers that logs are
+  not available on this server, and nothing is written to the Studio log.
+
+**Gateway** · **[config]**
+
+- **Fixed: 502 for up to 10 minutes after a service was recreated.** The gateway kept
+  the old address of a service that an update had recreated. It now looks the address
+  up again within 10 seconds (`KONG_DNS_VALID_TTL`).
+
+**Studio image for ARM servers** · **[image]**
+
+- **Fixed: the Studio image now runs on ARM servers (linux/arm64) as well as x86.**
+  Until now it was published for x86 only, so `docker compose pull` failed on an ARM
+  server with "no matching manifest for linux/arm64". The `provisioner` service uses the
+  same image. The other images of the stack already had both.
+- **New: `tests/stack/check.sh`** runs a fresh install through sign-in, creating a
+  project, a file upload, and a backup and restore, and the "Stack test" workflow runs it
+  on an x86 and an ARM machine. **It creates and restores projects: never run it on a
+  server with real data.** It refuses to start unless `SOCKET_STACK_CHECK=throwaway` is set.
+
+**Backups per project** · **[image]**, and **[config]** only for `restore-backup.sh`:
+pull the new Studio image. Take the new `restore-backup.sh` from the repository if you
+want to restore a project from the server.
+
+- **New: a project with a stack of its own is backed up.** It gets the same scheduled
+  backups as the default project (`SOCKET_BACKUP_INTERVAL_HOURS`,
+  `SOCKET_BACKUP_RETENTION_DAYS`), and its own Backups page with "Back up now" and
+  downloads. A backup holds that project's database: its tables, users and settings.
+  Uploaded storage files are not included, as before.
+  **This needs disk space**: about the size of each project's compressed database per
+  day, in the existing `db-backups` volume under `projects/<project id>/`. Paused
+  projects are not backed up.
+- **New: restore one project.** `./restore-backup.sh --project <project id> <backup>`
+  restores a project's database and takes only that project offline while it runs. The
+  previous database is kept next to it, as with the default project.
+- **Fixed: `restore-backup.sh` could not read backups.** It stopped with "unsupported
+  version (1.16) in file header" before changing anything, because Studio writes backups
+  with a newer `pg_dump` than the database container can read. The script now lets
+  Studio's own tools read the backup. **Take the new `restore-backup.sh` even if you have
+  only the default project**; existing backups are fine and can be restored with it.
+  A restore that fails partway now always puts the previous database back.
+  Restoring the default project also brings back Socket's list of projects from that
+  time, and the script says so before it starts.
+- **Changed:** the create screen no longer asks you to confirm that a project has no
+  backups. Deleting a project removes its backups together with its data, 7 days later,
+  and the delete warning says so.
+- The default project's backups are unchanged and stay where they are.
+
 **Sign-in page** · **[config]** and **[image]**: update the Studio image first, or
 together with `docker-compose.yml` and `volumes/api/kong.yml`. The gateway no longer
 asks for the dashboard login. If the Studio image behind it is older than the sign-in
@@ -63,9 +140,7 @@ Updating only some of them can lock you out of the dashboard.
   do not want projects to be created on a server.
   **[config]** `SOCKET_MAX_PROJECTS` (default 5) is how many such projects a server may
   hold; paused ones count, and 0 turns creating projects off.
-  **Studio does not back up these projects yet.** The create screen asks you to confirm
-  that, and the delete warning says so. Backups per project come in a later release.
-  Realtime, backups, observability, branches and the AI features still cover the default
+  Realtime, observability, branches and the AI features still cover the default
   project only, and say so on other projects.
   Projects created before this release are not changed: their data stays in the default
   database and they work as before.

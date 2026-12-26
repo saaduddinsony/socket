@@ -8,15 +8,36 @@ on:
         required: true
         type: boolean
         default: true
+      stack_test:
+        description: 'Also run the whole stack on x86 and ARM (about 20 minutes)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/powabase-studio
+
 jobs:
+  # Servers run on x86 and on ARM, so the image is built for both. A Node build under
+  # QEMU crashes, so each architecture is built on a runner of its own kind and pushed
+  # by digest. The `manifest` job then puts both under one tag.
   build:
-    name: Build & Push Studio
-    runs-on: ubuntu-latest
+    name: Build Studio (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,9 +53,78 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Lowercase Repository Owner
-        id: repo_owner
-        run: echo "OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: Lowercase image name
+        id: image
+        run: echo "NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      # With push_image off this is a trial build: both architectures are built and
+      # nothing is pushed.
+      - name: Build
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/apps/studio/Dockerfile
+          target: production
+          platforms: ${{ matrix.platform }}
+          outputs: ${{ inputs.push_image && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.image.outputs.NAME) || 'type=cacheonly' }}
+          build-args: |
+            NEXT_PUBLIC_IS_PLATFORM=false
+            NEXT_PUBLIC_SITE_URL=http://localhost:8000
+            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot
+
+      - name: Export digest
+        if: ${{ inputs.push_image }}
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          test -n "$digest" || { echo "::error::build produced no digest"; exit 1; }
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        if: ${{ inputs.push_image }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Optional: starts the whole stack with the Studio of this commit on a real x86 and a
+  # real ARM machine. It does not hold the publish back; run it before a release.
+  stack-test:
+    name: Stack test
+    if: ${{ inputs.stack_test }}
+    uses: ./.github/workflows/stack-test.yml
+
+  # Runs only when both builds passed, so a tag never points at an image that lacks an
+  # architecture.
+  manifest:
+    name: Publish Studio (amd64 + arm64)
+    if: ${{ inputs.push_image }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase image name
+        id: image
+        run: echo "NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       # `latest` moves with every build. The version does not, so an install can go
       # back to it with SOCKET_STUDIO_VERSION.
@@ -42,18 +132,25 @@ jobs:
         id: version
         run: echo "VERSION=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and Push
-        uses: docker/build-push-action@v6
-        with:
-          context: frontend
-          file: frontend/apps/studio/Dockerfile
-          target: production
-          platforms: linux/amd64
-          push: ${{ inputs.push_image }}
-          tags: |
-            ghcr.io/${{ steps.repo_owner.outputs.OWNER }}/powabase-studio:latest
-            ghcr.io/${{ steps.repo_owner.outputs.OWNER }}/powabase-studio:${{ steps.version.outputs.VERSION }}
-          build-args: |
-            NEXT_PUBLIC_IS_PLATFORM=false
-            NEXT_PUBLIC_SITE_URL=http://localhost:8000
-            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot
+      - name: Publish both architectures under one tag
+        working-directory: /tmp/digests
+        env:
+          NAME: ${{ steps.image.outputs.NAME }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          test "$(ls -1 | wc -l)" -eq 2 || { echo "::error::expected 2 digests, found: $(ls -1 | tr '\n' ' ')"; exit 1; }
+          docker buildx imagetools create -t "$NAME:latest" -t "$NAME:$VERSION" \
+            $(printf "$NAME@sha256:%s " *)
+
+      - name: Check that both architectures are there
+        env:
+          NAME: ${{ steps.image.outputs.NAME }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          for tag in latest "$VERSION"; do
+            platforms=$(docker buildx imagetools inspect "$NAME:$tag" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
+            echo "$tag: $platforms"
+            for platform in linux/amd64 linux/arm64; do
+              case " $platforms " in *" $platform "*) ;; *) echo "::error::$tag has no $platform image"; exit 1 ;; esac
+            done
+          done
