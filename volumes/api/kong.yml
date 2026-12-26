@@ -337,6 +337,8 @@ services:
   # =============================================================================
   # Project Service API routes (AI features)
   # =============================================================================
+  # These routes are for the dashboard and for your own server code: each one takes the
+  # service key only (the acl plugin below). Webhooks and health are the two exceptions.
 
   # Sources API - file uploads and extraction
   - name: project-api-sources
@@ -371,6 +373,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Internal API - service-role only (CP billing drain → GET /api/internal/mau-count).
   # Server-to-server; mirrors the sibling PS routes — key-auth validates the apikey
@@ -407,6 +414,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Knowledge Bases API - RAG configuration and search
   - name: project-api-knowledge-bases
@@ -441,6 +453,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Agents API - agent configuration and execution
   - name: project-api-agents
@@ -475,6 +492,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Context Handlers API - semantic search and context assembly
   - name: project-api-context-handlers
@@ -509,6 +531,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # AI Provider Keys API - per-project LLM provider key storage
   - name: project-api-ai-provider-keys
@@ -543,6 +570,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Sessions API - session and message management
   - name: project-api-sessions
@@ -577,6 +609,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Workflows API - workflow management and execution
   - name: project-api-workflows
@@ -611,6 +648,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Copilot API - copilot sessions, messages, and chat
   - name: project-api-copilot
@@ -645,6 +687,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Tools API - custom tool CRUD
   - name: project-api-tools
@@ -679,6 +726,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Orchestrations API - multi-agent orchestration management
   - name: project-api-orchestrations
@@ -713,6 +765,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Settings API - project-level AI configuration
   - name: project-api-settings
@@ -747,6 +804,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Config API (kb-defaults etc.)
   - name: project-api-config
@@ -781,6 +843,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Observability API - run/tool-call monitoring for the /observability dashboard.
   # project-api implements the full /api/observability/* family (health,
@@ -820,6 +887,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Database meta API (tables, openapi)
   - name: project-api-database
@@ -849,6 +921,11 @@ services:
       - name: key-auth
         config:
           hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
 
   # Webhooks API - unauthenticated webhook triggers for workflows
   - name: project-api-webhooks

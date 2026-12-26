@@ -32,13 +32,13 @@
 - **Bencho.dev Design System**: High-contrast monochrome dark/light aesthetic (`#000000` / `#FFFFFF` / `#141414`), smooth corner circular-reveal theme toggle, full-radius pill CTAs (`9999px`), flat `24–28px` cards, zero "Upgrade from Free" upsell clutter, and interactive 3D eye-tracking bot avatar.
 - **Bare-Metal Compute & Interactive Infrastructure Topology**:
   - Live VPS/server resource telemetry (`/api/platform/infrastructure/server-resources.ts`).
-  - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary + Read Replicas + `+ Add Location`, theme-aware latency pills, connector edges, Reset View, copy controls).
+  - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary node, Reset View, copy controls; the read replica boxes and `+ Add Location` are drawn but switched off until a real replica can be deployed).
   - Interactive pan/zoom `RegionalWorldMap.tsx` showing live server location.
   - **Multi-Node Compute & Remote Worker Clustering Engine** (`gateways/compute/socket-worker.sh`, no-root agent, heartbeat ingestion, distributed task dispatcher).
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
   - Remote MySQL/cPanel connector via `mysql_fdw` with foreign schema auto-sync and live table/data explorer.
-- **Full Self-Hosted Database Branching**: Sandbox schemas, `BranchDropdown` in top navigation breadcrumbs, and custom domain preview environment routing.
+- **Full Self-Hosted Database Branching**: Sandbox schemas and `BranchDropdown` in top navigation breadcrumbs. Merging and a preview address per branch are not built yet.
 - **Native AI, RAG & Visual Workflows**:
   - Integrated Sources, RAG Knowledge Bases (`pgvector`, hybrid dense + sparse vectors, GraphIndex), Autonomous AI Agents, Orchestrations, and Runs.
   - StackAI/Opal-inspired infinite canvas **Workflows** (draggable Bencho expandable action cards, multiple Webhook/Response nodes, `Cmd+K` pill search).
@@ -166,6 +166,17 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Release file**: `requires.updater` (raise `UPDATER_CONTRACT` when a release needs an updater that knows more), `requires.manual`, and `moved_mounts` for mounts a release moves on purpose.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Not Built Yet, and What the Dashboard Shows Instead
+The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
+- **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
+- **Branch address, certificate, custom domain, logs, reset, type switch**: nothing routes a branch to an address of its own, so these are shown only when `IS_PLATFORM` (`BranchManagement/BranchPanels.tsx`, `Overview.tsx`).
+- **Read replicas / Add Location**: `READ_REPLICAS_AVAILABLE = false` in `InfrastructureDiagramCanvas.tsx` hides the button and ignores replica boxes an older version kept in the browser. The drawing code stays for a real replica.
+- **Audit logs**: nothing records dashboard actions. `getSocketAuditLogs()` returns an empty list, `/account/audit` and `/org/[slug]/audit` redirect, and the account menu has no Audit Logs entry.
+- **Third-party auth** (Clerk, Firebase, Auth0, Cognito, WorkOS): no service checks such tokens. The tab is hidden, the page redirects to the providers list, and the API lists nothing and answers 501 to a write.
+- **Team invitations**: the dashboard has one shared login, so the Team page explains that instead of offering invitations. The invitation tables and API remain for the per-member login.
+- **Realtime settings**: shown read-only with a note (values are set in `docker-compose.yml`).
+- Tests: `tests/pages/honest-pages.test.tsx`, `tests/pages/api/honest-pages/`.
+
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:
 - Project Home (`/project/default`)
@@ -224,6 +235,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 25. **A one-shot service is not a broken service**: the updater's health wait treats a container that exited with 0 and has no restart policy (`storage-migrate`) as finished. A new compose variable needs a default (`tests/compose-bare-variables.txt`), because an update does not add lines to a server's `.env`.
 26. **The compose file and the Studio image are one release**:
    `docker-compose.yml` names the Studio version it was released with (`${SOCKET_STUDIO_VERSION:-<version>}`, kept equal to `version.txt` by `tests/test_compose_pinned.py`) with `pull_policy` always, because a server that holds an older image under `latest` keeps it. Servers deploy from the `stable` branch, which `release.yml` moves to the released commit after the image is published. Never point servers at `main`, and run the Release workflow right after raising the version, since `main` then names an image that does not exist yet. `build-studio.yml` publishes `edge`. The updater starts services with `--pull never` after its own pull, so going back never fetches a moved tag.
+27. **The AI routes take the service key only**:
+   Every `project-api-*` service in `volumes/api/kong.yml` except webhooks and health carries the `acl` plugin with `allow: [admin]`, and only the `service_role` consumer is in that group. The AI service itself accepts any signed-in user's token and works with full database rights, so the gateway is what keeps app users out. Studio reaches it through its own proxy with the service key. A new AI route needs the same two plugins (`tests/test_ai_routes_service_key_only.py`, `conformance/tests/ai.test.mjs`).
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
