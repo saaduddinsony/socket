@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Input_Shadcn_, Label_Shadcn_ } from 'ui'
+import { Button, Checkbox_Shadcn_, Input_Shadcn_, Label_Shadcn_ } from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
@@ -10,6 +10,7 @@ import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creat
 import { useIsBillingUiEnabled } from '@/hooks/misc/useIsBillingUiEnabled'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
 
@@ -107,8 +108,13 @@ export const NewProjectForm = ({
   // operators who only populated OPENAI_API_KEY in the platform env and
   // still want to create projects that will use Anthropic / Gemini models
   // via balance.
+  const [knowsThereAreNoBackups, setKnowsThereAreNoBackups] = useState(false)
   const isNameValid = projectName.trim().length >= 3
-  const canSubmit = isAdmin && isNameValid && !isSubmitting
+  // Self-hosted: Studio cannot back up a project with a stack of its own yet, so the
+  // person who creates one has to say that they know.
+  const needsBackupConsent = !IS_PLATFORM
+  const canSubmit =
+    isAdmin && isNameValid && !isSubmitting && (!needsBackupConsent || knowsThereAreNoBackups)
 
   function submit(keys: AIProviderKeysValue) {
     if (!isNameValid || isSubmitting) return
@@ -146,35 +152,59 @@ export const NewProjectForm = ({
       >
         <Panel.Content>
           <div className="space-y-4">
-            <Admonition
-              type="default"
-              title="Setting up a project can take a few minutes"
-              description={
-                <div className="space-y-3">
-                  <p className="text-sm leading-normal">
-                    After you click Create, we provision dedicated, isolated
-                    infrastructure for your project:
-                  </p>
-                  <ul className="pl-5 list-disc space-y-1">
-                    <li>
-                      Your own isolated PostgreSQL database (with pgvector) on dedicated storage.
-                    </li>
-                    <li>
-                      The backend API surface — PostgREST (auto-generated REST), Auth (GoTrue),
-                      Realtime, and Storage.
-                    </li>
-                    <li>
-                      The AI service pods that run your agents, RAG pipelines, and workflows: the
-                      project API plus a background worker for indexing and long-running runs.
-                    </li>
-                  </ul>
-                  <p className="text-sm leading-normal">
-                    You&apos;ll see a setup screen until everything is healthy, usually within a
-                    couple of minutes.
-                  </p>
-                </div>
-              }
-            />
+            {IS_PLATFORM ? (
+              <Admonition
+                type="default"
+                title="Setting up a project can take a few minutes"
+                description={
+                  <div className="space-y-3">
+                    <p className="text-sm leading-normal">
+                      After you click Create, we provision dedicated, isolated infrastructure for
+                      your project:
+                    </p>
+                    <ul className="pl-5 list-disc space-y-1">
+                      <li>
+                        Your own isolated PostgreSQL database (with pgvector) on dedicated storage.
+                      </li>
+                      <li>
+                        The backend API surface — PostgREST (auto-generated REST), Auth (GoTrue),
+                        Realtime, and Storage.
+                      </li>
+                      <li>
+                        The AI service pods that run your agents, RAG pipelines, and workflows: the
+                        project API plus a background worker for indexing and long-running runs.
+                      </li>
+                    </ul>
+                    <p className="text-sm leading-normal">
+                      You&apos;ll see a setup screen until everything is healthy, usually within a
+                      couple of minutes.
+                    </p>
+                  </div>
+                }
+              />
+            ) : (
+              <Admonition
+                type="default"
+                title="Every project runs on its own, on this server"
+                description={
+                  <div className="space-y-3">
+                    <p className="text-sm leading-normal">
+                      After you click Create, Socket starts a separate set of services for this
+                      project, with its own keys:
+                    </p>
+                    <ul className="pl-5 list-disc space-y-1">
+                      <li>Its own PostgreSQL database (with pgvector), on its own storage.</li>
+                      <li>Its own REST API, Auth and file Storage.</li>
+                    </ul>
+                    <p className="text-sm leading-normal">
+                      It is usually ready in under a minute and needs about 250 MB of memory.
+                      Realtime, the AI features, backups and metrics cover the default project only,
+                      for now.
+                    </p>
+                  </div>
+                }
+              />
+            )}
             <div className="space-y-1">
               <Label_Shadcn_ htmlFor="projectName">Project name</Label_Shadcn_>
               <Input_Shadcn_
@@ -190,6 +220,27 @@ export const NewProjectForm = ({
                 </p>
               )}
             </div>
+            {needsBackupConsent && (
+              <label
+                htmlFor="noBackupsYet"
+                className="grid cursor-pointer select-none grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 rounded-md border border-warning-500 bg-warning-200 px-4 py-3"
+              >
+                <Checkbox_Shadcn_
+                  id="noBackupsYet"
+                  className="mt-0.5"
+                  checked={knowsThereAreNoBackups}
+                  onCheckedChange={(value) => setKnowsThereAreNoBackups(value === true)}
+                />
+                <span className="text-sm text-foreground">
+                  I understand that Socket does not back up this project yet.
+                  <span className="mt-1 block text-foreground-light">
+                    Scheduled and manual backups in Studio cover the default project only. Until
+                    backups per project arrive, download a copy of its tables yourself from
+                    Database, Import &amp; Export.
+                  </span>
+                </span>
+              </label>
+            )}
             {computeTierEnabled && (
               <div className="space-y-1">
                 <Label_Shadcn_>Compute size</Label_Shadcn_>
@@ -206,20 +257,24 @@ export const NewProjectForm = ({
                 <ComputeUpgradeUpsell planTier={planTier} />
               </div>
             )}
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">Bring your own LLM keys (optional)</h3>
-              <p className="text-xs text-foreground-light">
-                {aiOnUsEnabled
-                  ? 'Add keys to bill your provider directly (reduces cost ~25%). Leave blank to use your platform balance.'
-                  : 'Add keys to enable agent + chat features. You can add them later in Settings → LLM Provider Keys.'}
-              </p>
-            </div>
-            <AIProviderKeysInput
-              value={aiProviderKeys}
-              onChange={setAiProviderKeys}
-              fieldErrors={keyFieldErrors}
-              hideHeader
-            />
+            {IS_PLATFORM && (
+              <>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-medium">Bring your own LLM keys (optional)</h3>
+                  <p className="text-xs text-foreground-light">
+                    {aiOnUsEnabled
+                      ? 'Add keys to bill your provider directly (reduces cost ~25%). Leave blank to use your platform balance.'
+                      : 'Add keys to enable agent + chat features. You can add them later in Settings → LLM Provider Keys.'}
+                  </p>
+                </div>
+                <AIProviderKeysInput
+                  value={aiProviderKeys}
+                  onChange={setAiProviderKeys}
+                  fieldErrors={keyFieldErrors}
+                  hideHeader
+                />
+              </>
+            )}
           </div>
         </Panel.Content>
       </Panel>

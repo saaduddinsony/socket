@@ -144,6 +144,8 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder /app/apps/studio/public ./apps/studio/public
 COPY --from=builder /app/apps/studio/.next/standalone ./
 COPY --from=builder /app/apps/studio/.next/static ./apps/studio/.next/static
+# The project helper: plain Node, no dependencies. It runs as its own service from this image.
+COPY --from=builder /app/apps/studio/provisioner ./apps/studio/provisioner
 
 # SQL Editor saved queries persist to the filesystem (SNIPPETS_MANAGEMENT_FOLDER).
 # Pre-create the dir so the chown below makes it writable by the runtime user; a

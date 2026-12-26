@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { render } from '@/tests/helpers'
 
+// The key fields and their copy belong to the hosted form; self-hosted creation has none.
+vi.mock('@/lib/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/constants')>()),
+  IS_PLATFORM: true,
+}))
+
 // Mock the feature-flag hook so the tests don't pull in the @/lib/profile
 // supabase-client chain (which fires a spurious "storage.getItem is not a
 // function" auto-refresh warning in jsdom). The `isAiOnUsEnabled` prop is

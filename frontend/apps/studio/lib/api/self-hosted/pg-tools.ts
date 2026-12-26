@@ -6,14 +6,9 @@ import type { Readable, Writable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 
-import {
-  POSTGRES_DATABASE,
-  POSTGRES_HOST,
-  POSTGRES_PASSWORD,
-  POSTGRES_PORT,
-  POSTGRES_USER_READ_WRITE,
-} from './constants'
+import { POSTGRES_HOST, POSTGRES_USER_READ_WRITE } from './constants'
 import { SqlRestoreFilter } from './sql-restore-filter'
+import { currentStack } from './project-stack'
 import { assertSelfHosted } from './util'
 
 const MAX_STDERR_LENGTH = 4000
@@ -52,15 +47,20 @@ function getToolEnv(connectionString?: string): NodeJS.ProcessEnv {
     } as unknown as NodeJS.ProcessEnv
   }
 
+  // The database of the project this request is about
+  const stack = currentStack()
   return {
     ...base,
     // Studio can sit on a network shared with other stacks, where the name `db`
     // is ambiguous, so docker-compose.yml passes the container's unique name.
-    PGHOST: process.env.POSTGRES_TOOLS_HOST || POSTGRES_HOST,
-    PGPORT: String(POSTGRES_PORT),
+    PGHOST:
+      stack.kind === 'default'
+        ? process.env.POSTGRES_TOOLS_HOST || POSTGRES_HOST
+        : stack.postgresHost,
+    PGPORT: String(stack.postgresPort),
     PGUSER: POSTGRES_USER_READ_WRITE,
-    PGPASSWORD: POSTGRES_PASSWORD,
-    PGDATABASE: POSTGRES_DATABASE,
+    PGPASSWORD: stack.postgresPassword,
+    PGDATABASE: stack.postgresDatabase,
   } as unknown as NodeJS.ProcessEnv
 }
 

@@ -4,6 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { IS_PLATFORM } from '@/lib/constants'
+import { stackEnv } from '@/lib/api/self-hosted/project-stack'
 
 // Self-host-only server-side proxy for the AI data path (Agents / Sources /
 // KnowledgeBases / Workflows / Orchestrations / Copilot / ... — everything
@@ -30,7 +31,7 @@ import { IS_PLATFORM } from '@/lib/constants'
 //    token.
 //
 // SECURITY INVARIANT: service_role never reaches the browser. It is read
-// from `process.env.SUPABASE_SERVICE_KEY` here, server-side only, and this
+// from `stackEnv().SUPABASE_SERVICE_KEY` here, server-side only, and this
 // handler OVERRIDES (never forwards) whatever Authorization header the
 // browser sent — an inbound Authorization header is never trusted or
 // relayed upstream.
@@ -68,8 +69,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return
   }
 
-  const serviceKey = process.env.SUPABASE_SERVICE_KEY
-  const supabaseUrl = process.env.SUPABASE_URL
+  const serviceKey = stackEnv().SUPABASE_SERVICE_KEY
+  const supabaseUrl = stackEnv().SUPABASE_URL
   if (!serviceKey || !supabaseUrl) {
     res.status(500).json({
       error: {

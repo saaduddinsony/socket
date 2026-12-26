@@ -218,6 +218,9 @@ export function useProjectSupabaseClient(): UseProjectSupabaseClientReturn {
       !isLoading &&
       !!project &&
       project.status === PROJECT_STATUS.ACTIVE_HEALTHY &&
+      // Self-hosted: the AI services belong to the default project. A project with a stack
+      // of its own has none yet, so nothing asks for them.
+      (project as { stack_kind?: string }).stack_kind !== 'stack' &&
       hasAiAuth(token),
   }
 }

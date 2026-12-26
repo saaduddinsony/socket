@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import { fetchGet } from '@/data/fetchers'
-import { constructHeaders } from '@/lib/api/apiHelpers'
+import { pgMetaHeaders } from '@/lib/api/self-hosted/util'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { PG_META_URL } from '@/lib/constants'
 
@@ -21,7 +21,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 }
 
 const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
-  const headers = constructHeaders(req.headers)
+  const headers = pgMetaHeaders(req.headers)
   const response = await fetchGet(`${PG_META_URL}/publications`, { headers })
 
   if (response.error) {

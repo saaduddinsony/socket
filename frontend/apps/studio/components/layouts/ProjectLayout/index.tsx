@@ -26,6 +26,8 @@ import { useMobileSheet } from '../Navigation/NavigationBar/MobileSheetContext'
 import ProductMenuBar from '../Navigation/ProductMenuBar'
 import BuildingState from './BuildingState'
 import ConnectingState from './ConnectingState'
+import { StackPausedState } from './StackPausedState'
+import { DefaultProjectOnlyState, defaultProjectOnlyFeature } from './DefaultProjectOnlyState'
 import { getSectionKeyFromPathname, MobileMenuContent } from './LayoutHeader/MobileMenuContent'
 import { LoadingState } from './LoadingState'
 import { ProjectPausedState } from './PausedState/ProjectPausedState'
@@ -165,6 +167,12 @@ export const ProjectLayout = forwardRef<HTMLDivElement, PropsWithChildren<Projec
       brandTitle
 
     const isPaused = selectedProject?.status === PROJECT_STATUS.INACTIVE
+    // Self-hosted: a paused project with a stack of its own has nothing running to show,
+    // on its home page too. Its settings stay open, so it can still be deleted.
+    const isPausedStack =
+      isPaused &&
+      (selectedProject as { stack_kind?: string } | undefined)?.stack_kind === 'stack' &&
+      !router.pathname.includes('/project/[ref]/settings')
 
     // A project whose stack is not serving has no product to show a menu for.
     // The route-supplied menu would mount its data queries (the editor's
@@ -177,7 +185,8 @@ export const ProjectLayout = forwardRef<HTMLDivElement, PropsWithChildren<Projec
       selectedProject?.status === PROJECT_STATUS.INIT_FAILED ||
       selectedProject?.status === PROJECT_STATUS.GOING_DOWN
     )
-    const routeProductMenu = isStackServing && !isProjectDetailLoading ? productMenu : undefined
+    const routeProductMenu =
+      isStackServing && !isPausedStack && !isProjectDetailLoading ? productMenu : undefined
 
     const ignorePausedState =
       router.pathname === '/project/[ref]' ||
@@ -274,7 +283,12 @@ export const ProjectLayout = forwardRef<HTMLDivElement, PropsWithChildren<Projec
                 className="h-full flex flex-col flex-1 w-full overflow-y-auto overflow-x-hidden @container"
                 ref={combinedRef}
               >
-                {showPausedState ? (
+                {isPausedStack ? (
+                  <StackPausedState
+                    projectRef={selectedProject?.ref ?? ''}
+                    name={selectedProject?.name}
+                  />
+                ) : showPausedState ? (
                   <div className="mx-auto my-16 w-full h-full max-w-7xl flex items-center">
                     <div className="w-full">
                       <ProjectPausedState product={product} />
@@ -413,6 +427,14 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
   // trip. `isLoading` is "no data yet AND fetching": a detail that has failed,
   // or a route that skips the detail request, still falls through as before.
   if (!isHomePage && isProjectDetailLoading) return <LogoLoader />
+
+  // Self-hosted: a project with a stack of its own does not borrow the default project's data
+  const defaultOnlyFeature = defaultProjectOnlyFeature(router.pathname)
+  if (defaultOnlyFeature && (selectedProject as { stack_kind?: string })?.stack_kind === 'stack') {
+    return (
+      <DefaultProjectOnlyState feature={defaultOnlyFeature} projectName={selectedProject?.name} />
+    )
+  }
 
   if (isRestarting && !isBackupsPage) {
     return <RestartingState />

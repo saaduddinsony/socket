@@ -234,6 +234,7 @@ services:
       KONG_METRICS_URL: http://default-kong:8100/metrics
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
+      SOCKET_PROVISIONER_URL: http://default-provisioner:3002
       # What the auth service starts with, so that Studio shows the real values. Keep
       # these the same as in the auth service (tests/test_auth_settings_parity.py).
       GOTRUE_SITE_URL: ${SITE_URL}
@@ -356,6 +357,36 @@ services:
       - default
       - dokploy-network
     # NO ports: — reachable only via the Kong dashboard route above.
+
+  # Creates, starts, stops and removes the containers of a project's own stack.
+  # It is the only service with access to Docker, and only Studio can call it.
+  provisioner:
+    container_name: default-provisioner
+    restart: unless-stopped
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-latest}
+    user: root
+    command: ["node", "apps/studio/provisioner/server.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3002/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    # This service can start containers, which makes it as powerful as root on the server.
+    # It has no published port, takes a fixed set of requests from Studio only, and gets
+    # nothing else: no extra privileges, no writable filesystem.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      # How many projects with a stack of their own this server may hold. 0 turns creation off.
+      SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 
   auth:
     container_name: default-auth

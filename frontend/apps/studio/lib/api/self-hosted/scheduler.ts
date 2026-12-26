@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 
 const TICK = 60 * 1000
@@ -12,6 +13,9 @@ export function startScheduler() {
   shared.__socketScheduler = setInterval(() => {
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
     recordSample().catch((error) => console.error('Could not record metrics:', error))
+    syncProjectStacks().catch((error) =>
+      console.error('Could not check the project stacks:', error)
+    )
   }, TICK)
   shared.__socketScheduler.unref()
 }

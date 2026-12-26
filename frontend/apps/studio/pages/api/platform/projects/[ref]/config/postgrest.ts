@@ -3,6 +3,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { getSocketProjectByRef } from '@/lib/api/self-hosted/metadata'
+import { stackEnv } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -23,12 +24,17 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
   const projectRef = (typeof ref === 'string' ? ref : ref?.[0]) || 'default'
 
   let projectSchema = 'public'
-  let jwtSecret = process.env.AUTH_JWT_SECRET ?? 'super-secret-jwt-token-with-at-least-32-characters-long'
+  let jwtSecret =
+    stackEnv().AUTH_JWT_SECRET ?? 'super-secret-jwt-token-with-at-least-32-characters-long'
 
   try {
     const project = await getSocketProjectByRef(projectRef)
     if (project) {
-      projectSchema = project.db_schema || (project.ref === 'default' ? 'public' : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
+      projectSchema =
+        project.db_schema ||
+        (project.ref === 'default'
+          ? 'public'
+          : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
       if (project.jwt_secret) jwtSecret = project.jwt_secret
     }
   } catch (err) {

@@ -1,0 +1,331 @@
+// Socket's project helper: the only service that may talk to Docker.
+// It creates, starts, stops and removes the containers of a project's own stack,
+// and tells the gateway about them. Studio is its only caller.
+
+import crypto from 'node:crypto'
+import http from 'node:http'
+
+import { docker, DockerError, execIn, inspectContainer } from './docker.mjs'
+import { mergeKongConfig } from './kong.mjs'
+import {
+  assertProjectRef,
+  buildProjectContainers,
+  maxProjects,
+  projectRefsFromContainerNames,
+  projectNames,
+  projectVolumes,
+  PROJECT_ROLES,
+} from './spec.mjs'
+
+const PORT = Number(process.env.PROVISIONER_PORT || 3002)
+const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
+const KONG = process.env.KONG_CONTAINER || `${PREFIX}kong`
+const KONG_BASE_CONFIG = '/home/kong/kong.yml'
+const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
+
+export function provisionerToken(jwtSecret) {
+  return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
+const jobs = new Map()
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function baseStack() {
+  const base = {}
+  for (const role of PROJECT_ROLES) {
+    base[role] = await inspectContainer(`${PREFIX}${role}`)
+    if (!base[role])
+      throw new HttpError(503, `The default ${role} container (${PREFIX}${role}) was not found`)
+  }
+  const networks = base.db.NetworkSettings?.Networks || {}
+  const network = Object.keys(networks).find((name) =>
+    (networks[name].Aliases || []).includes('db')
+  )
+  if (!network) throw new HttpError(503, 'The network of the default stack was not found')
+  return { base, network }
+}
+
+async function waitHealthy(name, seconds) {
+  const deadline = Date.now() + seconds * 1000
+  for (;;) {
+    const info = await inspectContainer(name)
+    if (!info) throw new Error(`${name} disappeared while starting`)
+    const health = info.State.Health?.Status
+    if (info.State.Running && (health === 'healthy' || health === undefined)) return
+    if (info.State.Status === 'exited' || info.State.Status === 'dead') {
+      throw new Error(`${name} stopped while starting (exit code ${info.State.ExitCode})`)
+    }
+    if (Date.now() > deadline) throw new Error(`${name} was not ready after ${seconds} seconds`)
+    await sleep(2000)
+  }
+}
+
+async function volumeExists(name) {
+  const { status } = await docker('GET', `/volumes/${name}`, undefined, { allow: [404] })
+  return status === 200
+}
+
+async function removeContainers(ref) {
+  const names = projectNames(ref)
+  // Clients first, the database last
+  for (const role of [...PROJECT_ROLES].reverse()) {
+    await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
+  }
+}
+
+async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
+  const job = { state: 'running', step: 'Reading the default stack' }
+  jobs.set(ref, job)
+  const createdVolumes = []
+  try {
+    const { base, network } = await baseStack()
+    const containers = buildProjectContainers({
+      ref,
+      base,
+      network,
+      secrets,
+      apiExternalUrl,
+      dbMemoryMb,
+    })
+
+    for (const volume of projectVolumes(ref)) {
+      if (await volumeExists(volume)) continue
+      await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
+      createdVolumes.push(volume)
+    }
+
+    for (const { role, name, body } of containers) {
+      job.step = `Starting ${role}`
+      await docker('POST', `/containers/create?name=${name}`, body)
+      await docker('POST', `/containers/${name}/start`)
+      await waitHealthy(name, role === 'db' ? 240 : 120)
+    }
+    job.state = 'done'
+    job.step = 'Ready'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
+    // Leave nothing half-made behind. Volumes that existed before this attempt hold data and stay.
+    await removeContainers(ref).catch(() => {})
+    for (const volume of createdVolumes) {
+      await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404, 409] }).catch(() => {})
+    }
+  }
+}
+
+async function projectStatus(ref) {
+  const names = projectNames(ref)
+  const containers = {}
+  for (const role of PROJECT_ROLES) {
+    const info = await inspectContainer(names[role])
+    containers[role] = info
+      ? {
+          state: info.State.Status,
+          health: info.State.Health?.Status ?? null,
+          memoryLimit: info.HostConfig.Memory || 0,
+        }
+      : null
+  }
+  const volumes = {}
+  for (const volume of projectVolumes(ref)) volumes[volume] = await volumeExists(volume)
+  return { ref, containers, volumes, job: jobs.get(ref) ?? null }
+}
+
+async function setRunning(ref, running) {
+  const names = projectNames(ref)
+  const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
+  for (const role of order) {
+    const { status } = await docker(
+      'POST',
+      `/containers/${names[role]}/${running ? 'start' : 'stop'}`,
+      undefined,
+      {
+        allow: [304, 404],
+      }
+    )
+    if (status === 404) throw new HttpError(404, `Project ${ref} has no ${role} container`)
+    if (running) await waitHealthy(names[role], role === 'db' ? 240 : 120)
+  }
+}
+
+async function removeProject(ref, withData) {
+  await removeContainers(ref)
+  if (!withData) return
+  for (const volume of projectVolumes(ref)) {
+    await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
+  }
+}
+
+let appliedHash = null
+
+async function syncGateway(projects) {
+  const first = projects[0]
+  const hash = crypto.createHash('sha256').update(JSON.stringify(projects)).digest('hex')
+  if (hash === appliedHash) {
+    // The gateway forgets project routes when it restarts
+    if (!first) return { applied: false }
+    const check = await execIn(KONG, [
+      'wget',
+      '-qO-',
+      `http://127.0.0.1:8001/services/p-${first.ref}-rest`,
+    ])
+    if (check.exitCode === 0) return { applied: false }
+  } else if (!first && appliedHash === null) {
+    return { applied: false }
+  }
+
+  const base = await execIn(KONG, ['cat', KONG_BASE_CONFIG])
+  if (base.exitCode !== 0 || !base.output.includes('services:')) {
+    throw new HttpError(502, 'The gateway configuration could not be read')
+  }
+  const encoded = Buffer.from(mergeKongConfig(base.output, projects)).toString('base64')
+  const target = '/tmp/socket-kong.yml'
+  await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
+  for (let at = 0; at < encoded.length; at += 60000) {
+    const write = await execIn(
+      KONG,
+      ['sh', '-c', `printf %s "$PART" >> ${target}.b64`],
+      [`PART=${encoded.slice(at, at + 60000)}`]
+    )
+    if (write.exitCode !== 0)
+      throw new HttpError(502, 'The gateway configuration could not be written')
+  }
+  const load = await execIn(KONG, [
+    'sh',
+    '-c',
+    `base64 -d ${target}.b64 > ${target} && wget -qO /dev/null --header 'Content-Type: text/yaml' --post-file ${target} http://127.0.0.1:8001/config`,
+  ])
+  if (load.exitCode !== 0) {
+    throw new HttpError(
+      502,
+      `The gateway refused the new configuration: ${load.output.trim().slice(0, 300)}`
+    )
+  }
+  appliedHash = hash
+  return { applied: true }
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > 1024 * 1024) reject(new HttpError(413, 'The request is too large'))
+      else chunks.push(chunk)
+    })
+    request.on('end', () => {
+      if (!chunks.length) return resolve({})
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(new HttpError(400, 'The request is not valid JSON'))
+      }
+    })
+    request.on('error', reject)
+  })
+}
+
+function authorized(request, token) {
+  const given = Buffer.from(String(request.headers.authorization || ''))
+  const expected = Buffer.from(`Bearer ${token}`)
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected)
+}
+
+async function existingProjectRefs() {
+  const filters = encodeURIComponent(JSON.stringify({ name: ['^/socket-'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  return projectRefsFromContainerNames((data ?? []).flatMap((container) => container.Names ?? []))
+}
+
+async function route(request) {
+  const url = new URL(request.url, 'http://provisioner')
+  const parts = url.pathname.split('/').filter(Boolean)
+  const method = request.method
+
+  if (method === 'POST' && url.pathname === '/gateway') {
+    const body = await readBody(request)
+    if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
+    return [200, await syncGateway(body.projects)]
+  }
+
+  if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
+
+  if (method === 'POST' && parts.length === 1) {
+    const body = await readBody(request)
+    const ref = assertProjectRef(body.ref)
+    if (jobs.get(ref)?.state === 'running')
+      throw new HttpError(409, `Project ${ref} is already being created`)
+    if (await inspectContainer(projectNames(ref).db))
+      throw new HttpError(409, `Project ${ref} already has a stack`)
+    // Paused projects count too: they keep their place and can be resumed at any time
+    const existing = await existingProjectRefs()
+    const beingCreated = [...jobs].filter(
+      ([other, job]) => job.state === 'running' && !existing.includes(other)
+    ).length
+    if (existing.length + beingCreated >= MAX_PROJECTS) {
+      throw new HttpError(
+        409,
+        MAX_PROJECTS === 0
+          ? 'Creating projects is turned off on this server (SOCKET_MAX_PROJECTS=0).'
+          : `This server is set to hold at most ${MAX_PROJECTS} projects besides the default one, and it has ${existing.length + beingCreated}. Delete a project, or raise SOCKET_MAX_PROJECTS in the .env file and run docker compose up -d. Each running project needs about 250 MB of memory.`
+      )
+    }
+    // Fail on bad input now, not in the background
+    const { base, network } = await baseStack()
+    buildProjectContainers({ ...body, ref, base, network })
+    void createProject({ ...body, ref })
+    return [202, { ref, started: true }]
+  }
+
+  const ref = assertProjectRef(parts[1])
+  if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
+  if (method === 'POST' && parts[2] === 'stop')
+    return [200, (await setRunning(ref, false), { ref, running: false })]
+  if (method === 'POST' && parts[2] === 'start')
+    return [200, (await setRunning(ref, true), { ref, running: true })]
+  if (method === 'DELETE' && parts.length === 2) {
+    if (jobs.get(ref)?.state === 'running')
+      throw new HttpError(409, `Project ${ref} is still being created`)
+    await removeProject(ref, url.searchParams.get('data') === 'delete')
+    jobs.delete(ref)
+    return [200, { ref, removed: true }]
+  }
+  throw new HttpError(404, 'Not found')
+}
+
+export function startProvisioner({ jwtSecret = process.env.JWT_SECRET, port = PORT } = {}) {
+  if (!jwtSecret) throw new Error('JWT_SECRET is not set')
+  const token = provisionerToken(jwtSecret)
+  const server = http.createServer(async (request, response) => {
+    const send = (status, body) => {
+      response.writeHead(status, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify(body))
+    }
+    if (request.method === 'GET' && request.url === '/health') return send(200, { ok: true })
+    if (!authorized(request, token)) return send(401, { error: 'Unauthorized' })
+    try {
+      const [status, body] = await route(request)
+      send(status, body)
+    } catch (error) {
+      const status = error instanceof HttpError || error instanceof DockerError ? error.status : 400
+      send(status || 500, { error: error.message })
+    }
+  })
+  server.listen(port, '0.0.0.0')
+  return server
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  startProvisioner()
+  console.log(`Socket project helper listening on ${PORT}`)
+}

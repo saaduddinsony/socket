@@ -3,23 +3,16 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import { IS_PLATFORM } from '../constants'
 import { apiAuthenticate } from './apiAuthenticate'
+import { isResponseOk } from './isResponseOk'
+import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
+import { runWithProjectStack } from './self-hosted/project-stack'
 import { ResponseError, ResponseFailure } from '@/types'
 
-export function isResponseOk<T>(response: T | ResponseFailure | undefined): response is T {
-  if (response === undefined || response === null) {
-    return false
-  }
+// Lives in its own file, so that browser code can use it without the server-only parts below
+export { isResponseOk } from './isResponseOk'
 
-  if (response instanceof ResponseError) {
-    return false
-  }
-
-  if (typeof response === 'object' && 'error' in response && Boolean(response.error)) {
-    return false
-  }
-
-  return true
-}
+const PROJECT_ITSELF =
+  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches))?\/?(\?.*)?$/
 
 // Purpose of this apiWrapper is to function like a global catchall for ANY errors
 // It's a safety net as the API service should never drop, nor fail
@@ -50,8 +43,24 @@ async function apiWrapper(
       claims = response
     }
 
+    // Self-hosted: everything the handler calls talks to the stack of the project in the address
+    const ref = !IS_PLATFORM && typeof req.query?.ref === 'string' ? req.query.ref : undefined
+    if (ref && ref !== 'default') {
+      const stack = await getProjectStack(ref)
+      // A paused project has no services to ask. Only the routes about the project itself
+      // (its details, keys, status, resume and delete) still answer.
+      if (isProjectStackPaused(ref) && !PROJECT_ITSELF.test(req.url ?? '')) {
+        const message = 'This project is paused'
+        return res.status(503).json({ message, error: { message } })
+      }
+      return runWithProjectStack(stack, () => handler(req, res, claims))
+    }
+
     return handler(req, res, claims)
   } catch (error) {
+    if (error instanceof ProjectRemovedError) {
+      return res.status(404).json({ error: { message: error.message } })
+    }
     return res.status(500).json({ error })
   }
 }

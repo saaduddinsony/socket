@@ -1,0 +1,213 @@
+// Which stack a request talks to.
+//
+// The default project is the stack Socket was installed with. Every other project created
+// since has containers of its own: database, Auth, Data API and storage. An API route runs
+// inside `runWithProjectStack`, and everything it calls reads the addresses and keys of
+// that project from `currentStack()` instead of the environment.
+
+import { AsyncLocalStorage } from 'node:async_hooks'
+import crypto from 'node:crypto'
+
+import { constructHeaders } from '../apiHelpers'
+import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } from './constants'
+
+export type ProjectStackKind = 'default' | 'stack'
+
+export type ProjectStack = {
+  ref: string
+  kind: ProjectStackKind
+  postgresHost: string
+  postgresPort: number
+  postgresPassword: string
+  postgresDatabase: string
+  /** The gateway address of this project, as Studio reaches it */
+  apiUrl: string
+  /** The gateway address of this project, as its users reach it */
+  publicUrl: string
+  anonKey: string
+  serviceKey: string
+  jwtSecret: string
+}
+
+/** A project row that has a stack of its own */
+export type StackProjectRow = {
+  ref: string
+  stack_kind?: string | null
+  db_password?: string | null
+  jwt_secret?: string | null
+  anon_key?: string | null
+  service_role_key?: string | null
+}
+
+const storage = new AsyncLocalStorage<ProjectStack>()
+
+const trimSlash = (value: string) => value.replace(/\/+$/, '')
+
+export function defaultStack(): ProjectStack {
+  return {
+    ref: 'default',
+    kind: 'default',
+    postgresHost: POSTGRES_HOST,
+    postgresPort: POSTGRES_PORT,
+    postgresPassword: POSTGRES_PASSWORD,
+    postgresDatabase: POSTGRES_DATABASE,
+    apiUrl: trimSlash(process.env.SUPABASE_URL || ''),
+    publicUrl: trimSlash(process.env.SUPABASE_PUBLIC_URL || ''),
+    anonKey: process.env.SUPABASE_ANON_KEY || '',
+    serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
+    jwtSecret: process.env.AUTH_JWT_SECRET || '',
+  }
+}
+
+export const projectContainerHost = (ref: string, role: 'db' | 'auth' | 'rest' | 'storage') =>
+  `socket-${ref}-${role}`
+
+export function hasOwnStack(project: StackProjectRow | null | undefined): boolean {
+  return (
+    !!project &&
+    project.ref !== 'default' &&
+    project.stack_kind === 'stack' &&
+    !!project.db_password &&
+    !!project.jwt_secret &&
+    !!project.anon_key &&
+    !!project.service_role_key
+  )
+}
+
+export function stackOfProject(project: StackProjectRow): ProjectStack {
+  const base = defaultStack()
+  if (!hasOwnStack(project)) return base
+  return {
+    ref: project.ref,
+    kind: 'stack',
+    postgresHost: projectContainerHost(project.ref, 'db'),
+    postgresPort: 5432,
+    postgresPassword: project.db_password!,
+    postgresDatabase: base.postgresDatabase,
+    apiUrl: `${base.apiUrl}/projects/${project.ref}`,
+    publicUrl: `${base.publicUrl}/projects/${project.ref}`,
+    anonKey: project.anon_key!,
+    serviceKey: project.service_role_key!,
+    jwtSecret: project.jwt_secret!,
+  }
+}
+
+/** The stack of the project this request is about. Outside a request: the default stack. */
+export function currentStack(): ProjectStack {
+  return storage.getStore() ?? defaultStack()
+}
+
+export function runWithProjectStack<T>(stack: ProjectStack, fn: () => T): T {
+  return storage.run(stack, fn)
+}
+
+/** Socket's own tables live in the default database, whatever project a request is about. */
+export function runWithDefaultStack<T>(fn: () => T): T {
+  return storage.run(defaultStack(), fn)
+}
+
+/**
+ * What used to be read from `process.env`, for the project of the current request.
+ * Read it inside a handler, never at module level.
+ */
+export function stackEnv() {
+  const stack = currentStack()
+  // An unset value stays undefined, as in `process.env`, so that `??` fallbacks keep working
+  const value = (text: string): string | undefined => text || undefined
+  return {
+    SUPABASE_URL: value(stack.apiUrl),
+    SUPABASE_PUBLIC_URL: value(stack.publicUrl),
+    SUPABASE_ANON_KEY: value(stack.anonKey),
+    SUPABASE_SERVICE_KEY: value(stack.serviceKey),
+    AUTH_JWT_SECRET: value(stack.jwtSecret),
+    POSTGRES_PASSWORD: value(stack.postgresPassword),
+  }
+}
+
+/** The public host of the current project's API, with its path: what clients put after `https://`. */
+export function stackEndpoint(stack: ProjectStack = currentStack()) {
+  const fallback = new URL(process.env.SUPABASE_PUBLIC_URL || 'http://localhost:8000')
+  if (stack.kind === 'default') return fallback.host
+  return `${fallback.host}/projects/${stack.ref}`
+}
+
+export function stackRestUrl(stack: ProjectStack = currentStack()) {
+  const fallback = new URL(process.env.SUPABASE_PUBLIC_URL || 'http://localhost:8000')
+  return `${fallback.protocol}//${stackEndpoint(stack)}/rest/v1/`
+}
+
+export function stackConnectionString(user: string, stack: ProjectStack = currentStack()) {
+  return `postgresql://${user}:${stack.postgresPassword}@${stack.postgresHost}:${stack.postgresPort}/${stack.postgresDatabase}`
+}
+
+/**
+ * Headers for a request to the shared database tools service. For a project with its own
+ * stack they name that project's database; without them the service uses the default one.
+ */
+export function constructPgMetaHeaders(
+  headers: { [prop: string]: any },
+  encrypt: (value: string) => string,
+  user: string
+) {
+  const stack = currentStack()
+  if (stack.kind === 'default') return constructHeaders(headers)
+  return constructHeaders({
+    ...headers,
+    'x-connection-encrypted': encrypt(stackConnectionString(user, stack)),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// The project helper service
+// ---------------------------------------------------------------------------
+
+export function provisionerToken(jwtSecret: string) {
+  return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
+}
+
+export class ProvisionerError extends Error {
+  constructor(
+    public status: number,
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+export const provisionerConfigured = () => !!process.env.SOCKET_PROVISIONER_URL
+
+export async function callProvisioner<T = any>(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  body?: unknown
+): Promise<T> {
+  const url = process.env.SOCKET_PROVISIONER_URL
+  const secret = process.env.AUTH_JWT_SECRET
+  if (!url || !secret) {
+    throw new ProvisionerError(
+      503,
+      'This server cannot run a stack per project yet. Update docker-compose.yml to the current release, which adds the provisioner service, and start it.'
+    )
+  }
+  let response: Response
+  try {
+    response = await fetch(`${trimSlash(url)}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${provisionerToken(secret)}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ProvisionerError(503, 'The project helper service is not running')
+  }
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new ProvisionerError(
+      response.status,
+      result?.error || `The project helper answered ${response.status}`
+    )
+  }
+  return result as T
+}

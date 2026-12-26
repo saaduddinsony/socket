@@ -8,6 +8,7 @@ import {
   PROJECT_ENDPOINT_PROTOCOL,
   PROJECT_REST_URL,
 } from '@/lib/constants/api'
+import { stackEndpoint, stackEnv, stackRestUrl } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -28,8 +29,8 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   const projectRef = (typeof ref === 'string' ? ref : ref?.[0]) || 'default'
 
   let dbSchema = 'public'
-  let anonKey = process.env.SUPABASE_ANON_KEY || ''
-  let serviceRoleKey = process.env.SUPABASE_SERVICE_KEY || ''
+  let anonKey = stackEnv().SUPABASE_ANON_KEY || ''
+  let serviceRoleKey = stackEnv().SUPABASE_SERVICE_KEY || ''
   let projectName = DEFAULT_PROJECT.name
   let projectId = 1
 
@@ -38,7 +39,11 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     if (project) {
       projectId = project.id
       projectName = project.name
-      dbSchema = project.db_schema || (project.ref === 'default' ? 'public' : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
+      dbSchema =
+        project.db_schema ||
+        (project.ref === 'default'
+          ? 'public'
+          : `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`)
       if (project.anon_key) anonKey = project.anon_key
       if (project.service_role_key) serviceRoleKey = project.service_role_key
     }
@@ -65,7 +70,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
           app: { id: 1, name: 'Auto API' },
           app_config: {
             db_schema: dbSchema,
-            endpoint: PROJECT_ENDPOINT,
+            endpoint: stackEndpoint(),
             realtime_enabled: true,
           },
           service_api_keys: [
@@ -90,12 +95,12 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
       app: { id: 1, name: 'Auto API' },
       app_config: {
         db_schema: dbSchema,
-        endpoint: PROJECT_ENDPOINT,
+        endpoint: stackEndpoint(),
         realtime_enabled: true,
       },
       protocol: PROJECT_ENDPOINT_PROTOCOL,
-      endpoint: PROJECT_ENDPOINT,
-      restUrl: PROJECT_REST_URL,
+      endpoint: stackEndpoint(),
+      restUrl: stackRestUrl(),
       defaultApiKey: anonKey,
       serviceApiKey: serviceRoleKey,
       service_api_keys: [

@@ -1,10 +1,8 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import {
-  createSocketProject,
-  getSocketProjects,
-} from '@/lib/api/self-hosted/metadata'
+import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
+import { createSocketProject, getSocketProjects } from '@/lib/api/self-hosted/metadata'
 import { PROJECT_REST_URL } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -72,12 +70,18 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
       organizationSlug: organization_slug || organizationSlug,
     })
 
+    const { db_password: _dbPassword, ...publicProject } = project
     return res.status(201).json({
-      ...project,
+      ...publicProject,
       connectionString: '',
       restUrl: PROJECT_REST_URL,
     })
   } catch (error: any) {
-    return res.status(500).json({ error: { message: error.message || 'Failed to create project' } })
+    const status = error instanceof ProvisionerError ? error.status : 500
+    return res.status(status).json({
+      // The dashboard shows `message`; `error` is what the other routes answer with
+      message: error.message || 'Failed to create project',
+      error: { message: error.message || 'Failed to create project' },
+    })
   }
 }
