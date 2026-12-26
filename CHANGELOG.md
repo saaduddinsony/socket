@@ -54,6 +54,18 @@ untested; the pins are validated together.
   billing note on Third-Party Auth are gone.
 - The image build no longer lists Project Copilot as switched off. Studio ignored that
   entry, so nothing changes: Copilot stays on.
+**Updates** · **[config]** · **[image]**
+
+- **New: update Socket from the dashboard.** Settings → Updates shows the installed
+  version and the newest release, and installs it with one button: it backs up the
+  database, replaces `docker-compose.yml`, the gateway file and the images together,
+  and goes back by itself if the new version does not start. Database, uploaded files,
+  keys and `.env` secrets are not touched. See "Updating Socket" in the README.
+- Releases now have a version number. `SOCKET_STUDIO_VERSION` in `.env` can be set to
+  one; the updater sets it for you.
+- New optional settings: `SOCKET_UPDATE_CHECK`, `SOCKET_UPDATE_REPO`,
+  `SOCKET_UPDATE_MIRROR`.
+- A server needs this version before the button exists: update to it by hand once.
 
 **Uploaded files** · **[config]**: read this before you update a server that is deployed
 by Dokploy or another platform that clones the repository on each deployment.
