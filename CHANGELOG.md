@@ -30,6 +30,17 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Uploaded files after a copy or restore** · **[config]**: take `repair-storage-files.sh`
+from the repository.
+
+- **New: `repair-storage-files.sh`.** Uploaded files that were copied to another server
+  with a tool that drops extended attributes (plain `tar`, `scp`, `rsync` without `-X`)
+  were listed but answered every download with "500 Internal Server Error". The script
+  checks each file against the database, reports files that are missing from disk, and
+  with `--fix` writes the content type and cache setting back. It never changes or
+  deletes a file. `--project <project id>` does the same for a project with a stack of
+  its own.
+
 **Uploaded files** · **[config]**: read this before you update a server that is deployed
 by Dokploy or another platform that clones the repository on each deployment.
 

@@ -152,6 +152,19 @@ To restore, run this on the server. Without a name it lists the backups:
 
 The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was.
 
+When you copy uploaded files to another server, keep their extended attributes: Storage holds each file's content type there, and a file without them answers downloads with a 500 error.
+
+```bash
+tar --xattrs --xattrs-include='user.*' -czf files.tgz -C /path/to/files .
+```
+
+If files were already copied without them, this checks every file against the database and writes the attributes back. It never changes or deletes a file:
+
+```bash
+./repair-storage-files.sh         # check
+./repair-storage-files.sh --fix   # repair
+```
+
 ---
 
 ## Multi-Tenancy
