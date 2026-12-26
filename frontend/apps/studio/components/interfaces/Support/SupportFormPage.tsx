@@ -147,26 +147,17 @@ function SupportFormDirectEmailInfo({ projectRef }: SupportFormDirectEmailInfoPr
       description={
         <>
           <p className="!mb-2.5">
-            Please email us directly. Include your project ID and as much information as possible.
-          </p>
-          <p className="flex items-center gap-x-1.5 flex-wrap">
-            Email:{' '}
-            <span className="inline-flex items-center gap-x-1">
-              <a
-                href={`mailto:support@socket.dev?subject=${encodeURIComponent('Support Request')}${hasProjectRef ? `${encodeURIComponent(' for Project ID: ')}${encodeURIComponent(projectRef)}` : ''}&body=${encodeURIComponent('Here is a detailed description of the problem I am experiencing and any other information that might be helpful...')}`}
-                className="hover:text-foreground transition-colors duration-100"
-              >
-                <code className="text-code-inline !text-foreground-light underline decoration-foreground-lighter/50 hover:decoration-foreground-lighter/80 transition-colors duration-100">
-                  support@socket.dev
-                </code>
-              </a>
-              <CopyButton
-                type="text"
-                text="support@socket.dev"
-                iconOnly
-                onClick={() => toast.success('Copied email address to clipboard')}
-              />
-            </span>
+            Open an issue on{' '}
+            <a
+              href="https://github.com/saaduddinsony/socket/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-foreground transition-colors duration-100"
+            >
+              GitHub
+            </a>{' '}
+            and include as much information as possible. Issues are public, so leave out keys,
+            passwords and customer data.
           </p>
           {hasProjectRef && (
             <p className="flex items-center gap-x-1.5 flex-wrap">

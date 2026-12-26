@@ -136,8 +136,8 @@ export const BranchRow = ({
             b.custom_domain ||
             b.subdomain ||
             (branch.is_default
-              ? 'main.backend.freightsolution.xyz'
-              : `${branch.name.toLowerCase()}-preview.backend.freightsolution.xyz`)
+              ? `main.${window.location.host}`
+              : `${branch.name.toLowerCase()}-preview.${window.location.host}`)
 
           return (
             <a

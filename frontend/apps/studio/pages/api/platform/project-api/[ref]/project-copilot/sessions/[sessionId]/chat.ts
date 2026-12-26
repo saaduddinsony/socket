@@ -5,6 +5,7 @@ import {
   getCopilotSettings,
 } from '@/lib/api/self-hosted/metadata'
 import { executeQuery } from '@/lib/api/self-hosted/query'
+import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 
 export const config = {
   api: {
@@ -112,7 +113,7 @@ If you are certain you want to execute this change, please re-type your request 
     } else if (lower.includes('create table')) {
       reply = `I can help you create that table! Here is a recommended PostgreSQL DDL structure for your schema:\n\n\`\`\`sql\nCREATE TABLE IF NOT EXISTS example_table (\n  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n  name TEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT NOW()\n);\n\`\`\`\n\nYou can run this directly in your **SQL Editor** or ask me to execute it for you!`
     } else if (lower.includes('connect') || lower.includes('connection string') || lower.includes('api key')) {
-      reply = `To connect your coding agent, application, or vibe-coding tool to this project:\n\n- **Project Ref**: \`${projectRef}\`\n- **Studio Host**: \`https://backend.freightsolution.xyz\`\n- **API / Kong Gateway**: \`https://backend.freightsolution.xyz/api\`\n\nYour API Keys and connection URLs are accessible under **Project Settings → API Keys**.`
+      reply = `To connect your coding agent, application, or vibe-coding tool to this project:\n\n- **Project Ref**: \`${projectRef}\`\n- **Studio Host**: \`${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}\`\n- **API / Kong Gateway**: \`${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}/api\`\n\nYour API Keys and connection URLs are accessible under **Project Settings → API Keys**.`
     } else {
       reply = `I'm your **Project Copilot** for Socket! I can assist you with:\n\n1. **Database Schema & Tables**: Viewing schema, creating tables, running queries.\n2. **AI & Vector Workflows**: Managing knowledge bases, storage buckets, and AI agents.\n3. **Safety Controls**: Accidental deletion protection is active to prevent data loss.\n4. **Custom LLM Keys**: Configure your own OpenAI, Anthropic, Gemini, or Groq keys in **Project Settings → LLM Keys**.\n\nHow can I help you with your project right now?`
     }

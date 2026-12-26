@@ -3,6 +3,7 @@ import os from 'os'
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { executeQuery } from '@/lib/api/self-hosted/query'
+import { PROJECT_ENDPOINT } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -347,7 +348,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     )
 
     const host = {
-      hostname: 'backend.freightsolution.xyz',
+      hostname: PROJECT_ENDPOINT,
       platform: os.platform() === 'linux' ? 'Linux' : os.platform(),
       release: os.release(),
       arch: os.arch(),
