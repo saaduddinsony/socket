@@ -70,6 +70,10 @@ export const SERVICE_SCHEMAS = [
   '_socket_auth',
   // What keeps the tables of the services to themselves. Every database is given its own.
   '_socket_guard',
+  // The tables behind vector and analytics buckets, which Storage makes
+  'storage_vectors',
+  'storage_catalog',
+  'pgboss_v12',
   'pgbouncer',
   'cron',
   '_analytics',
