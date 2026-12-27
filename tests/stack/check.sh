@@ -135,6 +135,33 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
 echo "table, user and key separation work"
 
+step "API keys made in the dashboard open the project, and stop when deleted"
+with_key() { # key, path: the status the project's API answers
+  curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$api$2" || true
+}
+answer=$(studio POST "/api/v1/projects/$ref/api-keys" '{"type":"secret","name":"stack_check_server"}')
+[ "$(status_of "$answer")" = 201 ] || fail "making a secret key answered $(status_of "$answer"): $(body_of "$answer")"
+made=$(body_of "$answer" | json "d['api_key']")
+made_id=$(body_of "$answer" | json "d['id']")
+[[ $made == sb_secret_* ]] || fail "the new key does not look like a secret key"
+for attempt in $(seq 20); do
+  code=$(with_key "$made" '/rest/v1/notes?select=body')
+  [ "$code" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "the new key answered $code on the Data API"
+  sleep 2
+done
+code=$(with_key "sb_secret_$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" '/rest/v1/notes?select=body')
+[ "$code" = 401 ] || fail "a made-up key answered $code, expected 401"
+[ "$(status_of "$(studio DELETE "/api/v1/projects/$ref/api-keys/$made_id")")" = 200 ] || fail "deleting the key failed"
+for attempt in $(seq 20); do
+  code=$(with_key "$made" '/rest/v1/notes?select=body')
+  [ "$code" = 401 ] && break
+  [ "$attempt" -lt 20 ] || fail "the deleted key still answered $code"
+  sleep 2
+done
+[ "$(status_of "$(project GET '/rest/v1/notes?select=body')")" = 200 ] || fail "the project's first key stopped working"
+echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works"
+
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"
 answer=$(project POST /storage/v1/bucket -H 'Content-Type: application/json' -d '{"id":"files","name":"files","public":false}')
