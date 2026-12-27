@@ -2,7 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { disablePitr, enablePitr } from '@/lib/api/self-hosted/backups'
-import { sendBackupError } from '@/lib/api/self-hosted/backups-http'
+import { confirms, sendBackupError } from '@/lib/api/self-hosted/backups-http'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -24,7 +24,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
       case 'DELETE':
         // What was saved cannot be brought back, so it is asked for by the project's ID
-        if (body.confirm !== ref) {
+        if (!(await confirms(body.confirm, ref))) {
           return res.status(400).json({
             error: { message: 'Confirm with the ID of the project' },
           })
