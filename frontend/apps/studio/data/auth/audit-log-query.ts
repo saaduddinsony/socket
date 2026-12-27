@@ -14,7 +14,6 @@ export const useAuditLogQuery = (projectRef: string | undefined, filter: Filter)
     enabled: !!projectRef,
     placeholderData: keepPreviousData,
     initialPageParam: undefined as AuditLogEntry | undefined,
-    getNextPageParam: (page: AuditLogPage) => (page.more ? page.entries.at(-1) : undefined),
     queryFn: async ({ pageParam, signal }) => {
       const query = new URLSearchParams()
       if (filter.action) query.set('action', filter.action)
@@ -34,4 +33,5 @@ export const useAuditLogQuery = (projectRef: string | undefined, filter: Filter)
       }
       return answer as AuditLogPage
     },
+    getNextPageParam: (page: AuditLogPage) => (page.more ? page.entries.at(-1) : undefined),
   })
