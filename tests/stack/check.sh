@@ -111,6 +111,127 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token"
 [ "$code" = 401 ] || fail "a deleted token still answered $code"
 echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
 
+step "Logs: what the services wrote can be read in the dashboard, without keys in it"
+# A key in an address is the usual way a secret ends up in a log
+marker=stackcheck$RANDOM$RANDOM
+curl -sS -o /dev/null "$base/rest/v1/?apikey=$anon&$marker=1"
+logs_of() { studio GET "/api/platform/projects/$1/logs?search=$2&limit=50"; }
+for attempt in $(seq 20); do
+  answer=$(logs_of default "$marker")
+  [ "$(status_of "$answer")" = 200 ] || fail "the logs answered $(status_of "$answer"): $(body_of "$answer")"
+  [ "$(body_of "$answer" | json "len(d['lines'])")" -gt 0 ] && break
+  [ "$attempt" -lt 20 ] || fail "the gateway request never showed up in the logs"
+  sleep 3
+done
+body_of "$answer" | grep -q "apikey=\\[removed\\]&$marker=1" || fail "the key in the address was not removed: $(body_of "$answer")"
+for secret in ANON_KEY SERVICE_ROLE_KEY JWT_SECRET POSTGRES_PASSWORD DASHBOARD_PASSWORD; do
+  answer=$(studio GET "/api/platform/projects/default/logs?limit=1000")
+  ! body_of "$answer" | grep -qF "$(env_value $secret)" || fail "$secret is readable in the logs"
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/projects/default/logs")
+[ "$code" = 401 ] || fail "the logs answered $code without the dashboard login"
+answer=$(studio GET "/api/platform/projects/default/logs/chart")
+[ "$(body_of "$answer" | json "d['status']['available']")" = True ] || fail "the log service is not available: $(body_of "$answer")"
+echo "lines arrive, keys are removed, and the dashboard login is required"
+
+step "Metrics for Grafana: the service key only"
+service=$(env_value SERVICE_ROLE_KEY)
+metrics=$(curl -sS -H "Authorization: Bearer $service" "$base/socket/v1/metrics")
+grep -q '^socket_database_connections [0-9]' <<<"$metrics" || fail "no database measurements: $metrics"
+grep -q '^socket_memory_total_bytes [0-9]' <<<"$metrics" || fail "no memory measurements"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $anon" "$base/socket/v1/metrics")
+[ "$code" = 403 ] || fail "the anon key got $code from the metrics address"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/socket/v1/metrics")
+[ "$code" = 401 ] || fail "no key got $code from the metrics address"
+echo "$(grep -c '^socket_' <<<"$metrics") measurements, closed to everything but the service key"
+
+step "Logs are sent on to another tool, and only signed in"
+# The Data API of this stack plays the other tool: Loki's format is one JSON object, which fits a table
+sql() { studio POST /api/platform/pg-meta/default/query "$(python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1]}))' "$1")"; }
+answer=$(sql "create table if not exists public.stackcheck_log_lines (streams jsonb); notify pgrst, 'reload schema';")
+[ "$(status_of "$answer")" = 200 ] || fail "could not make the table that receives lines: $(body_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/platform/projects/default/logs/destinations")
+[ "$code" = 401 ] || fail "adding a destination answered $code without the dashboard login"
+answer=$(studio POST /api/platform/projects/default/logs/destinations \
+  '{"name":"check","kind":"http","url":"http://logs:9428/insert/jsonline"}')
+[ "$(status_of "$answer")" = 400 ] || fail "the log store itself was taken as a destination: $(status_of "$answer")"
+answer=$(studio POST /api/platform/projects/default/logs/destinations "$(python3 -c '
+import json, sys
+print(json.dumps({"name": "Stack check", "kind": "loki", "url": "http://kong:8000/rest/v1/stackcheck_log_lines",
+                  "headers": {"apikey": sys.argv[1], "Authorization": "Bearer " + sys.argv[1]}}))' "$service")")
+[ "$(status_of "$answer")" = 201 ] || fail "adding a destination answered $(status_of "$answer"): $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the destination's key came back to the dashboard"
+drain=$(body_of "$answer" | json "d['id']")
+for attempt in $(seq 10); do # the Data API needs a moment to see the new table
+  answer=$(studio POST "/api/platform/projects/default/logs/destinations/$drain/test" '{}')
+  [ "$(body_of "$answer" | json "d['delivered']")" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the test line did not get through: $(body_of "$answer")"
+  sleep 2
+done
+marker=stackcheck$RANDOM$RANDOM
+curl -sS -o /dev/null "$base/rest/v1/?apikey=$anon&$marker=1"
+for attempt in $(seq 30); do
+  received=$(curl -sS -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/stackcheck_log_lines?select=streams")
+  grep -q "$marker" <<<"$received" && break
+  [ "$attempt" -lt 30 ] || fail "the line never reached the other tool: $(body_of "$(studio GET /api/platform/projects/default/logs/destinations)")"
+  sleep 3
+done
+! grep -qF "$anon" <<<"$received" || fail "a key was sent on to the other tool"
+answer=$(studio GET /api/platform/projects/default/logs/destinations)
+[ "$(body_of "$answer" | json "d['destinations'][0]['linesSent'] > 0")" = True ] || fail "the sent lines were not counted: $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the destination's key is readable in the list"
+answer=$(studio DELETE "/api/platform/projects/default/logs/destinations/$drain")
+[ "$(status_of "$answer")" = 200 ] || fail "removing the destination answered $(status_of "$answer")"
+sql "drop table if exists public.stackcheck_log_lines; notify pgrst, 'reload schema';" >/dev/null
+echo "the line arrived in Loki's format, without keys, and the destination's own key stays on the server"
+
+step "Issues: a stopped service is listed, one alert when it begins and one when it is over"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/issues")
+[ "$code" = 401 ] || fail "the issues list answered $code without the dashboard login"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{}' "$base/api/platform/issues/alerts")
+[ "$code" = 401 ] || fail "changing alerts answered $code without the dashboard login"
+# The Data API of this stack plays the tool that receives alerts
+sql "create table if not exists public.stackcheck_alerts (text text, content text, source text, server text, event text, issue jsonb); notify pgrst, 'reload schema';" >/dev/null
+answer=$(studio PUT /api/platform/issues/alerts '{"webhookUrl":"","emailTo":""}')
+[ "$(status_of "$answer")" = 200 ] || fail "clearing the alert settings answered $(status_of "$answer"): $(body_of "$answer")"
+body_of "$answer" | json "d['cannotSend']" | grep -q 'No alert can be sent' || fail "nothing is set up, and the dashboard does not say so: $(body_of "$answer")"
+answer=$(studio PUT /api/platform/issues/alerts "$(python3 -c '
+import json, sys
+print(json.dumps({"webhookUrl": "http://kong:8000/rest/v1/stackcheck_alerts", "emailTo": "",
+                  "webhookHeaders": {"apikey": sys.argv[1], "Authorization": "Bearer " + sys.argv[1]}}))' "$service")")
+[ "$(status_of "$answer")" = 200 ] || fail "saving the webhook answered $(status_of "$answer"): $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the webhook's key came back to the dashboard"
+for attempt in $(seq 10); do
+  answer=$(studio POST /api/platform/issues/alerts/test '{}')
+  [ "$(body_of "$answer" | json "d['delivered']")" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the test alert did not get through: $(body_of "$answer")"
+  sleep 2
+done
+alerts_for() { # event: prints how many alerts about image resizing arrived
+  curl -sS -H "apikey: $service" -H "Authorization: Bearer $service" \
+    "$base/rest/v1/stackcheck_alerts?select=text&event=eq.$1&text=like.*Image%20resizing*" | json "len(d)"
+}
+issue_state() { # prints open, over or none for the image resizing problem
+  body_of "$(studio GET /api/platform/issues)" | json "next(('over' if i['endedAt'] else 'open' for i in d['issues'] if 'Image resizing' in i['title']), 'none')"
+}
+docker stop default-imgproxy >/dev/null
+for attempt in $(seq 40); do
+  [ "$(issue_state)" = open ] && [ "$(alerts_for opened)" -ge 1 ] && break
+  [ "$attempt" -lt 40 ] || { docker start default-imgproxy >/dev/null; fail "the stopped service was not listed or no alert arrived: $(body_of "$(studio GET /api/platform/issues)")"; }
+  sleep 5
+done
+docker start default-imgproxy >/dev/null
+for attempt in $(seq 60); do
+  [ "$(issue_state)" = over ] && [ "$(alerts_for ended)" -ge 1 ] && break
+  [ "$attempt" -lt 60 ] || fail "the problem did not end after the service was started again: $(body_of "$(studio GET /api/platform/issues)")"
+  sleep 5
+done
+[ "$(alerts_for opened)" = 1 ] || fail "$(alerts_for opened) alerts for one problem"
+[ "$(alerts_for ended)" = 1 ] || fail "$(alerts_for ended) alerts for the end of one problem"
+studio PUT /api/platform/issues/alerts '{"webhookUrl":"","emailTo":""}' >/dev/null
+sql "drop table if exists public.stackcheck_alerts; notify pgrst, 'reload schema';" >/dev/null
+echo "listed while it lasted, one alert at the start and one at the end, and the dashboard says when nothing can be sent"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -164,6 +285,14 @@ answer=$(project POST /auth/v1/admin/users -H 'Content-Type: application/json' \
 [ "$(status_of "$answer")" = 200 ] || fail "creating a user answered $(status_of "$answer"): $(body_of "$answer")"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$api/rest/v1/notes")
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
+for attempt in $(seq 20); do
+  answer=$(logs_of "$ref" notes)
+  [ "$(body_of "$answer" | json "len(d['lines'])")" -gt 0 ] && break
+  [ "$attempt" -lt 20 ] || fail "the project's requests never showed up in its logs"
+  sleep 3
+done
+[ "$(logs_of default "$ref" | sed '$d' | json "len([l for l in d['lines'] if l['fields'].get('path', '').startswith('/projects/')])")" = 0 ] ||
+  fail "the project's gateway requests are filed under the default project"
 echo "table, user and key separation work"
 
 step "Services that ask for no key are out of reach of the project's database"
@@ -340,7 +469,11 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
 done
-answer=$(studio GET "/api/platform/projects/$ref/status")
+for attempt in $(seq 12); do # the schema service starts a little after the Data API
+  answer=$(studio GET "/api/platform/projects/$ref/status" || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  sleep 5
+done
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 echo "default project restored; the new project is still listed"
 

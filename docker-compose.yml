@@ -287,6 +287,20 @@ services:
       # Empty: the Supabase CLI is told there is none.
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
       SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
+      # The log store behind the Logs page. Studio is the only way in to it, and Studio
+      # asks for the dashboard login.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      SOCKET_LOG_RETENTION_DAYS: ${SOCKET_LOG_RETENTION_DAYS:-7}
+      # Alerts about problems on the server go out through the same mail service as Auth's mails
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Socket}
+      SOCKET_SITE_URL: ${SITE_URL:-}
+      SOCKET_HEALTH_CHECKS: ${SOCKET_HEALTH_CHECKS:-on}
       AUTH_CONFIG_DIR: /app/auth-config
       # Settings saved in Studio that a service only reads when it starts. Studio writes
       # them here from the database, and the services below read them on every start,
@@ -436,6 +450,7 @@ services:
       - default
       - internal
       - dokploy-network
+      - logs
     # NO ports: — reachable only via the Kong dashboard route above.
 
   # Creates, starts, stops and removes the containers of a project's own stack, and starts
@@ -474,9 +489,46 @@ services:
       # request can only ever choose a version number.
       SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
+      # The helper also reads what the containers write and hands it to the log store,
+      # with secrets removed, so that no second service needs access to Docker.
+      # SOCKET_LOGS=off stops the collecting.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      # true also hides email addresses and the end of IP addresses in what is kept
+      SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+    networks:
+      - default
+      - logs
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - default_helper-secret:/run/socket-helper
+
+  # Keeps what every service wrote, for the Logs page in Studio. One small program
+  # (VictoriaLogs), about 100 MB of memory. It deletes lines older than
+  # SOCKET_LOG_RETENTION_DAYS and never fills more disk than SOCKET_LOG_MAX_DISK.
+  # It has no login of its own, so it sits on a network that only Studio and the helper
+  # are on, and has no published port.
+  logs:
+    container_name: default-logs
+    image: victoriametrics/victoria-logs:v1.57.0
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${SOCKET_LOG_RETENTION_DAYS:-7}d
+      - -retention.maxDiskSpaceUsageBytes=${SOCKET_LOG_MAX_DISK:-2GiB}
+      - -memory.allowedBytes=64MiB
+      - -search.maxQueryDuration=20s
+      - -loggerLevel=WARN
+    mem_limit: ${SOCKET_LOG_MEM_LIMIT:-256m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - logs-data:/data
+    networks:
+      - logs
 
   auth:
     container_name: default-auth
@@ -1208,6 +1260,9 @@ volumes:
   # on one server need different names: set SOCKET_STORAGE_VOLUME in .env.
   storage-data:
     name: ${SOCKET_STORAGE_VOLUME:-socket-storage}
+  # What the services wrote, for the Logs page. Not part of a backup: it is deleted
+  # by age anyway.
+  logs-data:
 
 networks:
   default:
@@ -1216,6 +1271,11 @@ networks:
   # listen only here. The containers of projects with their own stack are not on it.
   internal:
     name: default-internal
+  # Only the log store, Studio and the helper. `internal` also keeps the log store
+  # from reaching the internet.
+  logs:
+    name: default-logs-network
+    internal: true
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.

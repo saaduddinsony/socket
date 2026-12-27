@@ -58,7 +58,7 @@
 
 ## 3. Stack Architecture
 
-### The 13 Docker Services (`docker-compose.yml`)
+### The 14 Docker Services (`docker-compose.yml`)
 
 | Service | Pinned Image | Role |
 | --- | --- | --- |
@@ -75,8 +75,10 @@
 | `meta` | `supabase/postgres-meta:v0.95.1` | Schema introspection and Table Editor backplane |
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
 | `db` | `supabase/postgres:15.8.1.085` | PostgreSQL 15 with `pgvector` and `_socket_metadata` |
+| `logs` | `victoriametrics/victoria-logs:v1.57.0` | Keeps what every service wrote, for the Logs page. On a network of its own with Studio and the helper only |
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_logs-data` (log lines; deleted by age, not part of a backup).
 
 ### The 20 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
@@ -100,6 +102,9 @@
 19. `app_connections`, `app_connection_codes`, `app_connection_tokens`, `app_clients` (apps that signed in with Socket; created by `lib/api/self-hosted/oauth/store.ts`; codes and tokens are stored as SHA-256 hashes only)
 20. `project_settings` (settings saved in the dashboard, one row per project and subject: `postgrest`, `storage`, `storage_s3`, `realtime`; created by `project-settings.ts`; secrets in it are sealed, see "Settings saved in the dashboard")
 21. `api_keys` (API keys made in the dashboard, per project: type, name, a hash and the key itself sealed; created by `api-keys.ts`)
+22. `log_drains` (where a project's logs are sent on to, with the headers each tool wants; created by `log-drains.ts`)
+23. `issues` (problems the health checks found, open and ended; created by `issues.ts`)
+24. `alert_settings` (one row: the webhook and the email addresses alerts go to; created by `alerts.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -195,6 +200,25 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Conformance suite** (`conformance/`): about 160 checks with `@supabase/supabase-js` over HTTP against any install: Data API, row security, Auth, Storage, Realtime, then capabilities, admin API and bundle. `pnpm report` writes the pass list per edition. `conformance/bundle.mjs` moves a bundle between an install and a folder.
 - **Known failures on the pinned images** (found by the suite with supabase-js 2.121): Realtime `v2.65.3` drops broadcasts sent with protocol 2.0.0, which supabase-js now uses by default, and Storage `v1.33.0` answers a missing file with HTTP 400, which makes `exists()` throw.
 - **Not in the contract yet**: server functions, applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
+
+### Logs from Every Service (December 2026)
+- **What it is**: Observability > Logs (`pages/project/[ref]/logs/index.tsx`, `components/interfaces/Logs/`) shows what every container of a project wrote: search, filter by service and level, a chart of lines over time, a live view, and the fields of each line.
+- **The store** is VictoriaLogs, the `logs` service: one program, about 15 MB of memory when idle, built for x86 and ARM. It deletes lines older than `SOCKET_LOG_RETENTION_DAYS` (default 7) and never uses more disk than `SOCKET_LOG_MAX_DISK` (default 2 GiB). It has no login of its own, so it sits on the internal network `default-logs-network` with Studio and the helper only, and has no port on the server or in Kong.
+- **The collector** (`provisioner/log-collector.mjs`, `log-lines.mjs`) runs as a child of the project helper, about 60 MB, because the helper is the only service with access to Docker. It only reads: the container list, each container's settings and its output. It follows `default-*` and `socket-<ref>-*` containers and files every line under a project; gateway requests to `/projects/<ref>/...` go to that project. `SOCKET_LOGS=off` stops it.
+- **Secrets are removed before a line is kept** (`redact` in `log-lines.mjs`): signed tokens, bearer and basic headers, passwords in addresses and SQL, `token=`, `apikey=`, `code=` and similar in addresses, known key formats, and every value of a container setting whose name says it is a secret. Headers and bodies of JSON log lines are never kept. Email addresses and IP addresses are kept, because they are what an operator searches for; `SOCKET_LOG_HIDE_PERSONAL_DATA=true` hides them too.
+- **Reading** (`lib/api/self-hosted/log-store.ts`): `/api/platform/projects/[ref]/logs` and `/logs/chart`, behind the dashboard login. The project comes from the address of the route and is the first filter of every query; what the user types is quoted. The MCP `get_logs` tool reads the same store.
+- **Metrics for Grafana**: `GET /socket/v1/metrics` (`pages/api/socket/v1/metrics.ts`, `lib/api/self-hosted/prometheus.ts`) serves the server's measurements in Prometheus format: processor, memory, disk, the default database and the gateway's request counters per service. It takes the default project's service key only, as a bearer token.
+- **Sending logs to other tools** (`lib/api/self-hosted/log-drains.ts`, page `pages/project/[ref]/logs/destinations.tsx`, routes `/api/platform/projects/[ref]/logs/destinations`): a destination belongs to a project and takes either a JSON list over HTTP or Grafana Loki's push format. Studio's scheduler reads the project's new lines from the store every 15 seconds, where secrets are already removed, and posts them. Each destination remembers the time of the last line it took, so a tool that was down gets what it missed, up to a day back. Redirects are not followed and the log store itself is refused as an address. The headers of a destination (keys of the other tool) are kept in `_socket_metadata.log_drains` without encryption, like the storage gateway keys; the dashboard only gets their names. Lines written in the same nanosecond as the last line of a full batch of 1000 can be missed.
+- **Not covered**: a statement Postgres writes with an error can contain row data; lines written while the log service or the helper is down for more than an hour are not fetched afterwards; logs are not in backups.
+
+### Health Checks, the Issues List and Alerts (December 2026)
+- **What it is**: Observability > Issues (`pages/project/[ref]/issues/index.tsx`, `components/interfaces/Issues/`) lists what is wrong on the server until it is over, and what ended in the last 7 days. A project with a stack of its own sees the server's problems and its own; the default project sees all.
+- **The checks** (`lib/api/self-hosted/health-checks.ts`, pure and tested) run every minute from Studio's scheduler (`health.ts`): a service that is stopped, unhealthy or keeps restarting (3 restarts in 10 minutes); disk 90% full (critical at 95%); less than 10% memory free (critical at 5%); 90% of database connections in use; backups off, failed, or older than two turns; a certificate of a public https address with less than 14 days left (critical at 3); a release waiting; a service that wrote 20 or more error lines in 10 minutes. A paused project and a service that did its one job are not problems.
+- **Container states** come from the project helper, `GET /containers` (`provisioner/container-health.mjs`): the container list and each container's state, read-only. No new service and no new access to Docker.
+- **One row per problem** (`issues.ts`, table `_socket_metadata.issues`, a unique index on the key of open rows). A problem ends after it was gone in two checks in a row, and value checks end 5 points below where they began, so a value at the limit does not open and close. A check that could not run ends nothing, and the page lists it under "Not checked" with the reason.
+- **Alerts** (`alerts.ts`, table `_socket_metadata.alert_settings`): one message when a problem begins and one when it is over. A webhook (JSON with `text` for Slack and `content` for Discord, plus the fields of the issue) and email through the server's mail service (`SMTP_*`, now also given to Studio; nodemailer). When neither is set up the page says that no alert can be sent. A failed alert is tried 5 times and the reason is shown with the issue. Webhook header values are stored without encryption and only their names go back to the dashboard; redirects are not followed.
+- **Switch**: `SOCKET_HEALTH_CHECKS=off`.
+- **Not covered**: when Studio or the database is down, nothing checks and nothing alerts, so an outside uptime monitor is still needed for "the whole server is gone". Certificates are read from inside the server, which fails behind some proxies; the page says so. Projects with their own stack are checked for their services and log errors, not for their own disk or backups.
 
 ### Updates from the Dashboard
 - **What the user sees**: Settings → Updates (`pages/org/[slug]/updates.tsx`, `components/interfaces/Organization/Updates/`) and "Check for updates" in the account menu. API: `pages/api/self-hosted/updates.ts`, logic in `lib/api/self-hosted/updates.ts`.
@@ -375,6 +399,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - **Metadata & Self-Hosted Backend Engine**:
   - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (17 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
+  - Logs: `frontend/apps/studio/lib/api/self-hosted/log-store.ts`, `provisioner/log-collector.mjs`, `provisioner/log-lines.mjs`, `components/interfaces/Logs/`
   - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)
   - `frontend/apps/studio/lib/api/self-hosted/access-tokens.ts`, `mcp-access.ts`, `management/` (`api.ts`, `cli-ref.ts`, `login-role.ts`: access tokens, MCP access and the management API for the Supabase CLI), `frontend/apps/studio/pages/api/management/v1/`
@@ -412,7 +437,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Align `NEXT_PUBLIC_DISABLED_FEATURES` in `.github/workflows/build-studio.yml` with the intended Project Copilot availability (currently disables `ai:project_copilot` in CI builds).
 
 ### Phase 2 — Real Telemetry Pipelines & Automated Backups
-- Done: real service metrics from Kong and the server, kept in a Postgres table (see section 4). Still open: service logs (Vector/Logflare or a lighter store), which the log pages and the audit log need.
+- Done: real service metrics from Kong and the server, kept in a Postgres table, and service logs in VictoriaLogs (see section 4). Still open: sending logs on to other tools, and the audit log of dashboard actions.
 - Persist Custom Observability Reports (`observability/[id].tsx`) into `_socket_metadata` instead of ephemeral state.
 - Done: scheduled backups of database and uploaded files, encrypted copies on S3-compatible storage, restore and undo from the dashboard, restore on another server. going back to any minute. Still open: saved changes (WAL) off the server.
 

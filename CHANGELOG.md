@@ -112,6 +112,39 @@ untested; the pins are validated together.
   connector takes those rights away. To offer such a table to app users, publish a view
   or a function of your own with the checks you need.
 
+**Logs** · **[config]** and **[image]**: take the new `docker-compose.yml` together with
+the Studio image and run `docker compose up -d`. The update button does both.
+
+- **New: Observability > Logs shows what every service wrote.** Search the text, filter by
+  service (API gateway, database, Auth, Data API, Storage, Realtime, AI, dashboard) and by
+  level, see errors over time, watch live, and open a line to see its fields. A project
+  with a stack of its own sees its own services and its own gateway requests.
+- **A new service, `logs`** (VictoriaLogs, about 15 MB of memory, plus about 60 MB for the
+  collector inside the project helper). Lines are deleted after `SOCKET_LOG_RETENTION_DAYS`
+  (default 7) and never take more disk than `SOCKET_LOG_MAX_DISK` (default 2 GiB). They
+  live in the new `default_logs-data` volume and are not part of a backup.
+- **Keys, tokens and passwords are removed before a line is kept**, including every secret
+  from the server's own settings. Email and IP addresses stay readable unless
+  `SOCKET_LOG_HIDE_PERSONAL_DATA=true`. Only signed-in dashboard users can read logs; the
+  log service has no address outside the server.
+- **New: a metrics address for Grafana and Prometheus.** `GET /socket/v1/metrics` on the
+  API address answers in Prometheus format: processor, memory, disk, database size and
+  connections, and requests, errors and response time per service. It takes the service
+  key only, as `Authorization: Bearer <service key>`.
+- **New: send logs on to other tools.** Observability > Logs > "Send to other tools" takes
+  an address, a format (a JSON list over HTTP, or Grafana Loki) and the headers or user
+  name and password the tool wants. New lines follow every few seconds, without keys in
+  them; a tool that was down gets what it missed, up to a day back. Each destination can
+  be tested, paused and removed. Up to 10 per project.
+- **New: Observability > Issues, with alerts.** Every minute Socket checks its services
+  (stopped, unhealthy, restarting), disk, memory, database connections, backups,
+  certificates, waiting updates and errors in the logs, and lists what is wrong until it is
+  over. Alerts go to a webhook (Slack and Discord work as they are) or by email through the
+  server's mail service: one when a problem begins, one when it ends. Without either, the
+  page says that no alert can be sent. `SOCKET_HEALTH_CHECKS=off` turns the checks off.
+- The MCP `get_logs` tool now answers from the same logs. `SOCKET_LOGS=off` turns
+  collecting off.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,

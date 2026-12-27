@@ -1,4 +1,6 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { runHealthChecks } from './health'
+import { runLogDrains } from './log-drains'
 import {
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
@@ -13,6 +15,7 @@ import { refreshThirdPartyKeys } from './third-party-auth'
 const TICK = 60 * 1000
 /** How often the keys of third-party auth providers are looked at, in ticks */
 const KEYS_EVERY = 10
+const LOG_DRAIN_TICK = 15 * 1000
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -56,6 +59,7 @@ export function startScheduler() {
       console.error('Scheduled project backups failed:', error)
     )
     recordSample().catch((error) => console.error('Could not record metrics:', error))
+    runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
@@ -78,4 +82,8 @@ export function startScheduler() {
       })
   }, GATEWAY_TICK)
   shared.__socketGatewayTick.unref()
+  // Logs are sent on to other tools more often than once a minute
+  setInterval(() => {
+    runLogDrains().catch((error) => console.error('Could not send logs on:', error))
+  }, LOG_DRAIN_TICK).unref()
 }

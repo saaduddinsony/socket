@@ -41,9 +41,12 @@ export function defaultProjectOnlyFeature(pathname: string): string | undefined 
 export const DefaultProjectOnlyState = ({
   feature,
   projectName,
+  logsHref,
 }: {
   feature: string
   projectName?: string
+  /** Logs are kept per project, so the Observability notice can point to them */
+  logsHref?: string
 }) => (
   <div className="flex h-full w-full items-center justify-center p-6">
     <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-default bg-surface-100 p-8 text-center">
@@ -55,9 +58,16 @@ export const DefaultProjectOnlyState = ({
         database, users, files and API keys are separate, and this page does not read from them yet,
         so nothing is shown here instead of another project's data.
       </p>
-      <Button asChild type="default">
-        <Link href="/project/default">Open the default project</Link>
-      </Button>
+      <div className="flex flex-wrap justify-center gap-2">
+        {logsHref && (
+          <Button asChild type="primary">
+            <Link href={logsHref}>Open this project's logs</Link>
+          </Button>
+        )}
+        <Button asChild type="default">
+          <Link href="/project/default">Open the default project</Link>
+        </Button>
+      </div>
     </div>
   </div>
 )
