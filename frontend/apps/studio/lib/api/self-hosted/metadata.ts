@@ -14,14 +14,23 @@ import {
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
 import { projectIdProblem, suggestProjectId } from './project-id'
+import { invalidateDirectory } from './team/directory-cache'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
 // Socket's own tables live in the default database, whatever project a request is about.
 // Everything in this file goes there. Code that means a project's data imports from './query'.
+const CHANGES_WHO_BELONGS_WHERE =
+  /\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+_socket_metadata\.(organizations|projects|branches|organization_members)\b/i
+
 function executeQuery<T = unknown>(options: QueryOptions) {
-  return runWithDefaultStack(() => executeProjectQuery<T>(options))
+  const result = runWithDefaultStack(() => executeProjectQuery<T>(options))
+  // The proxy checks every request against a copy of these tables kept in memory
+  if (CHANGES_WHO_BELONGS_WHERE.test(options.query)) {
+    return result.finally(invalidateDirectory)
+  }
+  return result
 }
 
 export interface SocketOrganization {
@@ -379,6 +388,76 @@ export async function ensureMetadataSchema(): Promise<void> {
       longitude DOUBLE PRECISION NOT NULL,
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+    -- One row per person who can sign in to the dashboard. The row marked is_server_login is
+    -- the login from the server's settings (DASHBOARD_USERNAME / DASHBOARD_PASSWORD): its
+    -- password is never stored here, and it is an owner that cannot be removed.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_users (
+      id SERIAL PRIMARY KEY,
+      gotrue_id TEXT UNIQUE NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      username TEXT,
+      first_name TEXT NOT NULL DEFAULT '',
+      last_name TEXT NOT NULL DEFAULT '',
+      password_hash TEXT,
+      is_server_login BOOLEAN NOT NULL DEFAULT FALSE,
+      totp_secret TEXT,
+      totp_pending_secret TEXT,
+      totp_enabled_at TIMESTAMPTZ,
+      totp_last_step BIGINT,
+      recovery_codes JSONB NOT NULL DEFAULT '[]'::jsonb,
+      sessions_valid_from TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0),
+      last_sign_in_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dashboard_users_one_server_login
+      ON _socket_metadata.dashboard_users (is_server_login) WHERE is_server_login;
+
+    -- The shared login of older versions becomes the first owner
+    INSERT INTO _socket_metadata.dashboard_users (gotrue_id, email, username, first_name, last_name, is_server_login)
+    SELECT '00000000-0000-0000-0000-000000000001',
+           coalesce((SELECT lower(primary_email) FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'admin@socket.dev'),
+           coalesce((SELECT username FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'admin'),
+           coalesce((SELECT first_name FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'Socket'),
+           coalesce((SELECT last_name FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'Admin'),
+           TRUE
+    WHERE NOT EXISTS (SELECT 1 FROM _socket_metadata.dashboard_users WHERE is_server_login)
+    ON CONFLICT DO NOTHING;
+
+    -- ...and stays an owner of the first organization, whatever was stored for it before
+    INSERT INTO _socket_metadata.organization_members (organization_id, primary_email, username, role_id, gotrue_id)
+    SELECT 1, u.email, u.username, 1, u.gotrue_id
+    FROM _socket_metadata.dashboard_users u
+    WHERE u.is_server_login
+      AND NOT EXISTS (
+        SELECT 1 FROM _socket_metadata.organization_members m
+        WHERE m.organization_id = 1 AND m.gotrue_id = u.gotrue_id
+      )
+    ON CONFLICT (organization_id, primary_email) DO UPDATE SET gotrue_id = EXCLUDED.gotrue_id, role_id = 1;
+    UPDATE _socket_metadata.organization_members m SET role_id = 1
+    FROM _socket_metadata.dashboard_users u
+    WHERE u.is_server_login AND m.gotrue_id = u.gotrue_id AND m.organization_id = 1 AND m.role_id <> 1;
+
+    ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS invited_by TEXT;
+    ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS resets_password BOOLEAN NOT NULL DEFAULT FALSE;
+
+    -- Who did what in the dashboard. Rows are only added, and removed when they are a year old.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_audit_log (
+      id BIGSERIAL PRIMARY KEY,
+      occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      actor_id TEXT,
+      actor_email TEXT,
+      actor_role TEXT,
+      action TEXT NOT NULL,
+      method TEXT,
+      path TEXT,
+      status INTEGER,
+      organization_id INTEGER,
+      project_ref TEXT,
+      ip TEXT,
+      detail JSONB NOT NULL DEFAULT '{}'::jsonb
+    );
+    CREATE INDEX IF NOT EXISTS dashboard_audit_log_time ON _socket_metadata.dashboard_audit_log (occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS dashboard_audit_log_actor ON _socket_metadata.dashboard_audit_log (actor_id, occurred_at DESC);
 
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS task_id TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS title TEXT;

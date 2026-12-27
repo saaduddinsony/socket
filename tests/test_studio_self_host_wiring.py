@@ -93,7 +93,10 @@ def test_studio_has_a_sign_in_page_behind_the_open_kong_route():
     # Kong no longer guards the dashboard, so Studio must.
     studio = OSS / "frontend/apps/studio"
     proxy = (studio / "proxy.ts").read_text()
-    assert "hasValidDashboardSession" in proxy
+    # The proxy asks who is calling; that check reads the session.
+    assert "resolveCaller" in proxy
+    resolve = (studio / "lib/api/self-hosted/team/resolve.ts").read_text()
+    assert "liveSessionIdentity" in resolve
     assert "/sign-in" in proxy
     assert (studio / "pages/api/self-hosted/sign-in.ts").exists()
 

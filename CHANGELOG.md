@@ -68,6 +68,33 @@ untested; the pins are validated together.
   connector takes those rights away. To offer such a table to app users, publish a view
   or a function of your own with the checks you need.
 
+**Team logins** · **[image]**
+
+- **New: a login for each person.** An owner or administrator creates an invitation on
+  the organization's Team page and passes the link on; no email service is needed. The
+  invited person chooses a password and signs in with their email. Roles are Owner,
+  Administrator, Developer and Read-only, per organization, and the server checks them
+  on every request, whatever the page shows.
+- **The login in `.env` keeps working** and is the first owner. It cannot be removed or
+  demoted in the dashboard, so there is always a way in. Nobody is signed out by the
+  update. Scripts that send it as a `Basic` header work as before, unless you turn on
+  two-step sign-in for it.
+- **New: two-step sign-in** with an authenticator app, per login, under Account >
+  Security, with ten recovery codes. The form that was there before could not work and
+  is replaced.
+- **New: audit log.** Sign-ins, failed sign-ins, every change made through the dashboard,
+  refused requests, views of a project's keys, and SQL that changes something are
+  recorded with who, when and from which address, kept for 365 days. Organization
+  settings > Audit Logs (owners and administrators) and Account > Audit Logs (your own).
+- **New: `reset-dashboard-login.sh`** on the server lists the logins, turns two-step
+  sign-in off for one, or ends sessions, for when somebody is locked out. A forgotten
+  password of another person is replaced with a link from the Team page.
+- **Know the limits.** A Developer or Administrator of the default project can run SQL
+  there, and SQL can read the server's own tables and secrets, so give those roles to
+  people you trust with the server. Read-only members cannot run SQL or open table rows.
+  Personal access tokens still carry full rights and are for owners of the first
+  organization only. Roles apply to a whole organization, not to single projects.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,

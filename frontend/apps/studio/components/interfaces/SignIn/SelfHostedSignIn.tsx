@@ -7,8 +7,10 @@ import { safeReturnTo } from '@/lib/api/self-hosted/return-to'
 import { BASE_PATH } from '@/lib/constants'
 
 /**
- * Sign-in page of a self-hosted Socket dashboard. It checks the dashboard username and password
- * of this server (DASHBOARD_USERNAME / DASHBOARD_PASSWORD) and starts a session.
+ * Sign-in page of a self-hosted Socket dashboard. Each person signs in with their own email
+ * address and password; the login from the server's settings (DASHBOARD_USERNAME /
+ * DASHBOARD_PASSWORD) is the first owner. Someone with two-step sign-in is asked for a code
+ * from their authenticator app next.
  */
 export const SelfHostedSignIn = () => {
   const router = useRouter()
@@ -17,6 +19,9 @@ export const SelfHostedSignIn = () => {
   const [mounted, setMounted] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  // After the right password, when the person has two-step sign-in: proof of the first step
+  const [ticket, setTicket] = useState<string>()
+  const [code, setCode] = useState('')
   const [error, setError] = useState<string>()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -33,8 +38,16 @@ export const SelfHostedSignIn = () => {
       const response = await fetch(`${BASE_PATH}/api/self-hosted/sign-in`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(ticket ? { ticket, code } : { username, password }),
       })
+
+      const body = await response.json().catch(() => undefined)
+      if (response.ok && body?.two_step) {
+        setTicket(body.ticket)
+        setCode('')
+        setIsSubmitting(false)
+        return
+      }
 
       if (response.ok) {
         // A full page load, so everything starts again with the new session
@@ -42,7 +55,10 @@ export const SelfHostedSignIn = () => {
         return
       }
 
-      const body = await response.json().catch(() => undefined)
+      if (body?.restart) {
+        setTicket(undefined)
+        setPassword('')
+      }
       setError(body?.error?.message ?? 'Could not sign in. Please try again.')
     } catch {
       setError('Could not reach the server. Check your connection and try again.')
@@ -62,42 +78,66 @@ export const SelfHostedSignIn = () => {
         <img src={logo} alt="Socket" className="mb-8 h-7" />
 
         <div className="rounded-[24px] border border-default bg-surface-100 p-6 sm:p-8">
-          <h1 className="text-2xl text-foreground">Sign in</h1>
+          <h1 className="text-2xl text-foreground">{ticket ? 'Enter your code' : 'Sign in'}</h1>
           <p className="mt-1 text-sm text-foreground-light">
-            Use the dashboard username and password of this server.
+            {ticket
+              ? 'Open your authenticator app and type the 6-digit code for Socket. A recovery code works too.'
+              : 'Use your email address and password.'}
           </p>
 
           <form onSubmit={onSubmit} className="mt-6 flex flex-col gap-4" noValidate>
-            <div className="flex flex-col gap-2">
-              <Label_Shadcn_ htmlFor="username">Username</Label_Shadcn_>
-              <Input_Shadcn_
-                id="username"
-                name="username"
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                autoFocus
-                required
-                value={username}
-                disabled={isSubmitting}
-                onChange={(event) => setUsername(event.target.value)}
-              />
-            </div>
+            {ticket ? (
+              <div className="flex flex-col gap-2">
+                <Label_Shadcn_ htmlFor="code">Code</Label_Shadcn_>
+                <Input_Shadcn_
+                  id="code"
+                  name="code"
+                  inputMode="text"
+                  autoComplete="one-time-code"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                  required
+                  value={code}
+                  disabled={isSubmitting}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col gap-2">
+                  <Label_Shadcn_ htmlFor="username">Email or username</Label_Shadcn_>
+                  <Input_Shadcn_
+                    id="username"
+                    name="username"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoFocus
+                    required
+                    value={username}
+                    disabled={isSubmitting}
+                    onChange={(event) => setUsername(event.target.value)}
+                  />
+                </div>
 
-            <div className="flex flex-col gap-2">
-              <Label_Shadcn_ htmlFor="password">Password</Label_Shadcn_>
-              <Input_Shadcn_
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                disabled={isSubmitting}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </div>
+                <div className="flex flex-col gap-2">
+                  <Label_Shadcn_ htmlFor="password">Password</Label_Shadcn_>
+                  <Input_Shadcn_
+                    id="password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    disabled={isSubmitting}
+                    onChange={(event) => setPassword(event.target.value)}
+                  />
+                </div>
+              </>
+            )}
 
             {error && (
               <p role="alert" className="text-sm text-destructive">
@@ -113,13 +153,29 @@ export const SelfHostedSignIn = () => {
               loading={isSubmitting}
               disabled={isSubmitting}
             >
-              Sign in
+              {ticket ? 'Continue' : 'Sign in'}
             </Button>
+
+            {ticket && (
+              <button
+                type="button"
+                className="text-sm text-foreground-light underline hover:text-foreground"
+                onClick={() => {
+                  setTicket(undefined)
+                  setPassword('')
+                  setError(undefined)
+                }}
+              >
+                Back to sign in
+              </button>
+            )}
           </form>
         </div>
 
         <p className="mt-6 text-center text-xs text-foreground-lighter">
-          The login is set with DASHBOARD_USERNAME and DASHBOARD_PASSWORD on this server.
+          Forgot your password? An owner or administrator of your organization can send you a link
+          to set a new one. The first owner signs in with DASHBOARD_USERNAME and DASHBOARD_PASSWORD
+          from this server&apos;s settings.
         </p>
       </div>
     </div>

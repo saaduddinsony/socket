@@ -6,6 +6,7 @@ import { Input } from 'ui-patterns/DataInputs/Input'
 
 import { InviteMemberButton } from './InviteMemberButton'
 import MembersView from './MembersView'
+import { SelfHostedTeam } from './SelfHostedTeam'
 import {
   ScaffoldActionsContainer,
   ScaffoldActionsGroup,
@@ -21,6 +22,11 @@ import { useOrgProjectsInfiniteQuery } from '@/data/projects/org-projects-infini
 import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
 
 export const TeamSettings = () => {
+  // A self-hosted dashboard has its own members, roles and invitation links
+  return IS_PLATFORM ? <HostedTeamSettings /> : <SelfHostedTeam />
+}
+
+const HostedTeamSettings = () => {
   const { slug } = useParams()
   const [searchString, setSearchString] = useState('')
 
@@ -49,18 +55,9 @@ export const TeamSettings = () => {
             />
             <ScaffoldActionsGroup className="w-full md:w-auto">
               <DocsButton href={`${DOCS_URL}/guides/platform/access-control`} />
-              {/* Inviting is left out on a self-hosted server, see the note below. */}
-              {IS_PLATFORM && <InviteMemberButton />}
+              <InviteMemberButton />
             </ScaffoldActionsGroup>
           </ScaffoldActionsContainer>
-
-          {!IS_PLATFORM && (
-            <Admonition
-              type="default"
-              title="This dashboard has one shared login"
-              description="Everyone who signs in uses the username and password set on this server (DASHBOARD_USERNAME and DASHBOARD_PASSWORD) and has full access. A login for each team member, with roles that are enforced, is not available yet, so members cannot be invited here."
-            />
-          )}
 
           {hasProjectScopedRoles && totalCount > threshold && (
             <Admonition

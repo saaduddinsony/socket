@@ -21,7 +21,7 @@ const OrgTeamSettingsPage: NextPageWithLayout = () => {
           <PageHeaderSummary>
             <PageHeaderTitle>Team</PageHeaderTitle>
             <PageHeaderDescription>
-              The people listed for this organization
+              The people who can sign in to this organization, and what each may do
             </PageHeaderDescription>
           </PageHeaderSummary>
         </PageHeaderMeta>

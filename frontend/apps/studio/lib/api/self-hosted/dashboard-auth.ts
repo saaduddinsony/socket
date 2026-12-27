@@ -65,46 +65,145 @@ function sessionKey(): Buffer | null {
 const sign = (key: Buffer, payload: string) =>
   createHmac('sha256', key).update(payload).digest('base64url')
 
-/** Creates the value of the session cookie, or null when no dashboard login is configured. */
-export function createDashboardSession(now = Date.now()): string | null {
+/** The id of the login from the server's settings, which owned every session before 0.10 */
+const SERVER_LOGIN_ID = '00000000-0000-0000-0000-000000000001'
+
+/**
+ * Creates the value of the session cookie, or null when no dashboard login is configured.
+ * `userId` is the person the session belongs to: without one, the server's own login.
+ */
+export function createDashboardSession(now = Date.now(), userId = SERVER_LOGIN_ID): string | null {
   const key = sessionKey()
   if (!key) return null
 
   const payload = Buffer.from(
     JSON.stringify({
       exp: Math.floor(now / 1000) + DASHBOARD_SESSION_MAX_AGE_SECONDS,
+      // In seconds like `exp`, but with the milliseconds kept: sessions are ended by time
+      iat: now / 1000,
+      uid: userId,
       // Makes every session different, so that signing one out leaves the others alone
       sid: randomBytes(12).toString('base64url'),
     })
   ).toString('base64url')
-  return `v1.${payload}.${sign(key, payload)}`
+  return `v2.${payload}.${sign(key, `v2.${payload}`)}`
 }
 
-/** When a correctly signed session ends, in milliseconds, or null when it is not one of ours. */
-export function dashboardSessionExpiry(session: string | null | undefined): number | null {
+export type SessionIdentity = { userId: string; issuedAtMs: number; expiresAtMs: number }
+
+/**
+ * Whose session this is, when it is correctly signed. Sessions of the shared login of older
+ * versions (`v1`) belong to the server's own login, so an update signs nobody out.
+ */
+export function dashboardSessionIdentity(
+  session: string | null | undefined
+): SessionIdentity | null {
   const key = sessionKey()
   if (!key || !session) return null
 
   const [version, payload, signature, ...rest] = session.split('.')
-  if (version !== 'v1' || !payload || !signature || rest.length > 0) return null
-  if (!safeEqual(signature, sign(key, payload))) return null
+  if ((version !== 'v1' && version !== 'v2') || !payload || !signature || rest.length > 0) {
+    return null
+  }
+  // Nothing but an encoded payload is ever checked against a signature here, so that a value
+  // signed for another purpose (a ticket, the caller header) can never pass as a session
+  if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null
+  // The signature of a `v2` session covers its version. Without that, a member could relabel
+  // their own session as `v1` and be taken for the server's login.
+  const expected = version === 'v1' ? sign(key, payload) : sign(key, `v2.${payload}`)
+  if (!safeEqual(signature, expected)) return null
 
   try {
-    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return typeof exp === 'number' ? exp * 1000 : null
+    const { exp, iat, uid } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (typeof exp !== 'number') return null
+    if (version === 'v1') {
+      return {
+        userId: SERVER_LOGIN_ID,
+        issuedAtMs: (exp - DASHBOARD_SESSION_MAX_AGE_SECONDS) * 1000,
+        expiresAtMs: exp * 1000,
+      }
+    }
+    if (typeof uid !== 'string' || !uid || typeof iat !== 'number') return null
+    return { userId: uid, issuedAtMs: Math.round(iat * 1000), expiresAtMs: exp * 1000 }
   } catch {
     return null
   }
+}
+
+/** When a correctly signed session ends, in milliseconds, or null when it is not one of ours. */
+export function dashboardSessionExpiry(session: string | null | undefined): number | null {
+  return dashboardSessionIdentity(session)?.expiresAtMs ?? null
+}
+
+/** The identity of a session that is signed, has not run out and was not signed out. */
+export function liveSessionIdentity(
+  session: string | null | undefined,
+  now = Date.now()
+): SessionIdentity | null {
+  const identity = dashboardSessionIdentity(session)
+  if (!identity || identity.expiresAtMs <= now) return null
+  // Signing out ends the session here, not only in the browser that asked
+  return isSignedOut(session as string, now) ? null : identity
 }
 
 export function hasValidDashboardSession(
   session: string | null | undefined,
   now = Date.now()
 ): boolean {
-  const expiresAt = dashboardSessionExpiry(session)
-  if (expiresAt === null || expiresAt <= now) return false
-  // Signing out ends the session here, not only in the browser that asked
-  return !isSignedOut(session as string, now)
+  return liveSessionIdentity(session, now) !== null
+}
+
+export const TWO_STEP_TICKET_SECONDS = 5 * 60
+
+/**
+ * Proof that someone typed the right password and now owes the second step. It is handed to
+ * the sign-in page, which sends it back with the code. It opens nothing by itself.
+ */
+export function createTwoStepTicket(userId: string, now = Date.now()): string | null {
+  const key = sessionKey()
+  if (!key) return null
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(now / 1000) + TWO_STEP_TICKET_SECONDS, uid: userId })
+  ).toString('base64url')
+  return `t1.${payload}.${sign(key, `two-step:${payload}`)}`
+}
+
+export function readTwoStepTicket(ticket: unknown, now = Date.now()): string | null {
+  const key = sessionKey()
+  if (!key || typeof ticket !== 'string') return null
+  const [version, payload, signature, ...rest] = ticket.split('.')
+  if (version !== 't1' || !payload || !signature || rest.length > 0) return null
+  if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null
+  if (!safeEqual(signature, sign(key, `two-step:${payload}`))) return null
+  try {
+    const { exp, uid } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (typeof exp !== 'number' || exp * 1000 <= now || typeof uid !== 'string') return null
+    return uid
+  } catch {
+    return null
+  }
+}
+
+export const CALLER_HEADER = 'x-socket-caller'
+
+/**
+ * What the proxy tells the API routes about who is asking: the person's id, signed, so that a
+ * request which did not pass the proxy cannot claim to be someone.
+ */
+export function callerHeaderValue(userId: string): string | null {
+  const key = sessionKey()
+  if (!key) return null
+  return `${userId}.${sign(key, `caller:${userId}`)}`
+}
+
+export function readCallerHeader(value: string | string[] | null | undefined): string | null {
+  const key = sessionKey()
+  const text = Array.isArray(value) ? value[0] : value
+  if (!key || !text) return null
+  const at = text.lastIndexOf('.')
+  if (at <= 0) return null
+  const userId = text.slice(0, at)
+  return safeEqual(text.slice(at + 1), sign(key, `caller:${userId}`)) ? userId : null
 }
 
 /**
@@ -112,6 +211,7 @@ export function hasValidDashboardSession(
  *
  * Everything here is either harmless or authenticates the caller itself:
  * - the sign-in page and its two API routes, which is where the login is entered
+ * - the page and route of an invitation link, which check the code in the link
  * - `/mcp` checks for a service role key or a personal access token
  * - `/socket/v1` checks for a key of the project it is asked about
  * - the compute routes check the worker's node token
@@ -120,6 +220,11 @@ export function hasValidDashboardSession(
 const PUBLIC_ROUTES = [
   /^\/sign-in$/,
   /^\/_next\/data\/[^/]+\/sign-in\.json$/,
+  // An invitation: the page that opens it, and the route that reads and accepts it. The long
+  // random code in the address is what lets someone in, and wrong ones are counted.
+  /^\/join$/,
+  /^\/_next\/data\/[^/]+\/join\.json$/,
+  /^\/api\/platform\/organizations\/[^/]+\/members\/invitations\/[0-9a-f]{48}$/,
   /^\/api\/self-hosted\/sign-(in|out)$/,
   /^\/api\/self-hosted\/gateway-check$/, // asked by Kong, see volumes/api/kong.yml
   // Icons and images the sign-in page shows

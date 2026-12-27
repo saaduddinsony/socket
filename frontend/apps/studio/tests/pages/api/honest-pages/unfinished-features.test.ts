@@ -35,19 +35,3 @@ describe('third-party auth on a self-hosted server', () => {
     expect(listed.body).toEqual([])
   })
 })
-
-describe('audit logs on a self-hosted server', () => {
-  it('returns no made-up entries for the account', async () => {
-    const handler = (await import('@/pages/api/platform/profile/audit')).default
-    const { status, body } = await call(handler, 'GET')
-    expect(status).toBe(200)
-    expect(body.result).toEqual([])
-  })
-
-  it('returns no made-up entries for an organization', async () => {
-    const handler = (await import('@/pages/api/platform/organizations/[slug]/audit')).default
-    const { status, body } = await call(handler, 'GET', { query: { slug: 'default-org-slug' } })
-    expect(status).toBe(200)
-    expect(body.result).toEqual([])
-  })
-})

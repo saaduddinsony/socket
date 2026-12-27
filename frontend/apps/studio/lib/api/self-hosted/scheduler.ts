@@ -2,6 +2,7 @@ import { runBackupIfDue } from './backups'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
+import { pruneAuditLog } from './team/audit'
 
 const TICK = 60 * 1000
 
@@ -18,8 +19,13 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
+  let ticks = 0
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
+    // Once a day: audit entries older than a year go
+    if (ticks++ % (24 * 60) === 0) {
+      pruneAuditLog().catch((error) => console.error('Could not tidy the audit log:', error))
+    }
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
