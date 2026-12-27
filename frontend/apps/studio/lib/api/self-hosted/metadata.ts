@@ -1224,11 +1224,19 @@ export async function waitForProjectStack(ref: string, seconds = 600): Promise<v
   }
 }
 
+let gatewayTurn: Promise<void> = Promise.resolve()
+
 /**
  * Tells the gateway the routes and keys of every project stack, the API keys made in the
  * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
  */
-async function syncGateway(projects: SocketProject[]) {
+function syncGateway(projects: SocketProject[]): Promise<void> {
+  // One after the other, so that a list read earlier never replaces one read later
+  const mine = gatewayTurn.then(() => sendToGateway(projects))
+  gatewayTurn = mine.catch(() => {})
+  return mine
+}
+async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it

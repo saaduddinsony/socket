@@ -111,6 +111,31 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token"
 [ "$code" = 401 ] || fail "a deleted token still answered $code"
 echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
 
+step "Terraform's part of /v1: its own kind of token changes settings, the others do not"
+v1() { # token, method, path, optional JSON body. Prints the body, then the status on the last line.
+  curl -sS -X "$2" -H "Authorization: Bearer $1" -w '\n%{http_code}' \
+    ${4:+-H 'Content-Type: application/json' -d "$4"} "$base/v1$3"
+}
+new_token() { body_of "$(studio POST /api/platform/profile/access-tokens "{\"name\":\"stack check\",\"access\":\"$1\"}")" | json 'd["token"]'; }
+manage=$(new_token manage)
+full=$(new_token full)
+for request in 'PATCH /projects/default/postgrest' 'GET /projects/default/config/auth' 'DELETE /projects/default' 'POST /projects'; do
+  code=$(status_of "$(v1 "$full" ${request% *} "${request#* }" '{}')")
+  [ "$code" = 403 ] || fail "$request answered $code for a token without that right, expected 403"
+done
+[ "$(status_of "$(v1 "$manage" POST /projects/default/database/query '{"query":"select 1"}')")" = 403 ] ||
+  fail "the token for Terraform ran SQL"
+[ "$(status_of "$(v1 "$manage" DELETE /projects/default)")" = 400 ] || fail "the first project could be deleted"
+answer=$(v1 "$manage" PATCH /projects/default/postgrest '{"max_rows":1234}')
+[ "$(status_of "$answer")" = 200 ] || fail "changing the row limit answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$(v1 "$manage" GET /projects/default/postgrest)" | json 'd["max_rows"]')" = 1234 ] || fail "the row limit was not saved"
+v1 "$manage" PATCH /projects/default/postgrest '{"max_rows":0}' >/dev/null
+answer=$(v1 "$manage" GET '/projects/default/health?services=auth&services=db&services=rest&services=storage&services=realtime')
+[ "$(body_of "$answer" | json "all(s['healthy'] for s in d) and len(d)")" = 5 ] || fail "not every service answers: $(body_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -d '{}' "$base/socket/v1/stripe/webhook")
+[ "$code" = 400 ] || fail "a message without the signature of Stripe answered $code, expected 400"
+echo "settings changed with the right token only, no SQL with it, the first project stays"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -194,7 +219,22 @@ for attempt in $(seq 20); do
   sleep 2
 done
 [ "$(status_of "$(project GET '/rest/v1/notes?select=body')")" = 200 ] || fail "the project's first key stopped working"
-echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works"
+# Terraform makes several at the same moment
+for name in at_once_a at_once_b at_once_c; do
+  v1 "$manage" POST "/projects/$ref/api-keys" "{\"type\":\"secret\",\"name\":\"$name\"}" >"$work/$name" &
+done
+wait
+for name in at_once_a at_once_b at_once_c; do
+  [ "$(status_of "$(cat "$work/$name")")" = 201 ] || fail "one of three keys made at once: $(cat "$work/$name")"
+  made=$(body_of "$(cat "$work/$name")" | json "d['api_key']")
+  for attempt in $(seq 20); do
+    code=$(with_key "$made" '/rest/v1/notes?select=body')
+    [ "$code" = 200 ] && break
+    [ "$attempt" -lt 20 ] || fail "a key made beside others answered $code"
+    sleep 2
+  done
+done
+echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works, three at once work"
 
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"

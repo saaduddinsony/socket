@@ -99,7 +99,16 @@ const keyRoutes: Route[] = [
         throw new ManagementError(400, 'A secret key on Socket acts as service_role only.')
       }
       const row = await createApiKey(project.ref, req.body ?? {})
-      await tellGateway('The key was made')
+      try {
+        await tellGateway('The key was made')
+      } catch {
+        // Terraform takes a failure for "nothing was made" and would try the same name again
+        await deleteApiKey(project.ref, row.id)
+        throw new ManagementError(
+          503,
+          'The gateway does not answer, so the key was not made. Try again in a minute.'
+        )
+      }
       // Whoever makes a key sees it once, whole, as in the dashboard
       return { status: 201, body: viewOfRow(row, true) }
     },
@@ -328,12 +337,18 @@ const storageRoutes: Route[] = [
 
 const AUTH_SECRET = /_(SECRETS?|PASS|AUTH_TOKEN|ACCESS_KEY|API_KEY)$/
 
+/** Settings the hosted API has under a longer name */
+const AUTH_NAMES: Record<string, string> = {
+  PASSWORD_REQUIRE_REAUTHENTICATION: 'security_update_password_require_reauthentication',
+}
+const AUTH_KEYS = Object.fromEntries(Object.entries(AUTH_NAMES).map(([key, name]) => [name, key]))
+
 /** In the shape of the API. A secret is never given back: it can only be replaced. */
 export function presentAuthConfig(config: AuthConfig): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(config).map(([key, value]) => [
-      key.toLowerCase(),
-      value === '' || AUTH_SECRET.test(key) ? null : value,
+      AUTH_NAMES[key] ?? key.toLowerCase(),
+      value === '' || AUTH_SECRET.test(key) ? null : key === 'SMTP_PORT' ? String(value) : value,
     ])
   )
 }
@@ -356,7 +371,7 @@ const authRoutes: Route[] = [
         throw new ManagementError(400, 'Send the settings to change as a JSON object')
       }
       const updates = Object.fromEntries(
-        Object.entries(body).map(([key, value]) => [key.toUpperCase(), value])
+        Object.entries(body).map(([key, value]) => [AUTH_KEYS[key] ?? key.toUpperCase(), value])
       )
       return { body: presentAuthConfig(updateAuthConfig(updates)) }
     },

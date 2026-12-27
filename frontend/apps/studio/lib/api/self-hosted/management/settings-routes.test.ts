@@ -303,6 +303,18 @@ describe('API keys', () => {
     expect(mocks.syncGatewayKeys).toHaveBeenCalledTimes(2)
   })
 
+  it('makes no key when the gateway cannot learn about it', async () => {
+    const row = await secretKey('sb_secret_abcdefghijklmnop')
+    mocks.sql.mockResolvedValue({ data: [row], error: undefined })
+    mocks.syncGatewayKeys.mockRejectedValue(new Error('refused'))
+    const { status } = await call('POST', `projects/${SHOP}/api-keys`, {
+      name: 'server',
+      type: 'secret',
+    })
+    expect(status).toBe(503)
+    expect(mocks.sql.mock.lastCall?.[0].query).toMatch(/^DELETE FROM _socket_metadata.api_keys/)
+  })
+
   it('refuses a key for another role, which it would not get', async () => {
     const { status } = await call('POST', `projects/${SHOP}/api-keys`, {
       name: 'server',
@@ -376,6 +388,8 @@ describe('Auth and storage', () => {
       external_github_client_id: 'client',
       external_github_secret: 'very-secret',
       smtp_pass: 'mail-secret',
+      smtp_port: '2525',
+      security_update_password_require_reauthentication: true,
     })
     expect(status).toBe(200)
     expect(body).toMatchObject({
@@ -385,6 +399,9 @@ describe('Auth and storage', () => {
       external_github_client_id: 'client',
       external_github_secret: null,
       smtp_pass: null,
+      // Text in this one place, as the provider expects
+      smtp_port: '2525',
+      security_update_password_require_reauthentication: true,
     })
     const read = await call('GET', address)
     expect(read.body.jwt_exp).toBe(7200)
