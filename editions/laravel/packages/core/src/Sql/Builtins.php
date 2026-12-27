@@ -30,6 +30,9 @@ final class Builtins
         if ($own !== null) {
             return $this->own($own, $args, $node, $scope);
         }
+        if ($name === 'make_interval') {
+            return $this->makeInterval($node['args'], $node['named'] ?? [], $scope);
+        }
         $constant = array_reduce($args, fn ($all, $x) => $all && $x->constant, true);
         $aggregate = array_reduce($args, fn ($any, $x) => $any || $x->aggregate, false);
         $full = ($schema === null || in_array($schema, ['pg_catalog', 'extensions', 'public'], true) ? '' : $schema.'.').$name;
@@ -48,7 +51,7 @@ final class Builtins
     /** @param list<X> $args */
     private function own(array $overloads, array $args, array $node, Scope $scope): X
     {
-        $function = self::pick($overloads, count($args), array_keys($node['named'] ?? []));
+        $function = self::pick($overloads, count($args), array_keys($node['named'] ?? []), count($overloads) < 2 ? [] : [...$args, ...array_values(array_map(fn ($arg) => $this->c->expr($arg, $scope), $node['named'] ?? []))]);
         if ($function === null) {
             throw new SqlError("function {$node['name']} does not exist with these arguments", '42883');
         }
@@ -95,8 +98,10 @@ final class Builtins
         }
     }
 
-    public static function pick(array $overloads, int $given, array $named = []): ?array
+    /** @param list<X> $values the given values by place, then those by name, to tell functions of one name apart */
+    public static function pick(array $overloads, int $given, array $named = [], array $values = []): ?array
     {
+        $fit = [];
         foreach ($overloads as $function) {
             $inputs = array_values(array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out'));
             $needed = 0;
@@ -108,11 +113,66 @@ final class Builtins
                 }
             }
             if ($needed === 0 && $given + count($named) <= count($inputs) && array_diff($named, $names) === []) {
-                return $function;
+                $fit[] = [$function, $inputs];
+            }
+        }
+        if (count($fit) < 2 || $values === []) {
+            return $fit[0][0] ?? null;
+        }
+        $best = null;
+        $most = -1;
+        foreach ($fit as [$function, $inputs]) {
+            $score = 0;
+            foreach ($values as $index => $x) {
+                $type = $index < $given ? $inputs[$index]['type'] : array_column($inputs, 'type', 'name')[$named[$index - $given]];
+                if ($x->type === 'unknown' || $x->type === 'null') {
+                    continue;
+                }
+                if (($x->kind() === 'array') !== (Types::kind($type) === 'array')) {
+                    continue 2;
+                }
+                $score += Types::kind($type) === $x->kind() ? 2 : 0;
+            }
+            if ($score > $most) {
+                [$best, $most] = [$function, $score];
             }
         }
 
-        return null;
+        return $best;
+    }
+
+    /** @param list<array> $args @param array<string,array> $named */
+    private function makeInterval(array $args, array $named, Scope $scope): X
+    {
+        $units = ['years' => [12, 0, 0], 'months' => [1, 0, 0], 'weeks' => [0, 7, 0], 'days' => [0, 1, 0], 'hours' => [0, 0, 3_600_000_000], 'mins' => [0, 0, 60_000_000], 'secs' => [0, 0, 1_000_000]];
+        foreach ($args as $index => $arg) {
+            $named[array_keys($units)[$index] ?? throw new SqlError('function make_interval does not take so many arguments', '42883')] = $arg;
+        }
+        $sum = [0, 0, 0];
+        $moving = [];
+        foreach ($named as $unit => $arg) {
+            $size = $units[$unit] ?? throw new SqlError("function make_interval({$unit} => ...) does not exist", '42883');
+            if ($arg['k'] === 'lit' && is_numeric($arg['v'])) {
+                $sum = array_map(fn ($a, $b) => $a + (int) round($b * (float) $arg['v']), $sum, $size);
+            } else {
+                $moving[] = [$this->c->as($this->c->expr($arg, $scope), 'double precision'), $size];
+            }
+        }
+        if ($moving === []) {
+            return new X('null', 'interval', true, $sum);
+        }
+        if (count($moving) === 1 && $sum === [0, 0, 0]) {
+            return new X('null', 'interval', $moving[0][0]->constant, [...$moving[0][1], $moving[0][0]->sql]);
+        }
+        $parts = [];
+        foreach ([...$moving, [new X('1', 'integer', true), $sum]] as [$x, $size]) {
+            if ($size[0] !== 0) {
+                throw SqlError::unsupported('An interval of months and something else, of changing length');
+            }
+            $parts[] = '('.$x->sql.' * '.($size[1] * 86_400_000_000 + $size[2]).')';
+        }
+
+        return new X('null', 'interval', false, [0, 0, 1, '('.implode(' + ', $parts).')']);
     }
 
     /** @param list<X> $values */
@@ -972,7 +1032,7 @@ final class Builtins
     private function ownTable(array $overloads, array $call, array $item, string $alias, Scope $scope): string
     {
         $args = array_map(fn ($arg) => $this->c->expr($arg, $scope), $call['args']);
-        $function = self::pick($overloads, count($args), array_keys($call['named'] ?? [])) ?? throw new SqlError("function {$call['name']} does not exist with these arguments", '42883');
+        $function = self::pick($overloads, count($args), array_keys($call['named'] ?? []), count($overloads) < 2 ? [] : [...$args, ...array_values(array_map(fn ($arg) => $this->c->expr($arg, $scope), $call['named'] ?? []))]) ?? throw new SqlError("function {$call['name']} does not exist with these arguments", '42883');
         $this->mayCall($function);
         if (($function['off'] ?? null) !== null) {
             throw new Unsupported("The function {$call['name']} is kept but does not run here: {$function['off']}");

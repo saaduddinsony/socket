@@ -59,11 +59,11 @@ final class Mirror
                 foreach ($catalog->policies as $key => $policies) {
                     [$schema, $table] = explode('.', $key, 2);
                     foreach ($policies as $policy) {
-                        $rows[] = ['schemaname' => $schema, 'tablename' => $table, 'policyname' => $policy['name'], 'cmd' => strtoupper($policy['action'])];
+                        $rows[] = ['schemaname' => $schema, 'tablename' => $table, 'policyname' => $policy['name'], 'permissive' => $policy['permissive'] ? 'PERMISSIVE' : 'RESTRICTIVE', 'roles' => '{'.implode(',', $policy['roles'] ?: ['public']).'}', 'cmd' => strtoupper($policy['action']), 'qual' => $policy['using'], 'with_check' => $policy['check']];
                     }
                 }
 
-                return $this->rows($rows, ['schemaname', 'tablename', 'policyname', 'cmd']);
+                return $this->rows($rows, ['schemaname', 'tablename', 'policyname', 'permissive', 'roles', 'cmd', 'qual', 'with_check']);
             case 'pg_extension':
                 return $this->rows(array_map(fn ($extension) => ['extname' => $extension], array_keys($catalog->extensions)), ['extname']);
             case 'pg_type':
@@ -82,14 +82,7 @@ final class Mirror
     private function rows(array $rows, array $columns): array
     {
         $types = array_fill_keys($columns, 'text');
-        if ($rows === []) {
-            return ['select '.implode(', ', array_map(fn ($column) => "null as \"{$column}\"", $columns)).' from dual where 1 = 0', $types];
-        }
-        $sql = [];
-        foreach ($rows as $row) {
-            $sql[] = 'select '.implode(', ', array_map(fn ($column) => ($row[$column] === null ? 'null' : $this->c->binds->add($row[$column]))." as \"{$column}\"", $columns));
-        }
 
-        return [implode(' union all ', $sql), $types];
+        return [$this->c->rowsSql($rows, $types), $types];
     }
 }

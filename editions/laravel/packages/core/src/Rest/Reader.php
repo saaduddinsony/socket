@@ -303,6 +303,10 @@ final class Reader
 
     private function test(array $node, array $item, string $alias): string
     {
+        if ($item['t'] === 'sql') {
+            // From GraphQL, which has filters of its own
+            return $item['sql']($alias);
+        }
         if ($item['t'] !== 'test') {
             if ($item['items'] === []) {
                 return 'true';

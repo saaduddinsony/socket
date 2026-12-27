@@ -22,7 +22,16 @@ Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket se
     $start = fn () => $this->option('sockets') === 'off' || ! function_exists('proc_open') ? null : proc_open([PHP_BINARY, base_path('artisan'), 'socket:sockets', $this->option('sockets')], [STDIN, STDOUT, STDERR], $pipes);
     $child = $start();
     $this->info('Working. Stop with Ctrl+C.');
+    $known = json_encode($install->get('projects', []));
     while (true) {
+        $install->reread();
+        $projects->forgetAll();
+        $now = json_encode($install->get('projects', []));
+        if ($now !== $known && $child !== null) {
+            // A project was added, or a restore gave one other tables: the websocket server starts again
+            $known = $now;
+            proc_terminate($child);
+        }
         CronController::run($projects);
         for ($second = 0; $second < 15; $second++) {
             sleep(1);

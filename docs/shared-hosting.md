@@ -81,10 +81,45 @@ off.
 (`php artisan.php socket:work`). Elsewhere the add-on for supabase-js asks every second or two, with
 the same code in the app.
 
+**GraphQL** answers at `/graphql/v1` on every database, with the names that pg_graphql gives, and
+through the same access rules. **Message queues** have the functions of pgmq.
+
+**Backups** are made once a day by the cron entry, and on request. One holds the tables, users,
+files, functions and settings of a project. It can be restored, and a restore can be taken back.
+
 **Functions** in TypeScript run where Deno is there. Elsewhere they are kept and exported unchanged,
 and functions in PHP can be switched on. A function in PHP may do all that your hosting account may,
 in every project. So only an owner switches them on, and a version that somebody else saved, or that
 came with the service key, waits until an owner opens and saves it.
+
+## Access tokens, the command line and AI tools
+
+An access token is made under Account > Access Tokens, for some projects or for all, with one of four
+levels: read, write, secret keys, or everything. It never may do more than the member who made it, and
+it ends when that member is removed. It is shown once.
+
+**The Supabase command line** works with the address and a token, as in [its guide](supabase-cli.md):
+listing and linking projects, `gen types`, `db query`, secrets, and functions with `--use-api`. Tested
+with version 3.8.
+
+```bash
+curl -o socket.yaml https://example.com/socket/v1/cli/profile.yaml
+export SUPABASE_PROFILE=$PWD/socket.yaml SUPABASE_ACCESS_TOKEN=sbp_...
+supabase projects list
+```
+
+`db push`, `db pull`, `db diff` and `migration list` connect to Postgres itself, which a shared host does
+not offer. Migrations can go through the management API instead, which runs each one whole or not at all:
+
+```bash
+jq -n --rawfile query supabase/migrations/20260101_books.sql '{name: "books", $query}' |
+  curl https://example.com/socket/v1/projects/default/database/migrations \
+    -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' -d @-
+```
+
+**AI coding tools** connect to `/mcp`, or to `/projects/<ID>/mcp` for another project, with a token. The
+address only reads unless it says `?read_only=false`, and a token that only reads cannot be talked into
+more. Signing such a tool in without a token, by a page that asks for consent, is not there yet.
 
 ## What is different
 
@@ -96,17 +131,15 @@ came with the service key, waits until an owner opens and saves it.
   if it were made with `security_invoker`.
 - On Postgres each project after the first needs a database of its own.
 - Statements about roles inside a `DO` block are carried out when the block has ended.
-- There is no direct Postgres address, so tools that need one, such as `supabase db push`, do not
-  work with a shared host.
+- There is no direct Postgres address, so tools that need one do not work with a shared host.
 - `pg_dump` by the database user itself stops at the forced row security. The host's own backups, and
   the export in the dashboard, are not affected.
 
 ### Not there yet
 
-GraphQL, message queues, passkeys, company sign-in (SAML), sign-in by phone or wallet, branches,
-backups made by Socket, an S3 address, vector search on MySQL and MariaDB, agents and the other AI
-features, alerts, and access tokens with the management API, MCP and the command line. The dashboard
-of this edition does not show them, and what belongs to sign-in cannot be switched on.
+Company sign-in (SAML), sign-in by phone or wallet, branches, an S3 address, vector search on MySQL
+and MariaDB, agents and the other AI features, and alerts. The dashboard of this edition does not show
+them, and what belongs to sign-in cannot be switched on.
 
 Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
 your own, with the full edition.

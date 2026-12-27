@@ -93,6 +93,38 @@ final class Rows
         return $this->select($table, '', ($order === '' ? '' : "order by {$order} ")."limit {$most}");
     }
 
+    /** All rows of a table, page by page @return \Generator<list<string>> rows as JSON text */
+    public function pages(array $table): \Generator
+    {
+        $key = $table['pk'];
+        $order = implode(', ', array_map(fn ($name) => 't.'.Db::quote($name), $key));
+        $where = '';
+        $done = 0;
+        do {
+            $found = $this->select($table, $where, $key === [] ? ($this->project->db->mysql ? '' : 'order by t.ctid ').'limit 1000 offset '.$done : "order by {$order} limit 1000");
+            if ($found !== []) {
+                yield $found;
+            }
+            $done += count($found);
+            if (count($found) === 1000 && $key !== []) {
+                $where = 'where '.self::beyond($key, json_decode(end($found), true, 512, JSON_BIGINT_AS_STRING));
+            }
+        } while (count($found) === 1000);
+    }
+
+    /** (a, b) > (1, 2), written out */
+    private static function beyond(array $key, array $last): string
+    {
+        $tests = [];
+        foreach ($key as $index => $column) {
+            $parts = array_map(fn ($i) => 't.'.Db::quote($key[$i]).' = '.Literal::text((string) $last[$key[$i]]), $index === 0 ? [] : range(0, $index - 1));
+            $parts[] = 't.'.Db::quote($column).' > '.Literal::text((string) $last[$column]);
+            $tests[] = '('.implode(' and ', $parts).')';
+        }
+
+        return implode(' or ', $tests);
+    }
+
     /** @return string JSON */
     public function read(mixed $name, ?string $after, ?string $limit): string
     {
@@ -112,14 +144,7 @@ final class Rows
                 if (! is_array($cursor) || count($cursor) !== count($key) || ! array_is_list($cursor)) {
                     throw self::refuse('"after" is not a cursor for this table');
                 }
-                // (a, b) > (1, 2), written out
-                $tests = [];
-                foreach ($key as $index => $column) {
-                    $parts = array_map(fn ($i) => 't.'.Db::quote($key[$i]).' = '.Literal::text((string) $cursor[$i]), $index === 0 ? [] : range(0, $index - 1));
-                    $parts[] = 't.'.Db::quote($column).' > '.Literal::text((string) $cursor[$index]);
-                    $tests[] = '('.implode(' and ', $parts).')';
-                }
-                $where = 'where '.implode(' or ', $tests);
+                $where = 'where '.self::beyond($key, array_combine($key, $cursor));
             }
             $found = $this->select($table, $where, 'order by '.implode(', ', array_map(fn ($column) => 't.'.Db::quote($column), $key)).' limit '.($size + 1));
             $next = null;

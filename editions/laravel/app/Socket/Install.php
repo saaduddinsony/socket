@@ -251,6 +251,12 @@ final class Install
         return $this->config ??= self::read($this->path('config.php')) ?? throw new RuntimeException('Socket is not installed yet');
     }
 
+    /** Reads the settings again. A program that keeps running learns of new projects this way. */
+    public function reread(): void
+    {
+        $this->config = null;
+    }
+
     public function get(string $name, mixed $default = null): mixed
     {
         return $this->config()[$name] ?? $default;

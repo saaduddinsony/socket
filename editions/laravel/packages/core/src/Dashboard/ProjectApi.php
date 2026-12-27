@@ -2,6 +2,7 @@
 
 namespace Socket\Core\Dashboard;
 
+use Socket\Core\Backup\Backups;
 use Socket\Core\Contract\Bundle;
 use Socket\Core\Data\Own;
 use Socket\Core\Db\DbError;
@@ -13,6 +14,8 @@ use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Schema\Catalog;
 use Socket\Core\Schema\Dump;
+use Socket\Core\Schema\Migrations;
+use Socket\Core\Schema\TypeScript;
 use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Support\Json;
@@ -55,7 +58,7 @@ final class ProjectApi
                 'auth' => $this->auth($method, $path),
                 'storage' => $this->storage($method, $path),
                 'functions' => $this->functions($method, $path),
-                'database' => $method === 'GET' && $path === '/backups' ? Reply::json(['region' => 'local', 'walg_enabled' => false, 'pitr_enabled' => false, 'backups' => [], 'physical_backup_data' => new \stdClass]) : null,
+                'database' => preg_match('#^/backups(/.*)?$#', $path, $m) ? (new Backups($this->project))->answer($method, $m[1] ?? '', $this->body, $this->who->atLeast(Who::ADMINISTRATOR), $request) : null,
                 'props' => $path === '/api' ? Reply::json($this->props()) : Reply::json(['project' => $this->describe()]),
                 'v1' => $this->management($method, $path),
                 default => null,
@@ -99,6 +102,15 @@ final class ProjectApi
         $headers += ['apikey' => $this->project->config['service_key'], 'authorization' => 'Bearer '.$this->project->config['service_key'], 'content-type' => 'application/json'];
 
         return (new Server($this->project))->handle(new Request($method, $path, $query, $headers, $body === null ? '' : (is_string($body) ? $body : json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)), $this->request->ip));
+    }
+
+    /** GraphQL from the dashboard, as the role that is chosen there, or as the owner */
+    private function graphql(): Reply
+    {
+        $token = preg_match('/^bearer\s+(\S+)$/i', $this->request->header('x-graphql-authorization'), $m) ? $m[1] : '';
+        $caller = $token === '' ? Caller::service() : (new Access($this->project))->user($token, $this->request);
+
+        return (new GraphQl($this->project))->ask($caller, json_encode($this->body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     private static function text(Reply $reply): string
@@ -198,7 +210,7 @@ final class ProjectApi
             'GET /config/realtime' => Reply::json(['private_only' => false, 'max_concurrent_users' => 200, 'connection_pool' => null, 'suspend' => false, 'max_events_per_second' => 100, 'max_joins_per_second' => 100, 'max_channels_per_client' => 100, 'max_bytes_per_second' => 100_000, 'max_presence_events_per_second' => 100, 'max_payload_size_in_kb' => 256]),
             'GET /api/rest' => $this->ask('GET', '/rest/v1/'),
             'HEAD /api/rest' => new Reply(200),
-            'POST /api/graphql' => self::failed('GraphQL is not part of this edition yet', 400),
+            'POST /api/graphql' => $this->graphql(),
             'GET /billing/addons' => Reply::json(['ref' => $this->project->ref(), 'selected_addons' => [], 'available_addons' => []]),
             'GET /run-lints' => Reply::json([]),
             'GET /services' => Reply::json(['ref' => $this->project->ref(), 'ownStack' => false, 'services' => [], 'job' => null, 'outdated' => [], 'updateJob' => null]),
@@ -328,6 +340,7 @@ final class ProjectApi
     private function extensions(): array
     {
         $list = array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], Catalog::STAND_INS);
+        $list['pgmq']['version'] = '1.5.1';
         if ($this->project->db->mysql) {
             $list += array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], ['pgcrypto' => 'Cryptographic functions', 'citext' => 'Text that does not tell big letters from small ones']);
         } else {
@@ -336,8 +349,10 @@ final class ProjectApi
                 $list[$row['name']] = ['version' => $row['version'], 'comment' => $row['comment']];
             }
         }
+        // Always there: the address answers without the extension being made
+        $list['pg_graphql'] = ['version' => '1.5.11', 'comment' => 'GraphQL for the tables of the project, done by Socket'];
         ksort($list);
-        $on = $this->project->catalog()->extensions;
+        $on = $this->project->catalog()->extensions + ['pg_graphql' => ['schema' => 'graphql']];
 
         return array_map(fn ($name, $item) => ['name' => $name, 'schema' => isset($on[$name]) ? ($on[$name]['schema'] ?? 'extensions') : null] + $item, array_keys($list), $list);
     }
@@ -764,9 +779,14 @@ final class ProjectApi
             return Reply::json([]);
         }
         if ($method === 'GET' && $path === '/types/typescript') {
-            return Reply::json(['types' => '']);
+            $schemas = array_values(array_filter(array_map(trim(...), explode(',', (string) $this->request->param('included_schemas'))))) ?: ['public'];
+
+            return Reply::json(['types' => (new TypeScript($this->project->catalog()))->write($schemas)]);
         }
-        if ($method === 'GET' && in_array($path, ['/database/migrations', '/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
+        if ($method === 'GET' && $path === '/database/migrations') {
+            return Reply::json((new Migrations($this->project))->all());
+        }
+        if ($method === 'GET' && in_array($path, ['/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
             return Reply::json([]);
         }
 

@@ -157,6 +157,11 @@ final class Projects
         $this->forget($ref);
     }
 
+    public function forgetAll(): void
+    {
+        $this->made = [];
+    }
+
     public function forget(string $ref): void
     {
         unset($this->made[$ref]);

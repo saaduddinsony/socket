@@ -3,6 +3,7 @@
 namespace Socket\Core\Jobs;
 
 use Socket\Core\Auth\Limits;
+use Socket\Core\Backup\Backups;
 use Socket\Core\Caller;
 use Socket\Core\Functions\Store;
 use Socket\Core\Http\Request;
@@ -23,7 +24,8 @@ final class Runner
 {
     private const TRIES = 3;
 
-    public function __construct(private Project $project) {}
+    /** @param bool $patient whether nobody waits for this to end, as when the host's cron started it */
+    public function __construct(private Project $project, private bool $patient = false) {}
 
     private function note(): string
     {
@@ -43,7 +45,7 @@ final class Runner
     {
         $idle = self::idle($project);
         if ($idle === null || $idle >= 60) {
-            (new self($project))->run();
+            (new self($project, function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request')))->run();
         } elseif ($project->queued) {
             (new self($project))->send();
         }
@@ -67,6 +69,13 @@ final class Runner
             }
         } finally {
             $this->project->db->unlock($this->project->config['prefix'].'jobs');
+        }
+        if ($this->patient) {
+            try {
+                (new Backups($this->project))->tick();
+            } catch (\Throwable $error) {
+                $this->project->host?->log('backups', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
         }
 
         return true;
@@ -193,6 +202,7 @@ final class Runner
         $db->exec($sql('delete from {net._http_response} where created < ?'), [Time::in(-6 * 3600)]);
         $db->exec($sql('delete from {socket.logs} where created_at < ?'), [Time::in(-14 * 86_400)]);
         $db->exec($sql('delete from {socket.traffic} where at < ?'), [Time::in(-8 * 86_400)]);
+        (new \Socket\Core\Dashboard\Audit($this->project))->tidy();
         Limits::tidy($this->project);
     }
 }

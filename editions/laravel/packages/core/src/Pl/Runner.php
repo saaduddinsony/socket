@@ -131,8 +131,7 @@ final class Runner
         if (count($out) > 1) {
             return array_column($out, 'type', 'name');
         }
-        $type = $function['returns'];
-        $table = $type === null ? null : $this->rows->project->catalog()->find(str_contains($type, '.') ? explode('.', $type)[0] : null, str_contains($type, '.') ? explode('.', $type)[1] : $type);
+        $table = $this->rows->project->catalog()->rowOf($function['returns']);
 
         return $table === null ? null : array_map(fn ($column) => $column['type'], $table['columns']);
     }
@@ -176,7 +175,7 @@ final class Runner
         }
         $signal = $this->block($block);
         if ($function['setof']) {
-            return ['value' => null, 'type' => $function['returns'], 'rows' => $this->returned, 'types' => $row ?? [$function['name'] => $function['returns']]];
+            return ['value' => null, 'type' => $function['returns'], 'rows' => $row !== null ? $this->returned : array_map(fn ($item) => [$function['name'] => reset($item)], $this->returned), 'types' => $row ?? [$function['name'] => $function['returns']]];
         }
         $out = array_values(array_filter($function['args'], fn ($arg) => in_array($arg['mode'], ['out', 'inout'], true)));
         if ($out !== []) {
@@ -486,7 +485,7 @@ final class Runner
         if ($type === 'record') {
             return ['type' => 'record', 'record' => null, 'types' => [], 'open' => true];
         }
-        $table = $catalog->find(null, $type);
+        $table = $catalog->rowOf($type);
         if ($table !== null) {
             return ['type' => 'record', 'record' => null, 'types' => array_map(fn ($column) => $column['type'], $table['columns']), 'open' => false];
         }
@@ -751,7 +750,7 @@ final class Runner
         $this->rowCount = $count;
         $this->frames[0]['found'] = ['type' => 'boolean', 'value' => $count > 0 ? 1 : 0];
         if ($into === null) {
-            if (! $step['perform'] && $node['k'] === 'select') {
+            if (! $step['perform'] && ($node['k'] ?? '') === 'select') {
                 throw new SqlError('query has no destination for result data', '42601', hint: 'If you want to discard the results of a SELECT, use PERFORM instead.');
             }
 
@@ -760,6 +759,9 @@ final class Runner
         $rows = $result['rows'] ?? [];
         if ($strict && count($rows) !== 1) {
             throw $rows === [] ? new SqlError('query returned no rows', 'P0002') : new SqlError('query returned more than one row', 'P0003');
+        }
+        if (! $strict && ($node['k'] ?? 'select') !== 'select' && count($rows) > 1) {
+            throw new SqlError('query returned more than one row', 'P0003', hint: 'Make sure the query returns a single row, or use LIMIT 1.');
         }
         $row = $rows[0] ?? null;
         if (count($into) === 1 && ! str_contains($into[0], '.') && $this->isRecord($into[0])) {
