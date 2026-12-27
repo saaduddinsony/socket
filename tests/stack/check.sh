@@ -645,6 +645,7 @@ answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"se
 echo "pooled connections in both modes; no port published; outside access needs a list"
 
 step "Branch the project, change the branch, merge it back"
+sql "update public.notes set body = 'before the backup' where id = 1" >/dev/null # the steps above changed it
 answer=$(studio POST "/api/v1/projects/$ref/branches" '{"branch_name":"check"}')
 [ "$(status_of "$answer")" = 201 ] || fail "creating a branch answered $(status_of "$answer"): $(body_of "$answer")"
 branch=$(body_of "$answer" | json "d['id']")
