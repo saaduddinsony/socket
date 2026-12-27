@@ -2,6 +2,7 @@
 // It creates, starts, stops and removes the containers of a project's own stack,
 // tells the gateway about them, and starts the updater. Studio is its only caller.
 
+import { fork } from 'node:child_process'
 import crypto from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
@@ -431,7 +432,26 @@ export function startProvisioner({ jwtSecret = process.env.JWT_SECRET, port = PO
   return server
 }
 
+/**
+ * The log collector reads container output, which needs Docker. It runs here, as a child
+ * with a memory cap, so that no other service needs access to Docker and a fault in it
+ * cannot stop the helper. It is started again if it ends.
+ */
+export function startLogCollector() {
+  if (!process.env.SOCKET_LOGS_URL) return
+  if (/^(off|false|0|no)$/i.test(process.env.SOCKET_LOGS || '')) return
+  const start = () => {
+    const child = fork(new URL('./log-collector.mjs', import.meta.url), {
+      execArgv: ['--max-old-space-size=96'],
+      stdio: 'inherit',
+    })
+    child.on('exit', () => setTimeout(start, 10_000))
+  }
+  start()
+}
+
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   startProvisioner()
+  startLogCollector()
   console.log(`Socket project helper listening on ${PORT}`)
 }

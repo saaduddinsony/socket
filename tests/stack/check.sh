@@ -73,6 +73,40 @@ for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do
   echo "$path 200"
 done
 
+step "Logs: what the services wrote can be read in the dashboard, without keys in it"
+# A key in an address is the usual way a secret ends up in a log
+marker=stackcheck$RANDOM$RANDOM
+curl -sS -o /dev/null "$base/rest/v1/?apikey=$anon&$marker=1"
+logs_of() { studio GET "/api/platform/projects/$1/logs?search=$2&limit=50"; }
+for attempt in $(seq 20); do
+  answer=$(logs_of default "$marker")
+  [ "$(status_of "$answer")" = 200 ] || fail "the logs answered $(status_of "$answer"): $(body_of "$answer")"
+  [ "$(body_of "$answer" | json "len(d['lines'])")" -gt 0 ] && break
+  [ "$attempt" -lt 20 ] || fail "the gateway request never showed up in the logs"
+  sleep 3
+done
+body_of "$answer" | grep -q "apikey=\\[removed\\]&$marker=1" || fail "the key in the address was not removed: $(body_of "$answer")"
+for secret in ANON_KEY SERVICE_ROLE_KEY JWT_SECRET POSTGRES_PASSWORD DASHBOARD_PASSWORD; do
+  answer=$(studio GET "/api/platform/projects/default/logs?limit=1000")
+  ! body_of "$answer" | grep -qF "$(env_value $secret)" || fail "$secret is readable in the logs"
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/projects/default/logs")
+[ "$code" = 401 ] || fail "the logs answered $code without the dashboard login"
+answer=$(studio GET "/api/platform/projects/default/logs/chart")
+[ "$(body_of "$answer" | json "d['status']['available']")" = True ] || fail "the log service is not available: $(body_of "$answer")"
+echo "lines arrive, keys are removed, and the dashboard login is required"
+
+step "Metrics for Grafana: the service key only"
+service=$(env_value SERVICE_ROLE_KEY)
+metrics=$(curl -sS -H "Authorization: Bearer $service" "$base/socket/v1/metrics")
+grep -q '^socket_database_connections [0-9]' <<<"$metrics" || fail "no database measurements: $metrics"
+grep -q '^socket_memory_total_bytes [0-9]' <<<"$metrics" || fail "no memory measurements"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $anon" "$base/socket/v1/metrics")
+[ "$code" = 403 ] || fail "the anon key got $code from the metrics address"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/socket/v1/metrics")
+[ "$code" = 401 ] || fail "no key got $code from the metrics address"
+echo "$(grep -c '^socket_' <<<"$metrics") measurements, closed to everything but the service key"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -122,6 +156,14 @@ answer=$(project POST /auth/v1/admin/users -H 'Content-Type: application/json' \
 [ "$(status_of "$answer")" = 200 ] || fail "creating a user answered $(status_of "$answer"): $(body_of "$answer")"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$api/rest/v1/notes")
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
+for attempt in $(seq 20); do
+  answer=$(logs_of "$ref" notes)
+  [ "$(body_of "$answer" | json "len(d['lines'])")" -gt 0 ] && break
+  [ "$attempt" -lt 20 ] || fail "the project's requests never showed up in its logs"
+  sleep 3
+done
+[ "$(logs_of default "$ref" | sed '$d' | json "len([l for l in d['lines'] if l['fields'].get('path', '').startswith('/projects/')])")" = 0 ] ||
+  fail "the project's gateway requests are filed under the default project"
 echo "table, user and key separation work"
 
 step "Upload a file and read it back"

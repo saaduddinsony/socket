@@ -29,7 +29,11 @@ const ObservabilityMenu = () => {
   const router = useRouter()
   const { profile } = useProfile()
   const { ref, id } = useParams()
-  const pageKey = (id || router.pathname.split('/')[4] || 'observability') as string
+  const pageKey = (
+    router.pathname.split('/')[3] === 'logs'
+      ? 'logs'
+      : id || router.pathname.split('/')[4] || 'observability'
+  ) as string
   const showOverview = useFlag('observabilityOverview')
   const { isSupamonitorEnabled } = useSupamonitorStatus()
 

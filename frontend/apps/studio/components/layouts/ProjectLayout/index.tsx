@@ -432,7 +432,15 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
   const defaultOnlyFeature = defaultProjectOnlyFeature(router.pathname)
   if (defaultOnlyFeature && (selectedProject as { stack_kind?: string })?.stack_kind === 'stack') {
     return (
-      <DefaultProjectOnlyState feature={defaultOnlyFeature} projectName={selectedProject?.name} />
+      <DefaultProjectOnlyState
+        feature={defaultOnlyFeature}
+        projectName={selectedProject?.name}
+        logsHref={
+          defaultOnlyFeature === 'Observability' && selectedProject?.ref
+            ? `/project/${selectedProject.ref}/logs`
+            : undefined
+        }
+      />
     )
   }
 
