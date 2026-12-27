@@ -288,6 +288,18 @@ select query_to_xml('select * from $table', true, true, '')
 select table_to_xml('$table', true, true, '')
 select * from ts_stat('select to_tsvector(api_token) from $table')
 select stavalues1 from pg_statistic
+select tgargs from pg_trigger
+select pg_get_triggerdef(oid) from pg_trigger
+select action_statement from information_schema.triggers
+select prosrc from pg_proc
+select pg_get_functiondef('${table}_get'::regproc)
+select definition from pg_views
+select qual from pg_policies
+select column_default from information_schema.columns
+select rolconfig from pg_roles
+select setconfig from pg_db_role_setting
+select setting from pg_settings
+select query from pg_stat_activity
 select encrypted_password as x from auth.users
 select u from auth.users u
 delete from $table returning id

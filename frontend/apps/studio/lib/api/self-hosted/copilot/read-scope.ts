@@ -28,6 +28,22 @@ const CLOSED_TABLE = `(n.nspname || '.' || c.relname IN ('ai.ai_provider_keys', 
   'auth.one_time_tokens', 'auth.flow_state', 'auth.mfa_factors', 'auth.mfa_challenges', 'auth.sessions',
   'auth.oauth_authorizations', 'auth.oauth_client_states'))`
 
+/**
+ * What may be read of Postgres' own tables. The rest is closed: definitions, statistics, settings
+ * and running queries hold values that people wrote into them, such as the key a webhook sends.
+ * What a definition says comes from the other tools, without such values where that is possible.
+ */
+const OPEN_CATALOG = `(n.nspname || '.' || c.relname IN ('pg_catalog.pg_class', 'pg_catalog.pg_namespace',
+  'pg_catalog.pg_type', 'pg_catalog.pg_enum', 'pg_catalog.pg_extension', 'pg_catalog.pg_available_extensions',
+  'pg_catalog.pg_database', 'pg_catalog.pg_inherits', 'pg_catalog.pg_tables', 'pg_catalog.pg_sequences',
+  'pg_catalog.pg_locks', 'pg_catalog.pg_stat_database', 'pg_catalog.pg_stat_all_tables',
+  'pg_catalog.pg_stat_user_tables', 'pg_catalog.pg_stat_all_indexes', 'pg_catalog.pg_stat_user_indexes',
+  'pg_catalog.pg_statio_all_tables', 'pg_catalog.pg_statio_user_tables', 'pg_catalog.pg_timezone_names',
+  'pg_catalog.pg_timezone_abbrevs', 'information_schema.schemata', 'information_schema.tables',
+  'information_schema.table_constraints', 'information_schema.key_column_usage',
+  'information_schema.constraint_column_usage', 'information_schema.referential_constraints'))`
+const SYSTEM_SCHEMA = `(n.nspname IN ('pg_catalog', 'information_schema') OR n.nspname LIKE 'pg\\_toast%')`
+
 /** Extensions whose functions only work with the values they are given */
 const EXTENSIONS = `'btree_gin', 'btree_gist', 'citext', 'cube', 'earthdistance', 'fuzzystrmatch', 'hstore',
   'intarray', 'isn', 'ltree', 'pg_trgm', 'pgcrypto', 'postgis', 'unaccent', 'uuid-ossp', 'vector'`
@@ -39,6 +55,10 @@ const EXTENSIONS = `'btree_gin', 'btree_gist', 'citext', 'cube', 'earthdistance'
 const CLOSED_FUNCTIONS = `'current_setting', 'table_to_xml', 'table_to_xmlschema', 'table_to_xml_and_xmlschema',
   'schema_to_xml', 'schema_to_xmlschema', 'schema_to_xml_and_xmlschema', 'database_to_xml',
   'database_to_xmlschema', 'database_to_xml_and_xmlschema'`
+/** They give the text of a definition, a setting or a running query, like the tables above */
+const CLOSED_FAMILIES = `'^pg_(get|show|stat_get)_'`
+const OPEN_OF_THEM = `'pg_get_userbyid', 'pg_get_serial_sequence', 'pg_get_function_identity_arguments',
+  'pg_get_function_result', 'pg_get_keywords'`
 const OPEN_VOLATILE = `'random', 'clock_timestamp', 'timeofday', 'gen_random_uuid', 'uuid_generate_v4'`
 
 const SECRET = SECRET_COLUMN.source.replaceAll("'", "''")
@@ -115,6 +135,7 @@ const CLOSED_CALLS = `
   WHERE NOT (p.pronamespace = 'pg_catalog'::regnamespace OR ${ofExtension('pg_catalog.pg_proc', 'p.oid')})
      OR (p.provolatile = 'v' AND p.proname NOT IN (${OPEN_VOLATILE}))
      OR p.proname IN (${CLOSED_FUNCTIONS})
+     OR (p.proname ~ ${CLOSED_FAMILIES} AND p.proname NOT IN (${OPEN_OF_THEM}))
   UNION
   SELECT r.view, d.refobjid::regoperator::text FROM rules r
     JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.rule
@@ -144,6 +165,17 @@ const READS = `
       AND d.refclassid = 'pg_catalog.pg_class'::regclass
   WHERE d.refobjid <> r.view`
 
+/**
+ * Tables of Postgres itself that each view in `rules` reads and that are not open. Postgres does not
+ * write these down as something a view depends on, so they come from the view's own text.
+ */
+const CLOSED_CATALOG = `
+  SELECT DISTINCT r.view, n.nspname || '.' || c.relname AS name FROM rules r
+    CROSS JOIN LATERAL regexp_matches(r.action, ':relid (\\d+)', 'g') AS f(id)
+    JOIN pg_catalog.pg_class c ON c.oid = f.id[1]::oid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE ${SYSTEM_SCHEMA} AND NOT ${OPEN_CATALOG}`
+
 const CHECKED = 'socket_copilot_check'
 
 /** Everything one query uses, as the view made from it says */
@@ -159,6 +191,7 @@ const LOOK = (kept: KeptColumn[]) => `
     SELECT w.ev_class AS view, w.oid AS rule, w.ev_action::text AS action
     FROM pg_catalog.pg_rewrite w JOIN reached ON reached.relation = w.ev_class
   ), calls AS (${CLOSED_CALLS}
+  ), catalog AS (${CLOSED_CATALOG}
   ), reads AS (${READS}
   ), secrets AS (
     SELECT a.attrelid AS relation, a.attnum AS col, a.attname::text AS name
@@ -169,13 +202,16 @@ const LOOK = (kept: KeptColumn[]) => `
     -- or calls something that is closed
     SELECT r.view, bool_or(
         EXISTS (SELECT 1 FROM calls WHERE calls.view = r.view)
+        OR EXISTS (SELECT 1 FROM catalog WHERE catalog.view = r.view)
         OR EXISTS (SELECT 1 FROM reads JOIN secrets USING (relation)
                    WHERE reads.view = r.view AND (reads.col = secrets.col OR r.action ~ ':varattno 0 '))
         OR EXISTS (SELECT 1 FROM reads JOIN pg_catalog.pg_class c ON c.oid = reads.relation
                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                    WHERE reads.view = r.view AND (${CLOSED_SCHEMA} OR ${CLOSED_TABLE}))
       ) AS closed
-    FROM rules r WHERE r.view <> 'pg_temp.${CHECKED}'::regclass GROUP BY r.view
+    FROM rules r JOIN pg_catalog.pg_class c ON c.oid = r.view
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE r.view <> 'pg_temp.${CHECKED}'::regclass AND NOT ${SYSTEM_SCHEMA} GROUP BY r.view
   ), closed (relation) AS (
     SELECT view FROM views WHERE closed
     UNION
@@ -183,6 +219,7 @@ const LOOK = (kept: KeptColumn[]) => `
   )
   SELECT
     (SELECT coalesce(json_agg(name ORDER BY name), '[]') FROM calls WHERE view = 'pg_temp.${CHECKED}'::regclass) AS calls,
+    (SELECT coalesce(json_agg(name ORDER BY name), '[]') FROM catalog WHERE view = 'pg_temp.${CHECKED}'::regclass) AS catalog,
     (SELECT coalesce(json_agg(number ORDER BY number), '[]') FROM (${missing(kept)}) AS gone) AS missing,
     (SELECT coalesce(json_agg(json_build_object(
         'oid', c.oid::text, 'schema', n.nspname, 'name', c.relname,
@@ -276,7 +313,7 @@ type Relation = {
   secret: string[]
   open: string[]
 }
-type Look = { calls: string[]; missing: number[]; relations: Relation[] }
+type Look = { calls: string[]; catalog: string[]; missing: number[]; relations: Relation[] }
 
 export type LeftOut = { table: string; columns: string[] }
 
@@ -308,7 +345,7 @@ async function lookAt(query: string, kept: KeptColumn[]): Promise<Look> {
 }
 
 /** Refuses with words that the model can act on. Postgres would refuse the same without them. */
-function check({ calls, missing, relations }: Look, kept: KeptColumn[]) {
+function check({ calls, catalog, missing, relations }: Look, kept: KeptColumn[]) {
   if (missing.length > 0) {
     // Renamed, it would no longer be kept. So nothing is read until somebody has looked.
     const gone = missing
@@ -321,6 +358,11 @@ function check({ calls, missing, relations }: Look, kept: KeptColumn[]) {
   if (calls.length > 0) {
     throw refuse(
       `Functions that are not a plain calculation cannot be used here: ${list(calls)}. Read the tables themselves.`
+    )
+  }
+  if (catalog.length > 0) {
+    throw refuse(
+      `${list(catalog)}: closed to you, because definitions, settings and statistics of the database can hold secrets. Use the tools that describe tables and list objects.`
     )
   }
   for (const { schema, name, closed, direct, asked, open: columns } of relations) {

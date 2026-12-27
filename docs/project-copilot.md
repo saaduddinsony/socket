@@ -66,7 +66,9 @@ row of such a table is refused, and Copilot then names the columns it needs.
 
 Views and functions run with the rights of the person who made them. So a view that reads a
 secret column is closed to Copilot as a whole, and it cannot call functions of your project. It
-cannot read Vault, sessions, keys of model providers or Socket's own records either.
+cannot read Vault, sessions, keys of model providers or Socket's own records either. Of Postgres'
+own tables it reads lists, names and sizes. Definitions, settings, statistics and running queries
+are closed, because they can hold the key that a webhook sends.
 
 Under its answer you read which columns were left out.
 

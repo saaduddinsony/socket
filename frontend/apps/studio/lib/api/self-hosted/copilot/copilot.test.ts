@@ -139,10 +139,15 @@ describe('reading rows', () => {
     secret: ['api_token'],
     open: ['id', 'email'],
   }
-  const look = (more: object = {}, calls: string[] = [], gone: number[] = []) =>
+  const look = (
+    more: object = {},
+    calls: string[] = [],
+    gone: number[] = [],
+    catalog: string[] = []
+  ) =>
     executeQuery.mockImplementation(async ({ query }) => ({
       data: /CREATE TEMP VIEW/.test(query)
-        ? [{ calls, missing: gone, relations: [{ ...orders, ...more }] }]
+        ? [{ calls, catalog, missing: gone, relations: [{ ...orders, ...more }] }]
         : [{ id: 1 }],
       error: undefined,
     }))
@@ -202,8 +207,9 @@ describe('reading rows', () => {
     ['a column that holds a secret', { asked: ['api_token'] }, [], 'api_token is kept from you'],
     ['a closed view', { closed: true }, [], 'is closed to you'],
     ['a function of the project', {}, ['get_token'], 'get_token'],
-  ])('refuses %s before anything is opened', async (_name, more, calls, words) => {
-    look(more, calls)
+    ['a table of definitions', {}, [], 'describe tables', ['pg_catalog.pg_trigger']],
+  ])('refuses %s before anything is opened', async (_name, more, calls, words, catalog = []) => {
+    look(more, calls, [], catalog)
     await expect(readRows('select 1 from orders', [])).rejects.toThrow(words)
     expect(steps()).toEqual(['one statement', 'look'])
   })
@@ -837,6 +843,7 @@ it('tells the person which columns were left out', async () => {
       ? [
           {
             calls: [],
+            catalog: [],
             missing: [],
             relations: [
               {
