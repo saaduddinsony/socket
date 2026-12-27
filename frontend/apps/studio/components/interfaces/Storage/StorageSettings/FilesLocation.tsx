@@ -370,7 +370,7 @@ const OnS3 = ({ projectRef, canEdit, s3 }: SectionProps & { s3: S3Place }) => {
           base: { variant: 'destructive' },
           title: 'After this the S3 bucket holds the only copy',
           description:
-            'If the bucket is lost, the files are lost. A file that the bucket does not hold is kept here.',
+            'If the bucket is lost, the files are lost. Files that were deleted since the move are removed here too. A file that the bucket should hold but does not is kept.',
         }}
       />
     </>

@@ -80,9 +80,9 @@ describe('copying files to the other place', () => {
     places.upload = vi.fn(async () => {
       throw Object.assign(new Error('nope'), { name: 'AccessDenied' })
     })
-    await expect(
-      copyMissing({ places, outward: true, known, report, waitMs: 0 })
-    ).rejects.toThrow(/list, read, write and delete/)
+    await expect(copyMissing({ places, outward: true, known, report, waitMs: 0 })).rejects.toThrow(
+      /list, read, write and delete/
+    )
     expect(places.upload).toHaveBeenCalledTimes(3)
   })
 
@@ -129,15 +129,25 @@ describe('checking before the switch', () => {
   })
 
   it('names old versions and files from before versions the way Storage does', () => {
-    expect(keyOf('stub', { bucket_id: 'b', name: 'x/y.txt', version: 'v1' })).toBe('stub/b/x/y.txt/v1')
+    expect(keyOf('stub', { bucket_id: 'b', name: 'x/y.txt', version: 'v1' })).toBe(
+      'stub/b/x/y.txt/v1'
+    )
     expect(keyOf('stub', { bucket_id: 'b', name: 'y.txt', version: null })).toBe('stub/b/y.txt')
   })
 })
 
 describe('removing the copy on this server', () => {
   it('keeps a file that the bucket does not hold in full', () => {
-    const local = new Map([['a', 1], ['b', 2], ['c', 3], ['deleted', 4]])
-    const remote = new Map([['a', 1], ['b', 1]])
+    const local = new Map([
+      ['a', 1],
+      ['b', 2],
+      ['c', 3],
+      ['deleted', 4],
+    ])
+    const remote = new Map([
+      ['a', 1],
+      ['b', 1],
+    ])
     expect(clearable(local, remote, new Set(['a', 'b', 'c']))).toEqual({
       keys: ['a', 'deleted'],
       kept: ['b', 'c'],
@@ -191,8 +201,20 @@ describe('the settings of a place', () => {
     expect(parseEnvFile(`A='x y'\nB='it'\\''s'\nnot a line\n`)).toEqual({ A: 'x y', B: "it's" })
   })
   it('count a file of another size as missing', () => {
-    const source = new Map([['a', 1], ['b', 2]])
-    expect(missingIn(new Map([['a', 1], ['b', 1]]), source, new Set(['a', 'b']))).toEqual([['b', 2]])
+    const source = new Map([
+      ['a', 1],
+      ['b', 2],
+    ])
+    expect(
+      missingIn(
+        new Map([
+          ['a', 1],
+          ['b', 1],
+        ]),
+        source,
+        new Set(['a', 'b'])
+      )
+    ).toEqual([['b', 2]])
   })
 })
 

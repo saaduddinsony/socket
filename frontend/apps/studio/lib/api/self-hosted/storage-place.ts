@@ -61,7 +61,9 @@ export type StorageLocation =
       job: StorageJob
     }
 
-type SavedPlace = { kind: 'file'; server?: string } | (S3Place & { kind: 's3'; server: string; secret: string })
+type SavedPlace =
+  | { kind: 'file'; server?: string }
+  | (S3Place & { kind: 's3'; server: string; secret: string })
 
 type FileValues = Record<string, string>
 

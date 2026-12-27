@@ -165,7 +165,10 @@ describe('another access key', () => {
       if (method === 'POST' && body) job = { state: 'done' }
       return job
     })
-    await changeAccessKey({ accessKey: 'NEW', secretKey: 'new', endpoint: 'https://evil.example' }, 0)
+    await changeAccessKey(
+      { accessKey: 'NEW', secretKey: 'new', endpoint: 'https://evil.example' },
+      0
+    )
     expect(text('storage-place')).toContain("AWS_ACCESS_KEY_ID='NEW'")
     expect(text('storage-place')).toContain('https://s3.example.com')
     expect(starts().at(-1)?.[0]).toBe('/services/storage/restart')

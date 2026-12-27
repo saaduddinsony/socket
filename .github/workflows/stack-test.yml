@@ -75,6 +75,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/update.sh
 
+      # Against a throwaway S3 server, with the settings volume lost on the way
+      - name: Move the stored files to S3 and back
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/outside-s3.sh
+
       - name: Show what the services logged
         if: failure()
         run: |

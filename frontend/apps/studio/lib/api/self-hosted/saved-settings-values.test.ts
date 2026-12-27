@@ -78,6 +78,14 @@ describe('storage settings', () => {
   it('ignore a saved value that is not usable, instead of starting storage with it', () => {
     expect(storageServiceEnv({ fileSizeLimit: -1 }, undefined)).toEqual({})
   })
+
+  it('gives Storage the key for signed links, and no key for anything else', () => {
+    const { JWT_JWKS } = storageServiceEnv(undefined, undefined, { id: 'key-1', secret: 'c2VjcmV0' })
+    expect(JSON.parse(String(JWT_JWKS))).toEqual({
+      keys: [],
+      urlSigningKey: { kty: 'oct', alg: 'HS512', kid: 'key-1', k: 'c2VjcmV0' },
+    })
+  })
 })
 
 describe('Realtime settings', () => {

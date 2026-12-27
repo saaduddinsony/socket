@@ -30,6 +30,23 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Storage in an S3 bucket** · **[config]** **[image]**
+
+- **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
+  MinIO and others) instead of on this server: Storage, Settings, "Where files are kept".
+  The dashboard tries the connection, copies every file and old version while Storage goes
+  on working, stops Storage for a moment to copy the rest and to check each file, and only
+  then switches. The files on this server stay until someone removes them, and the same page
+  moves everything back. Nothing changes until someone uses it.
+- **Backups of the database do not hold files**, wherever these are. A bucket has to be
+  protected at the S3 service.
+- **Added: signed links can have a key of their own**, which can be changed (same page).
+  Changing it stops every link made with the key before it. Links from before the first key
+  are signed with the JWT secret and work until they expire.
+- **Changed: the gateway asks for a service's address again after one second**
+  (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
+  had been started again.
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to

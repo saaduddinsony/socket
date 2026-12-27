@@ -25,7 +25,9 @@ describe('what the page says about a move', () => {
 
   it('says what was kept when the copy was removed', () => {
     const result = { removed: 3, kept: 1 }
-    expect(describeResult({ state: 'done', kind: 'clear', result }, true)).toContain('1 file stayed')
+    expect(describeResult({ state: 'done', kind: 'clear', result }, true)).toContain(
+      '1 file stayed'
+    )
     expect(describeResult({ state: 'done', kind: 'check', result }, true)).toBeNull()
   })
 })
