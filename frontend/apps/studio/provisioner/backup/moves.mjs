@@ -73,6 +73,9 @@ const SIDE_DATABASE = /_(before|restoring|undone|replaced)_\d{8}_\d{6}$/
 // Decisions that need nothing but their input
 // ---------------------------------------------------------------------------
 
+/** Roles of the database images. A person may use some of them and manages none. */
+const IMAGE_ROLES = /^(supabase_|pgsodium_|pgtle_|pg_|dashboard_user$|pgbouncer$)/
+
 /**
  * SQL that makes the logins and roles of one server the same on another: attributes,
  * passwords, memberships and settings. Roles the new server has on its own stay.
@@ -108,7 +111,7 @@ export function sameRolesSql({ roles, members, settings, known, knownMembers }) 
   }
   // Since Postgres 16 a role with CREATEROLE manages only roles it was given the right to.
   // Before, `postgres` could change every ordinary role, so it gets that right for these.
-  for (const role of made) {
+  for (const role of made.filter((name) => !IMAGE_ROLES.test(name))) {
     lines.push(
       memberOf.has(`${role}\0postgres`)
         ? `grant ${ident(role)} to postgres with admin option;`
@@ -162,6 +165,21 @@ export function keptSettings(rows, knownNames) {
   }
   const lines = [...kept].map(([name, value]) => `${name} = ${literal(value)}`)
   return { text: lines.length ? `${lines.join('\n')}\n` : '', lost }
+}
+
+/**
+ * Roles that the owner of a project may not make itself a member of. Socket adds to the list of
+ * the database image, and the new version has a list of its own, so the new database gets both.
+ * Null when there is nothing to add.
+ */
+export function reservedRoles(before, after) {
+  const names = (text) =>
+    String(text ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean)
+  const all = [...new Set([...names(after), ...names(before)])]
+  return all.length > names(after).length ? all.join(', ') : null
 }
 
 /** How much room a move needs while both databases and a backup are there. */
@@ -300,6 +318,7 @@ export function createMoves(tools) {
     makeBackup,
     ownAs,
     pgTool,
+    publicOwnerSql,
     readJson,
     restoreEntries,
     serverMajor,
@@ -633,7 +652,7 @@ export function createMoves(tools) {
       database,
       server,
       onEntry,
-      tail: await afterRestore(parts, dumpPath),
+      tail: (await publicOwnerSql(from)) + (await afterRestore(parts, dumpPath)),
     })
     await rm(tocPath, { force: true })
     return parts
@@ -992,6 +1011,12 @@ export function createMoves(tools) {
             and sourcefile !~ 'supautils.conf$'`
       )
       const settings = keptSettings(rows, await list('select name from pg_settings', { server }))
+      const reservedNow = `select coalesce(current_setting('supautils.reserved_memberships', true), '')`
+      const reserved = reservedRoles(
+        (await list(reservedNow))[0],
+        (await list(reservedNow, { server }))[0]
+      )
+      if (reserved) settings.text += `supautils.reserved_memberships = ${literal(reserved)}\n`
       await copyRoles(server)
       await status.done('build')
 

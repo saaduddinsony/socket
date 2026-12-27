@@ -35,7 +35,15 @@ const row = {
   last_sent_at: null,
   lines_sent: 0,
   created_at: '2026-12-27T00:00:00.000Z',
+  target: '',
 }
+// What counts is the sealed copy. This test has no key, so it is readable here.
+row.target = JSON.stringify({
+  kind: row.kind,
+  url: row.url,
+  headers: row.headers,
+  services: row.services,
+})
 
 const NOW = Date.parse('2026-12-27T01:00:00.000Z')
 

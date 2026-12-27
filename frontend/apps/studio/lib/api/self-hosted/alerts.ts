@@ -10,6 +10,7 @@ import { listRowsOwingAlerts, markAlert, type IssueRow } from './issues'
 import { LogDrainInputError, parseHeaders } from './log-drains'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { databaseMark, readSecret, storeSecret } from './server-keys'
 
 function executeQuery<T = unknown>(options: QueryOptions) {
   return runWithDefaultStack(() => executeProjectQuery<T>(options))
@@ -38,28 +39,28 @@ export type AlertSettings = {
 const MAX_TRIES = 5
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/
 
-let isTableReady = false
+// The database the table was prepared in, see `databaseMark`
+let readyFor: string | null = null
 
 async function ensureTable() {
-  if (isTableReady) return
+  const mark = databaseMark()
+  if (readyFor === mark) return
   const { error } = await executeQuery({
     query: `
       CREATE TABLE IF NOT EXISTS _socket_metadata.alert_settings (
         id text PRIMARY KEY DEFAULT 'main' CHECK (id = 'main'),
-        webhook_url text,
-        webhook_headers jsonb NOT NULL DEFAULT '{}'::jsonb,
-        email_to text,
+        -- Where alerts go and with which keys, sealed
+        target text,
         updated_at timestamptz NOT NULL DEFAULT now()
       );
-      -- The headers hold keys of other services
       REVOKE ALL ON _socket_metadata.alert_settings FROM PUBLIC, anon, authenticated;`,
   })
   if (error) throw error
-  isTableReady = true
+  readyFor = mark
 }
 
 export function resetAlertsForTests() {
-  isTableReady = false
+  readyFor = null
 }
 
 export const mailHost = () => (process.env.SMTP_HOST || '').trim()
@@ -69,13 +70,16 @@ export const emailAvailable = () => !!mailHost() && EMAIL.test(mailFrom())
 export const NO_MAIL_SERVICE =
   'This server has no mail service set up. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_ADMIN_EMAIL in the .env file and run docker compose up -d.'
 
+const TARGET_PURPOSE = 'alert-settings'
+
 async function readRow(): Promise<SettingsRow> {
   await ensureTable()
-  const { data, error } = await executeQuery<SettingsRow>({
-    query: `SELECT webhook_url, webhook_headers, email_to FROM _socket_metadata.alert_settings WHERE id = 'main'`,
+  const { data, error } = await executeQuery<{ target: string | null }>({
+    query: `SELECT target FROM _socket_metadata.alert_settings WHERE id = 'main'`,
   })
   if (error) throw error
-  return data?.[0] ?? { webhook_url: null, webhook_headers: {}, email_to: null }
+  const target = data?.[0]?.target ? readSecret(data[0].target, TARGET_PURPOSE) : undefined
+  return target ? JSON.parse(target) : { webhook_url: null, webhook_headers: {}, email_to: null }
 }
 
 function whyNothingCanBeSent(row: SettingsRow): string | null {
@@ -158,22 +162,23 @@ export async function saveAlertSettings(input: AlertSettingsInput): Promise<Aler
   const headers = settings.webhookUrl
     ? (settings.webhookHeaders ?? before.webhook_headers ?? {})
     : {}
-  const { data, error } = await executeQuery<SettingsRow>({
+  const row: SettingsRow = {
+    webhook_url: settings.webhookUrl,
+    webhook_headers: headers,
+    email_to: settings.emailTo,
+  }
+  const { error } = await executeQuery({
     query: `
-      INSERT INTO _socket_metadata.alert_settings (id, webhook_url, webhook_headers, email_to)
-      VALUES ('main', $1, $2::jsonb, $3)
-      ON CONFLICT (id) DO UPDATE
-        SET webhook_url = EXCLUDED.webhook_url, webhook_headers = EXCLUDED.webhook_headers,
-            email_to = EXCLUDED.email_to, updated_at = now()
-      RETURNING webhook_url, webhook_headers, email_to`,
-    parameters: [settings.webhookUrl, JSON.stringify(headers), settings.emailTo],
+      INSERT INTO _socket_metadata.alert_settings (id, target) VALUES ('main', $1)
+      ON CONFLICT (id) DO UPDATE SET target = EXCLUDED.target, updated_at = now()`,
+    parameters: [storeSecret(JSON.stringify(row), TARGET_PURPOSE)],
   })
   if (error) throw error
   // Problems that are open get their alert through the new way
   await executeQuery({
     query: `UPDATE _socket_metadata.issues SET alert_tries = 0 WHERE ended_at IS NULL OR end_alert IS NULL`,
   }).catch(() => {})
-  return toPublic(data![0])
+  return toPublic(row)
 }
 
 // ---------------------------------------------------------------------------

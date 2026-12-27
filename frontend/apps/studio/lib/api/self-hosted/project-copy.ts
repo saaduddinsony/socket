@@ -18,8 +18,9 @@ import {
   postgresMajorOf,
 } from './backups'
 import { foreignSchemas } from './branching/branches'
-import { ensureFunctionTables } from './functions/store'
+import { copyFunctions } from './functions/store'
 import {
+  copyServiceSecrets,
   createSocketProject,
   discardUnfinishedProject,
   ensureMetadataSchema,
@@ -33,6 +34,8 @@ import {
 import { getProjectSetting, setProjectSetting } from './project-settings'
 import { hasOwnStack, runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { executeQuery, type QueryOptions } from './query'
+import { databaseMark } from './server-keys'
+import { getStorageLocation } from './storage-place'
 
 export type CopyStep = 'project' | 'backup' | 'data' | 'settings'
 
@@ -81,7 +84,8 @@ type CopyRow = {
 /** Route handlers and the scheduler are separate bundles, so share through globalThis. */
 const shared = globalThis as unknown as {
   __socketProjectCopies?: Set<string>
-  __socketProjectCopiesReady?: Promise<void>
+  /** Per database, see `databaseMark`: a restore can bring one without the table */
+  __socketProjectCopiesReady?: { mark: string; done: Promise<void> }
 }
 const running = () => (shared.__socketProjectCopies ??= new Set<string>())
 
@@ -93,7 +97,9 @@ async function query<T = unknown>(options: QueryOptions): Promise<T[]> {
 }
 
 function ensureCopiesTable(): Promise<void> {
-  shared.__socketProjectCopiesReady ??= (async () => {
+  const mark = databaseMark()
+  if (shared.__socketProjectCopiesReady?.mark === mark) return shared.__socketProjectCopiesReady.done
+  const done = (async () => {
     await ensureMetadataSchema()
     await query({
       query: `
@@ -112,14 +118,18 @@ function ensureCopiesTable(): Promise<void> {
         );
         CREATE INDEX IF NOT EXISTS project_copies_source
           ON _socket_metadata.project_copies (source_ref, started_at DESC);
-        REVOKE ALL ON _socket_metadata.project_copies FROM anon, authenticated;
+        REVOKE ALL ON _socket_metadata.project_copies
+          FROM postgres, service_role, anon, authenticated;
       `,
     })
-  })().catch((error) => {
-    shared.__socketProjectCopiesReady = undefined
-    throw error
+  })()
+  shared.__socketProjectCopiesReady = { mark, done }
+  done.catch(() => {
+    if (shared.__socketProjectCopiesReady?.done === done) {
+      shared.__socketProjectCopiesReady = undefined
+    }
   })
-  return shared.__socketProjectCopiesReady
+  return done
 }
 
 const update = (
@@ -154,6 +164,15 @@ export async function copyProblem(project: SocketProject): Promise<string | null
     return project.status === 'INACTIVE' || project.status === 'PAUSING'
       ? 'This project is paused. Resume it, then copy it.'
       : 'This project is not running yet. Copy it once it is.'
+  }
+  if (project.ref === 'default') {
+    const files = await runWithDefaultStack(getStorageLocation)
+    if (files.available && files.job.state === 'running') {
+      return 'The files of this project are being moved. Copy the project when that has finished.'
+    }
+    if (files.available && files.s3) {
+      return 'The files of this project are in an S3 bucket, and a copy could not bring them along. Move them back to this server under Storage, Settings, then copy the project.'
+    }
   }
   const backups = await runWithProjectStack(await getProjectStack(project.ref), getBackupStatus)
   if (!backups.enabled) {
@@ -291,40 +310,16 @@ async function copySettings(source: SocketProject, target: SocketProject): Promi
     if (saved !== undefined) await setProjectSetting(target.ref, 'postgrest', saved)
   })
 
-  await part('The server functions were not copied.', async () => {
-    await ensureFunctionTables()
-    // One statement, so that it is all of them or none. Schedules arrive switched off.
-    await query({
-      query: `
-        WITH code AS (
-          INSERT INTO _socket_metadata.functions (project_ref, slug, name, verify_jwt, entrypoint, files)
-          SELECT $2, slug, name, verify_jwt, entrypoint, files
-          FROM _socket_metadata.functions WHERE project_ref = $1
-          ON CONFLICT (project_ref, slug) DO NOTHING
-        ), secrets AS (
-          INSERT INTO _socket_metadata.function_secrets (project_ref, name, value)
-          SELECT $2, name, value FROM _socket_metadata.function_secrets WHERE project_ref = $1
-          ON CONFLICT (project_ref, name) DO NOTHING
-        )
-        INSERT INTO _socket_metadata.function_schedules (project_ref, slug, cron, body, enabled)
-        SELECT $2, slug, cron, body, FALSE
-        FROM _socket_metadata.function_schedules WHERE project_ref = $1`,
-      parameters: [source.ref, target.ref],
-    })
+  await part('Not every server function was copied.', async () => {
+    const left = await copyFunctions(source.ref, target.ref)
+    if (left) throw new Error(`${left} of the functions and secrets could not be read.`)
   })
 
   if (hasOwnStack(source)) {
     await part('Not every service could be switched on in the copy.', async () => {
       // The AI service locks the keys of AI providers with a key of the project. Without it
       // the ones in the copied tables could not be read.
-      await query({
-        query: `
-          UPDATE _socket_metadata.projects t
-          SET service_secrets = COALESCE(s.service_secrets, '{}'::jsonb) || COALESCE(t.service_secrets, '{}'::jsonb)
-          FROM _socket_metadata.projects s
-          WHERE s.ref = $1 AND t.ref = $2 AND s.service_secrets IS NOT NULL`,
-        parameters: [source.ref, target.ref],
-      })
+      await copyServiceSecrets(source.ref, target.ref)
       const now = (await getSocketProjectByRef(target.ref))?.services ?? {}
       const changes = Object.fromEntries(
         Object.entries(source.services ?? {}).filter(([name, on]) => (now[name] === true) !== on)

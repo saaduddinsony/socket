@@ -8,6 +8,16 @@
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
 import {
+  databaseMark,
+  ensureServerKeys,
+  jsonField,
+  readSecret,
+  recordIsGenuine,
+  SERVER_KEYS_TABLE,
+  signRecord,
+  storeSecret,
+} from '../server-keys'
+import {
   assertCron,
   assertEntrypoint,
   assertFiles,
@@ -31,14 +41,16 @@ async function query<T = unknown>(options: QueryOptions): Promise<T[]> {
 export const LOG_RETENTION_DAYS = 7
 export const LOG_ROWS_PER_PROJECT = 20_000
 
-let tablesReady = false
+// The database the tables were prepared in, see `databaseMark`
+let readyFor: string | null = null
 
 /** Additive and safe to repeat: an update runs it again on a server that has the tables */
 export async function ensureFunctionTables(): Promise<void> {
-  if (tablesReady) return
+  const mark = databaseMark()
+  if (readyFor === mark) return
   await query({
     query: `
-      CREATE SCHEMA IF NOT EXISTS _socket_metadata;
+      ${SERVER_KEYS_TABLE}
 
       CREATE TABLE IF NOT EXISTS _socket_metadata.functions (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -51,13 +63,15 @@ export async function ensureFunctionTables(): Promise<void> {
         version integer NOT NULL DEFAULT 1,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now(),
+        -- What runs is signed by Studio, see server-keys.ts
+        signature text,
         UNIQUE (project_ref, slug)
       );
 
       CREATE TABLE IF NOT EXISTS _socket_metadata.function_secrets (
         project_ref text NOT NULL,
         name text NOT NULL,
-        value text NOT NULL,
+        value text NOT NULL, -- sealed
         updated_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (project_ref, name)
       );
@@ -93,18 +107,37 @@ export async function ensureFunctionTables(): Promise<void> {
         ON _socket_metadata.function_logs (project_ref, slug, id DESC);
 
       -- Secrets and code: only Studio may read them
-      GRANT ALL ON _socket_metadata.functions, _socket_metadata.function_secrets,
-        _socket_metadata.function_schedules, _socket_metadata.function_logs TO postgres, service_role;
-      GRANT ALL ON SEQUENCE _socket_metadata.function_logs_id_seq TO postgres, service_role;
       REVOKE ALL ON _socket_metadata.functions, _socket_metadata.function_secrets,
-        _socket_metadata.function_schedules, _socket_metadata.function_logs FROM anon, authenticated;
+        _socket_metadata.function_schedules, _socket_metadata.function_logs
+        FROM postgres, service_role, anon, authenticated;
+      REVOKE ALL ON SEQUENCE _socket_metadata.function_logs_id_seq
+        FROM postgres, service_role, anon, authenticated;
     `,
   })
-  tablesReady = true
+  await ensureServerKeys()
+  readyFor = mark
 }
 
 // ---------------------------------------------------------------------------
 // Functions
+
+type SignedFunction = {
+  slug: string
+  verify_jwt: boolean
+  entrypoint: string
+  files: FunctionFiles
+}
+const functionFields = (ref: string, row: SignedFunction) => [
+  ref,
+  row.slug,
+  row.verify_jwt,
+  row.entrypoint,
+  jsonField(row.files),
+]
+const signFunction = (ref: string, row: SignedFunction) =>
+  signRecord('function', functionFields(ref, row))
+
+const secretPurpose = (ref: string, name: string) => `function-secret:${ref}:${name}`
 
 export type FunctionSummary = {
   id: string
@@ -170,8 +203,8 @@ export async function createFunction(ref: string, input: FunctionInput): Promise
   const entrypoint = assertEntrypoint(input.entrypoint)
   const files = assertFiles(input.files, entrypoint)
   const rows = await query<{ slug: string }>({
-    query: `INSERT INTO _socket_metadata.functions (project_ref, slug, name, verify_jwt, entrypoint, files)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    query: `INSERT INTO _socket_metadata.functions (project_ref, slug, name, verify_jwt, entrypoint, files, signature)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
             ON CONFLICT (project_ref, slug) DO NOTHING
             RETURNING slug`,
     parameters: [
@@ -181,6 +214,7 @@ export async function createFunction(ref: string, input: FunctionInput): Promise
       input.verify_jwt !== false,
       entrypoint,
       JSON.stringify(files),
+      signFunction(ref, { slug, verify_jwt: input.verify_jwt !== false, entrypoint, files }),
     ],
   })
   if (rows.length === 0) throw new FunctionExistsError(slug)
@@ -205,22 +239,24 @@ export async function updateFunction(
     input.files === undefined && input.entrypoint === undefined
       ? current.files
       : assertFiles(input.files ?? current.files, entrypoint)
+  const verifyJwt = typeof input.verify_jwt === 'boolean' ? input.verify_jwt : current.verify_jwt
   const codeChanged =
     entrypoint !== current.entrypoint || JSON.stringify(files) !== JSON.stringify(current.files)
 
   await query({
     query: `UPDATE _socket_metadata.functions
             SET name = $3, verify_jwt = $4, entrypoint = $5, files = $6::jsonb,
-                version = version + $7, updated_at = now()
+                version = version + $7, updated_at = now(), signature = $8
             WHERE project_ref = $1 AND slug = $2`,
     parameters: [
       ref,
       slug,
       assertName(input.name, current.name),
-      typeof input.verify_jwt === 'boolean' ? input.verify_jwt : current.verify_jwt,
+      verifyJwt,
       entrypoint,
       JSON.stringify(files),
       codeChanged ? 1 : 0,
+      signFunction(ref, { slug, verify_jwt: verifyJwt, entrypoint, files }),
     ],
   })
   return getFunction(ref, slug)
@@ -277,7 +313,12 @@ export async function setSecrets(ref: string, input: unknown): Promise<SecretSum
             DO UPDATE SET value = excluded.value, updated_at = now()`,
     parameters: [
       ref,
-      JSON.stringify([...secrets.entries()].map(([name, value]) => ({ name, value }))),
+      JSON.stringify(
+        [...secrets.entries()].map(([name, value]) => ({
+          name,
+          value: storeSecret(value, secretPurpose(ref, name)),
+        }))
+      ),
     ],
   })
   return listSecrets(ref)
@@ -330,8 +371,8 @@ export async function runtimeEtag(ref: string): Promise<string> {
 
 export async function runtimeDocument(ref: string, etag?: string): Promise<RuntimeDocument> {
   const [functions, secrets] = await Promise.all([
-    query<RuntimeDocument['functions'][number]>({
-      query: `SELECT slug, version, verify_jwt, entrypoint, files FROM _socket_metadata.functions
+    query<RuntimeDocument['functions'][number] & { signature: string | null }>({
+      query: `SELECT slug, version, verify_jwt, entrypoint, files, signature FROM _socket_metadata.functions
               WHERE project_ref = $1 ORDER BY slug`,
       parameters: [ref],
     }),
@@ -343,9 +384,68 @@ export async function runtimeDocument(ref: string, etag?: string): Promise<Runti
   return {
     etag: etag ?? (await runtimeEtag(ref)),
     project: ref,
-    functions,
-    secrets: Object.fromEntries(secrets.map((secret) => [secret.name, secret.value])),
+    functions: functions.flatMap(({ signature, ...row }) => {
+      if (recordIsGenuine(signature, 'function', functionFields(ref, row))) return [row]
+      console.warn(`Function ${row.slug} was not saved by this dashboard and does not run`)
+      return []
+    }),
+    secrets: Object.fromEntries(
+      secrets.flatMap(({ name, value }) => {
+        const secret = readSecret(value, secretPurpose(ref, name))
+        return secret === undefined ? [] : [[name, secret]]
+      })
+    ),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Copying a project
+
+/**
+ * Gives one project the functions, secrets and schedules of another, all of them or none.
+ * Schedules arrive switched off. A function or secret that Studio did not save itself stays
+ * behind. Tells how many did.
+ */
+export async function copyFunctions(from: string, to: string): Promise<number> {
+  await ensureFunctionTables()
+  const functions = await query<SignedFunction & { name: string; signature: string | null }>({
+    query: `SELECT slug, name, verify_jwt, entrypoint, files, signature
+            FROM _socket_metadata.functions WHERE project_ref = $1`,
+    parameters: [from],
+  })
+  const secrets = await query<{ name: string; value: string }>({
+    query: `SELECT name, value FROM _socket_metadata.function_secrets WHERE project_ref = $1`,
+    parameters: [from],
+  })
+  const code = functions
+    .filter((row) => recordIsGenuine(row.signature, 'function', functionFields(from, row)))
+    .map((row) => ({ ...row, signature: signFunction(to, row) }))
+  const sealed = secrets.flatMap(({ name, value }) => {
+    const secret = readSecret(value, secretPurpose(from, name))
+    return secret === undefined
+      ? []
+      : [{ name, value: storeSecret(secret, secretPurpose(to, name)) }]
+  })
+  await query({
+    query: `
+      WITH code AS (
+        INSERT INTO _socket_metadata.functions
+          (project_ref, slug, name, verify_jwt, entrypoint, files, signature)
+        SELECT $2, slug, name, verify_jwt, entrypoint, files, signature
+        FROM jsonb_to_recordset($3::jsonb) AS f(slug text, name text, verify_jwt boolean,
+                                               entrypoint text, files jsonb, signature text)
+        ON CONFLICT (project_ref, slug) DO NOTHING
+      ), secrets AS (
+        INSERT INTO _socket_metadata.function_secrets (project_ref, name, value)
+        SELECT $2, name, value FROM jsonb_to_recordset($4::jsonb) AS s(name text, value text)
+        ON CONFLICT (project_ref, name) DO NOTHING
+      )
+      INSERT INTO _socket_metadata.function_schedules (project_ref, slug, cron, body, enabled)
+      SELECT $2, slug, cron, body, FALSE
+      FROM _socket_metadata.function_schedules WHERE project_ref = $1`,
+    parameters: [from, to, JSON.stringify(code), JSON.stringify(sealed)],
+  })
+  return functions.length - code.length + (secrets.length - sealed.length)
 }
 
 // ---------------------------------------------------------------------------

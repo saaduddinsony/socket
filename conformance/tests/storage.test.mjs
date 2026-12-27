@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { requires } from '../src/capabilities.mjs'
-import { anonClient, createUser, deleteUser, serviceClient } from '../src/clients.mjs'
+import { anonClient, call, createUser, deleteUser, serviceClient } from '../src/clients.mjs'
+import { serviceKey } from '../src/env.mjs'
 
 const admin = serviceClient()
 const anon = anonClient()
@@ -332,6 +333,94 @@ describe('storage: who can read a file', () => {
   })
 })
 
+describe('storage: old versions of files', () => {
+  const bucket = 'conf-versions'
+  const service = { key: serviceKey }
+
+  /** Skips on an install whose Storage was started without versions. */
+  async function needsVersions(context) {
+    await requires(context, 'storage')
+    const { status } = await call(`/storage/v1/bucket/${bucket}`, {
+      ...service,
+      method: 'PUT',
+      body: { versioning_status: 'ENABLED' },
+    })
+    if (status === 409) context.skip('Old versions of files are not available on this install')
+    expect(status).toBe(200)
+  }
+
+  const versions = async (path) => {
+    const { json } = await call(`/storage/v1/object/list-v2/${bucket}`, {
+      ...service,
+      method: 'POST',
+      body: { prefix: path, exactMatch: true, noncurrentVersions: 'include', deleteMarkers: 'include' },
+    })
+    return json.objects
+  }
+  const write = (path, value) =>
+    admin.storage.from(bucket).upload(path, text(value), { upsert: true })
+  const read = async (path) => {
+    const { data } = await admin.storage.from(bucket).download(path)
+    return data?.text()
+  }
+
+  beforeAll(() => admin.storage.createBucket(bucket, { public: false }))
+  afterAll(async () => {
+    await admin.storage.emptyBucket(bucket)
+    await admin.storage.deleteBucket(bucket)
+  })
+
+  test('a replaced file keeps its old copy, which can be made current again', async (context) => {
+    await needsVersions(context)
+    await write('note.txt', 'first')
+    await write('note.txt', 'second')
+    const [current, old] = await versions('note.txt')
+    expect(current.archived_at).toBeNull()
+    expect(old.archived_at).not.toBeNull()
+
+    const copied = await call('/storage/v1/object/copy', {
+      ...service,
+      method: 'POST',
+      headers: { 'x-upsert': 'true' },
+      body: {
+        bucketId: bucket,
+        sourceKey: 'note.txt',
+        sourceVersionId: old.version,
+        destinationKey: 'note.txt',
+      },
+    })
+    expect(copied.status).toBe(200)
+    expect(await read('note.txt')).toBe('first')
+    expect(await versions('note.txt')).toHaveLength(3)
+  })
+
+  test('a deleted file keeps its content as an old version', async (context) => {
+    await needsVersions(context)
+    await write('gone.txt', 'still here')
+    await admin.storage.from(bucket).remove(['gone.txt'])
+    expect(await read('gone.txt')).toBeUndefined()
+    const [marker, old] = await versions('gone.txt')
+    expect(marker.is_delete_marker).toBe(true)
+    expect(old.is_delete_marker).toBe(false)
+  })
+
+  test('a visitor cannot switch versions off or set a clean-up rule', async (context) => {
+    await needsVersions(context)
+    const rule = {
+      rules: [{ status: 'Enabled', filter: {}, noncurrentVersionExpiration: { noncurrentDays: 1 } }],
+    }
+    const paused = await call(`/storage/v1/bucket/${bucket}`, {
+      method: 'PUT',
+      body: { versioning_status: 'SUSPENDED' },
+    })
+    const saved = await call(`/storage/v1/bucket/${bucket}/lifecycle`, { method: 'PUT', body: rule })
+    expect(paused.status).toBeGreaterThanOrEqual(400)
+    expect(saved.status).toBeGreaterThanOrEqual(400)
+    const { json } = await call(`/storage/v1/bucket/${bucket}`, service)
+    expect(json.versioning_status).toBe('ENABLED')
+  })
+})
+
 describe('storage: images', () => {
   test('an image is resized on request', async (context) => {
     await requires(context, 'storage', 'storage.image_transform')
@@ -341,5 +430,105 @@ describe('storage: images', () => {
     expect(error).toBeNull()
     expect(data.type).toMatch(/^image\//)
     expect(data.size).toBeGreaterThan(0)
+  })
+})
+
+describe('storage: vector buckets', () => {
+  const bucket = 'conf-vectors'
+  const cleanUp = async () => {
+    await admin.storage.vectors.from(bucket).deleteIndex('docs')
+    await admin.storage.vectors.deleteBucket(bucket)
+  }
+  beforeAll(cleanUp)
+  afterAll(cleanUp)
+
+  test('vectors go in, and the closest ones come back first', async (context) => {
+    await requires(context, 'storage.vector_buckets')
+    expect((await admin.storage.vectors.createBucket(bucket)).error).toBeNull()
+    const created = await admin.storage.vectors.from(bucket).createIndex({
+      indexName: 'docs',
+      dataType: 'float32',
+      dimension: 3,
+      distanceMetric: 'cosine',
+    })
+    expect(created.error).toBeNull()
+
+    const index = admin.storage.vectors.from(bucket).index('docs')
+    const put = await index.putVectors({
+      vectors: [
+        { key: 'far', data: { float32: [0, 1, 0] }, metadata: { kind: 'b' } },
+        { key: 'near', data: { float32: [1, 0, 0] }, metadata: { kind: 'a' } },
+      ],
+    })
+    expect(put.error).toBeNull()
+
+    const search = { queryVector: { float32: [0.9, 0.1, 0] }, topK: 2 }
+    const all = await index.queryVectors({ ...search, returnDistance: true, returnMetadata: true })
+    expect(all.error).toBeNull()
+    expect(all.data.vectors.map((vector) => vector.key)).toEqual(['near', 'far'])
+    expect(all.data.vectors[0].metadata).toEqual({ kind: 'a' })
+    expect(all.data.vectors[0].distance).toBeLessThan(all.data.vectors[1].distance)
+
+    const some = await index.queryVectors({ ...search, filter: { kind: 'b' } })
+    expect(some.data.vectors.map((vector) => vector.key)).toEqual(['far'])
+  })
+
+  test('the public key cannot see them', async (context) => {
+    await requires(context, 'storage.vector_buckets')
+    const { data, error } = await anon.storage.vectors.listBuckets()
+    expect(data).toBeNull()
+    expect(error).not.toBeNull()
+  })
+})
+
+describe('storage: analytics buckets', () => {
+  const bucket = 'conf-lake'
+  const catalog = () => admin.storage.analytics.from(bucket)
+  const table = { namespace: ['app'], name: 'events' }
+  const cleanUp = async () => {
+    await catalog().dropTable(table, { purge: true })
+    await catalog().dropNamespace({ namespace: ['app'] })
+    await admin.storage.analytics.deleteBucket(bucket)
+  }
+  beforeAll(cleanUp)
+  afterAll(cleanUp)
+
+  test('a table keeps its columns', async (context) => {
+    await requires(context, 'storage.analytics_buckets')
+    expect((await admin.storage.analytics.createBucket(bucket)).error).toBeNull()
+    expect((await catalog().createNamespace({ namespace: ['app'] })).error).toBeNull()
+    const created = await catalog().createTable(
+      { namespace: ['app'] },
+      {
+        name: 'events',
+        schema: {
+          'type': 'struct',
+          'schema-id': 0,
+          'fields': [
+            { id: 1, name: 'id', type: 'long', required: true },
+            { id: 2, name: 'name', type: 'string', required: false },
+          ],
+        },
+      }
+    )
+    expect(created.error).toBeNull()
+
+    const loaded = await catalog().loadTable(table)
+    expect(loaded.error).toBeNull()
+    const metadata = loaded.data.metadata ?? loaded.data
+    const fields = metadata.schemas[0].fields
+    expect(fields.map((field) => [field.name, field.type])).toEqual([
+      ['id', 'long'],
+      ['name', 'string'],
+    ])
+    const list = await catalog().listTables({ namespace: ['app'] })
+    expect(list.data).toEqual([table])
+  })
+
+  test('the public key cannot see them', async (context) => {
+    await requires(context, 'storage.analytics_buckets')
+    const { data, error } = await anon.storage.analytics.listBuckets()
+    expect(data).toBeNull()
+    expect(error).not.toBeNull()
   })
 })

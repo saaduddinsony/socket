@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +17,7 @@ import {
   getEmailTemplate,
   parseDuration,
   quoteEnvValue,
+  renameSavedAuthSettings,
   updateAuthConfig,
 } from './auth-config'
 
@@ -45,6 +54,28 @@ describe('auth config', () => {
     expect(getAuthConfig().DISABLE_SIGNUP).toBe(true)
     expect(readEnvFile()).toContain('GOTRUE_DISABLE_SIGNUP="true"')
     expect(readEnvFile()).not.toContain('SITE_URL')
+  })
+
+  it('keeps no .json file, which the Auth service would read and refuse', () => {
+    updateAuthConfig({ DISABLE_SIGNUP: true })
+    expect(readdirSync(dir).sort()).toEqual(['50-studio.env', 'studio-settings.saved'])
+  })
+
+  it('takes over what an older release saved, for every project', () => {
+    const project = path.join(dir, 'projects', 'abc')
+    mkdirSync(project, { recursive: true })
+    for (const folder of [dir, project]) {
+      writeFileSync(path.join(folder, 'studio-settings.json'), '{"DISABLE_SIGNUP":true}')
+    }
+    // Read before it is renamed, while an update is still under way
+    expect(getAuthConfig().DISABLE_SIGNUP).toBe(true)
+    renameSavedAuthSettings()
+    for (const folder of [dir, project]) {
+      expect(existsSync(path.join(folder, 'studio-settings.json'))).toBe(false)
+    }
+    expect(getAuthConfig().DISABLE_SIGNUP).toBe(true)
+    updateAuthConfig({ JWT_EXP: 7200 })
+    expect(readEnvFile()).toContain('GOTRUE_DISABLE_SIGNUP="true"')
   })
 
   it('has the Auth service download edited email texts', () => {

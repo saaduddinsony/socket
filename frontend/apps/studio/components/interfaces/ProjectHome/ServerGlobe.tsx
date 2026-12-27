@@ -1,10 +1,4 @@
-import {
-  geoGraticule10,
-  geoOrthographic,
-  geoPath,
-  type GeoPath,
-  type GeoPermissibleObjects,
-} from 'd3-geo'
+import { geoOrthographic } from 'd3-geo'
 import { LocateFixed, MapPin, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import {
@@ -19,19 +13,37 @@ import {
 } from 'react'
 import { Button, cn } from 'ui'
 
-import { createEarthRenderer, EARTH_TEXTURE_PATH, type EarthRenderer } from './ServerGlobe.earth'
+import {
+  createDotSheet,
+  dotRadius,
+  drawBall,
+  drawDots,
+  drawLines,
+  GLOBE_PALETTES,
+  globeRadius,
+  prepareCanvas,
+  type DotSheet,
+} from './ServerGlobe.draw'
 import { nearestPlace, searchPlaces } from './ServerGlobe.places'
 import MapData from '../Settings/Infrastructure/InfrastructureConfiguration/MapData.json'
 import {
   clampZoom,
   decodeLand,
+  directionOf,
+  dotsForRadius,
   isFacingViewer,
+  isInView,
+  landDots,
+  lineBetween,
   rotateByDrag,
   rotationFacing,
+  seenFrom,
+  swayAfter,
   turnTowards,
+  viewAxes,
   wrapTurn,
+  type Direction,
   type GlobeRotation,
-  type LandGeometry,
   type LonLat,
   type WorldTopology,
 } from './ServerGlobe.utils'
@@ -42,6 +54,10 @@ export interface GlobeServer {
   name: string
   /** [longitude, latitude], or null when the operator has not said where it is. */
   coordinates: LonLat | null
+  /** The id of the server this one is really joined to. A line is drawn between the two. */
+  joinedTo?: string
+  /** Measured time to that server and back, in milliseconds. Shown on the line. */
+  delayMs?: number | null
 }
 
 interface ServerGlobeProps {
@@ -67,55 +83,12 @@ export interface PlaceInput {
   longitude: number
 }
 
-interface Palette {
-  oceanLit: string
-  oceanShade: string
-  land: string
-  coast: string
-  grid: string
-  rim: string
-  glow: string
-  highlight: string
-  shadow: string
-  /** Air around the photographed Earth: red, green, blue and strength, each 0..1. */
-  air: [number, number, number, number]
-  /** Greys of the photographed Earth: water, the darkest land, the brightest land. */
-  tone: [number, number, number]
-}
-
-// The canvas cannot read Tailwind tokens, so the two themes are spelled out here.
-const PALETTES: Record<'dark' | 'light', Palette> = {
-  dark: {
-    oceanLit: '#242424',
-    oceanShade: '#070707',
-    land: '#7a7a7a',
-    coast: 'rgba(0, 0, 0, 0.45)',
-    grid: 'rgba(255, 255, 255, 0.07)',
-    rim: 'rgba(255, 255, 255, 0.22)',
-    glow: 'rgba(255, 255, 255, 0.13)',
-    highlight: 'rgba(255, 255, 255, 0.10)',
-    shadow: 'rgba(0, 0, 0, 0.62)',
-    air: [0.75, 0.75, 0.75, 0.3],
-    tone: [0.09, 0.3, 0.92],
-  },
-  light: {
-    oceanLit: '#ffffff',
-    oceanShade: '#dcdcdc',
-    land: '#1f1f1f',
-    coast: 'rgba(255, 255, 255, 0.30)',
-    grid: 'rgba(0, 0, 0, 0.08)',
-    rim: 'rgba(0, 0, 0, 0.24)',
-    glow: 'rgba(0, 0, 0, 0.10)',
-    highlight: 'rgba(255, 255, 255, 0.16)',
-    shadow: 'rgba(0, 0, 0, 0.26)',
-    air: [0.55, 0.55, 0.55, 0.3],
-    tone: [0.97, 0.16, 0.6],
-  },
-}
-
 const START_ROTATION: GlobeRotation = [-20, -18]
 const IDLE_SPIN_DEGREES_PER_MS = 0.004
+/** The slow idle movement is drawn about 30 times a second, which halves the work on a phone. */
+const IDLE_FRAME_MS = 30
 const KEY_STEP_DEGREES = 12
+const GLOBE_HELP = 'Drag or use the arrow keys to turn it, or press Space to stop it.'
 
 interface GlobeState {
   rotation: GlobeRotation
@@ -125,9 +98,16 @@ interface GlobeState {
   target: GlobeRotation | null
   /** Degrees per millisecond left over from a flick. */
   velocity: [number, number]
-  spinning: boolean
-  /** Once someone has turned the globe themselves it stays where they left it. */
+  /** False while the globe is out of sight, a place is being chosen, or motion is unwanted. */
+  mayDrift: boolean
+  /** Once someone has turned or zoomed the globe themselves it stays where they left it. */
   touched: boolean
+  /** The view of the first server, which the idle movement swings around. */
+  home: GlobeRotation | null
+  /** How long the globe has been swinging, in milliseconds. */
+  swayMs: number
+  /** Whether the last frame was only idle movement. */
+  idle: boolean
   drag: {
     pointerId: number
     x: number
@@ -160,13 +140,17 @@ export function ServerGlobe({
         ? 'Worked out from the address of this server, so only the country is certain. Set the city to be exact.'
         : undefined
   const { resolvedTheme } = useTheme()
-  const palette = PALETTES[resolvedTheme?.includes('dark') ? 'dark' : 'light']
+  const palette = GLOBE_PALETTES[resolvedTheme?.includes('dark') ? 'dark' : 'light']
 
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const earthCanvasRef = useRef<HTMLCanvasElement>(null)
-  const earthRef = useRef<EarthRenderer | null>(null)
+  const ballCanvasRef = useRef<HTMLCanvasElement>(null)
+  // What the ball was last drawn for, so it is not drawn again for every frame.
+  const ballKeyRef = useRef('')
+  const dotsRef = useRef(new Map<number, Float32Array>())
+  const sheetRef = useRef<DotSheet | null>(null)
   const pinRefs = useRef(new Map<string, HTMLDivElement>())
+  const lineLabelRefs = useRef(new Map<string, HTMLDivElement>())
   const reducedMotionRef = useRef(false)
   const stateRef = useRef<GlobeState>({
     rotation: START_ROTATION,
@@ -174,8 +158,11 @@ export function ServerGlobe({
     targetZoom: 1,
     target: null,
     velocity: [0, 0],
-    spinning: false,
+    mayDrift: false,
     touched: false,
+    home: null,
+    swayMs: 0,
+    idle: false,
     drag: null,
     pointers: new Map(),
     pinch: null,
@@ -191,14 +178,14 @@ export function ServerGlobe({
   const [draftPoint, setDraftPoint] = useState<LonLat | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  // The photographed Earth when the browser can draw it, the drawn globe when it cannot.
-  const [earthReady, setEarthReady] = useState(false)
 
   const land = useMemo(() => decodeLand(MapData as unknown as WorldTopology), [])
-  const graticule = useMemo(() => geoGraticule10(), [])
 
   const placed = useMemo(
-    () => servers.filter((server): server is GlobeServer & { coordinates: LonLat } => !!server.coordinates),
+    () =>
+      servers.filter(
+        (server): server is GlobeServer & { coordinates: LonLat } => !!server.coordinates
+      ),
     [servers]
   )
   const home = placed[0]?.coordinates
@@ -210,56 +197,97 @@ export function ServerGlobe({
   const shown = useMemo(() => {
     if (!editing) return placed
     if (!draftPoint) return []
-    return [{ id: 'draft', name: draftName.trim() || 'New location', coordinates: draftPoint }]
+    return [
+      {
+        id: 'draft',
+        name: draftName.trim() || 'New location',
+        coordinates: draftPoint,
+      },
+    ]
   }, [draftName, draftPoint, editing, placed])
+
+  const lines = useMemo(() => {
+    if (editing) return []
+    return placed.flatMap((server) => {
+      const other = placed.find((candidate) => candidate.id === server.joinedTo)
+      if (!other || other === server) return []
+      const points = lineBetween(other.coordinates, server.coordinates)
+      return points.length > 0 ? [{ id: server.id, delayMs: server.delayMs, points }] : []
+    })
+  }, [editing, placed])
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current
+    const ballCanvas = ballCanvasRef.current
     const state = stateRef.current
-    if (!canvas || state.width === 0 || state.height === 0) return
-    const context = canvas.getContext('2d')
-    if (!context) return
+    if (!canvas || !ballCanvas || state.width === 0 || state.height === 0) return
 
+    const { width, height, rotation } = state
     const ratio = Math.min(window.devicePixelRatio || 1, 2)
-    const { width, height } = state
-    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-      canvas.width = Math.round(width * ratio)
-      canvas.height = Math.round(height * ratio)
-    }
-    context.setTransform(ratio, 0, 0, ratio, 0, 0)
-    context.clearRect(0, 0, width, height)
+    const restingRadius = globeRadius(width, height)
+    const radius = restingRadius * state.zoom
+    const frame = { width, height, ratio, radius }
 
-    const cx = width / 2
-    const cy = height / 2
-    const radius = globeRadius(width, height) * state.zoom
-    const projection = geoOrthographic()
-      .translate([cx, cy])
-      .scale(radius)
-      .rotate(state.rotation)
-      .clipAngle(90)
-    const earth = earthReady ? earthRef.current : null
-    if (earth) {
-      earth.render({ width, height, ratio, radius, rotation: state.rotation, glow: palette.air, tone: palette.tone })
-    } else {
-      drawGlobe(context, geoPath(projection, context), { cx, cy, radius, palette, land, graticule })
+    const ballKey = [width, height, ratio, radius.toFixed(2), palette.ball].join('|')
+    if (ballKeyRef.current !== ballKey) {
+      const ballContext = prepareCanvas(ballCanvas, frame)
+      if (ballContext) drawBall(ballContext, frame, palette)
+      ballKeyRef.current = ballKey
     }
-    // Pins are ordinary elements laid over the canvas, moved here with the globe.
-    shown.forEach((server) => {
-      const pin = pinRefs.current.get(server.id)
-      if (!pin) return
-      const point = projection(server.coordinates)
-      const visible = !!point && isFacingViewer(state.rotation, server.coordinates)
-      pin.style.opacity = visible ? '1' : '0'
-      if (point) pin.style.transform = `translate3d(${point[0]}px, ${point[1]}px, 0)`
+
+    const context = prepareCanvas(canvas, frame)
+    if (context) {
+      const points = dotsForRadius(restingRadius)
+      const dots = dotsRef.current.get(points) ?? landDots(land, points)
+      dotsRef.current.set(points, dots)
+      sheetRef.current = createDotSheet(
+        () => document.createElement('canvas'),
+        { radius: dotRadius(radius, points), ratio, colour: palette.dot },
+        sheetRef.current
+      )
+      if (sheetRef.current) drawDots(context, frame, rotation, dots, sheetRef.current)
+      drawLines(
+        context,
+        frame,
+        rotation,
+        lines.map((line) => line.points),
+        palette.line
+      )
+    }
+
+    // Pins and labels are ordinary elements laid over the canvas, moved here with the globe.
+    const axes = viewAxes(rotation)
+    const place = (element: HTMLElement | undefined, at: Direction, visible: boolean) => {
+      if (!element) return
+      const [x, y] = seenFrom(axes, at)
+      element.style.opacity = visible ? '1' : '0'
+      element.style.filter = visible ? 'none' : 'blur(6px)'
+      element.style.transform = `translate3d(${width / 2 + x * radius}px, ${height / 2 - y * radius}px, 0)`
+    }
+    shown.forEach((server) =>
+      place(
+        pinRefs.current.get(server.id),
+        directionOf(server.coordinates),
+        isFacingViewer(rotation, server.coordinates)
+      )
+    )
+    lines.forEach((line) => {
+      const middle = line.points[Math.floor(line.points.length / 2)]
+      place(lineLabelRefs.current.get(line.id), middle, isInView(seenFrom(axes, middle)))
     })
-  }, [earthReady, graticule, land, palette, shown])
+  }, [land, lines, palette, shown])
 
   const step = useCallback(
     (time: number) => {
       const state = stateRef.current
+      if (state.idle && !state.drag && !state.target && time - state.lastTime < IDLE_FRAME_MS) {
+        state.frame = requestAnimationFrame(step)
+        return
+      }
       const elapsed = Math.min(time - (state.lastTime || time), 50)
       state.lastTime = time
       let moving = false
+      state.idle = false
 
       if (state.drag) {
         moving = true
@@ -271,9 +299,9 @@ export function ServerGlobe({
         if (left < 0.05) {
           state.rotation = state.target
           state.target = null
-        } else {
-          moving = true
         }
+        // Also on arrival: the next frame starts the idle movement, or finds nothing to do.
+        moving = true
       } else if (Math.abs(state.velocity[0]) + Math.abs(state.velocity[1]) > 0.002) {
         state.rotation = rotateByDrag(
           state.rotation,
@@ -284,16 +312,23 @@ export function ServerGlobe({
         const friction = Math.exp(-elapsed / 380)
         state.velocity = [state.velocity[0] * friction, state.velocity[1] * friction]
         moving = true
-      } else if (state.spinning) {
-        state.rotation = [
-          wrapTurn(state.rotation[0] + IDLE_SPIN_DEGREES_PER_MS * elapsed),
-          state.rotation[1],
-        ]
+      } else if (state.mayDrift && !state.touched) {
+        if (state.home) {
+          state.swayMs += elapsed
+          state.rotation = [wrapTurn(state.home[0] + swayAfter(state.swayMs)), state.home[1]]
+        } else {
+          state.rotation = [
+            wrapTurn(state.rotation[0] + IDLE_SPIN_DEGREES_PER_MS * elapsed),
+            state.rotation[1],
+          ]
+        }
+        state.idle = true
         moving = true
       }
 
       if (Math.abs(state.targetZoom - state.zoom) > 0.002) {
         state.zoom += (state.targetZoom - state.zoom) * (1 - Math.exp(-elapsed / 140))
+        state.idle = false
         moving = true
       } else {
         state.zoom = state.targetZoom
@@ -346,42 +381,12 @@ export function ServerGlobe({
     return () => observer.disconnect()
   }, [draw])
 
-  // The picture of the Earth is fetched here, which is only once the globe view is open.
-  useEffect(() => {
-    const canvas = earthCanvasRef.current
-    if (!canvas) return
-    let cancelled = false
-    const image = new Image()
-    image.onload = () => {
-      if (cancelled) return
-      const renderer = createEarthRenderer(canvas, image)
-      if (!renderer) return
-      earthRef.current = renderer
-      setEarthReady(true)
-    }
-    image.src = EARTH_TEXTURE_PATH
-    // A lost graphics context cannot draw any more, so the drawn globe takes over.
-    const handleLost = () => {
-      earthRef.current = null
-      setEarthReady(false)
-    }
-    canvas.addEventListener('webglcontextlost', handleLost)
-    return () => {
-      cancelled = true
-      image.onload = null
-      canvas.removeEventListener('webglcontextlost', handleLost)
-      earthRef.current?.dispose()
-      earthRef.current = null
-    }
-  }, [])
-
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)')
     const apply = () => {
       reducedMotionRef.current = query.matches
       if (query.matches) {
         const state = stateRef.current
-        state.spinning = false
         state.velocity = [0, 0]
         if (state.target) {
           state.rotation = state.target
@@ -394,14 +399,16 @@ export function ServerGlobe({
     return () => query.removeEventListener('change', apply)
   }, [])
 
-  // Face the server when its place is known. Without one the globe turns slowly instead,
-  // so it is plain that nothing is pinned.
+  // Face the server when its place is known, then swing slowly to both sides of it. Without
+  // a place the globe turns all the way round, so it is plain that nothing is pinned.
   useEffect(() => {
     const state = stateRef.current
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    state.touched = false
+    state.swayMs = 0
     if (homeLongitude !== undefined && homeLatitude !== undefined) {
       const facing = rotationFacing([homeLongitude, homeLatitude])
-      state.spinning = false
+      state.home = facing
       if (reduced) {
         state.rotation = facing
         state.target = null
@@ -410,31 +417,40 @@ export function ServerGlobe({
         state.target = facing
       }
     } else {
+      state.home = null
       state.rotation = START_ROTATION
       state.target = null
-      state.spinning = !reduced
     }
     wakeRef.current()
   }, [homeLongitude, homeLatitude])
 
-  // Stop the idle turn while the globe is covered or scrolled out of view.
+  // No idle movement while the globe is covered or scrolled out of view, while someone is
+  // choosing a place on it, or when the device asks for less motion.
   useEffect(() => {
     const element = containerRef.current
     const state = stateRef.current
-    const unplaced = homeLongitude === undefined
-    const allow = (visible: boolean) => {
-      state.spinning =
-        visible && active && unplaced && !reducedMotionRef.current && !state.drag && !state.touched
-      if (state.spinning) wakeRef.current()
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let visible = true
+    const apply = () => {
+      state.mayDrift = visible && active && !editing && !query.matches
+      if (state.mayDrift) wakeRef.current()
     }
-    allow(active)
-    if (!element || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver((entries) => {
-      allow(entries.some((entry) => entry.isIntersecting))
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [active, homeLongitude])
+    apply()
+    query.addEventListener('change', apply)
+    const observer =
+      element && typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver((entries) => {
+            visible = entries[entries.length - 1]?.isIntersecting ?? true
+            apply()
+          })
+        : null
+    if (element) observer?.observe(element)
+    return () => {
+      state.mayDrift = false
+      query.removeEventListener('change', apply)
+      observer?.disconnect()
+    }
+  }, [active, editing])
 
   // A pinch on a trackpad (or Ctrl and the wheel) zooms. A plain wheel is left alone, so
   // scrolling the page over the globe keeps scrolling the page.
@@ -446,6 +462,7 @@ export function ServerGlobe({
       event.preventDefault()
       const state = stateRef.current
       state.targetZoom = clampZoom(state.targetZoom * Math.exp(-event.deltaY * 0.01))
+      state.touched = true
       if (reducedMotionRef.current) state.zoom = state.targetZoom
       wakeRef.current()
     }
@@ -460,11 +477,13 @@ export function ServerGlobe({
     if (state.pointers.size === 2) {
       // A second finger: stop turning and start zooming by the distance between the two.
       const [a, b] = [...state.pointers.values()]
-      state.pinch = { distance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1), zoom: state.zoom }
+      state.pinch = {
+        distance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1),
+        zoom: state.zoom,
+      }
       state.drag = null
       state.velocity = [0, 0]
       state.target = null
-      state.spinning = false
       state.touched = true
       event.currentTarget.setPointerCapture(event.pointerId)
       return
@@ -478,7 +497,6 @@ export function ServerGlobe({
       startY: event.clientY,
     }
     state.target = null
-    state.spinning = false
     state.touched = true
     state.velocity = [0, 0]
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -488,11 +506,16 @@ export function ServerGlobe({
   const handlePointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
     const state = stateRef.current
     if (state.pointers.has(event.pointerId)) {
-      state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      state.pointers.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      })
     }
     if (state.pinch && state.pointers.size >= 2) {
       const [a, b] = [...state.pointers.values()]
-      const zoom = clampZoom((state.pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / state.pinch.distance)
+      const zoom = clampZoom(
+        (state.pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / state.pinch.distance
+      )
       // Follows the fingers directly: easing here would make the globe lag behind them.
       state.zoom = zoom
       state.targetZoom = zoom
@@ -512,7 +535,12 @@ export function ServerGlobe({
       wrapTurn(state.rotation[0] - before[0]) / elapsed,
       -(state.rotation[1] - before[1]) / elapsed,
     ]
-    state.drag = { ...drag, x: event.clientX, y: event.clientY, time: event.timeStamp }
+    state.drag = {
+      ...drag,
+      x: event.clientX,
+      y: event.clientY,
+      time: event.timeStamp,
+    }
     wake()
   }
 
@@ -570,7 +598,6 @@ export function ServerGlobe({
 
   const turnTo = (rotation: GlobeRotation) => {
     const state = stateRef.current
-    state.spinning = false
     state.touched = true
     state.velocity = [0, 0]
     if (reducedMotionRef.current) {
@@ -585,6 +612,7 @@ export function ServerGlobe({
   const zoomBy = (factor: number) => {
     const state = stateRef.current
     state.targetZoom = clampZoom(state.targetZoom * factor)
+    state.touched = true
     if (reducedMotionRef.current) state.zoom = state.targetZoom
     wake()
   }
@@ -594,6 +622,9 @@ export function ServerGlobe({
     state.targetZoom = 1
     if (reducedMotionRef.current) state.zoom = 1
     turnTo(home ? rotationFacing(home) : START_ROTATION)
+    // Back where it started, so the idle movement starts again too.
+    state.touched = false
+    state.swayMs = 0
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
@@ -618,11 +649,16 @@ export function ServerGlobe({
     } else if (event.key === 'Home') {
       event.preventDefault()
       recentre()
+    } else if (event.key === ' ') {
+      event.preventDefault()
+      state.touched = true
+      state.target = null
+      state.velocity = [0, 0]
     }
   }
 
   const startEditing = () => {
-    setDraftName(named?.name === 'This server' ? '' : named?.name ?? '')
+    setDraftName(named?.name === 'This server' ? '' : (named?.name ?? ''))
     setDraftPoint(home ?? null)
     setSaveError(null)
     setEditing(true)
@@ -666,18 +702,15 @@ export function ServerGlobe({
 
   const description =
     placed.length > 0
-      ? `Globe showing ${placed.map((server) => server.name).join(', ')}. Drag or use the arrow keys to turn it.`
-      : 'Globe. The location of this server is not set. Drag or use the arrow keys to turn it.'
+      ? `Globe showing ${placed.map((server) => server.name).join(', ')}. ${GLOBE_HELP}`
+      : `Globe. The location of this server is not set. ${GLOBE_HELP}`
 
   return (
     <div ref={containerRef} className="relative h-full w-full select-none overflow-hidden">
       <canvas
-        ref={earthCanvasRef}
+        ref={ballCanvasRef}
         aria-hidden
-        className={cn(
-          'pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-300',
-          earthReady ? 'opacity-100' : 'opacity-0'
-        )}
+        className="pointer-events-none absolute inset-0 h-full w-full"
       />
       <canvas
         ref={canvasRef}
@@ -705,19 +738,40 @@ export function ServerGlobe({
             if (element) pinRefs.current.set(server.id, element)
             else pinRefs.current.delete(server.id)
           }}
-          className="pointer-events-none absolute left-0 top-0 z-10 opacity-0 transition-opacity duration-150"
+          className="pointer-events-none absolute left-0 top-0 z-10 opacity-0 transition-[opacity,filter] duration-300 motion-reduce:transition-none"
         >
-          <span className="absolute -left-3 -top-3 h-6 w-6 rounded-full bg-emerald-500/40 animate-ping motion-reduce:animate-none" />
-          <span className="absolute -left-[5px] -top-[5px] h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-background shadow-sm" />
-          <span className="absolute left-3 -top-[11px] max-w-[180px] truncate whitespace-nowrap rounded-full border border-default bg-surface-100/95 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs backdrop-blur-md">
+          <span className="absolute -left-2.5 -top-2.5 h-5 w-5 rounded-full bg-foreground/25 animate-ping [animation-duration:2.4s] motion-reduce:animate-none" />
+          <span className="absolute -left-[5px] -top-[5px] h-2.5 w-2.5 rounded-full bg-foreground ring-2 ring-background" />
+          <span className="absolute left-0 top-2.5 max-w-[170px] -translate-x-1/2 truncate whitespace-nowrap rounded-md border border-default bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground shadow-xs">
             {server.name}
           </span>
         </div>
       ))}
 
+      {lines.map(
+        (line) =>
+          typeof line.delayMs === 'number' && (
+            <div
+              key={line.id}
+              ref={(element) => {
+                if (element) lineLabelRefs.current.set(line.id, element)
+                else lineLabelRefs.current.delete(line.id)
+              }}
+              className="pointer-events-none absolute left-0 top-0 z-10 opacity-0 transition-[opacity,filter] duration-300 motion-reduce:transition-none"
+            >
+              <span className="absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-1.5 py-0.5 font-mono text-[10px] text-background">
+                {Math.round(line.delayMs)} ms
+              </span>
+            </div>
+          )
+      )}
+
       {editing ? (
         <div className="absolute bottom-3 left-3 z-30 w-64 max-w-[calc(100%-1.5rem)] space-y-2 rounded-2xl border border-default bg-surface-100/95 p-3 shadow-md backdrop-blur-md">
-          <label htmlFor="server-location-name" className="block text-xs font-medium text-foreground">
+          <label
+            htmlFor="server-location-name"
+            className="block text-xs font-medium text-foreground"
+          >
             Where is this server?
           </label>
           <input
@@ -778,7 +832,13 @@ export function ServerGlobe({
               Cancel
             </Button>
             {onRemoveLocation && (
-              <Button type="text" size="tiny" disabled={saving} onClick={handleRemove} className="ml-auto">
+              <Button
+                type="text"
+                size="tiny"
+                disabled={saving}
+                onClick={handleRemove}
+                className="ml-auto"
+              >
                 Remove
               </Button>
             )}
@@ -788,7 +848,7 @@ export function ServerGlobe({
         <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-7rem)] items-center gap-1.5 rounded-full border border-default bg-surface-100/90 px-3 py-1.5 text-[11px] text-foreground-light shadow-xs backdrop-blur-md">
           {placed.length > 0 ? (
             <>
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-foreground" />
               <span className="truncate font-medium text-foreground" title={foundHint}>
                 {placeSource === 'approximate' && (
                   <span className="font-normal text-foreground-light">About here: </span>
@@ -859,90 +919,4 @@ function GlobeButton({
       {children}
     </button>
   )
-}
-
-function drawGlobe(
-  context: CanvasRenderingContext2D,
-  path: GeoPath,
-  {
-    cx,
-    cy,
-    radius,
-    palette,
-    land,
-    graticule,
-  }: {
-    cx: number
-    cy: number
-    radius: number
-    palette: Palette
-    land: LandGeometry
-    graticule: GeoPermissibleObjects
-  }
-) {
-  // Thin halo of air around the globe.
-  const glow = context.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.16)
-  glow.addColorStop(0, palette.glow)
-  glow.addColorStop(1, 'rgba(128, 128, 128, 0)')
-  context.fillStyle = glow
-  context.beginPath()
-  context.arc(cx, cy, radius * 1.16, 0, Math.PI * 2)
-  context.fill()
-
-  // Ocean, lit from the upper left.
-  const ocean = context.createRadialGradient(
-    cx - radius * 0.38,
-    cy - radius * 0.42,
-    radius * 0.05,
-    cx,
-    cy,
-    radius
-  )
-  ocean.addColorStop(0, palette.oceanLit)
-  ocean.addColorStop(1, palette.oceanShade)
-  context.fillStyle = ocean
-  context.beginPath()
-  context.arc(cx, cy, radius, 0, Math.PI * 2)
-  context.fill()
-
-  context.beginPath()
-  path(graticule)
-  context.strokeStyle = palette.grid
-  context.lineWidth = 0.6
-  context.stroke()
-
-  context.beginPath()
-  path(land)
-  context.fillStyle = palette.land
-  context.fill()
-  context.strokeStyle = palette.coast
-  context.lineWidth = 0.5
-  context.stroke()
-
-  // The same light over the land, so the whole thing reads as a ball and not a disc.
-  const shade = context.createRadialGradient(
-    cx - radius * 0.38,
-    cy - radius * 0.42,
-    0,
-    cx,
-    cy,
-    radius * 1.02
-  )
-  shade.addColorStop(0, palette.highlight)
-  shade.addColorStop(0.45, 'rgba(128, 128, 128, 0)')
-  shade.addColorStop(1, palette.shadow)
-  context.fillStyle = shade
-  context.beginPath()
-  context.arc(cx, cy, radius, 0, Math.PI * 2)
-  context.fill()
-
-  context.beginPath()
-  context.arc(cx, cy, radius, 0, Math.PI * 2)
-  context.strokeStyle = palette.rim
-  context.lineWidth = 1
-  context.stroke()
-}
-
-function globeRadius(width: number, height: number): number {
-  return Math.max(40, Math.min(width, height) / 2 - 14)
 }

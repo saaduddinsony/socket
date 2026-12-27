@@ -21,7 +21,7 @@ def test_no_latest_and_no_unpinned():
     for name, svc in _services().items():
         image = svc.get("image", "")
         assert image, f"service {name} has no image"
-        if name in ("studio", "provisioner"):
+        if name in ("studio", "provisioner", "storage-catalog"):
             # Released from this repository under the number in version.txt, so the compose
             # file and the image always match. A server that already holds an older image
             # under `latest` would keep it.
@@ -56,8 +56,11 @@ def test_studio_image_is_published_for_x86_and_arm():
 
 def test_whole_stack_is_tried_on_x86_and_arm():
     workflow = (COMPOSE.parent / ".github/workflows/stack-test.yml").read_text()
-    assert "runner: ubuntu-24.04-arm" in workflow and "runner: ubuntu-latest" in workflow
+    assert "arch: [amd64, arm64]" in workflow
+    assert "'ubuntu-24.04-arm' || 'ubuntu-latest'" in workflow
     assert "tests/stack/check.sh" in workflow
+    # A server set up today, and one from before Postgres 17 that moves its data
+    assert "server: [new, moved]" in workflow and "tests/stack/postgres-17.sh" in workflow
     check = (COMPOSE.parent / "tests/stack/check.sh").read_text()
     # It creates and restores a project, so it must refuse to run unless told the install is a throwaway
     assert check.index("SOCKET_STACK_CHECK") < check.index("docker compose")

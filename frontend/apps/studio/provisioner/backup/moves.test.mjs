@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { dropLines } from './lines.mjs'
 import {
   eachPermission,
   filterToc,
@@ -17,6 +16,7 @@ import {
   MOVE_JOBS,
   neededBytes,
   RESUMES,
+  reservedRoles,
   rowsQuery,
   sameDatabaseSql,
   sameRolesSql,
@@ -148,6 +148,32 @@ describe('the settings of the old database on the new one', () => {
   })
 })
 
+describe('roles nobody may join', () => {
+  it('has those of the new version and those Socket added to the old one', () => {
+    expect(reservedRoles('a, b, pg_write_all_data', 'a, b, c')).toBe('a, b, c, pg_write_all_data')
+    expect(reservedRoles('a, b', 'b, a, c')).toBeNull()
+    expect(reservedRoles('', '')).toBeNull()
+  })
+
+  it('leaves roles of the database image out of the hands of the owner', () => {
+    const sql = sameRolesSql({
+      roles: ['supabase_new_admin', 'app'].map((name) => ({
+        name,
+        options: 'NOLOGIN',
+        password: null,
+        until: null,
+      })),
+      members: [],
+      settings: [],
+      known: ['postgres'],
+      knownMembers: [],
+    })
+    expect(sql).toContain('create role "supabase_new_admin"')
+    expect(sql).not.toContain('grant "supabase_new_admin" to postgres')
+    expect(sql).toContain('grant "app" to postgres')
+  })
+})
+
 describe('what a move needs', () => {
   it('asks for room for both databases, a backup and the download', () => {
     expect(neededBytes({ databaseBytes: 10 * GB, imageHere: true })).toBe(21 * GB)
@@ -243,6 +269,7 @@ const TOC = `;
 9; 0 0 ACL pgmq TABLE q_old_queue postgres
 10; 0 0 SEQUENCE SET pgmq q_old_queue_msg_id_seq postgres
 11; 3466 12 EVENT TRIGGER - shop_watch postgres
+13; 6104 14 PUBLICATION - shop_changes postgres
 12; 3466 13 EVENT TRIGGER - issue_pg_net_access supabase_admin
 `
   // pg_restore leaves a space where an extension's owner would be
@@ -264,7 +291,7 @@ describe('a backup on another version', () => {
   })
 
   it('restores what an extension or a person could react to at the end, in order', async () => {
-    expect(parts.toc).not.toMatch(/shop_watch|pg_stat_statements_reset|q_old_queue/)
+    expect(parts.toc).not.toMatch(/shop_watch|shop_changes|pg_stat_statements_reset|q_old_queue/)
     expect(parts.toc).toMatch(/issue_pg_net_access/)
     expect(parts.toc).toMatch(/ACL public FUNCTION add/)
     expect(parts.toc).toMatch(/ACL pgmq TABLE q_emails/)
@@ -276,7 +303,7 @@ describe('a backup on another version', () => {
       entries: async (toc) => {
         read.push(toc)
         return toc.includes('EVENT TRIGGER')
-          ? 'CREATE EVENT TRIGGER shop_watch;'
+          ? 'CREATE EVENT TRIGGER shop_watch;\nALTER EVENT TRIGGER shop_watch OWNER TO postgres;'
           : 'GRANT ALL ON FUNCTION extensions.pg_stat_statements_reset(oid) TO postgres;'
       },
     })
@@ -286,7 +313,7 @@ describe('a backup on another version', () => {
       '-- catch up',
       'create extension pg_graphql',
       "pgmq.create('old_queue')",
-      'set role "postgres";\nCREATE EVENT TRIGGER',
+      'SET ROLE postgres;\nCREATE EVENT TRIGGER',
     ]
     const at = order.map((text) => sql.indexOf(text))
     expect(at.every((place) => place >= 0)).toBe(true)

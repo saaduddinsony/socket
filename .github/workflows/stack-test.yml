@@ -62,7 +62,7 @@ jobs:
 
       - name: Pull every other image for this machine
         run: |
-          docker compose config --services | grep -vxE 'studio|provisioner' | xargs docker compose pull --quiet
+          docker compose config --services | grep -vxE 'studio|provisioner|storage-catalog' | xargs docker compose pull --quiet
 
       - name: Start the stack
         run: docker compose up -d --quiet-pull
@@ -71,6 +71,16 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/check.sh
+
+      - name: Use every way to sign in that the dashboard can switch on
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/sign-in.sh
+
+      - name: Read everything a read-only login can see
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/read-only.sh
 
       - name: Move databases with real data from Postgres 15 to 17, and back
         if: matrix.server == 'moved'
@@ -83,6 +93,12 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/update.sh
+
+      # Against a throwaway S3 server, with the settings volume lost on the way
+      - name: Move the stored files to S3 and back
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/outside-s3.sh
 
       - name: Show what the services logged
         if: failure()

@@ -153,15 +153,15 @@ export function isDashboardNoise(method, path, status) {
 }
 
 /**
- * The project a gateway request belongs to, read from its address. A project also answers under
- * the ID people see, so `aliases` leads from those to the reference its logs are kept under.
- * @param {string} path
+ * The project a gateway request belongs to, read from its address: its internal ID, or an ID
+ * people gave it, which `aliases` leads to the internal one.
+ * @param {string | undefined} path
  * @param {Map<string, string>} [aliases]
  */
 export function projectFromPath(path, aliases) {
-  const id = /^\/projects\/([a-z0-9-]+)\//.exec(path || '')?.[1]
-  if (!id) return undefined
-  return aliases?.get(id) ?? (/^[a-z]{20}$/.test(id) ? id : undefined)
+  const match = /^\/projects\/([a-z][a-z0-9-]{1,62})\//.exec(path || '')
+  if (!match) return undefined
+  return aliases?.get(match[1]) ?? (/^[a-z]{20}$/.test(match[1]) ? match[1] : undefined)
 }
 
 const pathOnly = (address) => {

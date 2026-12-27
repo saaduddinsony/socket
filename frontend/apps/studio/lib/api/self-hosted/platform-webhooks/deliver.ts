@@ -7,7 +7,6 @@
 
 import crypto from 'node:crypto'
 
-import { openSecret } from '../project-settings'
 import {
   EVENT_TYPES,
   eventBody,
@@ -17,7 +16,14 @@ import {
   type WebhookEventType,
 } from './events'
 import { sendMessage, type SendResult } from './send'
-import { openHeaders, queueFor, webhookQuery, type WebhookOwner } from './store'
+import {
+  openHeaders,
+  openSigningSecret,
+  queueFor,
+  webhookQuery,
+  type SealedFor,
+  type WebhookOwner,
+} from './store'
 
 const MINUTE = 60
 /** Seconds to wait after the first, second, ... failed attempt. After the last one it is over. */
@@ -93,14 +99,13 @@ export async function sendTestEvent(owner: WebhookOwner, endpointId: unknown): P
   return id
 }
 
-type DueMessage = {
+type DueMessage = Omit<SealedFor, 'id'> & {
   id: string
   event_id: string
   payload: string
   attempts: number
   endpoint_id: string
   enabled: boolean
-  url: string
   secret: string
   custom_headers: string | null
 }
@@ -123,7 +128,7 @@ const claimDue = () =>
       ) due, _socket_metadata.platform_webhook_endpoints e
       WHERE d.id = due.id AND e.id = d.endpoint_id
       RETURNING d.id, d.event_id, d.payload, d.attempts, e.id AS endpoint_id, e.enabled, e.url,
-                e.secret, e.custom_headers
+                e.secret, e.custom_headers, e.organization_id, e.project_ref, e.event_types
     `,
   })
 
@@ -165,10 +170,11 @@ async function attempt(message: DueMessage): Promise<void> {
     return
   }
 
-  const secret = openSecret(message.secret)
+  const endpoint = { ...message, id: message.endpoint_id }
+  const secret = openSigningSecret(endpoint)
   if (!secret) {
     const error =
-      'The signing secret cannot be read, because the keys in .env changed. Regenerate the secret.'
+      'The signing secret cannot be read: the key it was saved with is gone, or the endpoint was changed in the database. Regenerate the secret.'
     await save('failure', { result: { ok: false, error } })
     return
   }
@@ -180,7 +186,7 @@ async function attempt(message: DueMessage): Promise<void> {
     headers: {
       'user-agent': 'Socket-Webhooks/1.0',
       ...Object.fromEntries(
-        openHeaders(message.custom_headers).map((header) => [header.key.toLowerCase(), header.value])
+        openHeaders(endpoint).map((header) => [header.key.toLowerCase(), header.value])
       ),
       'webhook-id': message.event_id,
       'webhook-timestamp': String(timestamp),

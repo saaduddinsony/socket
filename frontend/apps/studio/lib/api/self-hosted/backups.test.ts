@@ -125,6 +125,7 @@ describe('the list of backups', () => {
         offsiteError: 'The storage answered 403',
         files: { count: 3, bytes: 300 },
         postgres: 17,
+        filesOutside: false,
       },
       // Backups that do not say which version they are from are from before there was a choice
       expect.objectContaining({

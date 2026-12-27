@@ -8,6 +8,7 @@ import { runLogDrains } from './log-drains'
 import {
   getSocketProjects,
   listRunningStacks,
+  prepareProjectDatabases,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
   syncGatewayKeys,
@@ -17,6 +18,7 @@ import { recordSample } from './metrics'
 import { failAbandonedCopies } from './project-copy'
 import { hasOwnStack, stackOfProject } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
+import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -25,6 +27,9 @@ const TICK = 60 * 1000
 /** How often the keys of third-party auth providers are looked at, in ticks */
 const KEYS_EVERY = 10
 const LOG_DRAIN_TICK = 15 * 1000
+/** How often every project's database is looked at, for SQL of its owner and of read-only logins, in ticks */
+const DATABASES_EVERY = 5
+const DATABASES_RETRY = 10 * 1000
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -51,7 +56,28 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
+  const protectRecords = () => {
+    protectRecordsIfDue().catch((error) =>
+      console.error("Could not seal Socket's own records yet:", error)
+    )
+    settleAuthSettingsIfDue().catch((error) =>
+      console.error('Could not rename the saved sign-in settings yet:', error)
+    )
+  }
+  protectRecords()
+
   let ticks = 0
+  let databaseTicks = 0
+  const prepareDatabases = () => {
+    prepareProjectDatabases().catch((error) => {
+      console.error('Could not prepare the databases yet:', error)
+      // After an update the database tools can still be starting
+      databaseTicks = 1
+      setTimeout(prepareDatabases, DATABASES_RETRY).unref()
+    })
+  }
+  prepareDatabases()
+
   shared.__socketScheduler = setInterval(() => {
     if (ticks++ % KEYS_EVERY === 0) {
       refreshThirdPartyKeys().catch((error) =>
@@ -62,6 +88,8 @@ export function startScheduler() {
       )
     }
     loadSignedOut()
+    protectRecords()
+    if (++databaseTicks % DATABASES_EVERY === 0) prepareDatabases()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))

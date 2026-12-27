@@ -27,6 +27,12 @@ const env: NodeJS.ProcessEnv = process.env
 /** The services that read a settings file on start. The helper restarts exactly these. */
 export type ConfiguredService = 'storage' | 'realtime'
 
+/**
+ * Files besides `<service>.env`. storage-place says where Storage keeps its files, and
+ * storage-place.next where a move is heading (provisioner/storage-move.mjs).
+ */
+export type SettingsFile = 'kong' | 'storage-place' | 'storage-place.next'
+
 export const SERVICE_CONFIG_UNAVAILABLE =
   'This server cannot save this setting yet. Update docker-compose.yml to the current release, which connects Studio to the service, then run docker compose up -d.'
 
@@ -60,6 +66,28 @@ export function renderEnvFile(values: Record<string, string | number | boolean>)
   return lines.length ? lines.join('\n') + '\n' : ''
 }
 
+/** The values of a settings file, or undefined when it does not exist. */
+export function readServiceFile(name: SettingsFile): Record<string, string> | undefined {
+  if (!serviceConfigAvailable()) return undefined
+  let text: string
+  try {
+    text = readFileSync(path.join(configDir()!, `${name}.env`), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  const values: Record<string, string> = {}
+  for (const line of text.split('\n')) {
+    const match = /^([A-Z][A-Z0-9_]*)='(.*)'$/.exec(line)
+    if (match) values[match[1]] = match[2].replaceAll(`'\\''`, `'`)
+  }
+  return values
+}
+
+export function removeServiceFile(name: SettingsFile) {
+  rmSync(path.join(configDir()!, `${name}.env`), { force: true })
+}
+
 const envPath = (service: ConfiguredService) => path.join(configDir()!, `${service}.env`)
 const pendingPath = (service: ConfiguredService) =>
   path.join(configDir()!, `${service}.restart-pending`)
@@ -78,7 +106,7 @@ function readCurrent(service: ConfiguredService): string {
  * the service again. Returns false where this server has no settings folder yet.
  */
 export function writeServiceFile(
-  name: 'kong',
+  name: SettingsFile,
   values: Record<string, string | number | boolean>
 ): boolean {
   if (!serviceConfigAvailable()) return false

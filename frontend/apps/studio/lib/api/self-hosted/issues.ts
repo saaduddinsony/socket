@@ -5,6 +5,7 @@
 // ends, however long it lasts.
 
 import { runWithDefaultStack } from './project-stack'
+import { databaseMark } from './server-keys'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import type { CheckName, Finding, Severity } from './health-checks'
 
@@ -50,10 +51,12 @@ export type Issue = {
 export const MISSES_TO_END = 2
 const KEEP_ENDED_DAYS = 30
 
-let isTableReady = false
+// The database the table was prepared in, see `databaseMark`
+let readyFor: string | null = null
 
 export async function ensureIssuesTable() {
-  if (isTableReady) return
+  const mark = databaseMark()
+  if (readyFor === mark) return
   const { error } = await executeQuery({
     query: `
       CREATE TABLE IF NOT EXISTS _socket_metadata.issues (
@@ -80,11 +83,11 @@ export async function ensureIssuesTable() {
       REVOKE ALL ON _socket_metadata.issues FROM PUBLIC, anon, authenticated;`,
   })
   if (error) throw error
-  isTableReady = true
+  readyFor = mark
 }
 
 export function resetIssuesTableForTests() {
-  isTableReady = false
+  readyFor = null
 }
 
 export function toIssue(row: IssueRow): Issue {

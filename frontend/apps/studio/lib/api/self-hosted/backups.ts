@@ -43,6 +43,8 @@ export type BackupFile = {
   files: { count: number; bytes: number } | null
   /** The major version of Postgres it was made of. Null when only the off-server copy knows. */
   postgres: number | null
+  /** The files were in an S3 bucket, so the backup does not hold them */
+  filesOutside: boolean
 }
 export type BackupJobStep = {
   key: string
@@ -211,7 +213,7 @@ export function toBackupName(date: Date, kind: BackupKind) {
 
 type Manifest = {
   database?: { postgres?: number }
-  files?: { included: boolean; count?: number; bytes?: number }
+  files?: { included: boolean; outside?: boolean; count?: number; bytes?: number }
   offsite?: { state: 'done' | 'failed'; error?: string } | null
 }
 type OffsiteIndex = { backups: { name: string; sizeBytes: number }[] }
@@ -247,6 +249,7 @@ export async function listBackups(): Promise<BackupFile[]> {
         : null,
       // Backups from before Socket ran two versions do not say, and are all of 15
       postgres: manifest?.database?.postgres ?? 15,
+      filesOutside: manifest?.files?.outside === true,
       ...parsed,
     })
   }
@@ -267,6 +270,7 @@ export async function listBackups(): Promise<BackupFile[]> {
         offsiteError: null,
         files: null,
         postgres: null,
+        filesOutside: false,
         ...parsed,
       })
     }

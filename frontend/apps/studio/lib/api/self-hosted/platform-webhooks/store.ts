@@ -4,9 +4,12 @@
 // The signing secret and the custom headers (which often hold a token of the receiver) are
 // stored sealed, like every other secret of the dashboard. The secret is shown once.
 
+import crypto from 'node:crypto'
+
 import { openSecret, sealSecret } from '../project-settings'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery, type QueryOptions } from '../query'
+import { databaseMark, ensureServerKeys, SERVER_KEYS_TABLE } from '../server-keys'
 import { EVENT_TYPES, newSigningSecret, type WebhookScope } from './events'
 import { checkEndpointUrl, headerProblem } from './send'
 
@@ -75,12 +78,17 @@ async function rawQuery<T>(options: QueryOptions): Promise<T[]> {
   return data ?? []
 }
 
-const shared = globalThis as unknown as { __socketWebhookTables?: Promise<void> }
+const shared = globalThis as unknown as {
+  /** Per database, see `databaseMark`: a restore can bring one without the tables */
+  __socketWebhookTables?: { mark: string; done: Promise<void> }
+}
 
 function ensureWebhookTables(): Promise<void> {
-  shared.__socketWebhookTables ??= rawQuery({
+  const mark = databaseMark()
+  if (shared.__socketWebhookTables?.mark === mark) return shared.__socketWebhookTables.done
+  const done = rawQuery({
     query: `
-      CREATE SCHEMA IF NOT EXISTS _socket_metadata;
+      ${SERVER_KEYS_TABLE}
       CREATE TABLE IF NOT EXISTS _socket_metadata.platform_webhook_endpoints (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         organization_id INTEGER,
@@ -125,46 +133,69 @@ function ensureWebhookTables(): Promise<void> {
       CREATE INDEX IF NOT EXISTS platform_webhook_deliveries_due_idx
         ON _socket_metadata.platform_webhook_deliveries (next_attempt_at) WHERE status = 'pending';
 
-      GRANT ALL ON _socket_metadata.platform_webhook_endpoints,
-        _socket_metadata.platform_webhook_deliveries TO postgres, service_role;
       REVOKE ALL ON _socket_metadata.platform_webhook_endpoints,
-        _socket_metadata.platform_webhook_deliveries FROM anon, authenticated;
+        _socket_metadata.platform_webhook_deliveries
+        FROM postgres, service_role, anon, authenticated;
     `,
-  }).then(
-    () => undefined,
-    (error) => {
-      shared.__socketWebhookTables = undefined
-      throw error
-    }
-  )
-  return shared.__socketWebhookTables
+  }).then(ensureServerKeys)
+  shared.__socketWebhookTables = { mark, done }
+  done.catch(() => {
+    if (shared.__socketWebhookTables?.done === done) shared.__socketWebhookTables = undefined
+  })
+  return done
 }
 
 // ---------------------------------------------------------------------------
 // Endpoints
 // ---------------------------------------------------------------------------
 
-type EndpointRow = {
-  id: string
+type EndpointRow = SealedFor & {
   name: string
-  url: string
   description: string
   enabled: boolean
   disabled_reason: string | null
-  event_types: string[]
   custom_headers: string | null
   created_by: string
   created_at: string
 }
 
-const ENDPOINT_COLUMNS = `id, name, url, description, enabled, disabled_reason, event_types,
+const ENDPOINT_COLUMNS = `id, organization_id, project_ref, name, url, description, enabled, disabled_reason, event_types,
   custom_headers, created_by, created_at`
 
-/** The custom headers of an endpoint, or none when they were sealed with a key that is gone. */
-export function openHeaders(sealed: string | null): { key: string; value: string }[] {
-  if (!sealed) return []
+/** What the secrets of an endpoint are sealed for. */
+export type SealedFor = {
+  id: string
+  organization_id: number | null
+  project_ref: string | null
+  url: string
+  event_types: string[]
+}
+
+/**
+ * The secrets open only for the address and the events they were saved with. An endpoint that
+ * was changed in the database, and not by Studio, gets no messages.
+ */
+const purposeOf = (row: SealedFor, what: 'secret' | 'headers') =>
+  `platform-webhook-${what}:${JSON.stringify([
+    row.id,
+    row.organization_id === null ? null : Number(row.organization_id),
+    row.project_ref,
+    row.url,
+    row.event_types,
+  ])}`
+
+const sealHeaders = (row: SealedFor, headers: { key: string; value: string }[]) =>
+  headers.length > 0 ? sealSecret(JSON.stringify(headers), purposeOf(row, 'headers')) : null
+export const openSigningSecret = (row: SealedFor & { secret: string }) =>
+  openSecret(row.secret, purposeOf(row, 'secret'))
+
+/** The custom headers of an endpoint, or none when they cannot be opened. */
+export function openHeaders(
+  row: SealedFor & { custom_headers: string | null }
+): { key: string; value: string }[] {
+  if (!row.custom_headers) return []
   try {
-    const headers = JSON.parse(openSecret(sealed) ?? '[]')
+    const headers = JSON.parse(openSecret(row.custom_headers, purposeOf(row, 'headers')) ?? '[]')
     return Array.isArray(headers) ? headers : []
   } catch {
     return []
@@ -179,7 +210,7 @@ const toEndpoint = (row: EndpointRow): WebhookEndpoint => ({
   enabled: row.enabled,
   disabledReason: row.disabled_reason,
   eventTypes: row.event_types,
-  customHeaders: openHeaders(row.custom_headers).map((header, index) => ({
+  customHeaders: openHeaders(row).map((header, index) => ({
     id: `${row.id}-${index}`,
     ...header,
   })),
@@ -201,7 +232,7 @@ function endpointIdOf(value: unknown): string {
   return value
 }
 
-/** Checks what the form sent and returns it as it is stored. */
+/** Checks what the form sent. */
 export function checkEndpointInput(scope: WebhookScope, input: unknown) {
   const given = (input ?? {}) as Record<string, unknown>
   const text = (value: unknown, limit: number, label: string) => {
@@ -246,7 +277,7 @@ export function checkEndpointInput(scope: WebhookScope, input: unknown) {
     description: text(given.description, 512, 'The description'),
     enabled: given.enabled !== false,
     eventTypes: wanted.includes('*') ? ['*'] : [...new Set(wanted)],
-    customHeaders: headers.length > 0 ? sealSecret(JSON.stringify(headers)) : null,
+    customHeaders: headers,
   }
 }
 
@@ -264,14 +295,23 @@ export async function listEndpoints(owner: WebhookOwner): Promise<WebhookEndpoin
 export async function createEndpoint(owner: WebhookOwner, input: unknown, createdBy: string) {
   const endpoint = checkEndpointInput(owner.scope, input)
   const signingSecret = newSigningSecret()
+  const row: SealedFor = {
+    id: crypto.randomUUID(),
+    organization_id: owner.scope === 'organization' ? owner.organizationId : null,
+    project_ref: owner.scope === 'project' ? owner.projectRef : null,
+    url: endpoint.url,
+    event_types: endpoint.eventTypes,
+  }
+  // The tables come first: with them comes the key that seals
+  await ensureWebhookTables()
   const rows = await webhookQuery<EndpointRow>({
     query: `
       INSERT INTO _socket_metadata.platform_webhook_endpoints (
         ${owner.scope === 'organization' ? 'organization_id' : 'project_ref'},
-        name, url, description, enabled, event_types, custom_headers, secret, created_by
+        name, url, description, enabled, event_types, custom_headers, secret, created_by, id
       )
       SELECT $1${owner.scope === 'organization' ? '::integer' : '::text'}, $2::text, $3::text,
-             $4::text, $5::boolean, $6::text[], $7::text, $8::text, $9::text
+             $4::text, $5::boolean, $6::text[], $7::text, $8::text, $9::text, $10::uuid
       WHERE (
         SELECT count(*) FROM _socket_metadata.platform_webhook_endpoints WHERE ${ownedBy(owner)}
       ) < ${MAX_ENDPOINTS}
@@ -284,9 +324,10 @@ export async function createEndpoint(owner: WebhookOwner, input: unknown, create
       endpoint.description,
       endpoint.enabled,
       endpoint.eventTypes,
-      endpoint.customHeaders,
-      sealSecret(signingSecret),
+      sealHeaders(row, endpoint.customHeaders),
+      sealSecret(signingSecret, purposeOf(row, 'secret')),
       createdBy,
+      row.id,
     ],
   })
   if (rows.length === 0) {
@@ -295,16 +336,36 @@ export async function createEndpoint(owner: WebhookOwner, input: unknown, create
   return { endpoint: toEndpoint(rows[0]), signingSecret }
 }
 
+const CHANGED = 'The endpoint was changed at the same moment. Load the page again.'
+
+async function getSealed(owner: WebhookOwner, id: string) {
+  const rows = await webhookQuery<SealedFor & { secret: string }>({
+    query: `
+      SELECT id, organization_id, project_ref, url, event_types, secret
+      FROM _socket_metadata.platform_webhook_endpoints WHERE id = $2::uuid AND ${ownedBy(owner)}
+    `,
+    parameters: [ownerValue(owner), id],
+  })
+  if (rows.length === 0) throw new WebhookError('Endpoint not found', 404)
+  return rows[0]
+}
+
 export async function updateEndpoint(owner: WebhookOwner, id: unknown, input: unknown) {
   const endpointId = endpointIdOf(id)
   const endpoint = checkEndpointInput(owner.scope, input)
+  const current = await getSealed(owner, endpointId)
+  const signingSecret = openSigningSecret(current)
+  if (!signingSecret) {
+    throw new WebhookError('The signing secret cannot be read. Regenerate it, then save again.', 409)
+  }
+  const next = { ...current, url: endpoint.url, event_types: endpoint.eventTypes }
   const rows = await webhookQuery<EndpointRow>({
     query: `
       UPDATE _socket_metadata.platform_webhook_endpoints
       SET name = $3, url = $4, description = $5, enabled = $6, event_types = $7::text[],
-          custom_headers = $8, updated_at = now(),
+          custom_headers = $8, secret = $9, updated_at = now(),
           disabled_reason = CASE WHEN $6 THEN NULL ELSE disabled_reason END
-      WHERE id = $2::uuid AND ${ownedBy(owner)}
+      WHERE id = $2::uuid AND ${ownedBy(owner)} AND secret = $10
       RETURNING ${ENDPOINT_COLUMNS}
     `,
     parameters: [
@@ -315,10 +376,12 @@ export async function updateEndpoint(owner: WebhookOwner, id: unknown, input: un
       endpoint.description,
       endpoint.enabled,
       endpoint.eventTypes,
-      endpoint.customHeaders,
+      sealHeaders(next, endpoint.customHeaders),
+      sealSecret(signingSecret, purposeOf(next, 'secret')),
+      current.secret,
     ],
   })
-  if (rows.length === 0) throw new WebhookError('Endpoint not found', 404)
+  if (rows.length === 0) throw new WebhookError(CHANGED, 409)
   return toEndpoint(rows[0])
 }
 
@@ -336,14 +399,20 @@ export async function deleteEndpoint(owner: WebhookOwner, id: unknown) {
 /** A new secret takes the place of the old one at once, for messages that wait too. */
 export async function regenerateSecret(owner: WebhookOwner, id: unknown) {
   const signingSecret = newSigningSecret()
+  const current = await getSealed(owner, endpointIdOf(id))
   const rows = await webhookQuery<{ id: string }>({
     query: `
       UPDATE _socket_metadata.platform_webhook_endpoints SET secret = $3, updated_at = now()
-      WHERE id = $2::uuid AND ${ownedBy(owner)} RETURNING id
+      WHERE id = $2::uuid AND ${ownedBy(owner)} AND secret = $4 RETURNING id
     `,
-    parameters: [ownerValue(owner), endpointIdOf(id), sealSecret(signingSecret)],
+    parameters: [
+      ownerValue(owner),
+      current.id,
+      sealSecret(signingSecret, purposeOf(current, 'secret')),
+      current.secret,
+    ],
   })
-  if (rows.length === 0) throw new WebhookError('Endpoint not found', 404)
+  if (rows.length === 0) throw new WebhookError(CHANGED, 409)
   return signingSecret
 }
 

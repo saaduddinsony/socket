@@ -54,6 +54,10 @@ export type SchemaSnapshot = {
 export const SERVICE_SCHEMAS = [
   'auth',
   'storage',
+  // Made by Storage in every project: vectors, the list of analytics tables, background jobs
+  'storage_vectors',
+  'storage_catalog',
+  'pgboss_v12',
   'realtime',
   '_realtime',
   'extensions',
@@ -68,6 +72,8 @@ export const SERVICE_SCHEMAS = [
   '_socket_metadata',
   // The keys of third-party sign-in providers, kept by Socket in each project
   '_socket_auth',
+  // What keeps a project's owner out of the tables of the services
+  '_socket_guard',
   'pgbouncer',
   'cron',
   '_analytics',

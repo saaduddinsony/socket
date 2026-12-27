@@ -138,6 +138,9 @@ export function buildBackupJob({
   if (storage) binds.push(`${storage}:/storage`)
   if (sourceStorage) binds.push(`${sourceStorage}:/source-storage:ro`)
   if (sourceDbConfig) binds.push(`${sourceDbConfig}:/source-db-config:ro`)
+  // Says whether the files are on this server at all (storage-move.mjs)
+  const place = volumeAt(target.storage, '/etc/socket-config')
+  if (place) binds.push(`${place}:/service-config:ro`)
   if (dbConfig) binds.push(`${dbConfig}:/db-config${writes ? '' : ':ro'}`)
   if (authConfig) binds.push(`${authConfig}:/auth-config${writes ? '' : ':ro'}`)
   // The note that the default project's data has moved is a file in its first data volume

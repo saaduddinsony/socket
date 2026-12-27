@@ -87,7 +87,26 @@ describe('api/self-hosted/util', () => {
 
       const result = getConnectionString({ readOnly: false })
 
-      expect(result).toBe('postgresql://admin_user:testpass@localhost:5432/testdb')
+      expect(result).toBe(
+        'postgresql://admin_user:testpass@localhost:5432/testdb?options=-c%20search_path%3Dpg_catalog'
+      )
+    })
+
+    it("runs a person's own SQL as the owner of the project, with the usual search path", async () => {
+      vi.stubEnv('POSTGRES_HOST', 'localhost')
+      vi.stubEnv('POSTGRES_PORT', '5432')
+      vi.stubEnv('POSTGRES_DB', 'testdb')
+      vi.stubEnv('POSTGRES_PASSWORD', 'testpass')
+      vi.stubEnv('POSTGRES_USER_READ_ONLY', 'readonly_user')
+
+      const { getConnectionString } = await import('./util')
+
+      expect(getConnectionString({ readOnly: false, asOwner: true })).toBe(
+        'postgresql://postgres:testpass@localhost:5432/testdb'
+      )
+      expect(getConnectionString({ readOnly: true, asOwner: true })).toBe(
+        'postgresql://readonly_user:testpass@localhost:5432/testdb'
+      )
     })
 
     it('should build connection string with read-only user', async () => {
@@ -117,7 +136,9 @@ describe('api/self-hosted/util', () => {
       const resultReadWrite = getConnectionString({ readOnly: false })
       const resultReadOnly = getConnectionString({ readOnly: true })
 
-      expect(resultReadWrite).toBe('postgresql://supabase_admin:postgres@db:5432/postgres')
+      expect(resultReadWrite).toBe(
+        'postgresql://supabase_admin:postgres@db:5432/postgres?options=-c%20search_path%3Dpg_catalog'
+      )
       expect(resultReadOnly).toBe('postgresql://supabase_read_only_user:postgres@db:5432/postgres')
     })
   })
