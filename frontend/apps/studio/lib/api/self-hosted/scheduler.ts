@@ -1,4 +1,5 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
@@ -65,6 +66,9 @@ export function startScheduler() {
     )
     syncSavedSettings().catch((error) =>
       console.error('Could not check the saved settings:', error)
+    )
+    runFunctionSchedulesIfDue().catch((error) =>
+      console.error('Could not run the function schedules:', error)
     )
   }, TICK)
   shared.__socketScheduler.unref()

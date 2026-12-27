@@ -10,6 +10,7 @@ const facts: CapabilityFacts = {
   extensions: ['vector', 'pgcrypto'],
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
+  functionsUp: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>
@@ -68,6 +69,15 @@ describe('the capabilities document', () => {
       expect(status(down, id), id).toBe('unavailable')
     }
     expect(status(down, 'rest')).toBe('native')
+  })
+
+  it('offers functions only while the functions service answers', () => {
+    for (const id of ['functions.typescript', 'functions.secrets', 'functions.schedules']) {
+      expect(status(facts, id), id).toBe('native')
+      expect(status({ ...facts, functionsUp: false }, id), id).toBe('unavailable')
+    }
+    const own = { ...facts, ownStack: true, functionsUp: false }
+    expect(buildCapabilities(own).features['functions.typescript'].note).toMatch(/not switched on/)
   })
 
   it('follows the installed extensions', () => {

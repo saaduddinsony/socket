@@ -81,6 +81,11 @@
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_logs-data` (log lines; deleted by age, not part of a backup).
 
 ### The 20 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+| `functions` | `supabase/edge-runtime:v1.84.1` | Server functions: runs the TypeScript people write in the dashboard. Holds no data. `functions-init` (Studio image, runs once and exits) copies the runtime scripts to it |
+
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio). `default_functions-runtime` and `default_functions-cache` belong to server functions and hold nothing that cannot be made again.
+
+### The 21 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -105,6 +110,10 @@
 22. `log_drains` (where a project's logs are sent on to, with the headers each tool wants; created by `log-drains.ts`)
 23. `issues` (problems the health checks found, open and ended; created by `issues.ts`)
 24. `alert_settings` (one row: the webhook and the email addresses alerts go to; created by `alerts.ts`)
+25. `functions` (server functions per project: name, files as JSON, entry file, whether a token is required, version; created by `functions/store.ts`)
+26. `function_secrets` (the values functions read with `Deno.env.get`, per project)
+27. `function_schedules` (cron lines that call a function)
+28. `function_logs` (requests, `console` output, starts and errors of functions; kept 7 days and at most 20,000 lines per project)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -155,6 +164,8 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Auth settings** (`lib/api/self-hosted/auth-config.ts`): Studio writes them to the `default_auth-config` volume, which GoTrue reloads within seconds. Email templates are served to GoTrue by Studio. Pages for SMTP, email templates and sessions.
 - **Real telemetry** (`lib/api/self-hosted/metrics.ts`, `scheduler.ts`): CPU, memory, disk, connections and Kong's request counters are sampled once a minute into `_socket_metadata.metric_samples`. The Observability pages for Overview, Database, Data API, Auth, Storage, Realtime, API Gateway and Database Connections read from it. The charts are `components/interfaces/Observability/ServerMetrics/`. The Edge Functions page states that Socket does not run Edge Functions yet.
 - **Security**: Studio checks the dashboard login itself (`proxy.ts`), compute workers need a token issued by Studio, the PHP storage gateway verifies signatures, and the MCP server accepts the service role key or an access token.
+- **Real telemetry** (`lib/api/self-hosted/metrics.ts`, `scheduler.ts`): CPU, memory, disk, connections and Kong's request counters are sampled once a minute into `_socket_metadata.metric_samples`. The Observability pages for Overview, Database, Data API, Auth, Storage, Realtime, API Gateway and Database Connections read from it. The charts are `components/interfaces/Observability/ServerMetrics/`. The Edge Functions page counts requests, errors and run times from `_socket_metadata.function_logs`.
+- **Security**: Studio checks the dashboard login itself (`proxy.ts`), compute workers need a token issued by Studio, the PHP storage gateway verifies signatures, and the MCP server accepts the service role key or a personal access token.
 - **Installation**: works without Dokploy (`SOCKET_PROXY_NETWORK`) and without an `OPENAI_API_KEY`.
 
 ### December 2026 — Supabase CLI and AI Tools
@@ -199,7 +210,20 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Safety**: a bundle can never create, replace or drop a schema of Socket's own (`RESERVED_SCHEMAS`). Every import and every `schema/apply` is one `psql` transaction in restricted mode (`runSqlScript` in `pg-tools.ts`).
 - **Conformance suite** (`conformance/`): about 160 checks with `@supabase/supabase-js` over HTTP against any install: Data API, row security, Auth, Storage, Realtime, then capabilities, admin API and bundle. `pnpm report` writes the pass list per edition. `conformance/bundle.mjs` moves a bundle between an install and a folder.
 - **Known failures on the pinned images** (found by the suite with supabase-js 2.121): Realtime `v2.65.3` drops broadcasts sent with protocol 2.0.0, which supabase-js now uses by default, and Storage `v1.33.0` answers a missing file with HTTP 400, which makes `exists()` throw.
-- **Not in the contract yet**: server functions, applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
+- **Not in the contract yet**: server functions inside the project bundle (the admin API reads and writes them), applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
+
+### Server Functions (December 2026)
+People write TypeScript in the dashboard (**Functions** in the sidebar) and call it at `/functions/v1/<name>`, the same address and the same `supabase.functions.invoke()` as on Supabase.
+- **Runtime**: `supabase/edge-runtime` (MIT), one container per project (`default-functions`). Its main service and its log collector are plain JavaScript in `frontend/apps/studio/functions-runtime/`; they ship inside the Studio image and `functions-init` copies them to the volume `functions-runtime` at every start, so an update replaces them together with Studio. `functions-init` never fails: with an older Studio image it says so and functions stay off.
+- **Where things are kept**: code, secrets, schedules and logs are rows in `_socket_metadata` of the default database, for every project. A redeploy cannot lose them and every database backup holds them. The container keeps only a cache (`functions-cache`: unpacked files and downloaded npm packages).
+- **How code reaches the runtime**: the container asks Studio through the gateway (`GET /socket/v1/admin/functions/runtime` with the service key, at most every 2 seconds, with `If-None-Match`). A new version or a changed secret is unpacked to a new folder, which starts a new worker. Log lines go back with `POST /socket/v1/admin/functions/logs`. No volume is shared with Studio.
+- **Kept apart, because it runs people's code**: the container joins only the network `functions` that it shares with Kong, so the database, `meta`, Redis, Studio and the project helper are not reachable from a function. It has no capabilities, a read-only filesystem and only this project's keys. A function sees only the variables passed to it: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SOCKET_PUBLIC_URL`, `SOCKET_PROJECT_REF` and the project's secrets. There is no `SUPABASE_DB_URL`. Names starting with `SUPABASE_`, `SOCKET_`, `SB_` or `DENO_` cannot be used for a secret.
+- **Gateway**: `/functions/v1/` has no key check in Kong. The runtime checks the token itself (HS256, the project's JWT secret) unless the function is marked public, and lets a browser's preflight request through. Answers carry `Content-Security-Policy: sandbox` and `nosniff`, because the API can share the dashboard's address.
+- **Schedules**: five-field cron lines in UTC. Studio's scheduler (`scheduler.ts`, once a minute) calls due functions with the service key (`functions/runner.ts`).
+- **Code**: `lib/api/self-hosted/functions/` (`store.ts`, `validate.ts`, `runner.ts`, `route.ts`, `templates.ts`), admin routes `pages/api/socket/v1/admin/functions/`, dashboard routes `pages/api/platform/functions/[ref]/`, pages `pages/project/[ref]/functions/`, components `components/interfaces/ServerFunctions/`.
+- **Limits**: 100 files, 512 KB a file and 4 MB a function; 256 MB of memory and 150 seconds a request by default (`SOCKET_FUNCTIONS_MEMORY_MB`, `SOCKET_FUNCTIONS_TIMEOUT_SECONDS`), the container 768 MB (`SOCKET_FUNCTIONS_MEMORY_LIMIT`). Secrets are stored unencrypted, like the other secrets in `_socket_metadata`.
+- **Projects with their own stack**: the Functions page says that functions are not switched on for such a project yet. The capabilities document reports `functions.*` as unavailable there.
+- **Tests**: `tests/test_functions_wiring.py`, `functions-runtime/lib.test.mjs`, `lib/api/self-hosted/functions/validate.test.ts`, `conformance/tests/functions.test.mjs` (20 checks with supabase-js).
 
 ### Logs from Every Service (December 2026)
 - **What it is**: Observability > Logs (`pages/project/[ref]/logs/index.tsx`, `components/interfaces/Logs/`) shows what every container of a project wrote: search, filter by service and level, a chart of lines over time, a live view, and the fields of each line.
@@ -463,5 +487,6 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Continuously validate one-click deployment templates (`install.sh`, `templates/dokploy.json`, `templates/coolify.yaml`) on clean Linux hosts.
 - Upgrade the pinned services (Auth, PostgREST, Storage, Realtime, Postgres) to current releases, with a tested upgrade path for existing data.
 - Add Edge Functions. (The connection pooler is done, see "Connection Pooler and Outside Access".)
+- Server functions run on the default project (see "Server Functions"). Still to do: projects with their own stack, functions in the project bundle, and a connection pooler.
 - Bring `pnpm typecheck` and the Studio unit tests to zero failures on `main`, and run them in a GitHub workflow.
 - Expand contributor documentation, API reference guides, and versioned release packaging for the open-source community.

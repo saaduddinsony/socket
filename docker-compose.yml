@@ -203,7 +203,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "12"
+      KONG_CONFIG_REVISION: "13"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -219,6 +219,124 @@ services:
       internal:
         aliases:
           - kong-internal
+      # The gateway is the only service that is also on the network of the functions
+      # service: functions reach the project's API through it, and nothing else.
+      functions:
+
+  # The functions runtime's own scripts ship inside the Studio image, so that an update
+  # replaces them together with Studio. This copies them to where the functions service
+  # reads them, then exits.
+  functions-init:
+    container_name: default-functions-init
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    network_mode: none
+    user: root
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - functions-runtime:/runtime
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        # Never fail: other services wait for this one, and a server whose Studio image
+        # is older than functions must still start.
+        source=/app/apps/studio/functions-runtime
+        if [ ! -f "$$source/main/index.js" ]; then
+          echo "functions-init: this Studio image has no functions runtime, functions stay off"
+          exit 0
+        fi
+        # The stamp is written last. The functions service waits for it, and starts
+        # again by itself when it changes.
+        rm -rf /runtime/.stamp /runtime/main /runtime/events
+        if cp -r "$$source/main" "$$source/events" /runtime/ &&
+          cat "$$source"/main/*.js "$$source"/events/*.js | sha256sum > /runtime/.stamp; then
+          echo "functions-init: the runtime scripts are in place"
+        else
+          echo "functions-init: could not copy the runtime scripts, functions stay off"
+        fi
+        exit 0
+
+  # Server functions: runs the TypeScript people write in the dashboard (Supabase's Edge
+  # Runtime). It holds no data. Code, secrets and schedules are in the database, and this
+  # service asks Studio for them through the gateway.
+  #
+  # It runs people's own code, so it is kept apart: a network that only the gateway
+  # shares (the database, the database tools and the project helper are not reachable
+  # from it), no extra privileges, a read-only filesystem, and only this project's keys.
+  functions:
+    container_name: default-functions
+    image: supabase/edge-runtime:v1.84.1
+    restart: unless-stopped
+    depends_on:
+      functions-init:
+        condition: service_completed_successfully
+    networks:
+      - functions
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${SOCKET_FUNCTIONS_MEMORY_LIMIT:-768m}
+    pids_limit: 512
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - functions-runtime:/runtime:ro
+      # Unpacked functions and downloaded packages. A cache: safe to delete.
+      - functions-cache:/var/lib/socket-functions
+    healthcheck:
+      # Healthy while it waits for scripts that an older Studio image does not have
+      test: ["CMD", "bash", "-c", "[ ! -f /runtime/.stamp ] || { exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /_internal/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3; }"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    environment:
+      SOCKET_PROJECT_REF: default
+      SOCKET_API_URL: http://kong:8000
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      SOCKET_ANON_KEY: ${ANON_KEY}
+      SOCKET_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      SOCKET_JWT_SECRET: ${JWT_SECRET}
+      # Memory one running function may use, and how long a call may take
+      SOCKET_FUNCTIONS_MEMORY_MB: ${SOCKET_FUNCTIONS_MEMORY_MB:-256}
+      SOCKET_FUNCTIONS_TIMEOUT_SECONDS: ${SOCKET_FUNCTIONS_TIMEOUT_SECONDS:-150}
+      SOCKET_FUNCTIONS_DIR: /var/lib/socket-functions/work
+      DENO_DIR: /var/lib/socket-functions/cache
+      HOME: /var/lib/socket-functions/home
+    # Waits for its scripts instead of failing over and over when they are not there.
+    # The scripts are read once, at start, so when an update brings new ones the
+    # runtime is stopped here and Docker starts the service again.
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        until [ -f /runtime/.stamp ]; do sleep 5; done
+        started=$$(cat /runtime/.stamp)
+        # Shorter waits than the defaults, so a stop ends inside the ten seconds Docker allows
+        edge-runtime start --main-service /runtime/main --event-worker /runtime/events \
+          --graceful-exit-timeout 5 --event-worker-exit-timeout 3 &
+        runtime=$$!
+        stopping=
+        trap 'stopping=1; kill -TERM $$runtime 2>/dev/null' TERM INT
+        while [ -z "$$stopping" ] && kill -0 $$runtime 2>/dev/null; do
+          sleep 10 &
+          wait $$!
+          if [ "$$(cat /runtime/.stamp 2>/dev/null || echo "$$started")" != "$$started" ]; then
+            echo "The runtime scripts changed, starting again"
+            kill -TERM $$runtime 2>/dev/null
+            break
+          fi
+        done
+        wait $$runtime
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -1263,6 +1381,10 @@ volumes:
   # What the services wrote, for the Logs page. Not part of a backup: it is deleted
   # by age anyway.
   logs-data:
+  # The functions service keeps no data in these: its own scripts, copied from the
+  # Studio image at every start, and a cache of unpacked functions and packages.
+  functions-runtime:
+  functions-cache:
 
 networks:
   default:
@@ -1276,6 +1398,9 @@ networks:
   logs:
     name: default-logs-network
     internal: true
+  # Only the gateway and the functions service are on it
+  functions:
+    name: default-functions-network
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.

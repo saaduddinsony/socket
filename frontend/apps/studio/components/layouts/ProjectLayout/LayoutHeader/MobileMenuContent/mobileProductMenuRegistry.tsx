@@ -42,6 +42,11 @@ export const MOBILE_PRODUCT_MENU_REGISTRY: Record<string, ComponentType | null> 
       default: m.AIProductMenu,
     }))
   ),
+  functions: React.lazy(() =>
+    import('@/components/layouts/FunctionsLayout/FunctionsLayout').then((m) => ({
+      default: m.FunctionsProductMenu,
+    }))
+  ),
   // 'observability' has no entry: its pages carry their own tabs.
   api: null,
   integrations: React.lazy(() =>
