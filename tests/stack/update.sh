@@ -102,11 +102,18 @@ old_version() {
     "select version from storage.objects where bucket_id = 'update-check' and name = 'note.txt' and archived_at is not null order by archived_at limit 1"
 }
 storage POST /bucket -H 'Content-Type: application/json' -d '{"id":"update-check","name":"update-check","public":false}' >/dev/null
-storage PUT /bucket/update-check -H 'Content-Type: application/json' -d '{"versioning_status":"ENABLED"}' >/dev/null
+# A release from before Socket kept old versions says so
+kept_versions=$(storage PUT /bucket/update-check -H 'Content-Type: application/json' -d '{"versioning_status":"ENABLED"}')
 for text in first second; do
   storage POST /object/update-check/note.txt -H 'x-upsert: true' -H 'Content-Type: text/plain' --data-binary "$text" >/dev/null
 done
-[ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version was not kept"
+if grep -q FeatureNotEnabled <<<"$kept_versions"; then
+  kept_versions=
+  echo "this release does not keep old versions yet"
+else
+  kept_versions=yes
+  [ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version was not kept"
+fi
 
 step "Studio offers the release"
 sign_in || fail "sign-in failed"
@@ -169,7 +176,7 @@ done
 note=$(docker exec default-db psql -U postgres -qtAc "select note from public.update_check where id = 1")
 [ "$note" = "before the update" ] || fail "the row is gone"
 [ "$(storage GET /object/update-check/note.txt)" = second ] || fail "the stored file changed"
-[ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version of the file is gone"
+[ -z "$kept_versions" ] || [ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version of the file is gone"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
 # An update keeps the networks a container had, so ask again after one
