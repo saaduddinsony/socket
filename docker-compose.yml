@@ -261,6 +261,18 @@ services:
           sleep 3
         done
         if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
+        # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
+        psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
+          for item in select case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end as kind, c.oid::regclass as name
+            from pg_class c where c.relnamespace = 'ai'::regnamespace and c.relowner = 'supabase_admin'::regrole
+              and (c.relkind in ('r', 'p', 'v', 'm') or (c.relkind = 'S' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype in ('a', 'i') and d.refobjsubid > 0)))
+          loop execute format('alter %s %s owner to postgres', item.kind, item.name); end loop;
+          for item in select t.oid::regtype as name from pg_type t left join pg_class c on c.oid = t.typrelid
+            where t.typnamespace = 'ai'::regnamespace and t.typowner = 'supabase_admin'::regrole and (t.typtype in ('e', 'd', 'r') or c.relkind = 'c')
+          loop execute format('alter type %s owner to postgres', item.name); end loop;
+          for item in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'ai'::regnamespace and p.proowner = 'supabase_admin'::regrole
+          loop execute format('alter routine %s owner to postgres', item.name); end loop;
+        end \$$\$$"
         if [ "$$version" = "$$AI_SCHEMA_HEAD" ]; then echo "ai-backup: the AI tables are current ($$version), nothing to save"; exit 0; fi
         mkdir -p /backups/ai
         file="ai-$$(date -u +%Y%m%dT%H%M%SZ)-from-$$version.dump"
