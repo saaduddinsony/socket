@@ -167,6 +167,10 @@ const WhatStops = ({ view, atOnce = false }: { view: SigningView; atOnce?: boole
         'Links to private files that exist now stop working.'
       )}
     </li>
+    <li>
+      Realtime restarts for this, so live Realtime connections drop for about 10 seconds and then
+      reconnect on their own.
+    </li>
     <li>You can accept the old keys again for 7 days. After that they are erased.</li>
   </ul>
 )
