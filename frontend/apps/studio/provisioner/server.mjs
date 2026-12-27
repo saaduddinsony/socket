@@ -316,6 +316,7 @@ async function copyStatus(id) {
       ? {
           state: info.State.Status,
           health: info.State.Health?.Status ?? null,
+          image: info.Config.Image,
           memoryLimit: info.HostConfig.Memory || 0,
         }
       : null
@@ -332,6 +333,11 @@ async function copyRequest(method, parts, request) {
   if (method === 'POST' && parts.length === 2 && parts[1] === 'plan') {
     const { id, ref, containers } = await copyContainers(await readBody(request), { remote: true })
     return [200, { ref: id, copyOf: ref, containers }]
+  }
+  if (method === 'POST' && parts.length === 2 && parts[1] === 'images') {
+    // To see whether an update changed them. No settings and no passwords.
+    const { containers } = await copyContainers(await readBody(request), { remote: false })
+    return [200, { containers: containers.map(({ role, body }) => ({ role, body: { Image: body.Image } })) }]
   }
   if (method === 'POST' && parts.length === 1) {
     const copy = await copyContainers(await readBody(request), { remote: false })

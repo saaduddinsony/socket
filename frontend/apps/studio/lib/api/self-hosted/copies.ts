@@ -88,6 +88,7 @@ const HARD_LIMIT_MB = 4096
 /** With less than this free next to the database, a copy that is behind is given up early. */
 const LOW_DISK = 2 * GB
 const REMAKE_AFTER = 6 * 60 * 60 * 1000
+const CHECK_IMAGES_EVERY = 60 * 60 * 1000
 
 export function copyLimitBytes(env: Record<string, string | undefined> = process.env): number {
   const text = String(env.SOCKET_COPY_KEEP_MB ?? '').trim()
@@ -289,7 +290,8 @@ const shared = globalThis as unknown as {
     records: CopyRecord[] | null
     samples: Map<string, Sample[]>
     tables: Map<string, string>
-    checkedImages: Set<string>
+    /** When it was last checked that a copy runs what its database runs */
+    checkedAt: Map<string, number>
     remadeAt: Map<string, number>
     busy: Set<string>
     syncing: boolean
@@ -301,7 +303,7 @@ const memory = () =>
     records: null,
     samples: new Map(),
     tables: new Map(),
-    checkedImages: new Set(),
+    checkedAt: new Map(),
     remadeAt: new Map(),
     busy: new Set(),
     syncing: false,
@@ -689,13 +691,26 @@ async function startCopy(copy: CopyRecord, { project, stack }: Target) {
     await sql(addLogin(login, scramVerifier(password)))
   })
 
+  const request = await copyRequest(copy, { project, stack }, password)
+  if (copy.server === MAIN_SERVER_ID) {
+    await callProvisioner('POST', '/copies', request)
+    return
+  }
+  const plan = await callProvisioner('POST', '/copies/plan', request)
+  await callCluster('POST', `/servers/${copy.server}/projects`, plan, { timeoutMs: 60_000 })
+  const { ensureRelay } = await metadata()
+  await ensureRelay(copy.id, copy.server)
+}
+
+/** What the helper needs to know to work out a copy's containers. */
+async function copyRequest(copy: CopyRecord, { project, stack }: Target, password: string) {
   const home = remoteServerOf(project)
   // A copy runs exactly the PostgreSQL its database runs. The helper knows it for a project
   // here; a joined server has to be asked.
   const dbImage = home
     ? (await callCluster<{ image: string | null }>('GET', `/servers/${home}/projects/${project.ref}`)).image
     : undefined
-  const request = {
+  return {
     id: copy.id,
     ref: copy.ref,
     nextToIt: !copy.feed,
@@ -705,14 +720,28 @@ async function startCopy(copy: CopyRecord, { project, stack }: Target) {
       ...(copy.ref === 'default' ? {} : { dbPassword: stack.postgresPassword, jwtSecret: stack.jwtSecret }),
     },
   }
-  if (copy.server === MAIN_SERVER_ID) {
-    await callProvisioner('POST', '/copies', request)
-    return
-  }
-  const plan = await callProvisioner('POST', '/copies/plan', request)
-  await callCluster('POST', `/servers/${copy.server}/projects`, plan, { timeoutMs: 60_000 })
-  const { ensureRelay } = await metadata()
-  await ensureRelay(copy.id, copy.server)
+}
+
+type Plan = { containers: { role: string; body: { Image: string } }[] }
+
+/**
+ * An update can give the database or the Data API another image. A copy cannot follow a
+ * PostgreSQL of another version, so it is then made anew with the new ones.
+ */
+async function runsOldImages(copy: CopyRecord, target: Target): Promise<boolean> {
+  const { checkedAt } = memory()
+  if (Date.now() - (checkedAt.get(copy.id) ?? 0) < CHECK_IMAGES_EVERY) return false
+  const [plan, status] = await Promise.all([
+    copyRequest(copy, target, 'only-to-compare-images').then((request) =>
+      callProvisioner<Plan>('POST', '/copies/images', request)
+    ),
+    atCopy<{ containers: Record<string, { image?: string | null } | null> }>(copy, 'GET'),
+  ])
+  checkedAt.set(copy.id, Date.now())
+  return plan.containers.some(({ role, body }) => {
+    const running = status.containers[role]?.image
+    return !!running && running !== body.Image
+  })
 }
 
 /** Lowers PostgreSQL's own limit when it has none, for when this dashboard does not run. */
@@ -726,7 +755,6 @@ async function keepLimit() {
 }
 
 async function deleteCopy(copy: CopyRecord, target: Target | null) {
-  // Its address first, so that nobody is sent to something that is going away
   if (target && !isPaused(target.project)) {
     // When this fails, the copy's place is freed by the next look at the project
     await runWithProjectStack(target.stack, () =>
@@ -890,6 +918,13 @@ async function syncProject(ref: string, copies: CopyRecord[], servers: ClusterSe
           await alone(copy.id, () => restartFromScratch(copy, target))
         }
         continue
+      }
+      if (connected && copy.copiedAt && project.status === 'ACTIVE_HEALTHY') {
+        if (await runsOldImages(copy, target).catch(() => false)) {
+          console.log(`Read copy ${copy.id} is made anew: an update changed what it has to run`)
+          await alone(copy.id, () => restartFromScratch(copy, target))
+          continue
+        }
       }
       const slot = source.slots.get(copyLogin(copy.id))
       const reason = whyGiveUp({

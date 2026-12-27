@@ -402,6 +402,7 @@ export function createProjects({
         ? {
             state: info.State.Status,
             health: info.State.Health?.Status ?? null,
+            image: info.Config?.Image ?? null,
             memoryLimit: info.HostConfig.Memory || 0,
           }
         : null

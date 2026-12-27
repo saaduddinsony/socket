@@ -16,8 +16,10 @@ import { ResponseError, ResponseFailure } from '@/types'
 // Lives in its own file, so that browser code can use it without the server-only parts below
 export { isResponseOk } from './isResponseOk'
 
+// The numbers of the server a project is on do not need the project to run either
+const SERVER_NUMBERS = /^\/api\/platform\/infrastructure\/server-resources(\?.*)?$/
 const PROJECT_ITSELF =
-  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches))?\/?(\?.*)?$/
+  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches|copies(\/[a-z]+)?))?\/?(\?.*)?$/
 
 // Purpose of this apiWrapper is to function like a global catchall for ANY errors
 // It's a safety net as the API service should never drop, nor fail
@@ -59,7 +61,11 @@ async function apiWrapper(
       const stack = await getProjectStack(ref)
       // A paused project has no services to ask. Only the routes about the project itself
       // (its details, keys, status, resume and delete) still answer.
-      if (isProjectStackPaused(ref) && !PROJECT_ITSELF.test(req.url ?? '')) {
+      if (
+        isProjectStackPaused(ref) &&
+        !PROJECT_ITSELF.test(req.url ?? '') &&
+        !SERVER_NUMBERS.test(req.url ?? '')
+      ) {
         const message = 'This project is paused'
         return res.status(503).json({ message, error: { message } })
       }

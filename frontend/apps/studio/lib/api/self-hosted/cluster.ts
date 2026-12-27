@@ -9,7 +9,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 
-import { readServerLocation } from './server-location'
+import { readServerLocation, type ServerLocation } from './server-location'
 
 export type ServerHealth = {
   version: string
@@ -46,6 +46,8 @@ export type ClusterServer = {
   update: { version: string; state: 'started' | 'failed'; error: string | null } | null
   /** The projects whose containers run on this server. The default project is not listed. */
   projects?: { ref: string; name: string; status: string }[]
+  /** The read copies on this server: of which project, by its ID in addresses and its name */
+  copies?: { id: string; ref: string; name: string }[]
 }
 
 export type ServerList = {
@@ -298,8 +300,10 @@ function readMainHealth(): ServerHealth {
   }
 }
 
-export function mainServer(env: Record<string, string | undefined> = process.env): ClusterServer {
-  const location = readServerLocation(env)
+export function mainServer(
+  env: Record<string, string | undefined> = process.env,
+  location: ServerLocation = readServerLocation(env)
+): ClusterServer {
   return {
     id: MAIN_SERVER_ID,
     name: 'Main server',
@@ -326,7 +330,19 @@ export function mainServer(env: Record<string, string | undefined> = process.env
 
 const joined = (server: Omit<ClusterServer, 'role'>): ClusterServer => ({ ...server, role: 'joined' })
 
+/** Where the main server is: set on the globe, in its .env file, or found. As the globe has it. */
+async function mainLocation(): Promise<ServerLocation> {
+  try {
+    const { resolveServerLocation } = await import('./server-location-store')
+    const { PROJECT_ENDPOINT } = await import('@/lib/constants/api')
+    return await resolveServerLocation(process.env, { hostname: PROJECT_ENDPOINT })
+  } catch {
+    return readServerLocation(process.env)
+  }
+}
+
 export async function listServers(): Promise<ServerList> {
+  const main = mainServer(process.env, await mainLocation())
   const hubAddress = defaultHubAddress()
   const base = {
     version: process.env.SOCKET_VERSION || null,
@@ -339,7 +355,7 @@ export async function listServers(): Promise<ServerList> {
       ...base,
       available: true,
       unavailableReason: null,
-      servers: [mainServer(), ...answer.servers.map(joined)],
+      servers: [main, ...answer.servers.map(joined)],
     }
   } catch (error) {
     // This server is still shown: its readings do not depend on the cluster service
@@ -347,7 +363,7 @@ export async function listServers(): Promise<ServerList> {
       ...base,
       available: false,
       unavailableReason: error instanceof Error ? error.message : 'Unknown error',
-      servers: [mainServer()],
+      servers: [main],
     }
   }
 }

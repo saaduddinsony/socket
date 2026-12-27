@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import { addServer, ClusterError, listServers, MAIN_SERVER_ID } from '@/lib/api/self-hosted/cluster'
+import { allCopies } from '@/lib/api/self-hosted/copies'
 import { getSocketProjects } from '@/lib/api/self-hosted/metadata'
 import { hasOwnStack, remoteServerOf } from '@/lib/api/self-hosted/project-stack'
 import { IS_PLATFORM } from '@/lib/constants'
@@ -21,7 +22,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const list = await listServers()
       // Which project runs where is in the database; the readings are not
       const projects = await getSocketProjects().catch(() => [])
+      const copies = list.available ? await allCopies().catch(() => []) : []
       for (const server of list.servers) {
+        server.copies = copies
+          .filter((copy) => copy.server === server.id)
+          .map(({ id, ref }) => ({
+            id,
+            ref,
+            name: projects.find((project) => project.ref === ref)?.name ?? 'a deleted project',
+          }))
         server.projects = projects
           .filter((project) => hasOwnStack(project) && (remoteServerOf(project) ?? MAIN_SERVER_ID) === server.id)
           .map(({ ref, name, status }) => ({ ref, name, status }))

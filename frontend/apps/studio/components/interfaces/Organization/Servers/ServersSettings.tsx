@@ -135,8 +135,7 @@ const ServerCard = ({
         {versionNote && <p className="text-sm text-foreground-light">{versionNote}</p>}
         {isMain && !server.location && (
           <p className="text-sm text-foreground-light">
-            To show where this server is, set{' '}
-            <code className="text-code-inline">SOCKET_SERVER_LOCATION</code> in its .env file.
+            To show where this server is, set its place on the globe on a project&apos;s home page.
           </p>
         )}
 
@@ -152,6 +151,23 @@ const ServerCard = ({
               </span>
             ))}
             {isMain ? ' and the default project.' : '.'}
+          </p>
+        )}
+        {server.copies && server.copies.length > 0 && (
+          <p className="text-sm text-foreground-light">
+            {server.copies.length === 1 ? 'Holds a read copy of ' : 'Holds read copies of '}
+            {server.copies.map((copy, index) => (
+              <span key={copy.id}>
+                {index > 0 && ', '}
+                <Link
+                  href={`/project/${copy.ref}/database/copies`}
+                  className="text-foreground underline"
+                >
+                  {copy.name}
+                </Link>
+              </span>
+            ))}
+            .
           </p>
         )}
 
@@ -342,7 +358,7 @@ export const ServersSettings = () => {
           <Admonition
             type="default"
             title="What a joined server does today"
-            description="It runs the projects you place on it: choose the server when you create a project. Requests for such a project still arrive at this server and travel to it over the encrypted link, so they take the delay shown on its card longer. A project cannot be moved between servers yet, and the default project stays here. Realtime, the AI features and custom email texts cover projects on this server only."
+            description="It runs the projects you place on it (choose the server when you create a project) and holds read copies of projects from any server. Requests for such a project still arrive at this server and travel to it over the encrypted link, so they take the delay shown on its card longer. A project cannot be moved between servers yet, and the default project stays here. Realtime, the AI features and custom email texts cover projects on this server only."
           />
         </PageSectionContent>
       </PageSection>

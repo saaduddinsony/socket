@@ -31,11 +31,14 @@ import { ScaffoldContainer, ScaffoldSection } from '@/components/layouts/Scaffol
 import { useBranchesQuery, type Branch } from '@/data/branches/branches-query'
 import { useServerMetricsQuery } from '@/data/analytics/server-metrics-query'
 import { useBackupsQuery, type DatabaseBackup } from '@/data/database/backups-query'
+import { useReadCopiesQuery } from '@/data/database/read-copies-query'
 import { useMigrationsQuery } from '@/data/database/migrations-query'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
+import type { PlacedServer } from '@/lib/api/self-hosted/project-servers'
+import { describeCopy } from '@/lib/read-copies'
 import { EMPTY_ARR } from '@/lib/void'
 
 // The globe and the world map it draws are only fetched when the globe view is opened.
@@ -91,7 +94,13 @@ interface ServerResourcesResponse {
     locationSource?: 'dashboard' | 'environment' | 'detected' | 'approximate' | 'none'
     locationDetectedVia?: string
   }
+  /** The server this project runs on */
+  server?: { id: string; name: string; role: 'main' | 'joined'; state: string }
+  /** That server first, then the others of this Socket, with the links between them */
+  servers?: PlacedServer[]
 }
+
+const NO_SERVERS: PlacedServer[] = [{ id: 'main', name: '', coordinates: null }]
 
 export function SupabaseProjectOverview() {
   const { ref } = useParams()
@@ -106,25 +115,53 @@ export function SupabaseProjectOverview() {
 
   // Fetch real-time hardware telemetry from Socket server
   const { data: serverResources, isPending: isLoadingResources } = useQuery<ServerResourcesResponse>({
-    queryKey: ['project-overview-server-resources'],
+    queryKey: ['project-overview-server-resources', projectRef],
     queryFn: async () => {
-      const res = await fetch('/api/platform/infrastructure/server-resources')
+      const res = await fetch(
+        `/api/platform/infrastructure/server-resources?ref=${encodeURIComponent(projectRef ?? 'default')}`
+      )
       if (!res.ok) throw new Error('Failed to fetch server resources')
       return res.json()
     },
+    enabled: !!projectRef,
     refetchInterval: 10000,
   })
+  const joinedServer = serverResources?.server?.role === 'joined' ? serverResources.server : null
+  const outOfContact = !!joinedServer && joinedServer.state !== 'connected'
+
+  // Read copies of this project's database, drawn next to it
+  const { data: copyList } = useReadCopiesQuery(projectRef)
+  const drawnCopies = useMemo(
+    () =>
+      (copyList?.copies ?? []).map((copy) => ({
+        id: copy.id,
+        server: copy.server.name,
+        summary: describeCopy(copy).label,
+        tone: describeCopy(copy).tone,
+      })),
+    [copyList]
+  )
 
   // Setting or removing this server's place on the globe, then reading it back.
   const queryClient = useQueryClient()
   const changeServerLocation = async (
     place: { name: string; latitude: number; longitude: number } | null
   ) => {
-    const res = await fetch('/api/self-hosted/server-location', {
-      method: place ? 'PUT' : 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: place ? JSON.stringify(place) : undefined,
-    })
+    const headers = { 'Content-Type': 'application/json' }
+    const res = joinedServer
+      ? await fetch(`/api/self-hosted/servers/${joinedServer.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            location: place?.name ?? '',
+            coordinates: place ? `${place.latitude},${place.longitude}` : '',
+          }),
+        })
+      : await fetch('/api/self-hosted/server-location', {
+          method: place ? 'PUT' : 'DELETE',
+          headers,
+          body: place ? JSON.stringify(place) : undefined,
+        })
     if (!res.ok) {
       const body = await res.json().catch(() => null)
       throw new Error(body?.message ?? 'The location could not be saved')
@@ -179,7 +216,7 @@ export function SupabaseProjectOverview() {
   ])
 
   const projectName = project?.name ?? 'Default Project'
-  const isHealthy = project?.status !== 'INACTIVE'
+  const isHealthy = project?.status !== 'INACTIVE' && !outOfContact
 
   return (
     <div className="w-full pb-20">
@@ -240,6 +277,8 @@ export function SupabaseProjectOverview() {
                         <Skeleton className="h-4 w-16" />
                       ) : isHealthy ? (
                         'Healthy'
+                      ) : outOfContact ? (
+                        'Server out of contact'
                       ) : (
                         'Unhealthy'
                       )}
@@ -425,8 +464,14 @@ export function SupabaseProjectOverview() {
                   >
                     <InfrastructureDiagramCanvas
                       projectRef={projectRef ?? 'default'}
-                      serverResources={serverResources}
+                      // The last numbers of a server that is out of contact are not today's
+                      serverResources={
+                        outOfContact && serverResources
+                          ? { host: serverResources.host, server: serverResources.server }
+                          : serverResources
+                      }
                       isLoading={isLoadingResources}
+                      copies={drawnCopies}
                     />
                   </div>
 
@@ -457,17 +502,7 @@ export function SupabaseProjectOverview() {
                             : undefined
                         }
                         placeFoundVia={serverResources?.host?.locationDetectedVia}
-                        servers={[
-                          {
-                            id: 'primary',
-                            name: serverResources?.host?.locationConfigured
-                              ? serverResources.host.region ?? ''
-                              : serverResources?.host?.coordinates
-                                ? 'This server'
-                                : '',
-                            coordinates: serverResources?.host?.coordinates ?? null,
-                          },
-                        ]}
+                        servers={serverResources?.servers ?? NO_SERVERS}
                       />
                     )}
                   </div>
@@ -476,10 +511,27 @@ export function SupabaseProjectOverview() {
                 {/* Permanent Consistent Footer Strip (Identical height & padding in both modes) */}
                 <div className="flex justify-between items-center gap-3 text-[11px] text-foreground-lighter px-4 sm:px-5 py-3 border-t border-default/40 bg-surface-100/60 backdrop-blur-xs z-10 flex-shrink-0">
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
-                    {/* The short name on a phone, so the line never wraps */}
-                    <span className="truncate sm:hidden">Dedicated runtime</span>
-                    <span className="hidden truncate sm:inline">Socket Bare-Metal / Dedicated Runtime</span>
+                    <span
+                      className={cn(
+                        'h-1.5 w-1.5 shrink-0 rounded-full',
+                        outOfContact ? 'bg-destructive' : 'bg-emerald-500 animate-pulse'
+                      )}
+                    />
+                    {joinedServer ? (
+                      <span className="truncate">
+                        {outOfContact
+                          ? `${joinedServer.name} is out of contact`
+                          : `Runs on ${joinedServer.name}, a joined server`}
+                      </span>
+                    ) : (
+                      <>
+                        {/* The short name on a phone, so the line never wraps */}
+                        <span className="truncate sm:hidden">Dedicated runtime</span>
+                        <span className="hidden truncate sm:inline">
+                          Socket Bare-Metal / Dedicated Runtime
+                        </span>
+                      </>
+                    )}
                   </span>
                   <Link
                     href={`/project/${projectRef}/infrastructure`}

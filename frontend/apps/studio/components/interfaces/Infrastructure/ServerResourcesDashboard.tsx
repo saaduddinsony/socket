@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { useParams } from 'common'
 import {
   Activity,
   AlertCircle,
@@ -66,6 +67,9 @@ export interface ServerResourcesData {
     mount: string
     filesystem: string
   }
+  /** The server the project runs on. Its numbers are the ones shown. */
+  server?: { id: string; name: string; role: 'main' | 'joined'; state: string; measuredAt?: string | null }
+  /** Null while the database does not answer */
   database: {
     status: string
     size: string
@@ -74,7 +78,7 @@ export interface ServerResourcesData {
     maxConnections: number
     cacheHitRatio: number
     version: string
-  }
+  } | null
   services: Array<{
     name: string
     role: string
@@ -84,16 +88,21 @@ export interface ServerResourcesData {
     status: 'healthy' | 'unhealthy'
     statusCode?: number
     latencyMs: number
+    errorMessage?: string
   }>
 }
 
 export function ServerResourcesDashboard() {
+  const { ref } = useParams()
   const [autoRefresh, setAutoRefresh] = useState(true)
 
   const { data, isLoading, isRefetching, error, refetch } = useQuery<ServerResourcesData>({
-    queryKey: ['server-infrastructure-resources'],
+    queryKey: ['server-infrastructure-resources', ref],
+    enabled: !!ref,
     queryFn: async () => {
-      const res = await fetch('/api/platform/infrastructure/server-resources')
+      const res = await fetch(
+        `/api/platform/infrastructure/server-resources?ref=${encodeURIComponent(ref!)}`
+      )
       if (!res.ok) {
         throw new Error('Failed to fetch server infrastructure resources')
       }
@@ -101,6 +110,10 @@ export function ServerResourcesDashboard() {
     },
     refetchInterval: autoRefresh ? 10000 : false,
   })
+
+  const database = data?.database ?? { size: 'Unknown', activeConnections: 0, maxConnections: 0, cacheHitRatio: 0 }
+  const joined = data?.server?.role === 'joined' ? data.server : null
+  const outOfContact = !!joined && joined.state !== 'connected'
 
   const getUsageColor = (percent: number) => {
     if (percent >= 85) return 'bg-destructive'
@@ -127,13 +140,24 @@ export function ServerResourcesDashboard() {
               <h2 className="text-base font-semibold text-foreground m-0">
                 Host Server Infrastructure
               </h2>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Operational
-              </span>
+              {outOfContact ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-destructive/10 text-destructive border border-destructive/20">
+                  <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
+                  Out of contact
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Operational
+                </span>
+              )}
             </div>
             <p className="text-xs text-foreground-light m-0">
-              Live hardware metrics and container telemetry from the server where Socket is deployed.
+              {outOfContact
+                ? `${joined.name} is out of contact. These are the last numbers it sent${joined.measuredAt ? `, at ${new Date(joined.measuredAt).toLocaleString()}` : ''}.`
+                : joined
+                  ? `Live numbers from ${joined.name}, the joined server this project runs on.`
+                  : 'Live hardware metrics and container telemetry from the server where Socket is deployed.'}
             </p>
           </div>
         </div>
@@ -177,6 +201,11 @@ export function ServerResourcesDashboard() {
 
       {data && (
         <>
+          {!data.database && (
+            <div className="rounded-xl border border-default bg-surface-100 p-4 text-sm text-foreground-light">
+              The database of this project does not answer right now, so its numbers are missing.
+            </div>
+          )}
           {/* Hardware Resource Metric Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* CPU Utilization Card */}
@@ -226,7 +255,7 @@ export function ServerResourcesDashboard() {
                 <div className="flex justify-between text-foreground-light">
                   <span>Load Average</span>
                   <span className="font-mono text-foreground font-medium">
-                    {data.cpu.loadAverage.join(' · ')}
+                    {data.cpu.loadAverage.join(' · ') || 'Not measured'}
                   </span>
                 </div>
               </div>
@@ -350,15 +379,27 @@ export function ServerResourcesDashboard() {
                       Postgres Engine
                     </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    Active
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border',
+                      data.database
+                        ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                        : 'bg-destructive/10 text-destructive border-destructive/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'h-1.5 w-1.5 rounded-full',
+                        data.database ? 'bg-emerald-500' : 'bg-destructive'
+                      )}
+                    />
+                    {data.database ? 'Active' : 'No answer'}
                   </span>
                 </div>
 
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-2xl font-bold tracking-tight text-foreground">
-                    {data.database.size}
+                    {database.size}
                   </span>
                   <span className="text-xs text-foreground-light">Database Size</span>
                 </div>
@@ -372,7 +413,7 @@ export function ServerResourcesDashboard() {
                         100,
                         Math.max(
                           2,
-                          (data.database.activeConnections / (data.database.maxConnections || 100)) *
+                          (database.activeConnections / (database.maxConnections || 100)) *
                             100
                         )
                       )}%`,
@@ -385,13 +426,13 @@ export function ServerResourcesDashboard() {
                 <div className="flex justify-between text-foreground-light">
                   <span>Active Connections</span>
                   <span className="font-mono text-foreground font-medium">
-                    {data.database.activeConnections} / {data.database.maxConnections}
+                    {database.activeConnections} / {database.maxConnections}
                   </span>
                 </div>
                 <div className="flex justify-between text-foreground-light">
                   <span>Cache Hit Ratio</span>
                   <span className="font-mono text-foreground font-medium">
-                    {data.database.cacheHitRatio}%
+                    {database.cacheHitRatio}%
                   </span>
                 </div>
               </div>
@@ -437,7 +478,7 @@ export function ServerResourcesDashboard() {
               <div className="space-y-1">
                 <span className="text-foreground-lighter">Node Runtime</span>
                 <p className="font-mono font-medium text-foreground m-0">
-                  {data.host.nodeVersion}
+                  {data.host.nodeVersion || 'Not measured'}
                 </p>
               </div>
 
