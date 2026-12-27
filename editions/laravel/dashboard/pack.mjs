@@ -1,11 +1,12 @@
 // Puts the static dashboard together: the pages, the list of them for PHP, the old addresses, and
 // the small Postgres that answers questions about the schema in the browser.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { build } from 'esbuild'
 import { createRequire } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const [, , built, source, out] = process.argv
+const [, , built, out] = process.argv
 const here = dirname(fileURLToPath(import.meta.url))
 
 rmSync(out, { recursive: true, force: true })
@@ -38,7 +39,7 @@ writeFileSync(join(out, 'pages.json'), JSON.stringify(pages))
 process.env.NEXT_PUBLIC_IS_PLATFORM = 'false'
 process.env.NEXT_PUBLIC_BASE_PATH = ''
 delete process.env.SOCKET_STATIC
-const config = createRequire(join(source, 'package.json'))(join(source, 'next.config.js'))
+const config = createRequire(join(built, 'package.json'))(join(built, 'next.config.js'))
 const rules = (await config.redirects())
   .filter((rule) => !rule.has && !rule.source.includes('(('))
   .map((rule) => [
@@ -65,5 +66,6 @@ take('index.js')
 for (const name of wanted) cpSync(join(pglite, 'dist', name), join(out, 'pglite', name))
 cpSync(join(pglite, 'LICENSE'), join(out, 'pglite', 'LICENSE.txt'))
 cpSync(join(here, 'socket-dashboard.js'), join(out, 'socket-dashboard.js'))
+await build({ entryPoints: [join(here, 'lists.js')], outfile: join(out, 'pglite/lists.js'), bundle: true, minify: true, format: 'esm', target: 'es2022', nodePaths: [join(here, 'node_modules')] })
 const bytes = walk(out).reduce((sum, file) => sum + statSync(file).size, 0)
 console.log(`${pages.length} pages, ${rules.length} old addresses, ${(bytes / 1e6).toFixed(1)} MB`)

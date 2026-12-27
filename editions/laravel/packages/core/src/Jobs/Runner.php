@@ -192,6 +192,7 @@ final class Runner
         $db->exec($sql('delete from {cron.job_run_details} where start_time < ?'), [Time::in(-7 * 86_400)]);
         $db->exec($sql('delete from {net._http_response} where created < ?'), [Time::in(-6 * 3600)]);
         $db->exec($sql('delete from {socket.logs} where created_at < ?'), [Time::in(-14 * 86_400)]);
+        $db->exec($sql('delete from {socket.traffic} where at < ?'), [Time::in(-8 * 86_400)]);
         Limits::tidy($this->project);
     }
 }

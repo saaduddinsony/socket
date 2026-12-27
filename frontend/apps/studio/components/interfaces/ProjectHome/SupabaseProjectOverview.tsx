@@ -15,7 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { type ComponentProps, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, cn, Skeleton } from 'ui'
 
@@ -40,6 +40,7 @@ import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
 import type { PlacedServer } from '@/lib/api/self-hosted/project-servers'
 import { describeCopy } from '@/lib/read-copies'
 import { EMPTY_ARR } from '@/lib/void'
+import { IS_PHP_EDITION, isInEdition } from '@/lib/edition'
 
 // The globe and the world map it draws are only fetched when the globe view is opened.
 const ServerGlobe = dynamic(() => import('./ServerGlobe').then((m) => m.ServerGlobe), {
@@ -79,6 +80,7 @@ interface ServerResourcesResponse {
     maxConnections: number
     size: string
     status: string
+    version?: string
   }
   host: {
     hostname: string
@@ -101,6 +103,10 @@ interface ServerResourcesResponse {
 }
 
 const NO_SERVERS: PlacedServer[] = [{ id: 'main', name: '', coordinates: null }]
+
+/** A tile that leads to a page this edition does not have is not shown. */
+const EditionLink = (props: ComponentProps<typeof Link>) =>
+  isInEdition(String(props.href)) ? <Link {...props} /> : null
 
 export function SupabaseProjectOverview() {
   const { ref } = useParams()
@@ -254,7 +260,7 @@ export function SupabaseProjectOverview() {
                 )}
               >
                 {/* 1. STATUS */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/observability`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -284,10 +290,10 @@ export function SupabaseProjectOverview() {
                       )}
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
 
                 {/* 2. COMPUTE SIZE */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/infrastructure`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -312,10 +318,10 @@ export function SupabaseProjectOverview() {
                       )}
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
 
                 {/* 3. GITHUB */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/settings/integrations`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -330,10 +336,10 @@ export function SupabaseProjectOverview() {
                       No repository connected
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
 
                 {/* 4. RECENT BRANCH */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/branches`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -352,10 +358,10 @@ export function SupabaseProjectOverview() {
                       )}
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
 
                 {/* 5. LAST MIGRATION */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/database/migrations`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -376,10 +382,48 @@ export function SupabaseProjectOverview() {
                       )}
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
+
+                {/* What a shared host can say about itself, in place of the server's own tiles */}
+                {IS_PHP_EDITION && (
+                  <>
+                <Link
+                      href={`/project/${projectRef}/database/tables`}
+                      className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
+                    >
+                      <div className="h-11 w-11 rounded-lg bg-surface-200/80 border border-default flex items-center justify-center shrink-0 text-foreground-light">
+                        <Database size={18} />
+                      </div>
+                      <div className="truncate">
+                        <div className="text-[10px] font-semibold text-foreground-lighter tracking-wider uppercase">
+                          DATABASE
+                        </div>
+                        <div className="text-sm font-medium text-foreground truncate mt-0.5">
+                          {serverResources?.database?.size ?? '–'} · {serverResources?.database?.version ?? ''}
+                        </div>
+                      </div>
+                    </Link>
+                <Link
+                      href={`/project/${projectRef}/observability`}
+                      className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
+                    >
+                      <div className="h-11 w-11 rounded-lg bg-surface-200/80 border border-default flex items-center justify-center shrink-0 text-foreground-light">
+                        <Cpu size={18} />
+                      </div>
+                      <div className="truncate">
+                        <div className="text-[10px] font-semibold text-foreground-lighter tracking-wider uppercase">
+                          RUNS ON
+                        </div>
+                        <div className="text-sm font-medium text-foreground truncate mt-0.5">
+                          {serverResources?.host?.platform ?? '–'}
+                        </div>
+                      </div>
+                    </Link>
+                  </>
+                )}
 
                 {/* 6. LAST BACKUP */}
-                <Link
+                <EditionLink
                   href={`/project/${projectRef}/database/backups/scheduled`}
                   className="rounded-xl border border-default bg-surface-100 p-4 flex items-center gap-3.5 shadow-sm hover:border-foreground-muted hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 group"
                 >
@@ -400,7 +444,7 @@ export function SupabaseProjectOverview() {
                       )}
                     </div>
                   </div>
-                </Link>
+                </EditionLink>
               </div>
 
               {/* Right Column: Interactive Dot-Matrix Canvas with Primary Database Card */}
@@ -526,19 +570,21 @@ export function SupabaseProjectOverview() {
                     ) : (
                       <>
                         {/* The short name on a phone, so the line never wraps */}
-                        <span className="truncate sm:hidden">Dedicated runtime</span>
+                        <span className="truncate sm:hidden">
+                          {IS_PHP_EDITION ? serverResources?.host?.platform : 'Dedicated runtime'}
+                        </span>
                         <span className="hidden truncate sm:inline">
-                          Socket Bare-Metal / Dedicated Runtime
+                          {IS_PHP_EDITION ? serverResources?.host?.platform : 'Socket Bare-Metal / Dedicated Runtime'}
                         </span>
                       </>
                     )}
                   </span>
-                  <Link
+                  <EditionLink
                     href={`/project/${projectRef}/infrastructure`}
                     className="shrink-0 whitespace-nowrap hover:text-foreground text-brand transition-colors"
                   >
                     Manage server &rarr;
-                  </Link>
+                  </EditionLink>
                 </div>
               </div>
             </div>
@@ -572,8 +618,8 @@ export function SupabaseProjectOverview() {
             {/* 4 Core Pillars Grid (API GATEWAY, STORAGE, REALTIME, POSTGRES) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* 1. API GATEWAY */}
-              <Link
-                href={`/project/${projectRef}/infrastructure`}
+              <EditionLink
+                href={`/project/${projectRef}/${IS_PHP_EDITION ? 'observability' : 'infrastructure'}`}
                 className="rounded-xl border border-default bg-surface-100 p-4 shadow-sm hover:border-foreground-muted transition-all block group"
               >
                 <div className="flex items-center justify-between">
@@ -594,10 +640,10 @@ export function SupabaseProjectOverview() {
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
                   {requestSummary.gateway.requests}
                 </div>
-              </Link>
+              </EditionLink>
 
               {/* 2. STORAGE */}
-              <Link
+              <EditionLink
                 href={`/project/${projectRef}/storage/files`}
                 className="rounded-xl border border-default bg-surface-100 p-4 shadow-sm hover:border-foreground-muted transition-all block group"
               >
@@ -619,10 +665,10 @@ export function SupabaseProjectOverview() {
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
                   {requestSummary.storage.requests}
                 </div>
-              </Link>
+              </EditionLink>
 
               {/* 3. REALTIME */}
-              <Link
+              <EditionLink
                 href={`/project/${projectRef}/realtime/inspector`}
                 className="rounded-xl border border-default bg-surface-100 p-4 shadow-sm hover:border-foreground-muted transition-all block group"
               >
@@ -644,10 +690,10 @@ export function SupabaseProjectOverview() {
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
                   {requestSummary.realtime.requests}
                 </div>
-              </Link>
+              </EditionLink>
 
               {/* 4. POSTGRES */}
-              <Link
+              <EditionLink
                 href={`/project/${projectRef}/editor`}
                 className="rounded-xl border border-default bg-surface-100 p-4 shadow-sm hover:border-foreground-muted transition-all block group"
               >
@@ -669,13 +715,15 @@ export function SupabaseProjectOverview() {
                 <div className="mt-3 text-2xl font-semibold text-foreground tracking-tight tabular-nums">
                   {serverResources?.database?.activeConnections ?? 0}
                 </div>
-              </Link>
+              </EditionLink>
             </div>
 
             {/* Powabase AI Observability Stats */}
-            <div className="border-t border-default/70 pt-8 mt-2">
-              <OverviewStats projectRef={projectRef ?? 'default'} />
-            </div>
+            {!IS_PHP_EDITION && (
+              <div className="border-t border-default/70 pt-8 mt-2">
+                <OverviewStats projectRef={projectRef ?? 'default'} />
+              </div>
+            )}
 
             {/* Client Libraries */}
             <div className="border-t border-default/70 pt-8">

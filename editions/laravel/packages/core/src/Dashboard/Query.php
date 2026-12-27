@@ -5,7 +5,9 @@ namespace Socket\Core\Dashboard;
 use Socket\Core\Db\DbError;
 use Socket\Core\Http\Reply;
 use Socket\Core\Project;
+use Socket\Core\Schema\Values;
 use Socket\Core\Sql\SqlError;
+use Socket\Core\Sql\Types;
 
 /** SQL from the dashboard: the editor's, and what the pages send to show and change things. */
 final class Query
@@ -30,7 +32,7 @@ final class Query
             $rows = [];
             foreach (array_reverse($done['results']) as $result) {
                 if (($result['rows'] ?? []) !== []) {
-                    $rows = $result['rows'];
+                    $rows = array_map(fn ($row) => self::show($row, $result['cols']), $result['rows']);
                     break;
                 }
             }
@@ -45,5 +47,24 @@ final class Query
 
             return Reply::json(['message' => $error->getMessage(), 'code' => $error->sqlstate, 'formattedError' => $text, 'error' => $text], 400);
         }
+    }
+
+    /** Values the way the pages know them from Postgres: numbers and JSON as such, times as text with a space */
+    private static function show(array $row, array $types): array
+    {
+        $shown = [];
+        foreach ($row as $name => $value) {
+            $type = $types[$name] ?? 'text';
+            $kind = Types::kind($type);
+            $shown[$name] = match (true) {
+                $value === null => null,
+                $kind === 'json', $kind === 'array' => is_string($value) ? json_decode($value, false, 512, JSON_BIGINT_AS_STRING) : $value,
+                $kind === 'tstz', $kind === 'ts' => is_string($text = Values::toPhp($value, $type)) ? preg_replace(['/T/', '/\+00:00$/'], [' ', '+00'], $text, 1) : $text,
+                $kind === 'num' && ! is_float($value) => (string) Values::toText($value, $type),
+                default => Values::toPhp($value, $type),
+            };
+        }
+
+        return $shown;
     }
 }

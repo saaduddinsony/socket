@@ -29,7 +29,7 @@ final class Pages
     public function asset(string $path): ?Response
     {
         $path = rawurldecode($path);
-        if (! preg_match('#^/[\w@.\-/\[\]()+~]+$#', $path) || str_contains($path, '..') || ! preg_match('/\.(\w+)$/', $path, $m) || ! isset(self::TYPES[$m[1]])) {
+        if (! preg_match('#^/[\w@.\-/\[\]()+~]+$#', $path) || preg_match('~/\.~', $path) || ! preg_match('/\.(\w+)$/', $path, $m) || ! isset(self::TYPES[$m[1]])) {
             return null;
         }
         $file = $this->folder().$path;

@@ -62,6 +62,14 @@ final class AccountApi
         if ($who === null) {
             return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
         }
+        if (preg_match('#^/platform/project-api/([a-z0-9-]+)/observability/(health|agent-runs|orchestration-runs|workflow-runs|workflow-block-logs)$#', $path, $m)) {
+            return Reply::json($m[2] === 'health' ? ['activeRuns' => 0, 'failedRuns24h' => 0, 'stuckExtractions' => 0, 'failedIndexedSources' => 0, 'runningWorkflows' => 0] : ['runs' => [], 'logs' => [], 'truncated' => false]);
+        }
+        if ($path === '/platform/infrastructure/server-resources') {
+            $project = $this->projects->find((string) ($_GET['ref'] ?? 'default')) ?? throw new Fail(404, 'not_found', 'Project not found');
+
+            return Reply::json((new HostInfo)->describe($project));
+        }
         if (preg_match('#^/platform/organizations/([^/]+)(/.*)?$#', $path, $m)) {
             return $this->organization($method, $m[2] ?? '', $who);
         }
@@ -70,7 +78,7 @@ final class AccountApi
             'GET /self-hosted/me' => Reply::json($this->me($who)),
             'POST /self-hosted/password' => $this->password($who),
             'GET /self-hosted/two-step', 'POST /self-hosted/two-step', 'DELETE /self-hosted/two-step' => $this->twoStep($method, $who),
-            'GET /self-hosted/updates' => Reply::json(['current' => \Socket\Core\Contract\Api::VERSION, 'latest' => null, 'available' => false, 'can_update' => false, 'reason' => 'Upload the new version over the old one in your host\'s file manager. Nothing of yours is lost.', 'job' => null]),
+            'GET /self-hosted/updates' => Reply::json(['currentVersion' => \Socket\Core\Contract\Api::VERSION, 'checkEnabled' => false, 'latest' => null, 'updateAvailable' => false, 'checkedAt' => null, 'checkError' => null, 'canInstall' => false, 'cannotInstallReason' => 'To update, upload the new package over this one in your host\'s file manager. The database, files, settings and keys stay as they are.', 'job' => ['state' => 'idle']]),
             'GET /self-hosted/server-location' => Reply::json(['location' => null, 'source' => 'none']),
             'GET /self-hosted/servers' => Reply::json(['servers' => []]),
             'GET /platform/profile' => Reply::json($this->profile($who)),
@@ -82,6 +90,7 @@ final class AccountApi
             'PATCH /platform/notifications' => Reply::json(['updated' => true]),
             'POST /platform/telemetry/event' => Reply::json(new \stdClass),
             'GET /platform/issues' => Reply::json(['issues' => [], 'alerts' => ['email' => null, 'webhook' => null], 'status' => null]),
+            'GET /platform/integrations/default-org-slug', 'GET /platform/integrations/github/connections' => Reply::json($path === '/platform/integrations/github/connections' ? ['connections' => []] : []),
             'GET /platform/organizations' => Reply::json([$this->org()]),
             'POST /platform/organizations' => ProjectApi::failed('This edition has one organization. Make another project instead.', 400),
             'GET /platform/projects' => $this->list(),

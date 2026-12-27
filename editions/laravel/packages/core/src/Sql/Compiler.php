@@ -383,8 +383,9 @@ final class Compiler
     {
         $op = $equal ? '<=' : '<';
         if ($l->kind() === 'text' && Types::base($l->type) !== 'citext') {
-            $a = "({$l->sql} collate utf8mb4_unicode_ci)";
-            $b = "({$r->sql} collate utf8mb4_unicode_ci)";
+            // MariaDB takes a bare placeholder for bytes, which have no such order
+            $text = fn (string $sql) => str_starts_with($sql, "\x01") ? "cast({$sql} as char character set utf8mb4)" : $sql;
+            [$a, $b] = array_map(fn (X $x) => "({$text($x->sql)} collate utf8mb4_unicode_ci)", [$l, $r]);
 
             return "({$a} < {$b} or ({$a} = {$b} and {$l->sql} {$op} {$r->sql}))";
         }
@@ -1420,7 +1421,7 @@ final class Compiler
             $parts[] = "({$x->sql} is null) ".($first ? 'desc' : 'asc');
         }
         if ($x->kind() === 'text' && Types::base($x->type) !== 'citext') {
-            $parts[] = "({$x->sql} collate utf8mb4_unicode_ci) {$direction}";
+            $parts[] = '('.(str_starts_with($x->sql, "\x01") ? "cast({$x->sql} as char character set utf8mb4)" : $x->sql).") collate utf8mb4_unicode_ci {$direction}";
         }
         $parts[] = "{$x->sql} {$direction}";
 

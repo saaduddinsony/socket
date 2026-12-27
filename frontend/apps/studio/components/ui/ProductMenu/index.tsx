@@ -2,6 +2,7 @@ import { Badge, Menu } from 'ui'
 
 import type { ProductMenuGroup } from './ProductMenu.types'
 import { ProductMenuItem } from './ProductMenuItem'
+import { isInEdition } from '@/lib/edition'
 
 interface ProductMenuProps {
   page?: string
@@ -10,7 +11,11 @@ interface ProductMenuProps {
   onItemClick?: () => void
 }
 
-export const ProductMenu = ({ page, menu, onItemClick }: ProductMenuProps) => {
+export const ProductMenu = ({ page, menu: allGroups, onItemClick }: ProductMenuProps) => {
+  const menu = allGroups
+    .map((group) => ({ ...group, items: group.items.filter((item) => isInEdition(item.url)) }))
+    .filter((group) => group.items.length > 0)
+
   return (
     <div className="flex flex-col space-y-4">
       <Menu type="pills">

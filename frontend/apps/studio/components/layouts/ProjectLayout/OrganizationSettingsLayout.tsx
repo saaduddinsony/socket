@@ -5,6 +5,7 @@ import type { SidebarSection } from '@/components/layouts/AccountLayout/AccountL
 import { WithSidebar } from '@/components/layouts/AccountLayout/WithSidebar'
 import { useCurrentPath } from '@/hooks/misc/useCurrentPath'
 import { IS_PLATFORM } from '@/lib/constants'
+import { isInEdition } from '@/lib/edition'
 
 interface OrganizationSettingsMenuItemsProps {
   slug?: string
@@ -30,7 +31,7 @@ const selfHostedLinks = (slug?: string) =>
         { key: 'audit', label: 'Audit Logs', href: `/org/${slug}/audit` },
         { key: 'servers', label: 'Servers', href: `/org/${slug}/servers` },
         { key: 'updates', label: 'Updates', href: `/org/${slug}/updates` },
-      ]
+      ].filter((link) => isInEdition(link.href))
 
 export const generateOrganizationSettingsMenuItems = ({
   slug,

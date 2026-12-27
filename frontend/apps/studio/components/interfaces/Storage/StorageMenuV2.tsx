@@ -6,6 +6,7 @@ import { Badge, Menu } from 'ui'
 import { BUCKET_TYPES } from './Storage.constants'
 import { useStorageV2Page } from './Storage.utils'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { isInEdition } from '@/lib/edition'
 
 export const StorageMenuV2 = () => {
   const { ref } = useParams()
@@ -18,6 +19,7 @@ export const StorageMenuV2 = () => {
   ])
 
   const bucketTypes = Object.entries(BUCKET_TYPES).filter(([key]) => {
+    if (!isInEdition(`/project/${ref}/storage/${key}`)) return false
     if (key === 'analytics') return storageAnalytics
     if (key === 'vectors') return storageVectors
     return true
@@ -48,6 +50,7 @@ export const StorageMenuV2 = () => {
               <p className="truncate">Settings</p>
             </Menu.Item>
           </Link>
+          {isInEdition(`/project/${ref}/storage/s3`) && (
           <Link href={`/project/${ref}/storage/s3`}>
             <Menu.Item rounded active={page === 's3'}>
               <div className="flex items-center justify-between">
@@ -56,6 +59,7 @@ export const StorageMenuV2 = () => {
               </div>
             </Menu.Item>
           </Link>
+          )}
         </div>
       </div>
     </Menu>

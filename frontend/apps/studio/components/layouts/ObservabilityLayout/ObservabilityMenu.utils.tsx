@@ -1,4 +1,5 @@
 import { IS_PLATFORM } from '@/lib/constants'
+import { isInEdition } from '@/lib/edition'
 
 interface ObservabilityMenuItem {
   name: string
@@ -117,14 +118,14 @@ export function generateObservabilityMenuItems(
     {
       title: 'GENERAL',
       key: 'general-section',
-      items: generalItems,
+      items: generalItems.filter((item) => isInEdition(item.url)),
     },
   ]
 
   sections.push({
     title: 'PRODUCT',
     key: 'product-section',
-    items: productItems,
+    items: productItems.filter((item) => isInEdition(item.url)),
   })
 
   return sections

@@ -196,6 +196,7 @@ describe('functions', () => {
   })
 
   test('a secret reaches running functions and its value is never read back', async (context) => {
+    await requires(context, FEATURE)
     await requires(context, 'functions.secrets')
     const set = await admin('/secrets', {
       method: 'POST',

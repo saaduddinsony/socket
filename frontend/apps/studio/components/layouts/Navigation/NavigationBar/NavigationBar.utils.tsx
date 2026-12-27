@@ -14,6 +14,7 @@ import type { Route } from '@/components/ui/ui.types'
 import { EditorIndexPageLink } from '@/data/prefetchers/project.$ref.editor'
 import type { Project } from '@/data/projects/project-detail-query'
 import { IS_PLATFORM, PROJECT_STATUS } from '@/lib/constants'
+import { isInEdition } from '@/lib/edition'
 
 interface RouteContext {
   ref?: string
@@ -77,7 +78,7 @@ export const generateToolRoutes = (ref?: string, project?: Project): Route[] => 
       icon: <NotebookPen size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
       link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/notebooks`),
     },
-  ]
+  ].filter((route) => isInEdition(route.link))
 }
 
 export const generateProductRoutes = (
@@ -157,7 +158,7 @@ export const generateProductRoutes = (
           },
         ]
       : []),
-  ]
+  ].filter((route) => isInEdition(route.link))
 }
 
 // The six AI pages share one sidebar entry. Their own menu (AILayout) lists
@@ -185,7 +186,7 @@ export const generateAIRoutes = (ref?: string, project?: Project): Route[] => {
       icon: <Bot size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
       link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/agents`),
     },
-  ]
+  ].filter((route) => isInEdition(route.link))
 }
 
 export const generateOtherRoutes = (
@@ -210,7 +211,7 @@ export const generateOtherRoutes = (
       icon: <Blocks size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
       link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/integrations`),
     },
-  ]
+  ].filter((route) => isInEdition(route.link))
 }
 
 export const generateSettingsRoutes = (ref?: string, project?: Project, features?: SettingsFeatures): Route[] => {
@@ -237,5 +238,5 @@ export const generateSettingsRoutes = (ref?: string, project?: Project, features
           : `/project/${ref}/settings/general`),
       disabled: false,
     },
-  ]
+  ].filter((route) => isInEdition(route.link))
 }

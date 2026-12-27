@@ -213,7 +213,7 @@ final class Api
     /** A key of its own, so that a signed address is never a sign-in token, nor the other way round */
     private function secret(): string
     {
-        return hash_hmac('sha256', 'socket storage addresses', $this->project->config['jwt_secret'], true);
+        return hash_hmac('sha256', 'socket storage addresses'.($this->project->settings['storage']['link_key'] ?? ''), $this->project->config['jwt_secret'], true);
     }
 
     private function token(string $bucket, string $name, int $seconds, array $more = []): string

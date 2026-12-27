@@ -10,6 +10,7 @@ import { useRouter } from 'next/router'
 import Link from 'next/link'
 import { Database, DatabaseZap, RotateCcw } from 'lucide-react'
 import { Skeleton, cn } from 'ui'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 interface ServerResources {
   cpu?: { usagePercent: number; cores: number; model: string }
@@ -408,12 +409,17 @@ export function InfrastructureDiagramCanvas({
             {/* Resource figures: one row on a wide canvas, two by two on a phone */}
             {cardSize.compact ? (
               <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono text-foreground-lighter tracking-tight">
-                <span className="flex justify-between gap-2 whitespace-nowrap">
-                  CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
-                </span>
-                <span className="flex justify-between gap-2 whitespace-nowrap">
-                  RAM <strong className="text-foreground font-semibold">{ramText}</strong>
-                </span>
+                {/* A shared host keeps the readings of the machine to itself */}
+                {!IS_PHP_EDITION && (
+                  <>
+                    <span className="flex justify-between gap-2 whitespace-nowrap">
+                      CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
+                    </span>
+                    <span className="flex justify-between gap-2 whitespace-nowrap">
+                      RAM <strong className="text-foreground font-semibold">{ramText}</strong>
+                    </span>
+                  </>
+                )}
                 <span className="flex justify-between gap-2 whitespace-nowrap">
                   Disk <strong className="text-foreground font-semibold">{diskText}</strong>
                 </span>
@@ -423,18 +429,26 @@ export function InfrastructureDiagramCanvas({
               </div>
             ) : (
               <div className="flex items-center justify-between text-[11px] font-mono text-foreground-lighter tracking-tight">
-                <span className="whitespace-nowrap">
-                  CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
-                </span>
-                <span className="text-foreground-lighter/60">·</span>
+                {!IS_PHP_EDITION && (
+                  <>
+                    <span className="whitespace-nowrap">
+                      CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
+                    </span>
+                    <span className="text-foreground-lighter/60">·</span>
+                  </>
+                )}
                 <span className="whitespace-nowrap">
                   Disk <strong className="text-foreground font-semibold">{diskText}</strong>
                 </span>
                 <span className="text-foreground-lighter/60">·</span>
-                <span className="whitespace-nowrap">
-                  RAM <strong className="text-foreground font-semibold">{ramText}</strong>
-                </span>
-                <span className="text-foreground-lighter/60">·</span>
+                {!IS_PHP_EDITION && (
+                  <>
+                    <span className="whitespace-nowrap">
+                      RAM <strong className="text-foreground font-semibold">{ramText}</strong>
+                    </span>
+                    <span className="text-foreground-lighter/60">·</span>
+                  </>
+                )}
                 <span className="whitespace-nowrap">
                   <strong className="text-foreground font-semibold">{connsText}</strong> conns
                 </span>

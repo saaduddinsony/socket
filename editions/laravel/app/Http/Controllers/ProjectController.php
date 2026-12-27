@@ -7,6 +7,7 @@ use App\Socket\Answer;
 use App\Socket\Install;
 use App\Socket\Projects;
 use Socket\Core\Http\Reply;
+use Socket\Core\Dashboard\Traffic;
 use Socket\Core\Jobs\Runner;
 use Socket\Core\Server;
 use Symfony\Component\HttpFoundation\Response;
@@ -29,8 +30,13 @@ final class ProjectController
             return Answer::of(Reply::json(['message' => 'There is no project at this address'], 404));
         }
         app()->instance('socket.ref', $ref);
+        $began = hrtime(true);
         $reply = (new Server($project))->handle(Address::request($path));
-        app()->terminating(fn () => Runner::after($project));
+        $ms = (int) ((hrtime(true) - $began) / 1e6);
+        app()->terminating(function () use ($project, $path, $reply, $ms) {
+            Traffic::count($project, $path, $reply->status, $ms, (int) ($_SERVER['CONTENT_LENGTH'] ?? 0), is_string($reply->body) ? strlen($reply->body) : (int) ($reply->headers['content-length'] ?? 0));
+            Runner::after($project);
+        });
 
         return Answer::of($reply);
     }

@@ -54,6 +54,7 @@ final class ProjectApi
                 'auth' => $this->auth($method, $path),
                 'storage' => $this->storage($method, $path),
                 'functions' => $this->functions($method, $path),
+                'database' => $method === 'GET' && $path === '/backups' ? Reply::json(['region' => 'local', 'walg_enabled' => false, 'pitr_enabled' => false, 'backups' => [], 'physical_backup_data' => new \stdClass]) : null,
                 'props' => $path === '/api' ? Reply::json($this->props()) : Reply::json(['project' => $this->describe()]),
                 'v1' => $this->management($method, $path),
                 default => null,
@@ -199,8 +200,19 @@ final class ProjectApi
             'POST /api/graphql' => self::failed('GraphQL is not part of this edition yet', 400),
             'GET /billing/addons' => Reply::json(['ref' => $this->project->ref(), 'selected_addons' => [], 'available_addons' => []]),
             'GET /run-lints' => Reply::json([]),
-            'GET /services' => Reply::json(['services' => ['realtime' => true, 'imgproxy' => extension_loaded('gd'), 'ai' => false], 'containers' => [], 'editable' => false]),
-            'GET /copies', 'GET /branches/merges' => Reply::json([]),
+            'GET /services' => Reply::json(['ref' => $this->project->ref(), 'ownStack' => false, 'services' => [], 'job' => null, 'outdated' => [], 'updateJob' => null]),
+            'GET /copy' => Reply::json(['problem' => 'Copying a project is not part of this edition yet.', 'copy' => null]),
+            'GET /metrics/auth' => Reply::json(Traffic::auth($this->project, (string) $this->request->param('range'))),
+            'GET /metrics/storage' => Reply::json(['buckets' => Traffic::storage($this->project)]),
+            'GET /config/storage-location' => Reply::json(['available' => false, 'reason' => 'The files are in this host\'s own space. Keeping them in S3 is not part of this edition yet.']),
+            'GET /config/storage-link-key' => Reply::json($this->linkKey()),
+            'POST /config/storage-link-key' => $this->newLinkKey(),
+            'GET /branches/merges', 'GET /pipelines', 'GET /notebooks', 'GET /webhooks' => Reply::json([]),
+            'GET /metrics' => Reply::json(Traffic::metrics($this->project, (string) $this->request->param('range'))),
+            'GET /infra-monitoring' => Reply::json(['data' => [], 'series' => new \stdClass]),
+            'GET /copies' => Reply::json(['copies' => [], 'servers' => []]),
+            'GET /custom-domain' => Reply::json(['domain' => null, 'record' => null, 'mode' => 'unavailable', 'reason' => 'Add the domain in your host\'s control panel and point it at the folder that Socket is in.', 'forward' => ['path' => '']]),
+            'GET /integrations/vercel' => Reply::json(['connected' => false]),
             'POST /api-keys/temporary' => Reply::json(['api_key' => $this->temporaryKey((int) ($param('authorization_exp') ?? 300))]),
             default => null,
         };
@@ -250,6 +262,20 @@ final class ProjectApi
         return ['capabilities' => ['iceberg_catalog' => false, 'list_v2' => true], 'databasePoolMode' => 'single_use', 'external' => ['upstreamTarget' => 'main'],
             'features' => ['icebergCatalog' => ['enabled' => false, 'maxCatalogs' => 0, 'maxNamespaces' => 0, 'maxTables' => 0], 'imageTransformation' => ['enabled' => extension_loaded('gd')], 's3Protocol' => ['enabled' => false], 'vectorBuckets' => ['enabled' => false, 'maxBuckets' => 0, 'maxIndexes' => 0]],
             'fileSizeLimit' => (int) $this->project->setting('storage.file_size_limit', 52_428_800), 'migrationVersion' => ''];
+    }
+
+    private function linkKey(): array
+    {
+        return ['available' => true, 'createdAt' => $this->project->settings['storage']['link_key_at'] ?? null];
+    }
+
+    /** Ends every signed address at once */
+    private function newLinkKey(): Reply
+    {
+        $this->admin();
+        $this->saveSettings('storage', ['link_key' => bin2hex(random_bytes(32)), 'link_key_at' => gmdate('c')]);
+
+        return Reply::json($this->linkKey());
     }
 
     private function saveStorageSettings(): Reply

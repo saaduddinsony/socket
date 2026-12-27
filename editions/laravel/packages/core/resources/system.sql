@@ -30,7 +30,8 @@ create table auth.users (
   is_anonymous boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  deleted_at timestamptz
+  deleted_at timestamptz,
+  confirmed_at timestamptz generated always as (least(email_confirmed_at, phone_confirmed_at)) stored
 );
 create index users_created_at on auth.users (created_at);
 
@@ -387,6 +388,19 @@ create table socket.logs (
 );
 create index logs_created_at on socket.logs (created_at);
 create index logs_service on socket.logs (service, id);
+
+-- How many requests each part of the API answered, minute by minute
+create table socket.traffic (
+  at timestamptz not null,
+  service varchar(20) not null,
+  requests integer not null default 0,
+  client_errors integer not null default 0,
+  server_errors integer not null default 0,
+  ms bigint not null default 0,
+  bytes_in bigint not null default 0,
+  bytes_out bigint not null default 0,
+  primary key (at, service)
+);
 
 -- The policies of an app decide what these show. Without one they are closed.
 grant select, insert, update, delete on storage.objects to anon, authenticated;

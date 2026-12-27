@@ -20,7 +20,7 @@
       .replace(/'(?:[^']|'')*'/g, "''")
 
   const catalog =
-    /\b(pg_catalog|information_schema|pg_(class|namespace|attribute|attrdef|constraint|index|indexes|proc|type|enum|policy|policies|trigger|roles|authid|auth_members|extension|available_extensions|available_extension_versions|publication|publication_tables|publication_rel|description|depend|views|matviews|tables|sequences|sequence|settings|stat_\w+|statio_\w+|database|user|language|foreign_\w+|user_mapping\w*|rewrite|rules|event_trigger|cast|operator|opclass|am|get_\w+|total_relation_size|relation_size|table_size|indexes_size|database_size|size_pretty|table_is_visible|collation|range|inherits|partitioned_table|locks|timezone_names|cron_\w*))\b|::\s*reg(class|proc|procedure|type|role|namespace)|\bcurrent_setting\s*\(|\bversion\s*\(\s*\)|\bshow\s+\w+/i
+    /\b(pg_catalog|information_schema|pg_(class|namespace|attribute|attrdef|constraint|index|indexes|proc|type|enum|policy|policies|trigger|roles|authid|auth_members|extension|available_extensions|available_extension_versions|publication|publication_tables|publication_rel|description|depend|views|matviews|tables|sequences|sequence|settings|stat_\w+|statio_\w+|database|user|language|foreign_\w+|user_mapping\w*|rewrite|rules|event_trigger|cast|operator|opclass|am|get_\w+|total_relation_size|relation_size|table_size|indexes_size|database_size|size_pretty|table_is_visible|collation|range|inherits|partitioned_table|locks|timezone_names|cron_\w*))\b|::\s*reg(class|proc|procedure|type|role|namespace)|\bto_reg\w+\s*\(|\bcurrent_setting\s*\(|\bversion\s*\(\s*\)|\bshow\s+\w+/i
   const writes = /\b(insert\s+into|update\s+("?\w+"?\.)?"?\w+"?\s+set|delete\s+from|merge\s+into|create|alter|drop|grant|revoke|truncate|comment\s+on|refresh|vacuum|analyze|do|call|copy|notify|set\s+(local\s+)?role|reindex)\b/i
 
   /** Whether the catalog alone answers it: it changes nothing and reads no table of the project */
@@ -38,6 +38,33 @@
       return false
     }
     return true
+  }
+
+  /**
+   * "select (query) as a, (query) as b": each part on its own, or null for any other query.
+   * Some pages count users and tables in one go, and the two live in different places here.
+   */
+  const parts = (sql) => {
+    const text = sql.trim().replace(/;$/, '')
+    if (!/^select\s+\(/i.test(text)) return null
+    const found = []
+    let depth = 0
+    let quote = false
+    let start = 6
+    for (let i = 6; i <= text.length; i++) {
+      const c = text[i]
+      if (c === "'") quote = !quote
+      if (quote) continue
+      if (c === '(') depth++
+      if (c === ')') depth--
+      if (depth === 0 && (c === ',' || c === undefined)) {
+        const item = text.slice(start, i).trim()
+        if (!/^\([\s\S]*\)\s*(::\s*\w+)?\s+as\s+"?\w+"?$/i.test(item)) return null
+        found.push(`select ${item}`)
+        start = i + 1
+      }
+    }
+    return found.length > 1 ? found : null
   }
 
   class Schema {
@@ -135,22 +162,10 @@
     return json({ message: error.message, code: error.code, formattedError: text, error: text }, 400)
   }
 
-  window.fetch = async (input, init) => {
-    const request = input instanceof Request
-    let url = new URL(request ? input.url : String(input), location.href)
-    if (url.origin === location.origin && base && /^\/(api|auth\/v1)\//.test(url.pathname)) {
-      url = new URL(base + url.pathname + url.search, url)
-      input = request ? new Request(url, input) : url.href
-    }
-    const query = url.origin === location.origin ? url.pathname.slice(base.length).match(/^\/api\/platform\/pg-meta\/([\w-]+)\/query$/) : null
-    if (!query) return send(input, init)
+  const lists = () => import(`${base}/pglite/lists.js`)
 
-    const text = request ? await input.clone().text() : init?.body
-    const schema = schemaOf(query[1])
-    let sql = null
-    try {
-      sql = JSON.parse(text).query
-    } catch {}
+  /** The rows of a query, from this tab where that will do and else from the server */
+  const answer = async (schema, sql, ask) => {
     if (typeof sql === 'string' && schema.mysql !== false && isCatalogQuery(sql)) {
       try {
         const rows = await schema.ask(sql)
@@ -160,10 +175,43 @@
         return failed(error)
       }
     }
-    const response = await send(input, init)
+    const split = typeof sql === 'string' && schema.mysql !== false && catalog.test(bare(sql)) ? parts(sql) : null
+    if (split) {
+      const answers = await Promise.all(split.map((part) => answer(schema, part, () => ask(part))))
+      const wrong = answers.find((one) => !one.ok)
+      return wrong ?? json([Object.assign({}, ...(await Promise.all(answers.map((one) => one.json()))).map((rows) => rows[0]))])
+    }
+    const response = await ask(sql)
     const version = response.headers.get('x-socket-schema')
     if (version !== null) schema.wanted = Number(version)
     return response
+  }
+
+  window.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init)
+    const url = new URL(request.url)
+    if (url.origin !== location.origin) return send(input, init)
+    if (base && /^\/(api|auth\/v1)\//.test(url.pathname)) url.pathname = base + url.pathname
+    const path = url.pathname.slice(base.length).match(/^\/api\/platform\/pg-meta\/([\w-]+)\/([\w-]+)$/)
+    if (!path || path[2] === 'socket-schema') return url.href === request.url ? send(input, init) : send(new Request(url, request))
+
+    const schema = schemaOf(path[1])
+    const post = (body) => send(url, { method: 'POST', headers: request.headers, body, signal: request.signal })
+    if (path[2] === 'query') {
+      const body = await request.text()
+      let sql = null
+      try {
+        sql = JSON.parse(body).query
+      } catch {}
+      return answer(schema, sql, (part) => post(part === sql ? body : JSON.stringify({ query: part })))
+    }
+    const sql = request.method === 'GET' ? (await lists()).listSql(path[2], url.searchParams) : null
+    if (sql === null) return send(input, init)
+    url.pathname = url.pathname.replace(/[\w-]+$/, 'query')
+    url.search = ''
+    const headers = new Headers(request.headers)
+    headers.set('content-type', 'application/json')
+    return answer(schema, sql, () => send(url, { method: 'POST', headers, body: JSON.stringify({ query: sql }), signal: request.signal }))
   }
   window.socketDashboard = { base, isCatalogQuery, schemaOf }
 })()
