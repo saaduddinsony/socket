@@ -61,6 +61,8 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
       ...DEFAULT_PROJECT,
       ...publicProject,
       is_branch_enabled: true,
+      // Set on a branch with a stack of its own: the project it was branched from
+      ...(project.branch_of ? { parent_project_ref: project.branch_of } : {}),
       // A project's own database listens inside Socket's network only
       connectionString: ownStack
         ? `postgresql://postgres:[YOUR-PASSWORD]@${projectContainerHost(ref, 'db')}:5432/${dbName}`

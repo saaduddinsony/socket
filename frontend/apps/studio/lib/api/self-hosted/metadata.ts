@@ -49,6 +49,8 @@ export interface SocketProject {
   service_role_key?: string
   /** 'stack': containers of its own. Empty: a schema in the default database (the old kind). */
   stack_kind?: string | null
+  /** Set on the project row of a branch: the ref of the project it was branched from */
+  branch_of?: string | null
   db_password?: string | null
   removed_at?: string | null
 }
@@ -274,6 +276,29 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS custom_domain TEXT;
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS ssl_status TEXT DEFAULT 'active';
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS api_url TEXT;
+    -- A branch made since has a stack of its own: kind 'stack', and stack_ref names its project row.
+    -- Rows without a kind are the older branches, a schema in the project's database.
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS kind TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS stack_ref TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS base_snapshot JSONB;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS status_detail TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS branch_of TEXT;
+
+    CREATE TABLE IF NOT EXISTS _socket_metadata.branch_merges (
+      id BIGSERIAL PRIMARY KEY,
+      project_ref TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      branch_name TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      status TEXT NOT NULL,
+      steps JSONB,
+      sql TEXT,
+      backup_name TEXT,
+      error TEXT,
+      started_at TIMESTAMPTZ DEFAULT NOW(),
+      finished_at TIMESTAMPTZ
+    );
 
     INSERT INTO _socket_metadata.branches (
       id, project_ref, name, git_branch, is_default, status, preview_project_status, db_schema
@@ -675,7 +700,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
 
   let sql = `
     SELECT p.id, p.ref, p.name, p.organization_id, p.cloud_provider, p.status, p.region, p.inserted_at,
-           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at
+           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.branch_of
     FROM _socket_metadata.projects p
   `
   const params: unknown[] = []
@@ -691,7 +716,8 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     params.push(orgSlug)
   }
 
-  sql += ` ${orgSlug ? 'AND' : 'WHERE'} p.removed_at IS NULL ORDER BY p.id ASC`
+  // The stack of a branch is reached through its project, never listed as a project itself
+  sql += ` ${orgSlug ? 'AND' : 'WHERE'} p.removed_at IS NULL AND p.branch_of IS NULL ORDER BY p.id ASC`
 
   const { data, error } = await executeQuery<SocketProject>({
     query: sql,
@@ -737,7 +763,7 @@ export async function getSocketProjectByRef(
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, branch_of
       FROM _socket_metadata.projects
       WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
@@ -828,7 +854,7 @@ function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: s
 }
 
 const PROJECT_COLUMNS = `id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at`
+  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, branch_of`
 
 /** Where the Auth service of a project reads the settings changed in Studio. */
 export function projectAuthConfigDir(ref: string): string | undefined {
@@ -853,18 +879,23 @@ async function setProjectStatus(ref: string, status: string) {
 export async function createSocketProject({
   name,
   organizationSlug,
+  organizationId,
   dbMemoryMb,
+  branchOf,
 }: {
   name: string
   organizationSlug?: string
+  organizationId?: number
   dbMemoryMb?: number
+  /** Makes the stack of a branch: the ref of the project it is branched from */
+  branchOf?: string
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('A project needs a name')
 
-  let orgId = 1
+  let orgId = organizationId ?? 1
   if (organizationSlug) {
     const { data: orgData } = await executeQuery<{ id: number }>({
       query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
@@ -897,12 +928,21 @@ export async function createSocketProject({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, branch_of
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8)
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [ref, trimmedName, orgId, jwtSecret, anonKey, serviceRoleKey, dbPassword],
+    parameters: [
+      ref,
+      trimmedName,
+      orgId,
+      jwtSecret,
+      anonKey,
+      serviceRoleKey,
+      dbPassword,
+      branchOf ?? null,
+    ],
   })
 
   if (error || !data || data.length === 0) {
@@ -1055,6 +1095,8 @@ export async function runProjectBackupsIfDue(): Promise<void> {
   await ensureMetadataSchema()
   for (const project of await listStackProjects()) {
     if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+    // A branch is backed up when something is merged into it, not on a schedule
+    if (project.branch_of) continue
     await runWithProjectStack(stackOfProject(project), () => runBackupIfDue()).catch((error) =>
       console.error(`Scheduled backup of project ${project.ref} failed:`, error)
     )
@@ -1786,6 +1828,7 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
              subdomain, custom_domain, ssl_status, api_url,
+             kind, stack_ref, status_detail, merged_at,
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE project_ref = $1
@@ -1818,11 +1861,27 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
   }
 
   return data.map((b) => ({
+    ...branchIdentity(b),
+    custom_domain: b.custom_domain,
+    ssl_status: b.ssl_status || 'active',
+  }))
+}
+
+/**
+ * What the dashboard needs to know about a branch row. A branch with a stack of its own is
+ * reached under the ref of that stack; an older one under "<project>-<name>".
+ */
+function branchIdentity(b: any) {
+  const ownStack = b.kind === 'stack' && !!b.stack_ref
+  const address = getBranchAddress(b.name, b.is_default)
+  return {
     id: b.id,
     name: b.name,
     project_ref: b.is_default
       ? b.project_ref
-      : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
+      : ownStack
+        ? b.stack_ref
+        : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
     parent_project_ref: b.project_ref,
     git_branch: b.git_branch || b.name,
     is_default: b.is_default,
@@ -1830,13 +1889,17 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
     preview_project_status: b.preview_project_status || 'ACTIVE_HEALTHY',
     persistent: b.persistent ?? true,
     with_data: b.with_data ?? true,
-    subdomain: getBranchAddress(b.name, b.is_default).subdomain,
-    custom_domain: b.custom_domain,
-    ssl_status: b.ssl_status || 'active',
-    api_url: getBranchAddress(b.name, b.is_default).apiUrl,
+    /** 'main', 'stack' (its own database, sign-ins and files) or 'schema' (the older kind) */
+    kind: b.is_default ? 'main' : ownStack ? 'stack' : 'schema',
+    status_detail: b.status_detail ?? null,
+    merged_at: b.merged_at ?? null,
+    db_schema: b.db_schema,
+    subdomain: address.subdomain,
+    // The API of a branch with its own stack is a path of this server's API
+    api_url: ownStack ? `${defaultStack().publicUrl}/projects/${b.stack_ref}` : address.apiUrl,
     created_at: b.created_at,
     updated_at: b.updated_at,
-  }))
+  }
 }
 
 export async function updateSocketBranchDomain(branchId: string, domain: string): Promise<boolean> {
@@ -1986,7 +2049,8 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
     query: `
       SELECT id, project_ref, name, is_default, db_schema
       FROM _socket_metadata.branches
-      WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
+      WHERE (id = $1 OR name = $1 OR project_ref || '-' || name = $1)
+        AND kind IS DISTINCT FROM 'stack'
       ORDER BY id = $1 DESC
     `,
     parameters: [branchIdOrRef],
@@ -2038,33 +2102,18 @@ export async function getSocketBranchByIdOrRef(branchIdOrRef: string): Promise<a
     query: `
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
+             kind, stack_ref, status_detail, merged_at,
              created_at, updated_at
       FROM _socket_metadata.branches
-      WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
-      ORDER BY id = $1 DESC
+      WHERE id = $1 OR stack_ref = $1 OR name = $1 OR project_ref || '-' || name = $1
+      ORDER BY (id = $1 OR stack_ref = $1) DESC
       LIMIT 1
     `,
     parameters: [branchIdOrRef],
   })
 
   if (!data || data.length === 0) return null
-  const b = data[0]
-  return {
-    id: b.id,
-    name: b.name,
-    project_ref: b.is_default
-      ? b.project_ref
-      : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
-    parent_project_ref: b.project_ref,
-    git_branch: b.git_branch || b.name,
-    is_default: b.is_default,
-    status: b.status || 'MIGRATIONS_PASSED',
-    preview_project_status: b.preview_project_status || 'ACTIVE_HEALTHY',
-    persistent: b.persistent ?? true,
-    with_data: b.with_data ?? true,
-    created_at: b.created_at,
-    updated_at: b.updated_at,
-  }
+  return branchIdentity(data[0])
 }
 
 export interface SocketStorageGateway {

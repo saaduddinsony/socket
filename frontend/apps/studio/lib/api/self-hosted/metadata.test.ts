@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteSocketBranch, testSocketMySQLConnector } from './metadata'
+import { deleteSocketBranch, getSocketBranches, testSocketMySQLConnector } from './metadata'
 import { executeQuery } from './query'
 
 vi.mock('./query', () => ({ executeQuery: vi.fn() }))
@@ -40,6 +40,40 @@ describe('self-hosted metadata', () => {
     }
     await expect(deleteSocketBranch('dev')).rejects.toThrow('Several branches')
     expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([])
+  })
+
+  it('never looks among branches that have a database of their own', async () => {
+    expect(await deleteSocketBranch('br_abc')).toBe(false)
+    expect(queries().find((query) => query.includes('is_default, db_schema'))).toContain(
+      "kind IS DISTINCT FROM 'stack'"
+    )
+    expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([])
+  })
+
+  it('lists both kinds of branch and says which is which', async () => {
+    answers['FROM _socket_metadata.branches'] = {
+      data: [
+        { id: 'm', project_ref: 'default', name: 'main', is_default: true, db_schema: 'public' },
+        { id: 'old', project_ref: 'default', name: 'dev', is_default: false, db_schema: 'b_dev' },
+        {
+          id: 'br_abc',
+          project_ref: 'default',
+          name: 'feature',
+          is_default: false,
+          kind: 'stack',
+          stack_ref: 'abc',
+          status_detail: 'Copying tables',
+        },
+      ],
+    }
+    const list = await getSocketBranches('default')
+    expect(list.map((b: any) => [b.kind, b.project_ref])).toEqual([
+      ['main', 'default'],
+      ['schema', 'default-dev'],
+      ['stack', 'abc'],
+    ])
+    expect((list[2] as any).api_url).toMatch(/\/projects\/abc$/)
+    expect((list[2] as any).status_detail).toBe('Copying tables')
   })
 
   it('does not call a MySQL connection successful when it was never made', async () => {

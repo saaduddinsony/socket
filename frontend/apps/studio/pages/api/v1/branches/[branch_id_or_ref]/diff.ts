@@ -1,8 +1,8 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import { executeQuery } from '@/lib/api/self-hosted/metadata'
-import { getSocketBranchByIdOrRef } from '@/lib/api/self-hosted/metadata'
+import { getBranchRow, isStackBranch, previewMerge } from '@/lib/api/self-hosted/branching/branches'
+import { executeQuery, getSocketBranchByIdOrRef } from '@/lib/api/self-hosted/metadata'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -21,6 +21,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
   const branchIdOrRef = req.query.branch_id_or_ref as string
   try {
+    // A branch with a database of its own: the exact SQL a merge would run
+    const row = await getBranchRow(branchIdOrRef)
+    if (row && isStackBranch(row)) {
+      const { plan } = await previewMerge(row.id)
+      res.setHeader('Content-Type', 'text/plain')
+      return res.status(200).send(plan.sql)
+    }
+
     const branch = await getSocketBranchByIdOrRef(branchIdOrRef)
     if (!branch || !branch.db_schema || branch.db_schema === 'public') {
       res.setHeader('Content-Type', 'text/plain')

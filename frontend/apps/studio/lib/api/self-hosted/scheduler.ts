@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { failAbandonedBranches } from './branching/branches'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 
@@ -19,6 +20,7 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
+    failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 }

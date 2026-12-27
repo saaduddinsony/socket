@@ -26,6 +26,9 @@ vi.mock('@/data/branches/branch-diff-query', () => ({
 vi.mock('@/components/interfaces/BranchManagement/DatabaseDiffPanel', () => ({
   DatabaseDiffPanel: () => <div data-testid="diff" />,
 }))
+vi.mock('@/components/interfaces/BranchManagement/SocketMerge', () => ({
+  SocketMerge: () => <div data-testid="socket-merge" />,
+}))
 vi.mock('@/components/layouts/DefaultLayout', () => ({ DefaultLayout: ({ children }: any) => children }))
 vi.mock('@/components/layouts/ProjectLayout', () => ({ ProjectLayout: ({ children }: any) => children }))
 
@@ -62,12 +65,26 @@ describe('branch merge page', () => {
     }
   })
 
-  it('offers no merge button and says that merging is not available', () => {
+  it('offers no merge button for a branch of the older kind and says why', () => {
     render(<MergeBranchPage dehydratedState={undefined} />)
 
     expect(screen.queryByRole('button', { name: /merge into production/i })).toBeNull()
-    expect(screen.getByText('Merging from the dashboard is not available yet')).toBeTruthy()
-    expect(screen.getByText(/Nothing on this page changes production/)).toBeTruthy()
+    expect(screen.getByText('This branch is of the older kind and cannot be merged')).toBeTruthy()
+    expect(screen.queryByTestId('socket-merge')).toBeNull()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('opens the real merge review for a branch with a database of its own', () => {
+    branchQuery.current = {
+      data: [
+        { name: 'main', project_ref: 'default', is_default: true },
+        { name: 'feature-x', project_ref: 'default-feature-x', is_default: false, kind: 'stack' },
+      ],
+      isSuccess: true,
+    }
+    render(<MergeBranchPage dehydratedState={undefined} />)
+
+    expect(screen.getByTestId('socket-merge')).toBeTruthy()
     expect(replace).not.toHaveBeenCalled()
   })
 

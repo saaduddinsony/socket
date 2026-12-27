@@ -1,10 +1,9 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import {
-  createSocketBranch,
-  getSocketBranches,
-} from '@/lib/api/self-hosted/metadata'
+import { BranchError, createStackBranch } from '@/lib/api/self-hosted/branching/branches'
+import { getSocketBranchByIdOrRef, getSocketBranches } from '@/lib/api/self-hosted/metadata'
+import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -42,14 +41,19 @@ const handlePost = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 
   try {
-    const branch = await createSocketBranch({
+    // A branch starts without the project's rows, users and files unless that is asked for
+    const row = await createStackBranch({
       projectRef: ref,
       branchName: name,
       gitBranch: git_branch || gitBranch,
-      withData: with_data ?? withData ?? true,
+      withData: (with_data ?? withData) === true,
     })
-    return res.status(201).json(branch)
+    return res.status(201).json(await getSocketBranchByIdOrRef(row.id))
   } catch (error: any) {
-    return res.status(500).json({ error: { message: error.message || 'Failed to create branch' } })
+    const status =
+      error instanceof BranchError || error instanceof ProvisionerError ? error.status : 500
+    const message = error.message || 'Failed to create branch'
+    // The dashboard shows `message`; `error` is what the other routes answer with
+    return res.status(status).json({ message, error: { message } })
   }
 }

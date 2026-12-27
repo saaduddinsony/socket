@@ -1,0 +1,918 @@
+// Works out what a merge would do, without touching a database.
+//
+// Three snapshots go in: the structure the branch started from (base), the side the
+// changes come from (source) and the side they go to (target). For a merge the source is
+// the branch and the target is production; to bring a branch up to date it is the other
+// way round. Only what the source changed since the base is carried over, so changes made
+// on the target in the meantime are kept. Where both sides changed the same object in
+// different ways, that is a conflict and a person decides.
+
+import crypto from 'node:crypto'
+
+import type { SchemaSnapshot, SnapshotKind, SnapshotObject } from './snapshot'
+
+export type PlanAction = 'create' | 'alter' | 'drop'
+
+export type PlanStep = {
+  /** Stable for the same change, so a confirmation given for it can be checked later */
+  id: string
+  key: string
+  kind: SnapshotKind
+  action: PlanAction
+  title: string
+  sql: string[]
+  /** The step can delete or change stored data, and needs a person's explicit yes */
+  destructive: boolean
+  warning?: string
+}
+
+export type ChangeKind = 'added' | 'changed' | 'removed'
+
+export type PlanConflict = {
+  key: string
+  kind: SnapshotKind
+  title: string
+  source: ChangeKind
+  target: ChangeKind
+  /** What happens to the target if the source's version is chosen */
+  ifSourceWins: string
+}
+
+export type PlanNote = { key: string; title: string; reason: string }
+
+export type Resolution = 'source' | 'target'
+
+export type MergePlan = {
+  steps: PlanStep[]
+  conflicts: PlanConflict[]
+  /** Differences that are left alone, with the reason */
+  notes: PlanNote[]
+  /** The whole script, in the order it runs */
+  sql: string
+  /** Changes when anything about the plan changes */
+  hash: string
+}
+
+type Part = { phase: number; order: number; sql: string }
+type Draft = Omit<PlanStep, 'sql'> & { parts: Part[] }
+
+const TABLE_PARTS: SnapshotKind[] = [
+  'column',
+  'constraint',
+  'index',
+  'trigger',
+  'policy',
+  'publication_table',
+]
+
+const ident = (name: string) => `"${name.replace(/"/g, '""')}"`
+const text = (value: string) => `'${value.replace(/'/g, "''")}'`
+const qualified = (schema: string | undefined, name: string) =>
+  schema ? `${ident(schema)}.${ident(name)}` : ident(name)
+const tableOf = (object: SnapshotObject) => qualified(object.schema, object.table ?? object.name)
+const plain = (object: SnapshotObject) =>
+  [object.schema, object.table, object.name].filter(Boolean).join('.')
+
+const KIND_WORDS: Record<SnapshotKind, string> = {
+  schema: 'schema',
+  extension: 'extension',
+  enum: 'list type',
+  composite: 'type',
+  domain: 'domain',
+  sequence: 'sequence',
+  table: 'table',
+  column: 'column',
+  constraint: 'rule',
+  index: 'index',
+  view: 'view',
+  matview: 'stored view',
+  function: 'function',
+  aggregate: 'aggregate function',
+  trigger: 'trigger',
+  policy: 'access policy',
+  grant: 'permissions on',
+  publication_table: 'live updates for',
+  bucket: 'storage bucket',
+}
+
+function sameDef(a: SnapshotObject | undefined, b: SnapshotObject | undefined) {
+  if (!a || !b) return !a && !b
+  return stable(a.def) === stable(b.def)
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as object)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stable((value as any)[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
+const changeKind = (
+  before: SnapshotObject | undefined,
+  after: SnapshotObject | undefined
+): ChangeKind => (!before ? 'added' : !after ? 'removed' : 'changed')
+
+// Conversions that keep every stored value as it is
+const WIDER: Record<string, string[]> = {
+  smallint: ['integer', 'bigint', 'numeric', 'text'],
+  integer: ['bigint', 'numeric', 'text'],
+  bigint: ['numeric', 'text'],
+  real: ['double precision', 'text'],
+  'character varying': ['text'],
+  character: ['text'],
+  uuid: ['text'],
+  date: ['text'],
+  boolean: ['text'],
+}
+
+export function isSafeTypeChange(from: string, to: string): boolean {
+  if (from === to) return true
+  const sized = /^(character varying|character)\((\d+)\)$/
+  const a = sized.exec(from)
+  const b = sized.exec(to)
+  if (a && (to === 'text' || to === 'character varying')) return true
+  if (a && b && a[1] === 'character varying' && b[1] === 'character varying') {
+    return Number(b[2]) >= Number(a[2])
+  }
+  return (WIDER[from] ?? []).includes(to)
+}
+
+function columnClause(column: SnapshotObject): string {
+  const def = column.def
+  let clause = `${ident(column.name)} ${def.type}`
+  if (def.collation) clause += ` COLLATE ${def.collation}`
+  if (def.generated) clause += ` GENERATED ALWAYS AS (${def.generated}) STORED`
+  else if (def.identity === 'a') clause += ' GENERATED ALWAYS AS IDENTITY'
+  else if (def.identity === 'd') clause += ' GENERATED BY DEFAULT AS IDENTITY'
+  else if (def.default !== null && def.default !== undefined) clause += ` DEFAULT ${def.default}`
+  if (def.notnull) clause += ' NOT NULL'
+  return clause
+}
+
+const POLICY_COMMANDS: Record<string, string> = {
+  r: 'SELECT',
+  a: 'INSERT',
+  w: 'UPDATE',
+  d: 'DELETE',
+  '*': 'ALL',
+}
+
+function policySql(policy: SnapshotObject): string {
+  const def = policy.def
+  let sql = `CREATE POLICY ${ident(policy.name)} ON ${tableOf(policy)}`
+  sql += ` AS ${def.permissive ? 'PERMISSIVE' : 'RESTRICTIVE'}`
+  sql += ` FOR ${POLICY_COMMANDS[def.command] ?? 'ALL'}`
+  sql += ` TO ${(def.roles as string[]).join(', ') || 'public'}`
+  if (def.using) sql += ` USING (${def.using})`
+  if (def.check) sql += ` WITH CHECK (${def.check})`
+  return sql
+}
+
+function privilegesByRole(privileges: string[]): Map<string, string[]> {
+  const byRole = new Map<string, string[]>()
+  for (const item of privileges) {
+    const at = item.lastIndexOf(':')
+    const role = item.slice(0, at)
+    byRole.set(role, [...(byRole.get(role) ?? []), item.slice(at + 1)])
+  }
+  return byRole
+}
+
+function grantTarget(grant: SnapshotObject): string {
+  if (grant.def.on === 'SCHEMA') return `SCHEMA ${ident(grant.schema!)}`
+  return `${grant.def.on} ${qualified(grant.schema, grant.name)}`
+}
+
+function grantSql(wanted: SnapshotObject | undefined, current: SnapshotObject | undefined) {
+  const on = grantTarget((wanted ?? current)!)
+  const want = new Set<string>(wanted?.def.privileges ?? [])
+  const have = new Set<string>(current?.def.privileges ?? [])
+  const sql: string[] = []
+  for (const [role, list] of privilegesByRole([...have].filter((item) => !want.has(item)))) {
+    sql.push(`REVOKE ${list.join(', ')} ON ${on} FROM ${role}`)
+  }
+  for (const [role, list] of privilegesByRole([...want].filter((item) => !have.has(item)))) {
+    sql.push(`GRANT ${list.join(', ')} ON ${on} TO ${role}`)
+  }
+  return sql
+}
+
+function sequenceOptions(def: Record<string, any>) {
+  return `AS ${def.type} INCREMENT BY ${def.increment} MINVALUE ${def.min} MAXVALUE ${def.max} START WITH ${def.start} CACHE ${def.cache} ${def.cycle ? 'CYCLE' : 'NO CYCLE'}`
+}
+
+function viewSql(view: SnapshotObject): string {
+  const body = String(view.def.def).trim().replace(/;$/, '')
+  const options = (view.def.options as string[]) ?? []
+  const withOptions = options.length ? ` WITH (${options.join(', ')})` : ''
+  return view.kind === 'view'
+    ? `CREATE OR REPLACE VIEW ${qualified(view.schema, view.name)}${withOptions} AS\n${body}`
+    : `CREATE MATERIALIZED VIEW ${qualified(view.schema, view.name)}${withOptions} AS\n${body}`
+}
+
+const routine = (fn: SnapshotObject) =>
+  `${fn.def.procedure ? 'PROCEDURE' : 'FUNCTION'} ${qualified(fn.schema, fn.def.routine)}(${fn.def.args})`
+
+const OWNED: Partial<Record<SnapshotKind, (object: SnapshotObject) => string>> = {
+  schema: (object) => `SCHEMA ${ident(object.name)}`,
+  enum: (object) => `TYPE ${qualified(object.schema, object.name)}`,
+  composite: (object) => `TYPE ${qualified(object.schema, object.name)}`,
+  domain: (object) => `DOMAIN ${qualified(object.schema, object.name)}`,
+  sequence: (object) => `SEQUENCE ${qualified(object.schema, object.name)}`,
+  table: (object) => `TABLE ${qualified(object.schema, object.name)}`,
+  view: (object) => `VIEW ${qualified(object.schema, object.name)}`,
+  matview: (object) => `MATERIALIZED VIEW ${qualified(object.schema, object.name)}`,
+  function: routine,
+}
+
+function ownerSql(object: SnapshotObject): string[] {
+  const target = OWNED[object.kind]?.(object)
+  return target && object.def.owner ? [`ALTER ${target} OWNER TO ${object.def.owner}`] : []
+}
+
+export type BuildPlanInput = {
+  base: SchemaSnapshot
+  source: SchemaSnapshot
+  target: SchemaSnapshot
+  /** A person's choice for each conflict, by the conflict's key */
+  resolutions?: Record<string, Resolution>
+  /** Where the changes go, for the wording of warnings */
+  targetName?: string
+}
+
+export function buildPlan({
+  base,
+  source,
+  target,
+  resolutions = {},
+  targetName = 'production',
+}: BuildPlanInput): MergePlan {
+  const drafts: Draft[] = []
+  const conflicts: PlanConflict[] = []
+  const notes: PlanNote[] = []
+
+  const tableKey = (schema: string | undefined, table: string) =>
+    `table:${qualified(schema, table)}`
+  const ownerTable = (object: SnapshotObject): string | undefined => {
+    if (object.table && TABLE_PARTS.includes(object.kind)) {
+      return tableKey(object.schema, object.table)
+    }
+    if (object.kind === 'grant' && object.def.on === 'TABLE') {
+      return tableKey(object.schema, object.name)
+    }
+    return undefined
+  }
+
+  // 1. Which objects the source changed, and whether the target changed them too
+  const selected = new Set<string>()
+  const pendingConflicts: string[] = []
+  const keys = new Set([
+    ...Object.keys(base.objects),
+    ...Object.keys(source.objects),
+    ...Object.keys(target.objects),
+  ])
+  for (const key of keys) {
+    const b = base.objects[key]
+    const s = source.objects[key]
+    const t = target.objects[key]
+    if (sameDef(s, b) || sameDef(s, t)) continue
+    if (!sameDef(t, b)) {
+      if (resolutions[key] === 'source') selected.add(key)
+      else if (resolutions[key] !== 'target') pendingConflicts.push(key)
+      continue
+    }
+    selected.add(key)
+  }
+
+  // 2. A table that is made or removed takes its columns, rules, indexes and policies with it
+  const createdTables = new Set<string>()
+  const droppedTables = new Set<string>()
+  const skippedTables = new Set<string>()
+  for (const key of selected) {
+    const s = source.objects[key]
+    const t = target.objects[key]
+    if ((s ?? t).kind !== 'table') continue
+    if (s && !t) {
+      if (s.def.partitioned || s.def.partition || s.def.inherits) skippedTables.add(key)
+      else createdTables.add(key)
+    }
+    if (!s && t) droppedTables.add(key)
+  }
+  for (const [key, object] of Object.entries(source.objects)) {
+    const owner = ownerTable(object)
+    if (owner && createdTables.has(owner) && !target.objects[key]) selected.add(key)
+  }
+
+  const covered = (key: string) => {
+    const object = source.objects[key] ?? target.objects[key]
+    const owner = object ? ownerTable(object) : undefined
+    return (
+      !!owner && (droppedTables.has(owner) || skippedTables.has(owner) || createdTables.has(owner))
+    )
+  }
+
+  const add = (
+    object: SnapshotObject,
+    key: string,
+    action: PlanAction,
+    title: string,
+    parts: Part[],
+    extra: { destructive?: boolean; warning?: string } = {}
+  ) => {
+    if (parts.length === 0) return
+    drafts.push({
+      id: `${action}:${key}`,
+      key,
+      kind: object.kind,
+      action,
+      title,
+      parts,
+      destructive: extra.destructive ?? false,
+      warning: extra.warning,
+    })
+  }
+  const note = (key: string, object: SnapshotObject, reason: string) =>
+    notes.push({ key, title: `${KIND_WORDS[object.kind]} ${plain(object)}`, reason })
+
+  const sourceColumns = (table: SnapshotObject) =>
+    Object.values(source.objects)
+      .filter(
+        (object) =>
+          object.kind === 'column' && object.schema === table.schema && object.table === table.name
+      )
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+
+  const createdTableNames = [...createdTables].map((key) => {
+    const table = source.objects[key]
+    return `${table.schema}.${table.name}`
+  })
+  const needsTables = (fn: SnapshotObject) => {
+    const signature = `${fn.def.args} ${fn.def.result ?? ''}`
+    return (
+      /\bBEGIN ATOMIC\b/i.test(fn.def.def) ||
+      createdTableNames.some((name) => signature.includes(name))
+    )
+  }
+
+  // 3. One step for each change
+  for (const key of [...selected].sort()) {
+    const s = source.objects[key]
+    const t = target.objects[key]
+    const object = (s ?? t)!
+    const order = object.order ?? 0
+    const name = plain(object)
+    const word = KIND_WORDS[object.kind]
+    const isTablePart = TABLE_PARTS.includes(object.kind) || object.kind === 'grant'
+    if (isTablePart && covered(key)) {
+      const owner = ownerTable(object)!
+      // Columns are written into CREATE TABLE; a removed or skipped table needs nothing more
+      if (!createdTables.has(owner) || object.kind === 'column') continue
+    }
+    const part = (phase: number, sql: string | string[]): Part[] =>
+      [sql].flat().map((statement) => ({ phase, order, sql: statement }))
+
+    switch (object.kind) {
+      case 'schema':
+        if (s && !t)
+          add(object, key, 'create', `Add schema ${name}`, [
+            ...part(30, `CREATE SCHEMA IF NOT EXISTS ${ident(s.name)}`),
+            ...part(30, ownerSql(s)),
+          ])
+        else if (!s && t)
+          add(
+            object,
+            key,
+            'drop',
+            `Remove schema ${name}`,
+            part(24, `DROP SCHEMA ${ident(t.name)}`)
+          )
+        else add(object, key, 'alter', `Change the owner of schema ${name}`, part(30, ownerSql(s!)))
+        break
+
+      case 'extension':
+        if (s && !t)
+          add(
+            object,
+            key,
+            'create',
+            `Turn on extension ${name}`,
+            part(
+              31,
+              `CREATE EXTENSION IF NOT EXISTS ${ident(s.name)} WITH SCHEMA ${ident(s.def.schema)}`
+            )
+          )
+        else if (!s && t)
+          add(
+            object,
+            key,
+            'drop',
+            `Turn off extension ${name}`,
+            part(23, `DROP EXTENSION IF EXISTS ${ident(t.name)}`),
+            {
+              destructive: true,
+              warning: `Turning off an extension removes the data it keeps in ${targetName}.`,
+            }
+          )
+        else
+          note(key, object, 'The extension sits in another schema on each side. Move it by hand.')
+        break
+
+      case 'enum': {
+        const typeName = qualified(object.schema, object.name)
+        if (s && !t) {
+          add(object, key, 'create', `Add ${word} ${name}`, [
+            ...part(
+              32,
+              `CREATE TYPE ${typeName} AS ENUM (${(s.def.labels as string[]).map(text).join(', ')})`
+            ),
+            ...part(32, ownerSql(s)),
+          ])
+        } else if (!s && t) {
+          add(object, key, 'drop', `Remove ${word} ${name}`, part(22, `DROP TYPE ${typeName}`))
+        } else {
+          const have: string[] = t!.def.labels
+          const want: string[] = s!.def.labels
+          const kept = want.filter((label) => have.includes(label))
+          if (stable(kept) !== stable(have)) {
+            note(
+              key,
+              object,
+              'Values were removed or put in another order. Postgres cannot do that to a type in use, so change it by hand.'
+            )
+            break
+          }
+          const sql: string[] = []
+          const present = [...have]
+          want.forEach((label, index) => {
+            if (present.includes(label)) return
+            const position =
+              index === 0 ? `BEFORE ${text(present[0])}` : `AFTER ${text(want[index - 1])}`
+            sql.push(
+              `ALTER TYPE ${typeName} ADD VALUE IF NOT EXISTS ${text(label)}${present.length ? ` ${position}` : ''}`
+            )
+            present.push(label)
+          })
+          if (s!.def.owner !== t!.def.owner) sql.push(...ownerSql(s!))
+          add(object, key, 'alter', `Add values to ${word} ${name}`, part(32, sql))
+        }
+        break
+      }
+
+      case 'composite':
+      case 'domain': {
+        const typeName = qualified(object.schema, object.name)
+        if (s && !t) {
+          let sql: string
+          if (s.kind === 'composite') {
+            const attributes = (s.def.attributes as { name: string; type: string }[])
+              .map((attribute) => `${ident(attribute.name)} ${attribute.type}`)
+              .join(', ')
+            sql = `CREATE TYPE ${typeName} AS (${attributes})`
+          } else {
+            sql = `CREATE DOMAIN ${typeName} AS ${s.def.type}`
+            if (s.def.default !== null && s.def.default !== undefined)
+              sql += ` DEFAULT ${s.def.default}`
+            if (s.def.notnull) sql += ' NOT NULL'
+            for (const check of s.def.checks as { name: string; def: string }[]) {
+              sql += ` CONSTRAINT ${ident(check.name)} ${check.def}`
+            }
+          }
+          add(object, key, 'create', `Add ${word} ${name}`, [
+            ...part(33, sql),
+            ...part(33, ownerSql(s)),
+          ])
+        } else if (!s && t) {
+          add(
+            object,
+            key,
+            'drop',
+            `Remove ${word} ${name}`,
+            part(22, `DROP ${t.kind === 'domain' ? 'DOMAIN' : 'TYPE'} ${typeName}`)
+          )
+        } else {
+          note(key, object, 'Changing this kind of type is not merged. Change it by hand.')
+        }
+        break
+      }
+
+      case 'sequence': {
+        const sequenceName = qualified(object.schema, object.name)
+        const owned = (sequence: SnapshotObject) =>
+          sequence.def.ownedBy
+            ? part(
+                43,
+                `ALTER SEQUENCE ${sequenceName} OWNED BY ${qualified(sequence.def.ownedBy.schema, sequence.def.ownedBy.table)}.${ident(sequence.def.ownedBy.column)}`
+              )
+            : []
+        if (s && !t) {
+          add(object, key, 'create', `Add sequence ${name}`, [
+            ...part(34, `CREATE SEQUENCE ${sequenceName} ${sequenceOptions(s.def)}`),
+            ...part(34, ownerSql(s)),
+            ...owned(s),
+          ])
+        } else if (!s && t) {
+          add(
+            object,
+            key,
+            'drop',
+            `Remove sequence ${name}`,
+            part(21, `DROP SEQUENCE IF EXISTS ${sequenceName}`)
+          )
+        } else {
+          add(object, key, 'alter', `Change sequence ${name}`, [
+            ...part(34, `ALTER SEQUENCE ${sequenceName} ${sequenceOptions(s!.def)}`),
+            ...(s!.def.owner !== t!.def.owner ? part(34, ownerSql(s!)) : []),
+            ...(stable(s!.def.ownedBy) !== stable(t!.def.ownedBy) ? owned(s!) : []),
+          ])
+        }
+        break
+      }
+
+      case 'table': {
+        const table = qualified(object.schema, object.name)
+        if (s && !t) {
+          if (skippedTables.has(key)) {
+            note(
+              key,
+              object,
+              'Partitioned tables and tables that inherit from another are not merged. Create it by hand.'
+            )
+            break
+          }
+          const columns = sourceColumns(s).map((column) => `  ${columnClause(column)}`)
+          add(object, key, 'create', `Add table ${name}`, [
+            ...part(
+              40,
+              `CREATE ${s.def.unlogged ? 'UNLOGGED ' : ''}TABLE ${table} (\n${columns.join(',\n')}\n)`
+            ),
+            ...part(40, ownerSql(s)),
+            ...(s.def.rls ? part(40, `ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`) : []),
+            ...(s.def.forceRls ? part(40, `ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`) : []),
+          ])
+        } else if (!s && t) {
+          add(object, key, 'drop', `Remove table ${name}`, part(19, `DROP TABLE ${table}`), {
+            destructive: true,
+            warning: `Every row of ${name} in ${targetName} is deleted.`,
+          })
+        } else {
+          const from = t!.def
+          const to = s!.def
+          if (
+            from.partitioned !== to.partitioned ||
+            from.partition !== to.partition ||
+            from.inherits !== to.inherits
+          ) {
+            note(key, object, 'How the table is partitioned differs. Change it by hand.')
+            break
+          }
+          const sql: string[] = []
+          if (from.unlogged !== to.unlogged)
+            sql.push(`ALTER TABLE ${table} SET ${to.unlogged ? 'UNLOGGED' : 'LOGGED'}`)
+          if (from.rls !== to.rls)
+            sql.push(`ALTER TABLE ${table} ${to.rls ? 'ENABLE' : 'DISABLE'} ROW LEVEL SECURITY`)
+          if (from.forceRls !== to.forceRls)
+            sql.push(
+              `ALTER TABLE ${table} ${to.forceRls ? 'FORCE' : 'NO FORCE'} ROW LEVEL SECURITY`
+            )
+          if (from.owner !== to.owner) sql.push(...ownerSql(s!))
+          const turnsOff = from.rls && !to.rls
+          add(
+            object,
+            key,
+            'alter',
+            from.rls !== to.rls
+              ? `Turn row level security ${to.rls ? 'on' : 'off'} for ${name}`
+              : `Change table ${name}`,
+            part(42, sql),
+            turnsOff
+              ? {
+                  warning: `With row level security off, the access policies of ${name} no longer limit who reads and writes it.`,
+                }
+              : {}
+          )
+        }
+        break
+      }
+
+      case 'column': {
+        const table = tableOf(object)
+        const column = ident(object.name)
+        if (s && !t) {
+          add(
+            object,
+            key,
+            'create',
+            `Add column ${name}`,
+            part(41, `ALTER TABLE ${table} ADD COLUMN ${columnClause(s)}`)
+          )
+        } else if (!s && t) {
+          add(
+            object,
+            key,
+            'drop',
+            `Remove column ${name}`,
+            part(18, `ALTER TABLE ${table} DROP COLUMN ${column}`),
+            {
+              destructive: true,
+              warning: `Every value stored in ${name} in ${targetName} is deleted.`,
+            }
+          )
+        } else {
+          const from = t!.def
+          const to = s!.def
+          if ((from.generated ?? null) !== (to.generated ?? null)) {
+            note(
+              key,
+              object,
+              'The formula of a calculated column differs. Postgres can only change it by removing the column and adding it again, so do it by hand.'
+            )
+            break
+          }
+          const sql: string[] = []
+          const typeChanged =
+            from.type !== to.type || (from.collation ?? null) !== (to.collation ?? null)
+          const defaultChanged = (from.default ?? null) !== (to.default ?? null)
+          const hadDefault = from.default !== null && from.default !== undefined
+          const hasDefault = to.default !== null && to.default !== undefined
+          if (from.identity && !to.identity)
+            sql.push(`ALTER TABLE ${table} ALTER COLUMN ${column} DROP IDENTITY`)
+          if (hadDefault && (typeChanged || (defaultChanged && !hasDefault)))
+            sql.push(`ALTER TABLE ${table} ALTER COLUMN ${column} DROP DEFAULT`)
+          if (typeChanged)
+            sql.push(
+              `ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${to.type}${to.collation ? ` COLLATE ${to.collation}` : ''} USING ${column}::${to.type}`
+            )
+          if (hasDefault && (typeChanged || defaultChanged))
+            sql.push(`ALTER TABLE ${table} ALTER COLUMN ${column} SET DEFAULT ${to.default}`)
+          if (from.notnull !== to.notnull && !to.identity)
+            sql.push(
+              `ALTER TABLE ${table} ALTER COLUMN ${column} ${to.notnull ? 'SET' : 'DROP'} NOT NULL`
+            )
+          if (to.identity && !from.identity) {
+            if (!from.notnull) sql.push(`ALTER TABLE ${table} ALTER COLUMN ${column} SET NOT NULL`)
+            sql.push(
+              `ALTER TABLE ${table} ALTER COLUMN ${column} ADD GENERATED ${to.identity === 'a' ? 'ALWAYS' : 'BY DEFAULT'} AS IDENTITY`
+            )
+          } else if (to.identity && from.identity && to.identity !== from.identity) {
+            sql.push(
+              `ALTER TABLE ${table} ALTER COLUMN ${column} SET GENERATED ${to.identity === 'a' ? 'ALWAYS' : 'BY DEFAULT'}`
+            )
+          }
+          const risky = typeChanged && !isSafeTypeChange(from.type, to.type)
+          add(
+            object,
+            key,
+            'alter',
+            from.type !== to.type
+              ? `Change the type of ${name} from ${from.type} to ${to.type}`
+              : `Change column ${name}`,
+            part(41, sql),
+            risky
+              ? {
+                  destructive: true,
+                  warning: `Values in ${name} in ${targetName} are converted from ${from.type} to ${to.type}. Values that do not fit are cut or the merge stops.`,
+                }
+              : {}
+          )
+        }
+        break
+      }
+
+      case 'constraint': {
+        const table = tableOf(object)
+        const foreign = (object.def.type ?? t?.def.type) === 'f'
+        const drop = (constraint: SnapshotObject) =>
+          part(
+            constraint.def.type === 'f' ? 16 : 17,
+            `ALTER TABLE ${table} DROP CONSTRAINT ${ident(constraint.name)}`
+          )
+        const create = (constraint: SnapshotObject) =>
+          part(
+            constraint.def.type === 'f' ? 46 : 44,
+            `ALTER TABLE ${table} ADD CONSTRAINT ${ident(constraint.name)} ${constraint.def.def}`
+          )
+        const label = foreign ? 'link' : 'rule'
+        if (s && !t) add(object, key, 'create', `Add ${label} ${name}`, create(s))
+        else if (!s && t) add(object, key, 'drop', `Remove ${label} ${name}`, drop(t))
+        else add(object, key, 'alter', `Change ${label} ${name}`, [...drop(t!), ...create(s!)])
+        break
+      }
+
+      case 'index': {
+        const drop = part(15, `DROP INDEX ${qualified(object.schema, object.name)}`)
+        if (s && !t) add(object, key, 'create', `Add index ${name}`, part(45, s.def.def))
+        else if (!s && t) add(object, key, 'drop', `Remove index ${name}`, drop)
+        else add(object, key, 'alter', `Change index ${name}`, [...drop, ...part(45, s!.def.def)])
+        break
+      }
+
+      case 'view':
+      case 'matview': {
+        const viewName = qualified(object.schema, object.name)
+        const keyword = object.kind === 'view' ? 'VIEW' : 'MATERIALIZED VIEW'
+        const drop = (): Part[] => [
+          { phase: 14, order: -order, sql: `DROP ${keyword} ${viewName}` },
+        ]
+        if (s && !t)
+          add(object, key, 'create', `Add ${word} ${name}`, [
+            ...part(52, viewSql(s)),
+            ...part(52, ownerSql(s)),
+          ])
+        else if (!s && t) add(object, key, 'drop', `Remove ${word} ${name}`, drop())
+        else
+          add(object, key, 'alter', `Change ${word} ${name}`, [
+            ...(object.kind === 'matview' ? drop() : []),
+            ...part(52, viewSql(s!)),
+            ...(object.kind === 'matview' || s!.def.owner !== t!.def.owner
+              ? part(52, ownerSql(s!))
+              : []),
+          ])
+        break
+      }
+
+      case 'function': {
+        const create = (fn: SnapshotObject, withOwner = true) => {
+          const phase = needsTables(fn) ? 50 : 35
+          return [
+            ...part(phase, String(fn.def.def).trim()),
+            ...(withOwner ? part(phase, ownerSql(fn)) : []),
+          ]
+        }
+        if (s && !t) add(object, key, 'create', `Add function ${name}`, create(s))
+        else if (!s && t)
+          add(object, key, 'drop', `Remove function ${name}`, part(20, `DROP ${routine(t)}`))
+        else {
+          const replace = s!.def.result !== t!.def.result || s!.def.procedure !== t!.def.procedure
+          add(object, key, 'alter', `Change function ${name}`, [
+            ...(replace ? part(20, `DROP ${routine(t!)}`) : []),
+            ...create(s!, replace || s!.def.owner !== t!.def.owner),
+          ])
+        }
+        break
+      }
+
+      case 'aggregate':
+        note(key, object, 'Aggregate functions are not merged. Create or change it by hand.')
+        break
+
+      case 'trigger': {
+        const table = tableOf(object)
+        const drop = part(13, `DROP TRIGGER ${ident(object.name)} ON ${table}`)
+        const create = (trigger: SnapshotObject) => {
+          const sql = [trigger.def.def as string]
+          const mode: Record<string, string> = {
+            D: 'DISABLE',
+            R: 'ENABLE REPLICA',
+            A: 'ENABLE ALWAYS',
+          }
+          if (mode[trigger.def.enabled])
+            sql.push(
+              `ALTER TABLE ${table} ${mode[trigger.def.enabled]} TRIGGER ${ident(trigger.name)}`
+            )
+          return part(54, sql)
+        }
+        if (s && !t) add(object, key, 'create', `Add trigger ${name}`, create(s))
+        else if (!s && t) add(object, key, 'drop', `Remove trigger ${name}`, drop)
+        else add(object, key, 'alter', `Change trigger ${name}`, [...drop, ...create(s!)])
+        break
+      }
+
+      case 'policy': {
+        const drop = part(12, `DROP POLICY ${ident(object.name)} ON ${tableOf(object)}`)
+        if (s && !t) add(object, key, 'create', `Add ${word} ${name}`, part(56, policySql(s)))
+        else if (!s && t) add(object, key, 'drop', `Remove ${word} ${name}`, drop)
+        else
+          add(object, key, 'alter', `Change ${word} ${name}`, [...drop, ...part(56, policySql(s!))])
+        break
+      }
+
+      case 'grant': {
+        const what = object.def.on === 'SCHEMA' ? `schema ${object.schema}` : name
+        add(object, key, 'alter', `Change permissions on ${what}`, part(58, grantSql(s, t)))
+        break
+      }
+
+      case 'publication_table': {
+        const publication = ident(object.name)
+        if (s && !t)
+          add(
+            object,
+            key,
+            'create',
+            `Send live updates for ${object.schema}.${object.table} (${object.name})`,
+            part(60, `ALTER PUBLICATION ${publication} ADD TABLE ${tableOf(object)}`)
+          )
+        else if (!s && t)
+          add(
+            object,
+            key,
+            'drop',
+            `Stop live updates for ${object.schema}.${object.table} (${object.name})`,
+            part(10, `ALTER PUBLICATION ${publication} DROP TABLE ${tableOf(object)}`)
+          )
+        break
+      }
+
+      case 'bucket': {
+        if (!s) {
+          note(
+            key,
+            object,
+            `A merge never removes a storage bucket, because its files would go with it. Remove it in ${targetName} by hand if you want that.`
+          )
+          break
+        }
+        const def = s.def
+        const mime =
+          Array.isArray(def.allowedMimeTypes) && def.allowedMimeTypes.length
+            ? `ARRAY[${(def.allowedMimeTypes as string[]).map(text).join(', ')}]::text[]`
+            : 'NULL'
+        const limit =
+          def.fileSizeLimit === null || def.fileSizeLimit === undefined
+            ? 'NULL'
+            : String(Number(def.fileSizeLimit))
+        if (!t)
+          add(
+            object,
+            key,
+            'create',
+            `Add storage bucket ${name}`,
+            part(
+              62,
+              `INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types) VALUES (${text(s.name)}, ${text(def.name)}, ${def.public ? 'true' : 'false'}, ${limit}, ${mime}) ON CONFLICT (id) DO NOTHING`
+            )
+          )
+        else
+          add(
+            object,
+            key,
+            'alter',
+            `Change storage bucket ${name}`,
+            part(
+              62,
+              `UPDATE storage.buckets SET public = ${def.public ? 'true' : 'false'}, file_size_limit = ${limit}, allowed_mime_types = ${mime} WHERE id = ${text(s.name)}`
+            ),
+            def.public && !t.def.public
+              ? { warning: `Everyone with a link can read the files of bucket ${name}.` }
+              : {}
+          )
+        break
+      }
+    }
+  }
+
+  // 4. Conflicts, without the ones a removed table already settles
+  for (const key of pendingConflicts.sort()) {
+    if (covered(key)) continue
+    const b = base.objects[key]
+    const s = source.objects[key]
+    const t = target.objects[key]
+    const object = (s ?? t ?? b)!
+    conflicts.push({
+      key,
+      kind: object.kind,
+      title: `${KIND_WORDS[object.kind]} ${plain(object)}`,
+      source: changeKind(b, s),
+      target: changeKind(b, t),
+      ifSourceWins: !s
+        ? `It is removed from ${targetName}.`
+        : !t
+          ? `It is added to ${targetName} again.`
+          : `The version in ${targetName} is replaced.`,
+    })
+  }
+
+  // 5. The script: removals first, then what is added, each in an order that works
+  const steps: PlanStep[] = drafts
+    .map((draft) => {
+      const { parts, ...step } = draft
+      const sorted = [...parts].sort((a, b) => a.phase - b.phase)
+      return { ...step, sql: sorted.map((item) => item.sql), phase: sorted[0].phase }
+    })
+    .sort((a, b) => a.phase - b.phase || a.key.localeCompare(b.key))
+    .map(({ phase: _phase, ...step }) => step)
+
+  const statements = drafts
+    .flatMap((draft, index) => draft.parts.map((item, position) => ({ ...item, index, position })))
+    .sort(
+      (a, b) =>
+        a.phase - b.phase || a.order - b.order || a.index - b.index || a.position - b.position
+    )
+    .map((item) => `${item.sql};`)
+
+  const sql = statements.length
+    ? ["SET search_path = '';", 'SET check_function_bodies = false;', ...statements].join('\n\n') +
+      '\n'
+    : ''
+
+  const hash = crypto
+    .createHash('sha256')
+    .update(stable({ sql, conflicts: conflicts.map((conflict) => conflict.key), resolutions }))
+    .digest('hex')
+
+  return { steps, conflicts, notes, sql, hash }
+}
