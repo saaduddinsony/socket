@@ -110,8 +110,7 @@ export async function ensureFunctionTables(): Promise<void> {
       REVOKE ALL ON _socket_metadata.functions, _socket_metadata.function_secrets,
         _socket_metadata.function_schedules, _socket_metadata.function_logs
         FROM postgres, service_role, anon, authenticated;
-      REVOKE ALL ON SEQUENCE _socket_metadata.function_logs_id_seq
-        FROM postgres, service_role, anon, authenticated;
+      REVOKE ALL ON SEQUENCE _socket_metadata.function_logs_id_seq FROM postgres, service_role;
     `,
   })
   await ensureServerKeys()

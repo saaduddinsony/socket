@@ -1349,6 +1349,11 @@ async function startBackupJob(input) {
   if (job.usesDocker) {
     const updater = await inspectContainer(UPDATER)
     if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
+    // The short look at the files after a restore: an undo right behind it waits for it
+    for (let i = 0; i < 40 && job.ref === 'default' && storageMove.kind === 'settle'; i += 1) {
+      if (storageMove.state !== 'running') break
+      await sleep(500)
+    }
     if (job.ref === 'default' && storageMove.state === 'running')
       throw new HttpError(409, 'Stored files are being moved. Try again when that is done.')
   }
