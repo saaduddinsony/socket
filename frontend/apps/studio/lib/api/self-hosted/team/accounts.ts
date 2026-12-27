@@ -8,6 +8,7 @@ import { ensureMetadataSchema, getSocketOrganizationBySlug, hashInvitationToken 
 import {
   blockCompanyEmail,
   isCompanyEmailBlocked,
+  readCompanySignIn,
   unblockCompanyEmail,
 } from '../dashboard-signin/store'
 import { openSecret, sealSecret } from '../project-settings'
@@ -537,6 +538,24 @@ export async function removeMember(
   // Anyone may leave by themselves
   if (member.gotrue_id !== actor.id) assertMayManage(actor, organization.id, member.role_id)
 
+  // Record the block BEFORE anything is deleted, and so that company sign-in cannot re-admit
+  // them on their own (this holds for someone who leaves by themselves too). If the record
+  // cannot be written while company sign-in is set up, the removal fails rather than leaving a
+  // path back in. Where company sign-in was never set up, there is nothing to block, so a write
+  // problem does not stop the removal.
+  const companySignInConfigured = !!readCompanySignIn().provider
+  try {
+    blockCompanyEmail(member.primary_email)
+  } catch (error) {
+    if (companySignInConfigured) {
+      throw new TeamError(
+        503,
+        'The removal was not completed: the record that stops a removed person from signing back in through your company provider could not be written. Try again.'
+      )
+    }
+    console.error('Could not record a removed address (company sign-in is not set up):', error)
+  }
+
   await query({
     query: `DELETE FROM _socket_metadata.organization_members WHERE id = $1`,
     parameters: [member.id],
@@ -552,8 +571,6 @@ export async function removeMember(
     })
     retireRecords(deleted.map((row) => row.signature))
   }
-  // Keep them from returning on their own through a company sign-in domain rule.
-  blockCompanyEmail(member.primary_email)
   invalidateDirectory()
   return withoutSignature(member)
 }
