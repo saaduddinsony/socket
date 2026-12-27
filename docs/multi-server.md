@@ -4,17 +4,14 @@ Socket can run on more than one server. One is the **main server**: it has the d
 the sign-in and the list of everything. The others are **joined servers**, in any region,
 on ARM or Intel/AMD.
 
-This is being built in four steps. **Step 1 is in this release.**
+This is being built in four steps. **Steps 1 and 2 are built.**
 
 | Step | What you can do |
 | --- | --- |
 | 1. Join (built) | Join a server with one command. See every server's health, location, processor type, version and measured delay in one place. Joined servers follow the main server's version. |
-| 2. Place | Create a project on a chosen server, so its database, Auth, API and files run in that region. |
+| 2. Place (built) | Create a project on a chosen server, so its database, Auth, API and files run in that region. |
 | 3. Read copy | Give a project's database a live copy on another server, with its real delay shown. |
 | 4. Move and fail over | Move a project between servers. Switch to a copy, by hand, when a server is lost. |
-
-Until step 2, a joined server reports its health and nothing else. Projects and their data
-stay on the main server.
 
 ## What "one Socket" means
 
@@ -45,6 +42,55 @@ server. Its key stops working the moment you remove it.
 
 If a server shows **Out of contact**, it reconnects by itself when it can reach the main
 server again. **Connect again** gives a new command for a server that lost its volume.
+
+## Put a project on a joined server
+
+When at least one joined server is connected, **New project** shows a **Server** choice.
+Pick the server and create the project as usual. Its database, Auth, Data API and files
+then run on that server, in its own volumes there, and the project shows that server's
+location. Settings → Servers lists the projects on each server.
+
+You use the project exactly like any other: the same dashboard, the same API address
+(`https://<your Socket>/projects/<project ID>`), the same keys.
+
+What to know before you rely on it:
+
+- **Requests still enter at the main server.** The main server forwards each request
+  through the link to the joined server. The data lives in the other region, but a user
+  next to the joined server is not yet served from there directly, and every request pays
+  the delay between the two servers. Large files pass through the main server too.
+- **If the joined server is out of contact, its projects are unreachable** until it is
+  back. Projects on other servers are not affected. Nothing is lost: the data is on the
+  joined server's disk.
+- **If the main server is down, every project is unreachable from outside**, also those
+  on joined servers.
+- **A project cannot be moved** to another server yet (step 4).
+- **Backups** of such a project are taken by the main server through the link and stored
+  on the main server, like other backups. `restore-backup.sh --project` works only for
+  projects on the main server; it says so and changes nothing otherwise.
+- **Realtime, AI features and custom email templates** are available only for projects on
+  the main server for now.
+- A server that runs a project cannot be removed. Delete the project first. A deleted
+  project's data is kept for 7 days, and the server has to stay for that time.
+- On the joined server the containers are named `socket-<project ID>-db`, `-auth`,
+  `-rest` and `-storage`, on a Docker network `socket-projects`. `SOCKET_MAX_PROJECTS` on
+  the joined server (default 5) limits how many it accepts.
+
+### How a joined server is kept from running anything else
+
+The main server sends the joined server a description of the four containers. The agent
+does not trust it. It accepts only a fixed list of fields, only images from Socket's own
+list (`SOCKET_NODE_IMAGES` to change it), only volumes that carry that project's ID, and
+it decides the network, the names and the limits itself. A description that asks for a
+folder of the machine, Docker's socket, extra privileges, a published port or anything
+not on the list is refused whole. Connections to a project reach only the four services
+of a project that exists on that server.
+
+On the main server, a small stand-in container (`socket-<project ID>-relay`) answers
+under the project's service names and passes each connection to the cluster service,
+which sends it through the protected link. It proves itself with a token that is valid
+for that one project on that one server and cannot be worked out from the database.
+The project's keys and passwords travel only inside the link.
 
 ## How the link is protected
 
@@ -92,6 +138,8 @@ servers. Protect the dashboard login accordingly.
 | `SOCKET_SERVER_LOCATION`, `SOCKET_SERVER_COORDINATES` | main server `.env` | Where the main server is, for its card and the map. |
 | `SOCKET_HUB` | joined server, set by the command | The main server's address. |
 | `SOCKET_JOIN_TOKEN` | joined server, set by the command | Used once, to join. |
+| `SOCKET_MAX_PROJECTS` | joined server | Most projects it accepts. Default 5. |
+| `SOCKET_NODE_IMAGES` | joined server | Image names it may run, separated by commas. Default: Socket's own four. |
 
 ## The older compute worker
 

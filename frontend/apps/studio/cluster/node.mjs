@@ -23,6 +23,7 @@ import {
   SERVER_ID,
   serveOver,
 } from './link.mjs'
+import { createProjects } from './projects.mjs'
 import { replaceContainer, startReplacement } from './replace.mjs'
 import { connectWebSocket } from './ws.mjs'
 
@@ -117,7 +118,7 @@ export async function join({ hub, token, dataDir }) {
 }
 
 /** Serves the main server's requests on one link, until the link ends. */
-export function serve(socket, { readHost, update }) {
+export function serve(socket, { readHost, update, projects }) {
   return new Promise((resolve) => {
     let lastRequest = Date.now()
     const watchdog = setInterval(() => {
@@ -127,8 +128,10 @@ export function serve(socket, { readHost, update }) {
       lastRequest = Date.now()
       if (method === 'GET' && requestPath === '/status') return [200, await readHost()]
       if (method === 'POST' && requestPath === '/update') return [202, await update(body?.version)]
+      // Projects: every request is checked in projects.mjs before Docker hears of it
+      if (projects && requestPath.startsWith('/projects')) return projects.handle(method, requestPath, body)
       return [404, { error: 'Not found' }]
-    })
+    }, projects ? { maxBytes: 4 * 1024 * 1024, tunnel: projects.connect } : undefined)
     socket.on('close', () => {
       clearInterval(watchdog)
       resolve()
@@ -142,6 +145,7 @@ export async function runAgent({
   dataDir = process.env.SOCKET_NODE_DATA || '/data',
   log = (message) => console.log(`${new Date().toISOString()} ${message}`),
   signal,
+  projects: givenProjects,
 } = {}) {
   const { docker, dockerRaw, inspectContainer } = await import('../provisioner/docker.mjs')
   const version = process.env.SOCKET_VERSION || ''
@@ -155,6 +159,9 @@ export async function runAgent({
       version: wanted,
       current: version,
     })
+
+  const self = process.env.SOCKET_NODE_CONTAINER || os.hostname()
+  const projects = givenProjects ?? createProjects({ docker, dockerRaw, inspectContainer, self, log })
 
   let identity = readIdentity(dataDir)
   const token = joinToken ? parseJoinToken(joinToken) : null
@@ -183,7 +190,7 @@ export async function runAgent({
       log(`linked to ${new URL(hub).host}`)
       signal?.addEventListener('abort', () => socket.destroy(), { once: true })
       refusals = 0
-      await serve(socket, { readHost, update })
+      await serve(socket, { readHost, update, projects })
       log('the link closed, connecting again')
     } catch (error) {
       refusals = error.stage === 'key' ? refusals + 1 : 0

@@ -28,6 +28,7 @@ type CreateProjectBodyWithKeys = CreateProjectBody & {
     openrouter?: string | null
   }
   compute_size_id?: string
+  server_id?: string
 }
 
 export type ProjectCreateVariables = {
@@ -56,6 +57,8 @@ export type ProjectCreateVariables = {
   // B2 compute-tier (one of the platform.compute_sizes ids: nano/micro/small/
   // medium/large). The CP create route defaults to 'nano' when omitted.
   computeSizeId?: string
+  /** Self-hosted: the joined server the project's containers run on. Empty: this server. */
+  serverId?: string
 }
 
 /**
@@ -82,6 +85,7 @@ export function buildCreateProjectBody({
   highAvailability,
   aiProviderKeys = {},
   computeSizeId,
+  serverId,
 }: ProjectCreateVariables): CreateProjectBodyWithKeys {
   return {
     cloud_provider: cloudProvider as CloudProvider,
@@ -108,6 +112,7 @@ export function buildCreateProjectBody({
       openrouter: aiProviderKeys.openrouter || null,
     },
     ...(computeSizeId !== undefined && { compute_size_id: computeSizeId }),
+    ...(serverId ? { server_id: serverId } : {}),
   }
 }
 

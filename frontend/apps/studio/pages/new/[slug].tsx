@@ -91,6 +91,7 @@ const Wizard: NextPageWithLayout = () => {
     name,
     aiProviderKeys,
     computeSizeId,
+    serverId,
   }: NewProjectFormSubmit) {
     if (!currentOrg) return toast.error('No organization selected')
     setKeyFieldErrors({})
@@ -101,6 +102,7 @@ const Wizard: NextPageWithLayout = () => {
         dbPass: 'unused',
         aiProviderKeys,
         computeSizeId,
+        serverId,
       },
       {
         onError: (err) => {

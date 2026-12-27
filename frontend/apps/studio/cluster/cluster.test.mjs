@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { cpuPercent, parseMeminfo } from './host.mjs'
 import { cleanStatus } from './hub.mjs'
+import { acceptPlan, PlanError, PROJECT_NETWORK, tarOf } from './projects.mjs'
+import { tunnelTarget } from './roles.mjs'
 import {
   deriveKey,
   formatJoinToken,
@@ -276,5 +278,87 @@ describe('what a joined server says about itself', () => {
     expect(Object.keys(cleaned)).not.toContain('somethingElse')
     expect(cleanStatus(null).cpu.cores).toBeNull()
     expect(cleanStatus({ version: '1.2.3' }).version).toBe('1.2.3')
+  })
+})
+
+describe('a project plan on a joined server', () => {
+  const container = (role, extra = {}, host = {}) => ({
+    role,
+    name: `socket-abcd-${role}`,
+    body: {
+      Image: role === 'db' ? 'supabase/postgres:15.8.1.085' : 'postgrest/postgrest:v14.1',
+      Env: ['A=1'],
+      Cmd: null,
+      Entrypoint: null,
+      Healthcheck: { Test: ['CMD', 'true'], Interval: 5000000000 },
+      Labels: { anything: 'ignored' },
+      HostConfig: {
+        RestartPolicy: { Name: 'always' },
+        NetworkMode: 'host',
+        Binds: role === 'db' ? ['socket-abcd-db-data:/var/lib/postgresql/data'] : [],
+        Memory: 536870912,
+        ...host,
+      },
+      NetworkingConfig: { EndpointsConfig: { other: {} } },
+      ...extra,
+    },
+  })
+  const plan = (...containers) => ({ ref: 'abcd', containers })
+
+  it('builds the parts that touch the host itself', () => {
+    const { containers, initFiles } = acceptPlan({
+      ...plan(container('rest'), container('db')),
+      initFiles: Buffer.from('tar').toString('base64'),
+    })
+    expect(containers.map((item) => item.role)).toEqual(['db', 'rest'])
+    const db = containers[0].body
+    expect(db.HostConfig.NetworkMode).toBe(PROJECT_NETWORK)
+    expect(db.HostConfig.RestartPolicy).toEqual({ Name: 'unless-stopped' })
+    expect(db.HostConfig.SecurityOpt).toEqual(['no-new-privileges:true'])
+    expect(db.Labels).toEqual({ 'socket.project': 'abcd', 'socket.role': 'db' })
+    expect(Object.keys(db.NetworkingConfig.EndpointsConfig)).toEqual([PROJECT_NETWORK])
+    expect(containers[0].volumes).toEqual(['socket-abcd-db-data'])
+    expect(initFiles.toString()).toBe('tar')
+  })
+
+  it.each([
+    ['a host folder', container('db', {}, { Binds: ['/:/host'] })],
+    ['the Docker socket', container('db', {}, { Binds: ['/var/run/docker.sock:/var/run/docker.sock'] })],
+    ["another project's volume", container('db', {}, { Binds: ['socket-efgh-db-data:/data'] })],
+    ['a volume that only starts like its own', container('db', {}, { Binds: ['socket-abcde-db-data:/data'] })],
+    ['extra privileges', container('db', {}, { Privileged: true })],
+    ['a capability', container('db', {}, { CapAdd: ['SYS_ADMIN'] })],
+    ["the host's processes", container('db', {}, { PidMode: 'host' })],
+    ['a device', container('db', {}, { Devices: [{ PathOnHost: '/dev/sda' }] })],
+    ['a published port', container('db', {}, { PortBindings: { '5432/tcp': [{ HostPort: '5432' }] } })],
+    ['another user', container('db', { User: 'root' })],
+    ['an image that is not on the list', container('db', { Image: 'evil/miner:latest' })],
+    ['an image that only starts like one on the list', container('db', { Image: 'supabase/postgres-evil:1' })],
+    ['another name', { ...container('db'), name: 'default-db' }],
+    ['a service nobody knows', { ...container('db'), role: 'shell' }],
+  ])('refuses %s', (_what, bad) => {
+    expect(() => acceptPlan(plan(bad))).toThrow(PlanError)
+  })
+
+  it('needs a database, a real ref and nothing it does not know', () => {
+    expect(() => acceptPlan(plan(container('rest')))).toThrow(/no database/)
+    expect(() => acceptPlan({ ref: 'default', containers: [container('db')] })).toThrow(PlanError)
+    expect(() => acceptPlan({ ...plan(container('db')), hostCommand: 'id' })).toThrow(/does not accept/)
+    expect(() => acceptPlan(plan(container('db'), container('db')))).toThrow(PlanError)
+  })
+
+  it('names only services of projects for a tunnel', () => {
+    expect(tunnelTarget('abcd/db')).toEqual({ ref: 'abcd', role: 'db', host: 'socket-abcd-db', port: 5432 })
+    for (const bad of ['abcd/shell', 'default/db', 'abcd/db/extra', '../db', 'abcd', 'ABCD/db', 'abcd/constructor']) {
+      expect(() => tunnelTarget(bad)).toThrow()
+    }
+  })
+
+  it('writes one file as an archive Docker can unpack', () => {
+    const tar = tarOf('50-studio.env', 'A=1\n')
+    expect(tar.length % 512).toBe(0)
+    expect(tar.subarray(0, 13).toString()).toBe('50-studio.env')
+    expect(tar.subarray(257, 262).toString()).toBe('ustar')
+    expect(tar.subarray(512, 516).toString()).toBe('A=1\n')
   })
 })

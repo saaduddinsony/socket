@@ -6,6 +6,7 @@ import {
   removeServer,
   updateServer,
 } from '@/lib/api/self-hosted/cluster'
+import { projectsOnServer } from '@/lib/api/self-hosted/metadata'
 import { IS_PLATFORM } from '@/lib/constants'
 
 /**
@@ -29,6 +30,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(200).json(await updateServer(id, { name, location, coordinates }))
     }
     if (req.method === 'DELETE') {
+      // Its link is the only way to that data: removing the server would strand it
+      const held = await projectsOnServer(id)
+      if (held.length > 0) {
+        const live = held.filter((project) => !project.removed_at).map((project) => project.name)
+        throw new ClusterError(
+          409,
+          live.length > 0
+            ? `This server runs ${live.length === 1 ? 'the project' : 'the projects'} ${live.join(', ')}. Delete ${live.length === 1 ? 'it' : 'them'} first, or keep the server.`
+            : 'This server still holds the data of a deleted project, which is kept for 7 days. Remove the server after that.'
+        )
+      }
       await removeServer(id)
       return res.status(200).json({ id, removed: true })
     }

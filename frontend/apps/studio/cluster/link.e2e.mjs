@@ -13,9 +13,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
-import { createHub } from './hub.mjs'
+import { createHub, relayToken } from './hub.mjs'
 import { JOIN_PREFIX, NODE_PREFIX, parseJoinToken, secureAsNode } from './link.mjs'
 import { readIdentity, runAgent } from './node.mjs'
+import { startRelay } from './relay.mjs'
+import { tunnelTarget } from './roles.mjs'
 import { ClusterState } from './state.mjs'
 import { connectWebSocket } from './ws.mjs'
 
@@ -56,7 +58,7 @@ async function startHub({ dir = temporaryDir(), version = '', now } = {}) {
   const state = new ClusterState(dir, now ? { now } : undefined)
   const hub = createHub({ state, version, pollMs: 200, log: () => {} })
   const token = 'a'.repeat(64)
-  const running = hub.start({ linkPort: 0, controlPort: 0, token, host: '127.0.0.1' })
+  const running = hub.start({ linkPort: 0, controlPort: 0, tunnelPort: 0, token, host: '127.0.0.1' })
   await Promise.all([once(running.linkServer, 'listening'), once(running.controlServer, 'listening')])
   cleanups.push(() => running.close())
   const linkPort = running.linkServer.address().port
@@ -91,13 +93,15 @@ async function startHub({ dir = temporaryDir(), version = '', now } = {}) {
     running,
     call,
     dir,
+    token,
     linkPort,
     controlPort,
+    tunnelPort: () => running.tunnelServer.address().port,
     address: `http://127.0.0.1:${gateway.address().port}`,
   }
 }
 
-function startAgent(hubAddress, joinToken, dataDir = temporaryDir()) {
+function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects) {
   const controller = new AbortController()
   const lines = []
   const finished = runAgent({
@@ -106,6 +110,7 @@ function startAgent(hubAddress, joinToken, dataDir = temporaryDir()) {
     dataDir,
     log: (line) => lines.push(line),
     signal: controller.signal,
+    projects,
   }).catch((error) => lines.push(`stopped: ${error.message}`))
   const stop = async () => {
     controller.abort()
@@ -259,3 +264,103 @@ describe('the two doors', () => {
   })
 })
 
+
+describe('a project on a joined server', () => {
+  // The joined server's side: one service that answers in capitals, and a record of requests
+  async function joinedServer(main) {
+    const service = net.createServer((socket) => {
+      socket.on('error', () => {})
+      socket.on('data', (chunk) => socket.write(chunk.toString('utf8').toUpperCase()))
+    })
+    service.listen(0, '127.0.0.1')
+    await once(service, 'listening')
+    cleanups.push(() => service.close())
+    const asked = []
+    const projects = {
+      handle: async (method, requestPath, body) => {
+        asked.push({ method, path: requestPath, body })
+        return [200, { seen: requestPath }]
+      },
+      connect: async (target) => {
+        const { role } = tunnelTarget(target)
+        if (role !== 'rest') throw Object.assign(new Error('That service is not running'), { status: 502 })
+        const socket = net.connect(service.address().port, '127.0.0.1')
+        await once(socket, 'connect')
+        return socket
+      },
+    }
+    const created = await main.call('POST', '/servers', { name: 'Second' })
+    const id = created.body.server.id
+    startAgent(main.address, created.body.token, temporaryDir(), projects)
+    await until(() => main.hub.live.has(id), 'the link')
+    return { id, asked }
+  }
+
+  const talk = (port, text) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect(port, '127.0.0.1')
+      let answer = ''
+      socket.on('connect', () => socket.write(text))
+      socket.on('data', (chunk) => {
+        answer += chunk.toString('utf8')
+        if (answer.length >= text.length) socket.end()
+      })
+      socket.on('close', () => resolve(answer))
+      socket.on('error', reject)
+    })
+
+  it('passes project requests to the joined server and nothing to an unknown one', async () => {
+    const main = await startHub()
+    const { id, asked } = await joinedServer(main)
+    const plan = { ref: 'abcd', containers: [] }
+    const answer = await main.call('POST', `/servers/${id}/projects`, plan)
+    expect(answer.status).toBe(200)
+    expect(asked[0]).toEqual({ method: 'POST', path: '/projects', body: plan })
+    expect((await main.call('GET', `/servers/${id}/projects/abcd`)).body).toEqual({ seen: '/projects/abcd' })
+    expect((await main.call('GET', '/servers/srv_000000000000/projects')).status).toBe(404)
+  })
+
+  it('carries a connection from the main server to the project and back', async () => {
+    const main = await startHub()
+    const { id } = await joinedServer(main)
+    const relay = startRelay({
+      hub: `127.0.0.1:${main.tunnelPort()}`,
+      serverId: id,
+      ref: 'abcd',
+      token: relayToken(main.token, id, 'abcd'),
+      ports: { rest: 0, db: 0 },
+      host: '127.0.0.1',
+      log: () => {},
+    })
+    cleanups.push(() => relay.close())
+    await Promise.all(relay.servers.map((server) => once(server, 'listening')))
+    const [rest, db] = relay.servers.map((server) => server.address().port)
+    expect(await talk(rest, 'hello over the link')).toBe('HELLO OVER THE LINK')
+    const large = 'x'.repeat(300000)
+    expect((await talk(rest, large)).length).toBe(large.length)
+    // A service that is not there closes the connection instead of hanging
+    expect(await talk(db, 'anyone')).toBe('')
+  })
+
+  it('keeps the byte door shut without the token of that project', async () => {
+    const main = await startHub()
+    const { id } = await joinedServer(main)
+    const knock = (line) =>
+      new Promise((resolve) => {
+        const socket = net.connect(main.tunnelPort(), '127.0.0.1')
+        let answer = ''
+        socket.on('connect', () => socket.write(line))
+        socket.on('data', (chunk) => {
+          answer += chunk
+          if (answer.includes('PING')) socket.end()
+        })
+        socket.on('close', () => resolve(answer.trim()))
+        socket.on('error', () => resolve('closed'))
+      })
+    expect(await knock(`${id} abcd rest wrong\n`)).toBe('ERR Unauthorized')
+    // A token for one project does not open another
+    expect(await knock(`${id} efgh rest ${relayToken(main.token, id, 'abcd')}\n`)).toBe('ERR Unauthorized')
+    expect(await knock(`${id} abcd shell ${relayToken(main.token, id, 'abcd')}\n`)).toBe('ERR Not a project service')
+    expect(await knock(`${id} abcd rest ${relayToken(main.token, id, 'abcd')}\nping`)).toBe('OK\nPING')
+  })
+})

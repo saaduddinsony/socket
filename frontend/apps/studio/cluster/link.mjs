@@ -165,6 +165,8 @@ export function plainStream(socket) {
 export function requestsOver(socket) {
   const session = http2.connect('http://joined-server', {
     createConnection: () => plainStream(socket),
+    // Room for the connections to projects that share this link
+    maxSessionMemory: 64,
   })
   session.on('error', () => {})
   return session
@@ -207,6 +209,51 @@ export function linkRequest(session, method, path, body, { timeoutMs = 8000, max
   })
 }
 
+const TUNNEL_PATH = '/tunnel/'
+
+/** Pipes two streams into each other and ends both when either ends. */
+export function join2(a, b) {
+  a.on('error', () => b.destroy())
+  b.on('error', () => a.destroy())
+  a.on('close', () => b.destroy())
+  b.on('close', () => a.destroy())
+  a.pipe(b)
+  b.pipe(a)
+}
+
+/**
+ * Opens a byte stream through the link to one service of one project on the joined server.
+ * The joined server decides where `target` ("<ref>/<role>") leads; it is never an address.
+ */
+export function linkTunnel(session, target, { timeoutMs = 10000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (session.closed || session.destroyed) return reject(new Error('The link is closed'))
+    const stream = session.request({ ':method': 'POST', ':path': TUNNEL_PATH + target }, { endStream: false })
+    const timer = setTimeout(
+      () => stream.destroy(new Error('The joined server did not open the connection in time')),
+      timeoutMs
+    )
+    stream.on('response', (headers) => {
+      clearTimeout(timer)
+      const status = Number(headers[':status'])
+      if (status === 200) return resolve(stream)
+      const chunks = []
+      stream.on('data', (chunk) => chunks.push(chunk))
+      stream.on('end', () => {
+        let message = `The joined server answered ${status}`
+        try {
+          message = JSON.parse(Buffer.concat(chunks).toString('utf8')).error || message
+        } catch {}
+        reject(Object.assign(new Error(message), { status }))
+      })
+    })
+    stream.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
 /** Round trip time over the link, in milliseconds. */
 export function linkPing(session, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
@@ -228,9 +275,25 @@ export function linkPing(session, timeoutMs = 5000) {
  * Joined server side: answers the main server's requests on a secured link.
  * `handler({method, path, body})` returns [status, body]. Only JSON, only small bodies.
  */
-export function serveOver(socket, handler, { maxBytes = 65536 } = {}) {
-  const server = http2.createServer({ maxSessionMemory: 4 })
+export function serveOver(socket, handler, { maxBytes = 65536, tunnel } = {}) {
+  const server = http2.createServer({ maxSessionMemory: tunnel ? 64 : 4 })
   server.on('stream', (stream, headers) => {
+    if (tunnel && headers[':method'] === 'POST' && String(headers[':path']).startsWith(TUNNEL_PATH)) {
+      stream.on('error', () => {})
+      Promise.resolve()
+        .then(() => tunnel(String(headers[':path']).slice(TUNNEL_PATH.length)))
+        .then((target) => {
+          if (stream.destroyed) return target.destroy()
+          stream.respond({ ':status': 200 })
+          join2(stream, target)
+        })
+        .catch((error) => {
+          if (stream.destroyed) return
+          stream.respond({ ':status': error.status || 502, 'content-type': 'application/json' })
+          stream.end(JSON.stringify({ error: error.message }))
+        })
+      return
+    }
     const chunks = []
     let size = 0
     const send = (status, body) => {

@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { ClusterError } from '@/lib/api/self-hosted/cluster'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
 import { createSocketProject, getSocketProjects } from '@/lib/api/self-hosted/metadata'
 import { PROJECT_REST_URL } from '@/lib/constants/api'
@@ -59,7 +60,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, organization_slug, organizationSlug } = req.body || {}
+  const { name, organization_slug, organizationSlug, server_id } = req.body || {}
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
   }
@@ -68,6 +69,7 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
     const project = await createSocketProject({
       name: name.trim(),
       organizationSlug: organization_slug || organizationSlug,
+      serverId: typeof server_id === 'string' && /^srv_[a-f0-9]{12}$/.test(server_id) ? server_id : null,
     })
 
     const { db_password: _dbPassword, ...publicProject } = project
@@ -77,7 +79,8 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
       restUrl: PROJECT_REST_URL,
     })
   } catch (error: any) {
-    const status = error instanceof ProvisionerError ? error.status : 500
+    const status =
+      error instanceof ProvisionerError || error instanceof ClusterError ? error.status : 500
     return res.status(status).json({
       // The dashboard shows `message`; `error` is what the other routes answer with
       message: error.message || 'Failed to create project',

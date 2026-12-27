@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import { acceptPlan, PlanError } from '../cluster/projects.mjs'
+
 import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin } from './kong.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
+  buildRelayContainer,
   maxProjects,
   projectNames,
   projectRefsFromContainerNames,
@@ -302,5 +305,61 @@ describe('the limit on the number of projects', () => {
         '/socket-UPPER-db',
       ])
     ).toEqual(['aaaaaaaa', 'bbbbbbbb'])
+  })
+})
+
+describe('a plan for a joined server', () => {
+  const initFiles = Buffer.from('tar').toString('base64')
+
+  it('is accepted by the joined server as built', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    const accepted = acceptPlan({ ref: 'acmeshop', containers, initFiles })
+    expect(accepted.containers.map((item) => item.role).sort()).toEqual(['auth', 'db', 'rest', 'storage'])
+  })
+
+  it('names no folder of the main server', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    for (const item of containers) {
+      for (const bind of item.body.HostConfig?.Binds ?? []) {
+        expect(bind.startsWith('socket-acmeshop-')).toBe(true)
+      }
+    }
+    expect(JSON.stringify(containers)).not.toContain('/srv/socket')
+  })
+
+  it('is refused when a host folder is added to it', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    containers[0].body.HostConfig.Binds = [...(containers[0].body.HostConfig.Binds ?? []), '/:/host']
+    expect(() => acceptPlan({ ref: 'acmeshop', containers, initFiles })).toThrow(PlanError)
+  })
+})
+
+describe('the stand-in for a project on a joined server', () => {
+  const relay = () =>
+    buildRelayContainer({
+      ref: 'acmeshop',
+      serverId: 'srv_0123456789ab',
+      token: 'a'.repeat(64),
+      image: 'studio:1',
+      network: 'default-network',
+    })
+
+  it('answers under the names of the project services and holds no privileges', () => {
+    const { name, body } = relay()
+    expect(name).toBe('socket-acmeshop-relay')
+    expect(body.NetworkingConfig.EndpointsConfig['default-network'].Aliases).toEqual([
+      'socket-acmeshop-db',
+      'socket-acmeshop-auth',
+      'socket-acmeshop-rest',
+      'socket-acmeshop-storage',
+    ])
+    expect(body.HostConfig.CapDrop).toEqual(['ALL'])
+    expect(body.HostConfig.ReadonlyRootfs).toBe(true)
+    expect(body.HostConfig.Binds).toBeUndefined()
+  })
+
+  it('refuses a server id or token of the wrong shape', () => {
+    expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'main; rm', token: 'a'.repeat(64) })).toThrow()
+    expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'srv_0123456789ab', token: 'x' })).toThrow()
   })
 })

@@ -4,6 +4,7 @@ import path from 'path'
 
 import {
   callProvisioner,
+  remoteServerOf,
   defaultStack,
   hasOwnStack,
   type ProjectStack,
@@ -13,6 +14,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
+import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
@@ -51,6 +53,8 @@ export interface SocketProject {
   stack_kind?: string | null
   db_password?: string | null
   removed_at?: string | null
+  /** The joined server the project's containers run on. Empty: this server. */
+  server_id?: string | null
 }
 
 export interface SocketMember {
@@ -175,6 +179,7 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS stack_kind TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS db_password TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS server_id TEXT;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
@@ -676,12 +681,28 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
   return true
 }
 
+/**
+ * The projects whose data is on a joined server, deleted ones included until their data
+ * is gone: a server that still holds a project's data must not be removed.
+ */
+export async function projectsOnServer(
+  serverId: string
+): Promise<{ ref: string; name: string; removed_at: string | null }[]> {
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<{ ref: string; name: string; removed_at: string | null }>({
+    query: `SELECT ref, name, removed_at FROM _socket_metadata.projects WHERE server_id = $1 ORDER BY name`,
+    parameters: [serverId],
+  })
+  if (error) throw new Error(error.message || 'The project list could not be read')
+  return data ?? []
+}
+
 export async function getSocketProjects(orgSlug?: string): Promise<SocketProject[]> {
   await ensureMetadataSchema()
 
   let sql = `
     SELECT p.id, p.ref, p.name, p.organization_id, p.cloud_provider, p.status, p.region, p.inserted_at,
-           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at
+           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.server_id
     FROM _socket_metadata.projects p
   `
   const params: unknown[] = []
@@ -743,7 +764,7 @@ export async function getSocketProjectByRef(
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, server_id
       FROM _socket_metadata.projects
       WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
@@ -834,7 +855,7 @@ function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: s
 }
 
 const PROJECT_COLUMNS = `id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at`
+  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, server_id`
 
 /** Where the Auth service of a project reads the settings changed in Studio. */
 export function projectAuthConfigDir(ref: string): string | undefined {
@@ -852,6 +873,45 @@ async function setProjectStatus(ref: string, status: string) {
 }
 
 /**
+ * Asks whoever runs a project's containers: the helper on this server, or the joined
+ * server the project was placed on (through the cluster service and the link).
+ */
+async function stackHelper<T = any>(
+  project: { ref: string; server_id?: string | null },
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string
+): Promise<T> {
+  const server = remoteServerOf(project)
+  if (!server) return callProvisioner<T>(method, path)
+  // Starting or stopping a database can take minutes
+  return callCluster<T>(method, `/servers/${server}${path}`, undefined, { timeoutMs: 310000 })
+}
+
+/**
+ * The relay that stands in on this server for a project on a joined server, so that the
+ * gateway, this dashboard and backups reach it under the project's usual names.
+ */
+async function ensureRelay(ref: string, serverId: string) {
+  const control = clusterControlToken()
+  if (!control) throw new ClusterError(503, 'The service that links servers is not running.')
+  await callProvisioner('POST', '/relays', { ref, serverId, token: relayToken(control, serverId, ref) })
+}
+
+const pushedAuthConfig = new Map<string, string>()
+
+/** Hands a project's Auth settings to the joined server it runs on. Does nothing when unchanged. */
+export async function pushRemoteAuthConfig(ref: string, serverId: string): Promise<void> {
+  const dir = projectAuthConfigDir(ref)
+  if (!dir) return
+  const content = await fs.readFile(path.join(dir, '50-studio.env'), 'utf8').catch(() => null)
+  if (content === null) return
+  const mark = `${serverId}:${crypto.createHash('sha256').update(content).digest('hex')}`
+  if (pushedAuthConfig.get(ref) === mark) return
+  await callCluster('POST', `/servers/${serverId}/projects/${ref}/auth-config`, { content })
+  pushedAuthConfig.set(ref, mark)
+}
+
+/**
  * Creates a project with a stack of its own: database, Auth, Data API and storage.
  * Returns as soon as the containers are being started; the status turns to
  * ACTIVE_HEALTHY when they answer (see `syncProjectStacks`).
@@ -860,10 +920,13 @@ export async function createSocketProject({
   name,
   organizationSlug,
   dbMemoryMb,
+  serverId,
 }: {
   name: string
   organizationSlug?: string
   dbMemoryMb?: number
+  /** A joined server to run the project on. Empty or 'main': this server. */
+  serverId?: string | null
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
@@ -891,28 +954,50 @@ export async function createSocketProject({
   const authDir = projectAuthConfigDir(ref)
   if (authDir) await fs.mkdir(authDir, { recursive: true })
 
-  // Ask the helper first: when it refuses, no project is listed that does not exist
-  await callProvisioner('POST', '/projects', {
+  const server = remoteServerOf({ server_id: serverId })
+  const request = {
     ref,
     apiExternalUrl: defaultStack().publicUrl,
     dbMemoryMb,
     secrets: { jwtSecret, anonKey, serviceKey: serviceRoleKey, dbPassword },
-  })
+  }
+  let region = 'local'
+  // Ask the helper first: when it refuses, no project is listed that does not exist
+  if (server) {
+    const target = await callCluster<{ state: string; name: string; location: string }>(
+      'GET',
+      `/servers/${server}`
+    )
+    if (target.state !== 'connected') {
+      throw new ClusterError(409, `${target.name} is not connected right now, so a project cannot be started on it.`)
+    }
+    region = target.location || target.name
+    // This server works out what the containers are; the joined server checks and runs them
+    const plan = await callProvisioner('POST', '/projects/plan', request)
+    await callCluster('POST', `/servers/${server}/projects`, plan, { timeoutMs: 60000 })
+    await ensureRelay(ref, server).catch(async (error) => {
+      await callCluster('DELETE', `/servers/${server}/projects/${ref}?data=delete`).catch(() => {})
+      throw error
+    })
+  } else {
+    await callProvisioner('POST', '/projects', request)
+  }
 
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, server_id
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', $8, 'public', $4, $5, $6, 'stack', $7, $9)
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [ref, trimmedName, orgId, jwtSecret, anonKey, serviceRoleKey, dbPassword],
+    parameters: [ref, trimmedName, orgId, jwtSecret, anonKey, serviceRoleKey, dbPassword, region, server],
   })
 
   if (error || !data || data.length === 0) {
-    await callProvisioner('DELETE', `/projects/${ref}?data=delete`).catch(() => {})
+    await stackHelper({ ref, server_id: server }, 'DELETE', `/projects/${ref}?data=delete`).catch(() => {})
+    if (server) await callProvisioner('DELETE', `/relays/${ref}`).catch(() => {})
     throw new Error(error?.message || 'Failed to create project')
   }
 
@@ -1010,7 +1095,7 @@ export async function refreshSocketProjectStatus(
     return { status: project.status || 'ACTIVE_HEALTHY' }
   }
 
-  const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+  const helper = await stackHelper<HelperStatus>(project, 'GET', `/projects/${ref}`)
   const status = statusFromHelper(project.status, helper)
   if (status !== project.status) {
     if (status === 'ACTIVE_HEALTHY') await syncGateway(await listStackProjects())
@@ -1033,14 +1118,31 @@ export async function syncProjectStacks(): Promise<void> {
   await syncGateway(projects)
 
   for (const project of projects.filter((item) => !item.removed_at)) {
-    const helper = await callProvisioner<HelperStatus>('GET', `/projects/${project.ref}`)
-    await setProjectStatus(project.ref, statusFromHelper(project.status, helper))
+    const server = remoteServerOf(project)
+    try {
+      if (server) await ensureRelay(project.ref, server)
+      const helper = await stackHelper<HelperStatus>(project, 'GET', `/projects/${project.ref}`)
+      const status = statusFromHelper(project.status, helper)
+      await setProjectStatus(project.ref, status)
+      if (server && status === 'ACTIVE_HEALTHY') await pushRemoteAuthConfig(project.ref, server)
+    } catch (error) {
+      // A joined server that is out of contact must not stop the other projects
+      if (!server) throw error
+      await setProjectStatus(project.ref, 'UNKNOWN')
+    }
   }
 
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
   for (const project of projects) {
     if (project.removed_at && new Date(project.removed_at).getTime() < weekAgo) {
-      await callProvisioner('DELETE', `/projects/${project.ref}?data=delete`)
+      try {
+        await stackHelper(project, 'DELETE', `/projects/${project.ref}?data=delete`)
+      } catch (error) {
+        // Its server is out of contact: the data is deleted when it is back
+        if (remoteServerOf(project)) continue
+        throw error
+      }
+      if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${project.ref}`)
       await executeQuery({
         query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
         parameters: [project.ref],
@@ -1074,7 +1176,7 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
   }
   await setProjectStatus(ref, running ? 'RESTORING' : 'PAUSING')
   try {
-    await callProvisioner('POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
+    await stackHelper(project!, 'POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
     await setProjectStatus(ref, running ? 'ACTIVE_HEALTHY' : 'INACTIVE')
   } catch (error) {
     await setProjectStatus(ref, 'UNKNOWN')
@@ -1094,7 +1196,7 @@ export async function updateSocketProject(
       SET name = $1
       WHERE ref = $2
       RETURNING id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-                db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+                db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, server_id
     `,
     parameters: [name.trim(), ref],
   })
@@ -1116,7 +1218,9 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
 
   if (hasOwnStack(project)) {
     // The containers go now. The data stays for 7 days, so a mistake can be undone.
-    await callProvisioner('DELETE', `/projects/${ref}`)
+    await stackHelper(project!, 'DELETE', `/projects/${ref}`)
+    // Its stand-in on this server has nothing to forward to any more
+    if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}`).catch(() => {})
     const { error } = await executeQuery({
       query: `UPDATE _socket_metadata.projects SET removed_at = NOW(), status = 'REMOVED' WHERE ref = $1`,
       parameters: [ref],

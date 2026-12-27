@@ -140,6 +140,21 @@ const ServerCard = ({
           </p>
         )}
 
+        {server.projects && server.projects.length > 0 && (
+          <p className="text-sm text-foreground-light">
+            {server.projects.length === 1 ? 'Runs the project ' : 'Runs the projects '}
+            {server.projects.map((project, index) => (
+              <span key={project.ref}>
+                {index > 0 && ', '}
+                <Link href={`/project/${project.ref}`} className="text-foreground underline">
+                  {project.name}
+                </Link>
+              </span>
+            ))}
+            {isMain ? ' and the default project.' : '.'}
+          </p>
+        )}
+
         {health && (
           <>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -327,7 +342,7 @@ export const ServersSettings = () => {
           <Admonition
             type="default"
             title="What a joined server does today"
-            description="It reports its health over an encrypted link and follows this server's version. Running projects on a joined server is the next step and is not part of this release. Projects and their data stay on the main server."
+            description="It runs the projects you place on it: choose the server when you create a project. Requests for such a project still arrive at this server and travel to it over the encrypted link, so they take the delay shown on its card longer. A project cannot be moved between servers yet, and the default project stays here. Realtime, the AI features and custom email texts cover projects on this server only."
           />
         </PageSectionContent>
       </PageSection>

@@ -5,6 +5,7 @@
  * server list. Studio asks it over the internal network and adds this server, the main
  * one, to the list with its own readings. Nothing about joined servers is in the database.
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 
@@ -43,6 +44,8 @@ export type ClusterServer = {
   delayMs: number | null
   health: ServerHealth | null
   update: { version: string; state: 'started' | 'failed'; error: string | null } | null
+  /** The projects whose containers run on this server. The default project is not listed. */
+  projects?: { ref: string; name: string; status: string }[]
 }
 
 export type ServerList = {
@@ -85,10 +88,19 @@ export function clusterControlToken(file = process.env.SOCKET_CLUSTER_TOKEN_FILE
 
 export const clusterConfigured = () => !!process.env.SOCKET_CLUSTER_URL
 
+/**
+ * What the relay of one project may open the byte door with: that project on that server
+ * and nothing else. The same value as relayToken() in cluster/hub.mjs.
+ */
+export function relayToken(control: string, serverId: string, ref: string) {
+  return crypto.createHmac('sha256', control).update(`relay|${serverId}|${ref}`).digest('hex')
+}
+
 export async function callCluster<T = unknown>(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   path: string,
-  body?: unknown
+  body?: unknown,
+  { timeoutMs = 10000 }: { timeoutMs?: number } = {}
 ): Promise<T> {
   const url = process.env.SOCKET_CLUSTER_URL
   if (!url || !process.env.SOCKET_CLUSTER_TOKEN_FILE) {
@@ -108,7 +120,7 @@ export async function callCluster<T = unknown>(
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch {
     throw new ClusterError(503, 'The service that links servers is not running.')

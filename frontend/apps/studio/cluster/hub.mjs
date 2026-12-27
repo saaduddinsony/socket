@@ -12,17 +12,21 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import net from 'node:net'
 
 import {
   JOIN_PREFIX,
+  join2,
   LINK_PROTOCOL,
   linkPing,
   linkRequest,
+  linkTunnel,
   NODE_PREFIX,
   requestsOver,
   secureAsHub,
 } from './link.mjs'
 import { isOlder } from './replace.mjs'
+import { tunnelTarget } from './roles.mjs'
 import { ClusterState, StateError } from './state.mjs'
 import { acceptWebSocket, MAX_MESSAGE_BYTES } from './ws.mjs'
 
@@ -83,6 +87,11 @@ export function cleanStatus(body) {
     uptimeSeconds: number(from.uptimeSeconds),
     at: text(from.at, 40),
   }
+}
+
+/** What one relay container may use the byte door with: one project on one server. */
+export function relayToken(control, serverId, ref) {
+  return crypto.createHmac('sha256', control).update(`relay|${serverId}|${ref}`).digest('hex')
 }
 
 function sameToken(given, expected) {
@@ -317,6 +326,7 @@ export function createHub({
         return [200, { id, removed: true }]
       }
     }
+    if (parts[2] === 'projects') return forwardProjects(id, method, parts.slice(2), body)
     if (parts.length === 3 && parts[2] === 'token' && method === 'POST') {
       const { server, token, expiresAt } = state.renew(id)
       drop(id)
@@ -327,13 +337,74 @@ export function createHub({
     throw new StateError(404, 'Not found')
   }
 
+  /**
+   * Project requests go to the joined server as they are. It checks every one itself
+   * (projects.mjs): this service is not what keeps a joined server safe.
+   */
+  async function forwardProjects(id, method, parts, body) {
+    state.get(id)
+    const entry = live.get(id)
+    if (!entry) throw new StateError(503, 'That server is not connected right now')
+    try {
+      const answer = await linkRequest(entry.session, method, `/${parts.join('/')}`, body, {
+        // Starting a database can take minutes
+        timeoutMs: 300000,
+        maxBytes: 1024 * 1024,
+      })
+      return [answer.status, answer.body]
+    } catch (error) {
+      throw new StateError(502, error.message)
+    }
+  }
+
+  /**
+   * The byte door: a relay container on the main server stands in for a project that runs
+   * on a joined server. It sends one line, "<server id> <ref> <role> <token>", and from
+   * then on the connection is that project's service. The token is made for one project
+   * on one server, so a relay cannot reach another project.
+   */
+  function onTunnel(client, token) {
+    let head = Buffer.alloc(0)
+    const refuse = (message) => client.end(`ERR ${message}\n`)
+    const timer = setTimeout(() => client.destroy(), 10000)
+    client.on('error', () => {})
+    const onData = async (chunk) => {
+      head = Buffer.concat([head, chunk])
+      const end = head.indexOf(10)
+      if (end < 0) {
+        if (head.length > 512) client.destroy()
+        return
+      }
+      client.off('data', onData)
+      client.pause()
+      clearTimeout(timer)
+      const [id, ref, role, given] = head.subarray(0, end).toString('utf8').trim().split(' ')
+      const rest = head.subarray(end + 1)
+      try {
+        if (!sameToken(String(given), relayToken(token, String(id), String(ref)))) return refuse('Unauthorized')
+        tunnelTarget(`${ref}/${role}`)
+        const entry = live.get(id)
+        if (!entry) return refuse('That server is not connected right now')
+        const stream = await linkTunnel(entry.session, `${ref}/${role}`)
+        if (client.destroyed) return stream.destroy()
+        client.write('OK\n')
+        if (rest.length) stream.write(rest)
+        join2(client, stream)
+        client.resume()
+      } catch (error) {
+        refuse(error.message)
+      }
+    }
+    client.on('data', onData)
+  }
+
   function readJson(request) {
     return new Promise((resolve, reject) => {
       const chunks = []
       let size = 0
       request.on('data', (chunk) => {
         size += chunk.length
-        if (size > 65536) reject(new StateError(413, 'Too large'))
+        if (size > 4 * 1024 * 1024) reject(new StateError(413, 'Too large'))
         else chunks.push(chunk)
       })
       request.on('end', () => {
@@ -348,7 +419,7 @@ export function createHub({
     })
   }
 
-  function start({ linkPort, controlPort, token, host = '0.0.0.0' }) {
+  function start({ linkPort, controlPort, tunnelPort, token, host = '0.0.0.0' }) {
     const json = (response, status, body) => {
       response.writeHead(status, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify(body))
@@ -381,6 +452,9 @@ export function createHub({
     controlServer.on('upgrade', (_request, socket) => socket.destroy())
     controlServer.listen(controlPort, host)
 
+    const tunnelServer = net.createServer((client) => onTunnel(client, token))
+    if (tunnelPort !== undefined) tunnelServer.listen(tunnelPort, host)
+
     const saver = setInterval(() => {
       if (live.size) state.save()
     }, 60000)
@@ -388,7 +462,9 @@ export function createHub({
     return {
       linkServer,
       controlServer,
+      tunnelServer,
       close() {
+        if (tunnelServer.listening) tunnelServer.close()
         clearInterval(saver)
         for (const id of [...live.keys()]) drop(id)
         linkServer.close()
@@ -405,9 +481,11 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const hub = createHub({ state })
   const linkPort = Number(process.env.SOCKET_CLUSTER_LINK_PORT || 3003)
   const controlPort = Number(process.env.SOCKET_CLUSTER_CONTROL_PORT || 3004)
+  const tunnelPort = Number(process.env.SOCKET_CLUSTER_TUNNEL_PORT || 3005)
   const running = hub.start({
     linkPort,
     controlPort,
+    tunnelPort,
     token: ownToken(process.env.SOCKET_CLUSTER_TOKEN_FILE || '/app/cluster-token/token'),
   })
   process.on('SIGTERM', () => {

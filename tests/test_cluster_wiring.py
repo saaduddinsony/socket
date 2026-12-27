@@ -54,6 +54,8 @@ def test_gateway_routes_only_the_link_door():
     assert "url: http://cluster:3003/link" in kong
     # The control port is for Studio alone
     assert "3004" not in kong
+    # Nor is the byte door to projects on joined servers
+    assert "3005" not in kong
     route = kong[kong.index("- name: socket-link") : kong.index("# Studio dashboard - catch-all")]
     assert "/socket-link/v1$" in route
     # One address for everybody behind a proxy: a limit here would shut servers out
@@ -98,8 +100,14 @@ def test_keys_are_not_in_the_database():
         source = (STUDIO / "cluster" / name).read_text()
         assert "_socket_metadata" not in source
         assert "POSTGRES" not in source
+    # The database records only which server a project is on, never a key or a token
     metadata = (STUDIO / "lib/api/self-hosted/metadata.ts").read_text()
-    assert "cluster" not in metadata.lower().replace("sk_cluster_", "")
+    assert "ADD COLUMN IF NOT EXISTS server_id TEXT" in metadata
+    for word in ("link_key", "join_key", "relay_token", "cluster_token", "master_secret"):
+        assert word not in metadata.lower()
+    # The stand-in's token is computed when needed and handed to the helper only
+    assert metadata.count("relayToken(") == 1
+    assert "callProvisioner('POST', '/relays', { ref, serverId, token: relayToken(" in metadata
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
