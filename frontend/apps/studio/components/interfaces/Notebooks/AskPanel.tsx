@@ -47,7 +47,11 @@ export const AskPanel = ({ projectRef, open, cells, target, onClose, onAccept }:
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && close()}>
-      <SheetContent size="default" className="flex flex-col gap-0" aria-describedby={undefined}>
+      <SheetContent
+        size="default"
+        className="flex w-full flex-col gap-0 md:w-1/2"
+        aria-describedby={undefined}
+      >
         <SheetHeader>
           <SheetTitle>{target ? 'Ask for a change' : 'Ask about your data'}</SheetTitle>
           <SheetDescription>
