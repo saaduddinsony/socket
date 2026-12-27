@@ -61,19 +61,24 @@ ask() { # person, question. Leaves the events, one JSON a line, in $work/events.
 event() { # kind, expression over the events of that kind
   python3 -c "import json,sys; d=[e for e in map(json.loads, open('$work/events')) if e['event']==sys.argv[1]]; print($2)" "$1"
 }
+failed() { # Whether the last tool answered the model with an error, as True or False
+  told | json '"error" in json.loads(json.loads(d[-1]["content"])["data"]) if d[-1]["role"] == "tool" else "no tool was called"'
+}
 told() { docker exec default-project-api curl -sS http://stack-check-model:8080/last; }
 mark=$RANDOM$RANDOM
 table=copilot_check_$mark
 
 step "Without a model it says so and answers nothing"
 expect 200 owner POST /api/self-hosted/sign-in "$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")"
+expect 200 owner DELETE "$copilot/sessions/$(session_of owner)" # What a failed run left
+expect 200 owner PATCH "$copilot/settings" '{"model":"auto","read_rows":false}'
 session=$(session_of owner)
 expect 200 owner GET "$copilot/settings"
 if [ "$(json '(d["problem"], d["auto"])' <<<"$body")" = "(None, None)" ]; then
   expect 409 owner POST "$copilot/sessions/$session/chat" "$(message 'list my tables')"
   [ "$(json 'd["code"]' <<<"$body")" = no_model ] || fail "it answered $body"
   expect 200 owner GET "$copilot/sessions/$session/messages"
-  [ "$(json 'len(d["messages"])' <<<"$body")" = 0 ] || fail "a refused question is in the chat: $body"
+  [ "$(json 'len(d["messages"])' <<<"$body")" = 0 ] || fail "a refused question is in the chat: $(head -c 300 <<<"$body")"
   echo "refused, with the reason"
 else
   echo "This stack has a key or no AI service: $body"
@@ -115,13 +120,12 @@ told | grep -q "$table" || fail "the tables did not reach the model"
 [ "$(event tool 'len(d)')" = 1 ] || fail "nothing says that it is looking"
 ask owner "use describe_tables {\"tables\": [\"public.$table\"]}"
 told | grep -q 'only mine' || fail "the policy did not reach the model"
+told | grep -q 'anon: SELECT' || fail "what the API may do with the table did not reach the model"
 for tool in 'list_objects {"kind": "functions"}' 'list_objects {"kind": "extensions"}' 'list_objects {"kind": "enums"}' \
   'list_objects {"kind": "buckets"}' 'list_objects {"kind": "bucket_policies"}' 'read_logs {"service": "postgres"}' \
   'check_project {"kind": "security"}' 'check_project {"kind": "performance"}'; do
   ask owner "use $tool"
-  told | python3 -c 'import json,sys
-last = json.load(sys.stdin)[-1]; assert last["role"] == "tool" and "error" not in json.loads(last["content"]), last' ||
-    fail "$tool failed"
+  [ "$(failed)" = False ] || fail "$tool: $(failed), $(told | tail -c 400)"
 done
 echo "tables, policies, functions, buckets, logs and checks"
 
@@ -135,9 +139,7 @@ told | grep -q "first note $mark" || fail "it did not read rows after it was all
 ! told | grep -q "token-$mark" || fail "a token went to the model"
 while IFS= read -r query; do
   ask owner "use read_rows {\"sql\": \"$query\"}"
-  told | python3 -c 'import json,sys
-last = json.load(sys.stdin)[-1]; assert last["role"] == "tool" and "error" in json.loads(last["content"]), last' ||
-    fail "this was not refused: $query"
+  [ "$(failed)" = True ] || fail "this was not refused ($(failed)): $query"
 done <<SQL
 delete from $table returning id
 with gone as (delete from $table returning id) select * from gone
@@ -193,14 +195,14 @@ done
 propose owner "Only for the owner" "alter table public.$table add column stolen int"
 session=$(session_of owner)
 [ "$(session_of admin)" != "$session" ] || fail "two people share a chat"
-press 404 admin "$change" run
+press 409 admin "$change" run # The same answer as for a change that is gone
 expect 404 admin GET "$copilot/sessions/$session/messages"
 expect 404 admin DELETE "$copilot/sessions/$session"
 expect 404 admin POST "$copilot/sessions/$session/chat" "$(message hello)"
 expect "200 201" owner POST /api/platform/projects "{\"name\":\"Copilot $mark\",\"organization_slug\":\"default-org-slug\"}"
 ref=$(json 'd["ref"]' <<<"$body")
 other=/api/platform/project-api/$ref/project-copilot
-expect 404 owner POST "$other/changes/$change" '{"decision":"run"}'
+expect 409 owner POST "$other/changes/$change" '{"decision":"run"}'
 expect 404 owner GET "$other/sessions/$session/messages"
 for person in developer reader; do # Both only read on the first project
   expect 403 "$person" GET "$copilot/sessions"
@@ -212,6 +214,17 @@ expect 403 reader GET "$other/sessions"
 [ "$(sql "select count(*) from information_schema.columns where table_name = '$table' and column_name = 'stolen'")" = 0 ] ||
   fail "somebody ran a change of another person"
 echo "nobody reads or runs what is another person's"
+
+step "A project without the AI service says so"
+for attempt in $(seq 80); do
+  expect 200 owner GET "/api/platform/projects/$ref/status"
+  [ "$(json 'd["status"]' <<<"$body")" = ACTIVE_HEALTHY ] && break
+  [ "$attempt" -lt 80 ] || fail "the project is not ready"
+  sleep 4
+done
+expect 503 developer POST "$other/sessions/$(session_of developer "$other")/chat" "$(message 'list my tables')"
+[ "$(json 'd["code"]' <<<"$body")" = no_ai_service ] || fail "it answered $body"
+echo "refused, with the reason"
 
 step "Chats are sealed, and a change is in the audit log"
 sealed=$(sql "select coalesce(string_agg(to_jsonb(m)::text, ''), '') from _socket_metadata.copilot_messages m")$(sql "select coalesce(string_agg(to_jsonb(c)::text, ''), '') from _socket_metadata.copilot_changes c")

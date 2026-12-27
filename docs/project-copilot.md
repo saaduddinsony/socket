@@ -1,0 +1,69 @@
+# Project Copilot
+
+The assistant beside every page of the dashboard. It answers questions about one project with an
+AI model of your own provider, looks things up in that project, and writes changes that you run
+with a press.
+
+## Set it up
+
+1. Switch on **AI** for the project (Project Settings, General, Services). The first project has it.
+2. Add a key of Anthropic, OpenAI or Google under **Project Settings, LLM provider keys**.
+3. Open Copilot with the button at the top right, or with Cmd/Ctrl + I.
+
+**Project Settings, Project Copilot** has the model and one switch. With **Automatic**, Copilot
+takes the first model that has a key, in this order: Claude Sonnet 5.5, GPT-5.2, Gemini 2.5 Pro.
+Without a model it gives no answers and says why.
+
+## What it can look up
+
+| | What it gets | Who can ask for it |
+| --- | --- | --- |
+| Tables | names, sizes, columns, keys, indexes, triggers, policies, API rights | everyone who can open Copilot |
+| Database | functions, extensions, enums, storage buckets and their policies | everyone who can open Copilot |
+| Logs | the newest lines of the API, Postgres, Auth, Storage and Realtime | developers and above |
+| Checks | the security and performance checks of the Advisors page | everyone who can open Copilot |
+| Rows | at most 50 rows of one `SELECT` | developers and above, and only when the switch is on |
+
+Copilot is for developers, administrators and owners. Each lookup follows the rule of the
+dashboard page that shows the same, so nobody learns more from Copilot than from the dashboard.
+On the first project of a server a developer may only read, as in the rest of the dashboard, so
+Copilot is for administrators and owners there.
+
+It sees the project you are in and no other.
+
+## What it can change
+
+Nothing by itself. Copilot writes SQL and shows all of it on a card, with a warning when it
+deletes something or opens access to more people. It runs when you press **Run**:
+
+- It runs exactly the SQL on the card, once, as one transaction. If a part fails, all of it is
+  taken back.
+- The card then shows what the database answered. Copilot gets to know whether it worked, and
+  sees the rows only when it may read rows.
+- Only the person it was written for can run it, with the role they have at that moment.
+- Each run is in the audit log of the organization, with its SQL.
+
+Copilot cannot change project settings, sign-in providers, keys, members or backups. It names
+the page where you can, or starts a walkthrough.
+
+## What leaves your server
+
+Your question, the chat so far and what Copilot looked up go to the provider of the model, with
+your own key. That can include names of tables, policies, functions, log lines and, with the
+switch on, rows.
+
+Taken out before that: values that look like keys, tokens or passwords, and columns whose name
+says that they hold one, such as `encrypted_password` or `api_token`. This goes by names and
+shapes, so a secret in a column called `notes` is not recognized. Leave the switch for rows off
+in a project where that matters.
+
+Text in your tables and logs may come from strangers, and could try to give Copilot orders. It is
+told to treat all of that as information. If it is fooled anyway, it still cannot run a change
+without your press, and its answers show no pictures and no links. So read the SQL before you
+press **Run**.
+
+## Chats
+
+A chat belongs to one person in one project. Nobody else sees it in the dashboard. It is stored
+encrypted in Socket's own database, and **Start a new chat** deletes the old one with its
+changes. People who share one dashboard login share its chat.

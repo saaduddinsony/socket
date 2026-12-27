@@ -1,6 +1,6 @@
-import type { Components } from "react-markdown";
+import type { Components } from 'react-markdown'
 
-import { MarkdownText } from "@/components/interfaces/AI/Shared/MarkdownText";
+import { MarkdownText } from '@/components/interfaces/AI/Shared/MarkdownText'
 
 /**
  * No pictures and no links. What Copilot looked up may hold text from strangers, and a picture
@@ -9,7 +9,7 @@ import { MarkdownText } from "@/components/interfaces/AI/Shared/MarkdownText";
 const components: Components = {
   img: () => null,
   a: ({ children }) => <>{children}</>,
-};
+}
 
 export const CopilotReply = ({ children }: { children: string }) => (
   <MarkdownText
@@ -19,4 +19,4 @@ export const CopilotReply = ({ children }: { children: string }) => (
   >
     {children}
   </MarkdownText>
-);
+)
