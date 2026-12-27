@@ -59,7 +59,9 @@ untested; the pins are validated together.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
 - **Fixed: a restore into a new project** brings the roles and the Vault key of the project
-  the backup is from, so Vault secrets can be read there.
+  the backup is from, so Vault secrets can be read there. It also no longer fails when the
+  first scheduled backup of the new project runs at the same moment.
+- **Fixed: an undo right after a restore of the default project** was refused for a few seconds.
 
 **Services for every project** · **[image]**
 
