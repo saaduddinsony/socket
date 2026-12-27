@@ -6,6 +6,7 @@ import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
   listRunningStacks,
+  prepareReadOnlyAccessOfProjects,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
   syncGatewayKeys,
@@ -21,6 +22,8 @@ const TICK = 60 * 1000
 /** How often the keys of third-party auth providers are looked at, in ticks */
 const KEYS_EVERY = 10
 const LOG_DRAIN_TICK = 15 * 1000
+/** How often the databases are looked at for settings that a read-only login must not see, in ticks */
+const READ_ONLY_EVERY = 5
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -52,6 +55,15 @@ export function startScheduler() {
   protectRecords()
 
   let ticks = 0
+  let readOnlyTicks = 0
+  const prepareReadOnly = () => {
+    if (readOnlyTicks++ % READ_ONLY_EVERY !== 0) return
+    prepareReadOnlyAccessOfProjects().catch((error) =>
+      console.error('Could not prepare the databases for read-only SQL:', error)
+    )
+  }
+  prepareReadOnly()
+
   shared.__socketScheduler = setInterval(() => {
     if (ticks++ % KEYS_EVERY === 0) {
       refreshThirdPartyKeys().catch((error) =>
@@ -63,6 +75,7 @@ export function startScheduler() {
     }
     loadSignedOut()
     protectRecords()
+    prepareReadOnly()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))
