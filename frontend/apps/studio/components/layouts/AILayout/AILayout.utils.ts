@@ -2,21 +2,28 @@ import { useParams } from 'common'
 
 import type { ProductMenuGroup } from '@/components/ui/ProductMenu/ProductMenu.types'
 
+// Listed in the order a project is built: documents go in, knowledge bases index
+// them, agents and workflows use them, and Runs is where the results are checked.
 export function generateAIMenu(ref?: string): ProductMenuGroup[] {
   const baseUrl = `/project/${ref}`
 
   return [
     {
-      title: 'AI Features',
+      title: 'Knowledge',
       items: [
-        { name: 'Agents', key: 'agents', url: `${baseUrl}/agents`, items: [] },
+        { name: 'Sources', key: 'sources', url: `${baseUrl}/sources`, items: [] },
         {
           name: 'Knowledge Bases',
           key: 'knowledge-bases',
           url: `${baseUrl}/knowledge-bases`,
           items: [],
         },
-        { name: 'Sources', key: 'sources', url: `${baseUrl}/sources`, items: [] },
+      ],
+    },
+    {
+      title: 'Build',
+      items: [
+        { name: 'Agents', key: 'agents', url: `${baseUrl}/agents`, items: [] },
         { name: 'Workflows', key: 'workflows', url: `${baseUrl}/workflows`, items: [] },
         {
           name: 'Orchestrations',
@@ -24,19 +31,11 @@ export function generateAIMenu(ref?: string): ProductMenuGroup[] {
           url: `${baseUrl}/orchestrations`,
           items: [],
         },
-        { name: 'Runs', key: 'runs', url: `${baseUrl}/runs`, items: [] },
       ],
     },
     {
-      title: 'Monitoring',
-      items: [
-        {
-          name: 'Observability',
-          key: 'observability',
-          url: `${baseUrl}/observability`,
-          items: [],
-        },
-      ],
+      title: 'Activity',
+      items: [{ name: 'Runs', key: 'runs', url: `${baseUrl}/runs`, items: [] }],
     },
   ]
 }

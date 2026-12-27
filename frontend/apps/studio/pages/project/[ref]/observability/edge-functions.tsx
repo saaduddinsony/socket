@@ -11,7 +11,7 @@ import type { NextPageWithLayout } from '@/types'
 const EdgeFunctionsObservabilityPage: NextPageWithLayout = () => (
   <div className="flex flex-col gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
     <div>
-      <h1 className="text-2xl">Edge Functions</h1>
+      <h1 className="heading-title">Edge Functions</h1>
       <p className="text-sm text-foreground-light mt-1">
         Invocations, errors and run times of your functions.
       </p>

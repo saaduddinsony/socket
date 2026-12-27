@@ -14,11 +14,13 @@ vi.mock('./access-tokens', async (original) => ({
 }))
 vi.mock('./metadata', () => ({
   getSocketProjectByRef: mocks.getSocketProjectByRef,
+  resolveProjectRef: vi.fn(async (id: string) => (id === 'shop-eu' ? SHOP_REF : id)),
   getProjectStack: vi.fn(async (ref: string) => ({ ref, serviceKey: `service-of-${ref}` })),
   ProjectRemovedError: class ProjectRemovedError extends Error {},
 }))
 
-const SHOP = 'ripfktagiynlyjvlcmlq'
+const SHOP_REF = vi.hoisted(() => 'ripfktagiynlyjvlcmlq')
+const SHOP = SHOP_REF
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` })
 const token = bearer(`sbp_${'a'.repeat(40)}`)
 const grant = (permissions: string[], projectRefs: string[] | null = null) => ({
@@ -135,6 +137,14 @@ describe('who may use the MCP server', () => {
     })
     const wrong = { authorization: `Basic ${Buffer.from('admin:nope').toString('base64')}` }
     expect(await resolveMcpAccess({ headers: wrong })).toMatchObject({ ok: false, status: 401 })
+  })
+
+  it('finds a project by the ID people see', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ, [SHOP]))
+    expect(await resolveMcpAccess({ headers: token, projectRef: 'shop-eu' })).toMatchObject({
+      ok: true,
+      ref: SHOP,
+    })
   })
 
   it('counts wrong dashboard logins and then stops checking them', async () => {

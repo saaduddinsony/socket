@@ -67,21 +67,63 @@ answer=$(studio GET /api/platform/projects)
 
 step "The default project's API answers with its key"
 anon=$(env_value ANON_KEY)
-for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do
+service=$(env_value SERVICE_ROLE_KEY)
+for path in /auth/v1/settings /storage/v1/bucket; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base$path")
   [ "$code" = 200 ] || fail "$path answered $code"
   echo "$path 200"
 done
+# The root of the Data API lists every table and function: for the service key only
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
+[ "$code" = 200 ] || fail "/rest/v1/ answered $code with the service key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/")
+[ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
+echo "/rest/v1/ 200 with the service key, 403 with the public key"
+
+step "An access token works for the Supabase CLI and AI tools, and only reads"
+answer=$(studio POST /api/platform/profile/access-tokens '{"name":"stack check"}')
+[ "$(status_of "$answer")" = 201 ] || fail "creating an access token answered $(status_of "$answer")"
+token_id=$(body_of "$answer" | json 'd["id"]')
+token=$(body_of "$answer" | json 'd["token"]')
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code without a token, expected 401"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $service" "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code with the service key, expected 401"
+cli_ref=$(curl -sS -H "Authorization: Bearer $token" "$base/v1/projects" |
+  json 'next(p["ref"] for p in d if p["socket_ref"] == "default")')
+code=$(curl -sS -o "$work/types" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects/$cli_ref/types/typescript")
+[ "$code" = 200 ] && grep -q 'export type Database' "$work/types" || fail "generated types answered $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -d '{"query":"create table public.stack_check_refused (id int)"}' "$base/v1/projects/$cli_ref/database/query")
+[ "$code" = 400 ] || fail "a read-only token's write answered $code, expected 400"
+mcp() {
+  curl -sS -o "$work/mcp" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/mcp$1"
+}
+code=$(mcp '')
+[ "$code" = 200 ] && grep -q execute_sql "$work/mcp" || fail "/mcp answered $code with a token"
+code=$(mcp '?read_only=false')
+[ "$code" = 403 ] || fail "/mcp let a read-only token ask for writing ($code), expected 403"
+answer=$(studio DELETE "/api/platform/profile/access-tokens/$token_id")
+[ "$(status_of "$answer")" = 200 ] || fail "deleting the token answered $(status_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects")
+[ "$code" = 401 ] || fail "a deleted token still answered $code"
+echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
 
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
+# The project ID follows the name and can change. Containers, volumes and backups are
+# named after the internal ID, which never changes.
 ref=$(body_of "$answer" | json "d['ref']")
-[[ $ref =~ ^[a-z]{20}$ ]] || fail "unexpected project ID: $ref"
+internal=$(body_of "$answer" | json "d.get('internal_ref') or d['ref']")
+[[ $ref == stack-check* ]] || fail "unexpected project ID: $ref"
+[[ $internal =~ ^[a-z]{20}$ ]] || fail "unexpected internal project ID: $internal"
 for attempt in $(seq 60); do
   state=$(body_of "$(studio GET "/api/platform/projects/$ref/status")" | json "d.get('status')" || true)
   [ "$state" = ACTIVE_HEALTHY ] && break
-  [ "$attempt" -lt 60 ] || { docker ps -a --filter "name=socket-$ref"; fail "project is $state after 5 minutes"; }
+  [ "$attempt" -lt 60 ] || { docker ps -a --filter "name=socket-$internal"; fail "project is $state after 5 minutes"; }
   sleep 5
 done
 echo "project $ref is ready"
@@ -151,7 +193,7 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
-./restore-backup.sh --project "$ref" "$backup" --yes
+./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
   [ "$(status_of "$answer")" = 200 ] && break
@@ -178,7 +220,7 @@ for attempt in $(seq 60); do
 done
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
-  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/" || true)
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
@@ -197,7 +239,7 @@ for attempt in $(seq 40); do
   sleep 3
 done
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
-[ -z "$(docker ps -q --filter "name=socket-$ref")" ] || fail "containers of the deleted project still run"
+[ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 echo "paused, resumed with its data, deleted"
 
 printf '\nAll checks passed on %s.\n' "$(uname -m)"

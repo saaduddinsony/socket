@@ -23,10 +23,14 @@ export function cliRefOf(ref: string): string {
   return (letters + cliRefOf(`${ref}:${digest.toString('hex')}`)).slice(0, 20)
 }
 
-/** Finds the project a caller means by either form of its ID. */
-export function findByAnyRef<T extends { ref: string }>(projects: T[], ref: string): T | undefined {
+/** Finds the project a caller means: by its ID, an ID it has or had in the dashboard, or the twenty-letter form. */
+export function findByAnyRef<
+  T extends { ref: string; slug?: string | null; previous_slugs?: string[] | null },
+>(projects: T[], ref: string): T | undefined {
   return (
     projects.find((project) => project.ref === ref) ??
+    projects.find((project) => project.slug === ref) ??
+    projects.find((project) => (project.previous_slugs ?? []).includes(ref)) ??
     (isCliRef(ref) ? projects.find((project) => cliRefOf(project.ref) === ref) : undefined)
   )
 }

@@ -177,7 +177,10 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "7"
+      KONG_CONFIG_REVISION: "9"
+      # Failed password sign-ins of app users allowed per address and account in 15
+      # minutes before the gateway answers 429. 0 turns the limit off.
+      SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
@@ -193,7 +196,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.2}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -241,6 +244,7 @@ services:
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
+      SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
       # The address at which the database answers from outside, for `supabase db push`.
       # Empty: the Supabase CLI is told there is none.
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
@@ -250,6 +254,7 @@ services:
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
+      SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
       # Updates: Studio asks the release source for the newest version (no data about this
       # server is sent). false turns the check off; the button then installs nothing.
       SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
@@ -264,6 +269,7 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
+      GOTRUE_PASSWORD_MIN_LENGTH: ${GOTRUE_PASSWORD_MIN_LENGTH:-8}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}
       GOTRUE_SMTP_PORT: ${SMTP_PORT}
@@ -366,6 +372,7 @@ services:
       - default_studio-snippets:/app/snippets
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
+      - default_helper-secret:/run/socket-helper:ro
     depends_on:
       kong:
         condition: service_started
@@ -383,7 +390,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.2}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -404,6 +411,10 @@ services:
       - /tmp
     environment:
       JWT_SECRET: ${JWT_SECRET}
+      # The secret Studio must show with every request. The helper writes it into a volume
+      # that only Studio also mounts, so nothing that can be read from the database (the
+      # JWT secret, a service key) is enough to call the helper.
+      SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
       # How many projects with a stack of their own this server may hold. 0 turns creation off.
       SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}
       # Where the updater downloads releases from. Set here and not by Studio, so that a
@@ -412,6 +423,7 @@ services:
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - default_helper-secret:/run/socket-helper
 
   auth:
     container_name: default-auth
@@ -466,6 +478,8 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
+      # For new and changed passwords only: existing users keep signing in with theirs
+      GOTRUE_PASSWORD_MIN_LENGTH: ${GOTRUE_PASSWORD_MIN_LENGTH:-8}
 
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}
@@ -1086,6 +1100,9 @@ volumes:
   default_studio-snippets:
   default_db-backups:
   default_auth-config:
+  # Holds the secret between Studio and the project helper. Nothing to back up: the
+  # helper writes a new one when the volume is empty.
+  default_helper-secret:
   # Uploaded files. It has a fixed name, not one that starts with the compose
   # project name, so that the files stay with the server when the app is renamed
   # or set up again, and can be copied in before an update. Two Socket installs

@@ -6,7 +6,12 @@
 import { bearerToken, grantAllows, verifyAccessToken } from './access-tokens'
 import { hasValidDashboardCredentials, safeEqual } from './dashboard-auth'
 import { callerAddresses, guardedLogin } from './login-guard'
-import { getProjectStack, getSocketProjectByRef, ProjectRemovedError } from './metadata'
+import {
+  getProjectStack,
+  getSocketProjectByRef,
+  resolveProjectRef,
+  ProjectRemovedError,
+} from './metadata'
 import { hasOwnStack, type ProjectStack } from './project-stack'
 
 export type McpAccess =
@@ -34,7 +39,7 @@ export async function resolveMcpAccess({
   /** What the address asked for. Left out: read only. */
   readOnly?: boolean
 }): Promise<McpAccess> {
-  const ref = projectRef || 'default'
+  let ref = projectRef || 'default'
   const authorization = Array.isArray(headers.authorization)
     ? headers.authorization[0]
     : headers.authorization
@@ -56,6 +61,8 @@ export async function resolveMcpAccess({
   let stack: ProjectStack | null = null
   let paused = false
   try {
+    // The address may carry the ID people see, or one the project had before
+    ref = await resolveProjectRef(ref)
     const project = await getSocketProjectByRef(ref)
     if (project && (ref === 'default' || hasOwnStack(project))) {
       stack = await getProjectStack(ref)

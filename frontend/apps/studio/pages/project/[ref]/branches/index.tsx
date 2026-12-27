@@ -49,7 +49,7 @@ const BranchesPage: NextPageWithLayout = () => {
     <div className="flex flex-col gap-y-4 p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-foreground">Branches</h1>
+          <h1 className="heading-title">Branches</h1>
           <p className="text-sm text-foreground-lighter">
             Manage your database preview branches and sandbox environments
           </p>

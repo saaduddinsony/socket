@@ -2,7 +2,14 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
-import { createSocketProject, getSocketProjects } from '@/lib/api/self-hosted/metadata'
+import {
+  createSocketProject,
+  getSocketProjects,
+  InvalidProjectIdError,
+  ProjectIdTakenError,
+  publicProjectId,
+  withPublicProjectId,
+} from '@/lib/api/self-hosted/metadata'
 import { PROJECT_REST_URL } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -17,7 +24,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return handleCreate(req, res)
     default:
       res.setHeader('Allow', ['GET', 'POST'])
-      res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
+      res.status(405).json({
+        data: null,
+        error: { message: `Method ${method} Not Allowed` },
+      })
   }
 }
 
@@ -26,7 +36,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     const rawProjects = await getSocketProjects()
     const projects = rawProjects.map((p) => ({
       id: p.id,
-      ref: p.ref,
+      ref: publicProjectId(p),
       name: p.name,
       organization_id: p.organization_id,
       cloud_provider: p.cloud_provider || 'localhost',
@@ -59,7 +69,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, organization_slug, organizationSlug } = req.body || {}
+  const { name, organization_slug, organizationSlug, ref } = req.body || {}
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
   }
@@ -68,16 +78,25 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
     const project = await createSocketProject({
       name: name.trim(),
       organizationSlug: organization_slug || organizationSlug,
+      // The project ID. Left out, one is made from the name.
+      slug: typeof ref === 'string' && ref.trim() ? ref : undefined,
     })
 
-    const { db_password: _dbPassword, ...publicProject } = project
+    const { db_password: _dbPassword, ...publicProject } = withPublicProjectId(project)
     return res.status(201).json({
       ...publicProject,
       connectionString: '',
       restUrl: PROJECT_REST_URL,
     })
   } catch (error: any) {
-    const status = error instanceof ProvisionerError ? error.status : 500
+    const status =
+      error instanceof ProvisionerError
+        ? error.status
+        : error instanceof InvalidProjectIdError
+          ? 400
+          : error instanceof ProjectIdTakenError
+            ? 409
+            : 500
     return res.status(status).json({
       // The dashboard shows `message`; `error` is what the other routes answer with
       message: error.message || 'Failed to create project',

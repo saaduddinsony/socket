@@ -25,4 +25,14 @@ describe('project IDs for the Supabase CLI', () => {
     expect(findByAnyRef(projects, 'zzzzzzzzzzzzzzzzzzzz')).toBeUndefined()
     expect(findByAnyRef(projects, 'nope')).toBeUndefined()
   })
+
+  it('finds a project by the ID people see, now or before', () => {
+    const projects = [
+      { ref: 'default' },
+      { ref: 'ripfktagiynlyjvlcmlq', slug: 'shop-eu', previous_slugs: ['shop'] },
+    ]
+    expect(findByAnyRef(projects, 'shop-eu')).toBe(projects[1])
+    expect(findByAnyRef(projects, 'shop')).toBe(projects[1])
+    expect(findByAnyRef(projects, 'nope')).toBeUndefined()
+  })
 })

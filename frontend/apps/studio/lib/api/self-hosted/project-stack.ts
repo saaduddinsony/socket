@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 import { constructHeaders } from '../apiHelpers'
 import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } from './constants'
@@ -14,7 +15,10 @@ import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } fr
 export type ProjectStackKind = 'default' | 'stack'
 
 export type ProjectStack = {
+  /** The internal ID: what the project's containers and volumes are named with */
   ref: string
+  /** The ID in the project's public address. People can change it; `ref` stays. */
+  publicId: string
   kind: ProjectStackKind
   postgresHost: string
   postgresPort: number
@@ -32,6 +36,7 @@ export type ProjectStack = {
 /** A project row that has a stack of its own */
 export type StackProjectRow = {
   ref: string
+  slug?: string | null
   stack_kind?: string | null
   db_password?: string | null
   jwt_secret?: string | null
@@ -46,6 +51,7 @@ const trimSlash = (value: string) => value.replace(/\/+$/, '')
 export function defaultStack(): ProjectStack {
   return {
     ref: 'default',
+    publicId: 'default',
     kind: 'default',
     postgresHost: POSTGRES_HOST,
     postgresPort: POSTGRES_PORT,
@@ -77,15 +83,17 @@ export function hasOwnStack(project: StackProjectRow | null | undefined): boolea
 export function stackOfProject(project: StackProjectRow): ProjectStack {
   const base = defaultStack()
   if (!hasOwnStack(project)) return base
+  const publicId = project.slug || project.ref
   return {
     ref: project.ref,
+    publicId,
     kind: 'stack',
     postgresHost: projectContainerHost(project.ref, 'db'),
     postgresPort: 5432,
     postgresPassword: project.db_password!,
     postgresDatabase: base.postgresDatabase,
     apiUrl: `${base.apiUrl}/projects/${project.ref}`,
-    publicUrl: `${base.publicUrl}/projects/${project.ref}`,
+    publicUrl: `${base.publicUrl}/projects/${publicId}`,
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
@@ -128,7 +136,7 @@ export function stackEnv() {
 export function stackEndpoint(stack: ProjectStack = currentStack()) {
   const fallback = new URL(process.env.SUPABASE_PUBLIC_URL || 'http://localhost:8000')
   if (stack.kind === 'default') return fallback.host
-  return `${fallback.host}/projects/${stack.ref}`
+  return `${fallback.host}/projects/${stack.publicId}`
 }
 
 export function stackRestUrl(stack: ProjectStack = currentStack()) {
@@ -161,8 +169,29 @@ export function constructPgMetaHeaders(
 // The project helper service
 // ---------------------------------------------------------------------------
 
+/** The token of servers whose compose file has no volume for the helper's own secret yet. */
 export function provisionerToken(jwtSecret: string) {
   return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
+}
+
+/**
+ * What Studio shows the helper. With SOCKET_PROVISIONER_TOKEN_FILE set, only the secret
+ * that the helper wrote there counts: the JWT secret is readable from the database, so
+ * it must not be enough to reach the service that controls Docker.
+ */
+export function provisionerSecret(
+  env: Record<string, string | undefined> = process.env
+): string | undefined {
+  const file = env.SOCKET_PROVISIONER_TOKEN_FILE
+  if (file) {
+    try {
+      const secret = readFileSync(file, 'utf8').trim()
+      return /^[0-9a-f]{64}$/.test(secret) ? secret : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return env.AUTH_JWT_SECRET ? provisionerToken(env.AUTH_JWT_SECRET) : undefined
 }
 
 export class ProvisionerError extends Error {
@@ -182,19 +211,22 @@ export async function callProvisioner<T = any>(
   body?: unknown
 ): Promise<T> {
   const url = process.env.SOCKET_PROVISIONER_URL
-  const secret = process.env.AUTH_JWT_SECRET
-  if (!url || !secret) {
+  if (!url || (!process.env.SOCKET_PROVISIONER_TOKEN_FILE && !process.env.AUTH_JWT_SECRET)) {
     throw new ProvisionerError(
       503,
       'This server cannot run a stack per project yet. Update docker-compose.yml to the current release, which adds the provisioner service, and start it.'
     )
+  }
+  const secret = provisionerSecret()
+  if (!secret) {
+    throw new ProvisionerError(503, 'The project helper service has not started yet')
   }
   let response: Response
   try {
     response = await fetch(`${trimSlash(url)}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${provisionerToken(secret)}`,
+        Authorization: `Bearer ${secret}`,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),

@@ -23,27 +23,20 @@ test('NavigationBar.utils source has no commented-out nav corpse for Advisors/Ob
   expect(source).not.toMatch(/\/\*[\s\S]*?\*\//) // no block comments at all in this file
 })
 
-test('nav never emits advisors, logs, or integrations regardless of platform', () => {
+test('nav never emits the removed advisors or logs pages, regardless of platform', () => {
   for (const isPlatform of [true, false]) {
     const routes = generateOtherRoutes(REF, ACTIVE_PROJECT, { isPlatform })
     const keys = routes.map((r) => r.key)
     expect(keys).not.toContain('advisors')
     expect(keys).not.toContain('logs')
-    expect(keys).not.toContain('integrations')
   }
 })
 
-test('nav never emits observability, regardless of platform or reports flag', () => {
-  // Observability was deliberately hidden from nav in both prod and OSS
-  // (commits a74fec7d4, 202275cff — deliberate cloud-only scoping). A real,
-  // self-contained AI-observability dashboard was later built at
-  // pages/project/[ref]/observability/index.tsx, but re-linking it into nav
-  // is a separate product decision — the page, its data/observability/*
-  // hooks, and the backend's observability routes stay in place, unlinked.
+test('nav links the self-hosted Observability and Integrations pages', () => {
   for (const isPlatform of [true, false]) {
     for (const showReports of [true, false]) {
       const routes = generateOtherRoutes(REF, ACTIVE_PROJECT, { isPlatform, showReports })
-      expect(routes.map((r) => r.key)).not.toContain('observability')
+      expect(routes.map((r) => r.key)).toEqual(['observability', 'integrations'])
     }
   }
 })
@@ -67,7 +60,7 @@ test('Advisors and Logs source trees are fully deleted (proper Bucket-1 deletion
   expect(fs.existsSync(path.join(studioRoot, 'components/layouts/LogsLayout'))).toBe(false)
 })
 
-test('Observability page and data hooks stay retained (built, nav-unlinked — not a Bucket-1 delete)', () => {
+test('Observability page and data hooks stay retained', () => {
   // Unlike Advisors/Logs/Integrations (dead stubs, no backend), Observability
   // is a real, self-contained AI-observability dashboard with a live backend
   // (the project-service's observability routes) — removing it from nav

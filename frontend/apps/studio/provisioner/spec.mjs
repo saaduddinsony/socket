@@ -15,6 +15,27 @@ export function assertProjectRef(ref) {
   return ref
 }
 
+export const PROJECT_ALIAS_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
+
+/**
+ * A project ID that people chose. It is only ever another path at the gateway: containers
+ * and volumes are named with the ref, which never changes.
+ */
+export function assertProjectAlias(alias) {
+  if (
+    typeof alias !== 'string' ||
+    alias.length < 3 ||
+    alias.length > 40 ||
+    !PROJECT_ALIAS_PATTERN.test(alias) ||
+    alias === 'default'
+  ) {
+    throw new Error(
+      'A project ID has 3 to 40 lowercase letters, digits and single hyphens and starts with a letter'
+    )
+  }
+  return alias
+}
+
 export function projectNames(ref) {
   const prefix = `socket-${assertProjectRef(ref)}`
   return {

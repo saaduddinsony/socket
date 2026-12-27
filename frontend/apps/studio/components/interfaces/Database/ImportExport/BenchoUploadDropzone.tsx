@@ -88,7 +88,7 @@ export function BenchoUploadDropzone({ projectRef, onImportComplete }: BenchoUpl
           }}
           onClick={() => fileInputRef.current?.click()}
           className={cn(
-            'w-full rounded-lg border-2 border-dashed p-10 flex flex-col items-center text-center transition-colors',
+            'w-full rounded-[24px] border-2 border-dashed p-10 flex flex-col items-center text-center transition-colors',
             isDragOver
               ? 'border-brand-500 bg-brand-500/10'
               : 'border-default bg-surface-100 hover:border-foreground-muted'
