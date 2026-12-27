@@ -90,6 +90,15 @@ async function takeOut(): Promise<string[]> {
   return users.map((user) => user.name);
 }
 
+/** Whether the data API got the keys of third-party auth providers, see third-party-auth.sql.ts */
+const hasProviders = async () =>
+  (
+    await run<{ has: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS entry
+         WHERE entry LIKE 'pgrst.jwt_secret=%') AS has`
+    )
+  )[0]?.has === true
+
 const SAFE_FOR_MS = 30_000;
 const safeSince = new Map<string, number>();
 const reported = new Set<string>();
@@ -111,6 +120,9 @@ export async function prepareReadOnlyAccess(
   if (users.length === 0 && !(await isVisible())) {
     safeSince.set(key, now);
     return null;
+  }
+  if (users.length === 0 && (await hasProviders())) {
+    return 'Read-only SQL is off for this project, because it accepts the sign-in tokens of another provider. The data API then needs a secret in its settings that a read-only login could see. Remove the provider under Authentication > Third-party auth to use read-only SQL.'
   }
   return users.length > 0
     ? `Read-only SQL is off for this project, because its own SQL reads "app.settings" (${users.join(", ")}) and a read-only login could read the same. Keep that value in Vault instead, then try again.`

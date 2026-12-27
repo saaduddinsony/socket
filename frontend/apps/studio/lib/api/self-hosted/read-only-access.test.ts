@@ -17,6 +17,7 @@ function database({ visible, usedBy = [] as string[], stays = false }) {
       expect(readOnly).toBe(true);
       return { data: [{ visible: state.visible }] };
     }
+    if (/AS has/.test(query)) return { data: [{ has: false }] }
     if (/AS cron/.test(query)) return { data: [{ cron: false }] };
     if (/SELECT DISTINCT name/.test(query))
       return { data: usedBy.map((name) => ({ name })) };

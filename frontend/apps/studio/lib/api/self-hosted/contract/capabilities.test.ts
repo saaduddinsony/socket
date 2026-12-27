@@ -10,6 +10,7 @@ const facts: CapabilityFacts = {
   extensions: ['vector', 'pgcrypto'],
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
+  functionsUp: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>
@@ -70,6 +71,15 @@ describe('the capabilities document', () => {
     expect(status(down, 'rest')).toBe('native')
   })
 
+  it('offers functions only while the functions service answers', () => {
+    for (const id of ['functions.typescript', 'functions.secrets', 'functions.schedules']) {
+      expect(status(facts, id), id).toBe('native')
+      expect(status({ ...facts, functionsUp: false }, id), id).toBe('unavailable')
+    }
+    const own = { ...facts, ownStack: true, functionsUp: false }
+    expect(buildCapabilities(own).features['functions.typescript'].note).toMatch(/not switched on/)
+  })
+
   it('follows the installed extensions', () => {
     expect(status(facts, 'database.vector')).toBe('native')
     expect(status(facts, 'database.cron')).toBe('unavailable')
@@ -79,7 +89,12 @@ describe('the capabilities document', () => {
   it('says what a project with its own stack does not have yet', () => {
     const own = { ...facts, ref: 'acmeshop', ownStack: true }
     expect(buildCapabilities(own).project.ref).toBe('acmeshop')
-    for (const id of ['realtime.broadcast', 'realtime.presence', 'realtime.postgres_changes']) {
+    for (const id of [
+      'realtime.broadcast',
+      'realtime.presence',
+      'realtime.postgres_changes',
+      'realtime.replay',
+    ]) {
       expect(status(own, id), id).toBe('unavailable')
     }
     expect(status(own, 'rest')).toBe('native')

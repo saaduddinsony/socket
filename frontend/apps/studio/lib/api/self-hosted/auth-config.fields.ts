@@ -241,6 +241,25 @@ export const AUTH_FIELDS: Record<string, AuthField> = {
   SECURITY_CAPTCHA_PROVIDER: string('hcaptcha', ['hcaptcha', 'turnstile']),
   SECURITY_CAPTCHA_SECRET: string(),
 
+  // Passkeys
+  PASSKEY_ENABLED: boolean(),
+  WEBAUTHN_RP_ID: string(),
+  WEBAUTHN_RP_DISPLAY_NAME: string(),
+  WEBAUTHN_RP_ORIGINS: string(),
+
+  // Company SSO (SAML). The private key is made by Studio, see INTERNAL_AUTH_KEYS.
+  SAML_ENABLED: boolean(),
+  SAML_ALLOW_ENCRYPTED_ASSERTIONS: boolean(),
+  SAML_EXTERNAL_URL: string(),
+  SAML_PRIVATE_KEY: string(),
+
+  // Sign-in providers added by their addresses, and this server as a provider for other apps
+  CUSTOM_OAUTH_ENABLED: boolean(true),
+  CUSTOM_OAUTH_MAX_PROVIDERS: integer(0),
+  OAUTH_SERVER_ENABLED: boolean(),
+  OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: boolean(),
+  OAUTH_SERVER_AUTHORIZATION_PATH: string(),
+
   // Multi-factor
   MFA_MAX_ENROLLED_FACTORS: integer(10, 0, 30),
   MFA_TOTP_ENROLL_ENABLED: boolean(true),
@@ -260,6 +279,26 @@ export const AUTH_FIELDS: Record<string, AuthField> = {
   RATE_LIMIT_VERIFY: integer(30),
   RATE_LIMIT_WEB3: integer(30),
 }
+
+/** Moments at which Auth asks a database function or an HTTPS address what to do. */
+export const AUTH_HOOKS = [
+  'CUSTOM_ACCESS_TOKEN',
+  'MFA_VERIFICATION_ATTEMPT',
+  'PASSWORD_VERIFICATION_ATTEMPT',
+  'SEND_SMS',
+  'SEND_EMAIL',
+  'BEFORE_USER_CREATED',
+  'AFTER_USER_CREATED',
+] as const
+
+for (const hook of AUTH_HOOKS) {
+  AUTH_FIELDS[`HOOK_${hook}_ENABLED`] = boolean()
+  AUTH_FIELDS[`HOOK_${hook}_URI`] = string()
+  AUTH_FIELDS[`HOOK_${hook}_SECRETS`] = string()
+}
+
+/** Settings Studio keeps for Auth that no request may read or write. */
+export const INTERNAL_AUTH_KEYS = ['SAML_PRIVATE_KEY'] as const
 
 for (const provider of OAUTH_PROVIDERS) {
   const prefix = `EXTERNAL_${provider}`

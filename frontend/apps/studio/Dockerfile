@@ -152,6 +152,9 @@ COPY --from=builder /app/apps/studio/provisioner ./apps/studio/provisioner
 # The links between servers: the main server's side (cluster/hub.mjs) and the agent a
 # joined server runs (cluster/node.mjs). Plain Node as well.
 COPY --from=builder /app/apps/studio/cluster ./apps/studio/cluster
+# The scripts of the functions service (supabase/edge-runtime). They do not run in this
+# image; the compose file and the project helper copy them into that service.
+COPY --from=builder /app/apps/studio/functions-runtime ./apps/studio/functions-runtime
 # Docker Compose as one program, for the updater (provisioner/update.mjs). It restarts the
 # services with the same tool that started them. Studio itself never runs it.
 COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-compose

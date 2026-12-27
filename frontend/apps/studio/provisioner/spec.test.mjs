@@ -63,6 +63,8 @@ const base = {
       'API_EXTERNAL_URL=https://api.example.com',
       'GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:default-password@db:5432/postgres',
       'GOTRUE_JWT_SECRET=default-secret',
+      'GOTRUE_JWT_ISSUER=https://api.example.com/auth/v1',
+      'GOTRUE_SAML_EXTERNAL_URL=https://api.example.com/auth/v1',
       'GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI=https://api.example.com/auth/v1/callback',
       'GOTRUE_SITE_URL=https://app.example.com',
     ],
@@ -182,6 +184,14 @@ describe('buildProjectContainers', () => {
       `postgres://supabase_auth_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`
     )
     expect(env(auth).API_EXTERNAL_URL).toBe('https://api.example.com/projects/acmeshop')
+    // even when the default Auth names its own address in them
+    for (const key of [
+      'GOTRUE_JWT_ISSUER',
+      'GOTRUE_SAML_EXTERNAL_URL',
+      'GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL',
+    ]) {
+      expect(env(auth)[key], key).toBe('https://api.example.com/projects/acmeshop/auth/v1')
+    }
     expect(env(auth).GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI).toBe(
       'https://api.example.com/projects/acmeshop/auth/v1/callback'
     )
@@ -323,6 +333,26 @@ describe('mergeKongConfig', () => {
     expect(FILE_CONTENT_POLICY).toContain("form-action 'none'")
     // only the storage route gets them
     expect(merged.match(/Content-Security-Policy/g)).toHaveLength(1)
+  })
+
+  it('opens the Auth addresses that providers and other apps call without a key', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    for (const [name, path] of [
+      ['callback', '/auth/v1/callback'],
+      ['sso-acs', '/auth/v1/sso/saml/acs'],
+      ['well-known-oauth', '/auth/v1/.well-known/oauth-authorization-server'],
+      ['oauth-token', '/auth/v1/oauth/token$'],
+    ]) {
+      const start = merged.indexOf(`- name: p-acmeshop-auth-${name}\n`)
+      expect(start, name).toBeGreaterThan(-1)
+      const route = merged.slice(start, merged.indexOf('\n  - name: p-acmeshop-', start + 1))
+      // A path that ends in a dollar sign is a pattern, and is quoted
+      const full = `/projects/acmeshop${path}`
+      expect(route).toContain(`- ${full.endsWith('$') ? `'${full}'` : full}\n`)
+      expect(route).not.toContain('key-auth')
+    }
+    // Consent is given by a signed-in user, so it stays behind the key
+    expect(merged).not.toContain('/oauth/authorizations')
   })
 
   it('uses the cross-origin setting of the default routes', () => {

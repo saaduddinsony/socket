@@ -1,17 +1,25 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
 import { syncCopies } from './copies'
+import { runFunctionSchedulesIfDue } from './functions/runner'
+import { runHealthChecks } from './health'
+import { runLogDrains } from './log-drains'
 import {
   prepareProjectDatabases,
+  refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
   syncGatewayKeys,
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
-import { protectRecordsIfDue } from './protect-records'
+import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
+import { refreshThirdPartyKeys } from './third-party-auth'
 
 const TICK = 60 * 1000
+/** How often the keys of third-party auth providers are looked at, in ticks */
+const KEYS_EVERY = 10
+const LOG_DRAIN_TICK = 15 * 1000
 /** How often every project's database is looked at, for SQL of its owner and of read-only logins, in ticks */
 const DATABASES_EVERY = 5
 const DATABASES_RETRY = 10 * 1000
@@ -35,27 +43,40 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
-  const protectRecords = () =>
+  const protectRecords = () => {
     protectRecordsIfDue().catch((error) =>
       console.error("Could not seal Socket's own records yet:", error)
     )
+    settleAuthSettingsIfDue().catch((error) =>
+      console.error('Could not rename the saved sign-in settings yet:', error)
+    )
+  }
   protectRecords()
 
   let ticks = 0
+  let databaseTicks = 0
   const prepareDatabases = () => {
     prepareProjectDatabases().catch((error) => {
       console.error('Could not prepare the databases yet:', error)
       // After an update the database tools can still be starting
-      ticks = 1
+      databaseTicks = 1
       setTimeout(prepareDatabases, DATABASES_RETRY).unref()
     })
   }
   prepareDatabases()
 
   shared.__socketScheduler = setInterval(() => {
+    if (ticks++ % KEYS_EVERY === 0) {
+      refreshThirdPartyKeys().catch((error) =>
+        console.error('Could not refresh the keys of third-party auth providers:', error)
+      )
+      refreshProjectThirdPartyKeys().catch((error) =>
+        console.error('Could not refresh the keys of third-party auth providers:', error)
+      )
+    }
     loadSignedOut()
     protectRecords()
-    if (++ticks % DATABASES_EVERY === 0) prepareDatabases()
+    if (++databaseTicks % DATABASES_EVERY === 0) prepareDatabases()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))
@@ -68,11 +89,17 @@ export function startScheduler() {
       console.error('Scheduled project backups failed:', error)
     )
     recordSample().catch((error) => console.error('Could not record metrics:', error))
+    runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
     syncCopies().catch((error) => console.error('Could not look after the read copies:', error))
-    syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
+    syncSavedSettings().catch((error) =>
+      console.error('Could not check the saved settings:', error)
+    )
+    runFunctionSchedulesIfDue().catch((error) =>
+      console.error('Could not run the function schedules:', error)
+    )
   }, TICK)
   shared.__socketScheduler.unref()
 
@@ -89,4 +116,8 @@ export function startScheduler() {
       })
   }, GATEWAY_TICK)
   shared.__socketGatewayTick.unref()
+  // Logs are sent on to other tools more often than once a minute
+  setInterval(() => {
+    runLogDrains().catch((error) => console.error('Could not send logs on:', error))
+  }, LOG_DRAIN_TICK).unref()
 }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { requires } from '../src/capabilities.mjs'
 import { anonClient, call, createUser, deleteUser, serviceClient, uniqueEmail } from '../src/clients.mjs'
-import { serviceKey } from '../src/env.mjs'
+import { serviceKey, url } from '../src/env.mjs'
 
 const admin = serviceClient()
 const decode = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'))
@@ -18,6 +18,53 @@ describe('auth: settings', () => {
   test('health answers without a session', async () => {
     const answer = await call('/auth/v1/health')
     expect(answer.status).toBe(200)
+  })
+})
+
+describe('auth: addresses that are called without an API key', () => {
+  // A sign-in provider sends the browser back with no key, and an app starts a provider
+  // sign-in by sending the browser, which has none either
+  test.each(['/auth/v1/callback', '/auth/v1/authorize?provider=github'])(
+    '%s is not stopped at the gateway',
+    async (path) => {
+      const answer = await fetch(`${url}${path}`, { redirect: 'manual' })
+      expect(answer.status).not.toBe(401)
+      expect(answer.status).toBeLessThan(500)
+    }
+  )
+
+  test('the public keys are readable', async () => {
+    const answer = await call('/auth/v1/.well-known/jwks.json', { key: null })
+    expect(answer.status).toBe(200)
+    expect(Array.isArray(answer.json.keys)).toBe(true)
+  })
+
+  test.each([
+    '/auth/v1/user',
+    '/auth/v1/admin/users',
+    '/auth/v1/admin/custom-providers',
+    '/auth/v1/admin/sso/providers',
+    '/auth/v1/admin/oauth/clients',
+    '/auth/v1/oauth/authorizations/00000000-0000-0000-0000-000000000000',
+  ])('%s still needs a key', async (path) => {
+    const answer = await call(path, { key: null })
+    expect(answer.status).toBe(401)
+  })
+})
+
+describe('auth: sign-in providers and SSO are managed with the service key only', () => {
+  test.each(['/auth/v1/admin/custom-providers', '/auth/v1/admin/sso/providers'])(
+    '%s refuses the anon key',
+    async (path) => {
+      const answer = await call(path)
+      expect([401, 403]).toContain(answer.status)
+    }
+  )
+
+  test('custom providers are listed for the service key', async () => {
+    const answer = await call('/auth/v1/admin/custom-providers', { key: serviceKey })
+    expect(answer.status).toBe(200)
+    expect(Array.isArray(answer.json.providers)).toBe(true)
   })
 })
 

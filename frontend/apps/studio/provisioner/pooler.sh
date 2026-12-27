@@ -126,6 +126,10 @@ max_prepared_statements = 200
 ignore_startup_parameters = extra_float_digits,search_path
 server_tls_sslmode = prefer
 dns_max_ttl = 5
+# After an update the database is back at another address. By default PgBouncer would wait 15
+# seconds for the old one and 15 more before it tries again, and hold every client meanwhile.
+server_connect_timeout = 5
+server_login_retry = 2
 log_connections = 0
 log_disconnections = 0
 admin_users =

@@ -4,6 +4,7 @@
 // accepted, see `recordsAreProtected` in server-keys.ts. It waits while an update is under way:
 // if that update fails, the version before it comes back and has to be able to read them.
 
+import { renameSavedAuthSettings } from './auth-config'
 import {
   ensureMetadataSchema,
   hashComputeToken,
@@ -200,6 +201,15 @@ async function signAll() {
   await sign('app_connections', 'id', signConnection)
   await sign('app_connection_codes', 'code_hash', signCode)
   await sign('app_connection_tokens', 'token_hash', signAppToken)
+}
+
+let authSettingsRenamed = false
+
+/** Once per start of Studio, as soon as no update is under way */
+export async function settleAuthSettingsIfDue(): Promise<void> {
+  if (authSettingsRenamed || (await updateIsUnderWay())) return
+  renameSavedAuthSettings()
+  authSettingsRenamed = true
 }
 
 let running = false

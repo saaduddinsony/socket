@@ -71,6 +71,11 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/check.sh
 
+      - name: Use every way to sign in that the dashboard can switch on
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/sign-in.sh
+
       - name: Read everything a read-only login can see
         env:
           SOCKET_STACK_CHECK: throwaway

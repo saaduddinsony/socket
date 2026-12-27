@@ -150,6 +150,24 @@ export function readSignInGuard(baseYaml) {
   return match ? match[1] : ''
 }
 
+/** Auth addresses that answer without an API key: [route name, path in Auth, path after /auth/v1]. */
+export const OPEN_AUTH_PATHS = [
+  ['jwks', '/.well-known/jwks.json', '/.well-known/jwks.json'],
+  [
+    'well-known-oauth',
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/oauth-authorization-server',
+  ],
+  ['well-known-openid', '/.well-known/openid-configuration', '/.well-known/openid-configuration'],
+  ['sso-acs', '/sso/saml/acs', '/sso/saml/acs'],
+  ['sso-metadata', '/sso/saml/metadata', '/sso/saml/metadata'],
+  // The consent addresses (/oauth/authorizations/...) stay behind the key
+  ['oauth-authorize', '/oauth/authorize', '/oauth/authorize$'],
+  ['oauth-token', '/oauth/token', '/oauth/token$'],
+  ['oauth-userinfo', '/oauth/userinfo', '/oauth/userinfo$'],
+  ['oauth-register', '/oauth/clients/register', '/oauth/clients/register$'],
+]
+
 function service(ref, aliases, name, url, path, plugins) {
   // The project's own ID first, then the IDs people gave it: all lead to the same service.
   // A path that ends in a dollar sign is a pattern and must be quoted.
@@ -310,6 +328,13 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
         restCors,
         keyAuth(ref),
       ]),
+      // Company SSO, public keys and the OAuth server are called by identity providers and
+      // other apps, which have no API key either. The same list as in volumes/api/kong.yml.
+      ...OPEN_AUTH_PATHS.map(([name, upstream, path]) =>
+        service(ref, aliases, `auth-${name}`, `http://${names.auth}:9999${upstream}`, `/auth/v1${path}`, [
+          authCors,
+        ])
+      ),
       // Storage checks the token itself, as it does for the default project
       service(ref, aliases, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),

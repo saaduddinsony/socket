@@ -2,10 +2,12 @@
 // It creates, starts, stops and removes the containers of a project's own stack,
 // tells the gateway about them, and starts the updater. Studio is its only caller.
 
+import { fork } from 'node:child_process'
 import crypto from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 
+import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
@@ -545,6 +547,7 @@ function syncGateway(projects, defaults, copies) {
 }
 
 async function applyGateway(projects, defaults = {}, copies = []) {
+  tellLogCollector(projects)
   // Any route that is only there because this service put it there says whether the gateway
   // still has them
   const first = projects[0] ?? copies[0]
@@ -811,6 +814,10 @@ async function route(request) {
     return [200, await syncGateway(body.projects, defaults, copies)]
   }
 
+  if (method === 'GET' && url.pathname === '/containers') {
+    return [200, { containers: await listContainerHealth({ docker, inspectContainer, prefix: PREFIX }) }]
+  }
+
   if (url.pathname === '/update') {
     if (method === 'GET') return [200, await readUpdate()]
     if (method === 'POST') {
@@ -1003,8 +1010,42 @@ export function startProvisioner({
   return server
 }
 
+let collector = null
+let projectAliases = null
+
+/** The log collector files the gateway's lines by project, and addresses carry the IDs people see. */
+function tellLogCollector(projects) {
+  const next = projects.flatMap((project) =>
+    (Array.isArray(project?.aliases) ? project.aliases : []).map((alias) => [alias, project.ref])
+  )
+  if (JSON.stringify(next) === JSON.stringify(projectAliases)) return
+  projectAliases = next
+  if (collector?.connected) collector.send({ aliases: next })
+}
+
+/**
+ * The log collector reads container output, which needs Docker. It runs here, as a child
+ * with a memory cap, so that no other service needs access to Docker and a fault in it
+ * cannot stop the helper. It is started again if it ends.
+ */
+export function startLogCollector() {
+  if (!process.env.SOCKET_LOGS_URL) return
+  if (/^(off|false|0|no)$/i.test(process.env.SOCKET_LOGS || '')) return
+  const start = () => {
+    const child = fork(new URL('./log-collector.mjs', import.meta.url), {
+      execArgv: ['--max-old-space-size=96'],
+      stdio: 'inherit',
+    })
+    collector = child
+    if (projectAliases) child.send({ aliases: projectAliases })
+    child.on('exit', () => setTimeout(start, 10_000))
+  }
+  start()
+}
+
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   startProvisioner()
+  startLogCollector()
   console.log(`Socket project helper listening on ${PORT}`)
   refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }

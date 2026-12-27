@@ -4,9 +4,11 @@ import { PageContainer } from 'ui-patterns/PageContainer'
 import { AuthProvidersForm } from '@/components/interfaces/Auth/AuthProvidersForm'
 import { BasicAuthSettingsForm } from '@/components/interfaces/Auth/BasicAuthSettingsForm'
 import { CustomAuthProviders } from '@/components/interfaces/Auth/CustomAuthProviders'
+import { NewerAuthGate } from '@/components/interfaces/Auth/NewerAuthGate'
 import { AuthProvidersLayout } from '@/components/layouts/AuthLayout/AuthProvidersLayout'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const ProvidersPage: NextPageWithLayout = () => {
@@ -18,7 +20,11 @@ const ProvidersPage: NextPageWithLayout = () => {
     <PageContainer size="default">
       <BasicAuthSettingsForm />
       {showProviders && <AuthProvidersForm />}
-      {showCustomProviders && isOauthProvidersEnabled && <CustomAuthProviders />}
+      {showCustomProviders && (!IS_PLATFORM || isOauthProvidersEnabled) && (
+        <NewerAuthGate feature="Custom providers">
+          <CustomAuthProviders />
+        </NewerAuthGate>
+      )}
     </PageContainer>
   )
 }

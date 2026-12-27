@@ -30,7 +30,7 @@ import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
 import { useOAuthServerAppsQuery } from '@/data/oauth-server-apps/oauth-server-apps-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
-import { DOCS_URL } from '@/lib/constants'
+import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
 
 const OAuthEndpointsTable = dynamic(() =>
   import('./OAuthEndpointsTable').then((mod) => ({ default: mod.OAuthEndpointsTable }))
@@ -224,7 +224,7 @@ export const OAuthServerSettingsForm = () => {
                     render={({ field }) => (
                       <FormItemLayout
                         layout="flex-row-reverse"
-                        label="Enable the Powabase OAuth Server"
+                        label="Enable the OAuth server"
                         description="Enable OAuth server functionality for your project to create and manage OAuth applications."
                       >
                         <FormControl_Shadcn_>
@@ -240,6 +240,15 @@ export const OAuthServerSettingsForm = () => {
                 </CardContent>
                 {form.watch('OAUTH_SERVER_ENABLED') && (
                   <>
+                    {!IS_PLATFORM && (
+                      <CardContent>
+                        <Admonition
+                          type="note"
+                          title="Apps that ask for the openid scope can't sign in yet"
+                          description="Other apps get an access token and can read who signed in with it. An OpenID Connect ID token needs a kind of signing key that Socket doesn't set up yet, so leave openid out of the scopes an app asks for."
+                        />
+                      </CardContent>
+                    )}
                     <CardContent>
                       <FormItemLayout
                         label="Site URL"

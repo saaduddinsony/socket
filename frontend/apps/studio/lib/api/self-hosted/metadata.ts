@@ -24,6 +24,7 @@ import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
 import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
+import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { executeProjectSql, prepareProjectRoleInBackground } from './project-role'
 import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
@@ -1159,7 +1160,9 @@ function generateStackRef(): string {
   // Letters only: the ref is part of container names, volume names and gateway paths
   const letters = 'abcdefghijklmnopqrstuvwxyz'
   const bytes = crypto.randomBytes(20)
-  return Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  const ref = Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  // Those are the names of read copies
+  return ref.startsWith('copy') ? generateStackRef() : ref
 }
 
 function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: string) {
@@ -1444,7 +1447,9 @@ async function syncGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
-  writeServiceFile('kong', { SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off' })
+  writeServiceFile('kong', {
+    SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+  })
   await callProvisioner('POST', '/gateway', {
     default: defaults,
     projects: projects
@@ -1558,14 +1563,30 @@ export async function runProjectBackupsIfDue(): Promise<void> {
   try {
     await ensureMetadataSchema()
     for (const project of await listStackProjects()) {
-      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project))
+        continue
       await runWithProjectStack(stackOfProject(project), async () => {
         await runBackupIfDue(new Date(), { wait: true })
         await dropSafetyCopyIfDue()
-      }).catch((error) => console.error(`Scheduled backup of project ${project.ref} failed:`, error))
+      }).catch((error) =>
+        console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+      )
     }
   } finally {
     projectBackupsRunning.busy = false
+  }
+}
+
+/** The same for the keys of third-party auth providers of every running project with its own stack. */
+export async function refreshProjectThirdPartyKeys(): Promise<void> {
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+    await runWithProjectStack(stackOfProject(project), () => refreshThirdPartyKeys()).catch(
+      (error) =>
+        console.error(`Could not refresh the provider keys of project ${project.ref}:`, error)
+    )
   }
 }
 

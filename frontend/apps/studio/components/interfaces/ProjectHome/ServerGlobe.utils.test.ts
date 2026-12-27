@@ -1,16 +1,25 @@
+import { geoOrthographic } from 'd3-geo'
 import { describe, expect, it } from 'vitest'
 
 import {
   clampTilt,
   clampZoom,
   decodeLand,
+  directionOf,
   FACING_TILT,
   isFacingViewer,
+  isInView,
+  landDots,
+  lineBetween,
   MAX_TILT,
   rotateByDrag,
   rotationFacing,
+  seenFrom,
+  swayAfter,
   turnTowards,
+  viewAxes,
   wrapTurn,
+  type LonLat,
   type WorldTopology,
 } from './ServerGlobe.utils'
 import MapData from '../Settings/Infrastructure/InfrastructureConfiguration/MapData.json'
@@ -129,5 +138,154 @@ describe('isFacingViewer', () => {
   it('hides a place sitting on the very edge', () => {
     expect(isFacingViewer([0, 0], [89, 0])).toBe(false)
     expect(isFacingViewer([0, 0], [80, 0])).toBe(true)
+  })
+})
+
+describe('what the viewer sees', () => {
+  it('puts every place where d3 puts it, so pins, dots and clicks agree', () => {
+    const places: LonLat[] = [
+      [8.68, 50.11],
+      [90.4, 23.8],
+      [-46.6, -23.5],
+      [151.2, -33.9],
+      [-179, 65],
+    ]
+    const rotations: [number, number][] = [
+      [0, 0],
+      [-90.4, -23.8],
+      [46, 23.5],
+      [160, 60],
+    ]
+    rotations.forEach((rotation) => {
+      const projection = geoOrthographic().translate([0, 0]).scale(1).rotate(rotation)
+      const axes = viewAxes(rotation)
+      places.forEach((place) => {
+        const [x, y, z] = seenFrom(axes, directionOf(place))
+        const [px, py] = projection(place) as [number, number]
+        expect(x).toBeCloseTo(px, 6)
+        expect(-y).toBeCloseTo(py, 6)
+        expect(Math.hypot(x, y, z)).toBeCloseTo(1, 6)
+      })
+    })
+  })
+})
+
+describe('landDots', () => {
+  const land = decodeLand(MapData as unknown as WorldTopology)
+  const dots = landDots(land, 16000)
+  const nearest = ([lon, lat]: LonLat) => {
+    const [x, y, z] = directionOf([lon, lat])
+    let best = -1
+    for (let i = 0; i < dots.length; i += 3) {
+      best = Math.max(best, dots[i] * x + dots[i + 1] * y + dots[i + 2] * z)
+    }
+    return (Math.acos(Math.min(1, best)) * 180) / Math.PI
+  }
+
+  it('covers about as much of the ball as land does', () => {
+    const share = dots.length / 3 / 16000
+    expect(share).toBeGreaterThan(0.24)
+    expect(share).toBeLessThan(0.33)
+  })
+
+  it('has dots on every continent of the map and none in the middle of an ocean', () => {
+    const onLand: LonLat[] = [
+      [90.4, 23.8],
+      [10, 51],
+      [20, 5],
+      [-100, 40],
+      [-55, -10],
+      [134, -25],
+    ]
+    onLand.forEach((place) => expect(nearest(place)).toBeLessThan(1.5))
+    const atSea: LonLat[] = [
+      [-150, 10],
+      [-35, 30],
+      [75, -25],
+      [-20, -30],
+    ]
+    atSea.forEach((place) => expect(nearest(place)).toBeGreaterThan(5))
+  })
+
+  it('keeps the hole of a shape empty', () => {
+    const ring = (side: number): LonLat[] => [
+      [-side, -side],
+      [side, -side],
+      [side, side],
+      [-side, side],
+      [-side, -side],
+    ]
+    const holed = landDots({ type: 'MultiPolygon', coordinates: [[ring(40), ring(20)]] }, 4000)
+    expect(holed.length).toBeGreaterThan(0)
+    for (let i = 0; i < holed.length; i += 3) {
+      const lat = (Math.asin(holed[i + 1]) * 180) / Math.PI
+      const lon = (Math.atan2(holed[i], holed[i + 2]) * 180) / Math.PI
+      expect(Math.max(Math.abs(lat), Math.abs(lon))).toBeGreaterThan(19.9)
+      expect(Math.max(Math.abs(lat), Math.abs(lon))).toBeLessThan(40.1)
+    }
+  })
+})
+
+describe('lineBetween', () => {
+  const frankfurt: LonLat = [8.68, 50.11]
+  const singapore: LonLat = [103.8, 1.35]
+
+  it('starts and ends at the two servers and rises in between', () => {
+    const line = lineBetween(frankfurt, singapore)
+    directionOf(frankfurt).forEach((value, i) => expect(line[0][i]).toBeCloseTo(value))
+    directionOf(singapore).forEach((value, i) =>
+      expect(line[line.length - 1][i]).toBeCloseTo(value)
+    )
+    const heights = line.map((point) => Math.hypot(...point))
+    expect(Math.max(...heights)).toBeGreaterThan(1.1)
+    expect(Math.min(...heights)).toBeCloseTo(1)
+  })
+
+  it('draws nothing between two servers at the same place', () => {
+    expect(lineBetween(frankfurt, frankfurt)).toEqual([])
+  })
+
+  it('still finds a way between places exactly opposite each other', () => {
+    const pairs: [LonLat, LonLat][] = [
+      [
+        [0, 0],
+        [180, 0],
+      ],
+      [
+        [0, 90],
+        [0, -90],
+      ],
+      [
+        [30, 40],
+        [-150, -40],
+      ],
+    ]
+    pairs.forEach(([from, to]) => {
+      const line = lineBetween(from, to)
+      expect(line.length).toBeGreaterThan(10)
+      line.flat().forEach((value) => expect(Number.isFinite(value)).toBe(true))
+      line.forEach((point) => expect(Math.hypot(...point)).toBeGreaterThan(0.95))
+    })
+  })
+
+  it('hides what is behind the ball, but not what rises past its edge', () => {
+    expect(isInView([0.2, 0.2, 0.9])).toBe(true)
+    expect(isInView([0.2, 0.2, -0.9])).toBe(false)
+    expect(isInView([1.05, 0, -0.3])).toBe(true)
+  })
+})
+
+describe('swayAfter', () => {
+  it('starts gently where the server is and never swings it out of sight', () => {
+    expect(swayAfter(0)).toBe(0)
+    expect(Math.abs(swayAfter(300))).toBeLessThan(0.1)
+    const place: LonLat = [90.4, 23.8]
+    const [turn, tilt] = rotationFacing(place)
+    let widest = 0
+    for (let ms = 0; ms < 180000; ms += 250) {
+      widest = Math.max(widest, Math.abs(swayAfter(ms)))
+      expect(isFacingViewer([turn + swayAfter(ms), tilt], place)).toBe(true)
+    }
+    expect(widest).toBeGreaterThan(25)
   })
 })

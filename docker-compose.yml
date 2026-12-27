@@ -206,7 +206,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "12"
+      KONG_CONFIG_REVISION: "14"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -222,6 +222,124 @@ services:
       internal:
         aliases:
           - kong-internal
+      # The gateway is the only service that is also on the network of the functions
+      # service: functions reach the project's API through it, and nothing else.
+      functions:
+
+  # The functions runtime's own scripts ship inside the Studio image, so that an update
+  # replaces them together with Studio. This copies them to where the functions service
+  # reads them, then exits.
+  functions-init:
+    container_name: default-functions-init
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.14.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    network_mode: none
+    user: root
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - functions-runtime:/runtime
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        # Never fail: other services wait for this one, and a server whose Studio image
+        # is older than functions must still start.
+        source=/app/apps/studio/functions-runtime
+        if [ ! -f "$$source/main/index.js" ]; then
+          echo "functions-init: this Studio image has no functions runtime, functions stay off"
+          exit 0
+        fi
+        # The stamp is written last. The functions service waits for it, and starts
+        # again by itself when it changes.
+        rm -rf /runtime/.stamp /runtime/main /runtime/events
+        if cp -r "$$source/main" "$$source/events" /runtime/ &&
+          cat "$$source"/main/*.js "$$source"/events/*.js | sha256sum > /runtime/.stamp; then
+          echo "functions-init: the runtime scripts are in place"
+        else
+          echo "functions-init: could not copy the runtime scripts, functions stay off"
+        fi
+        exit 0
+
+  # Server functions: runs the TypeScript people write in the dashboard (Supabase's Edge
+  # Runtime). It holds no data. Code, secrets and schedules are in the database, and this
+  # service asks Studio for them through the gateway.
+  #
+  # It runs people's own code, so it is kept apart: a network that only the gateway
+  # shares (the database, the database tools and the project helper are not reachable
+  # from it), no extra privileges, a read-only filesystem, and only this project's keys.
+  functions:
+    container_name: default-functions
+    image: supabase/edge-runtime:v1.84.1
+    restart: unless-stopped
+    depends_on:
+      functions-init:
+        condition: service_completed_successfully
+    networks:
+      - functions
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${SOCKET_FUNCTIONS_MEMORY_LIMIT:-768m}
+    pids_limit: 512
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - functions-runtime:/runtime:ro
+      # Unpacked functions and downloaded packages. A cache: safe to delete.
+      - functions-cache:/var/lib/socket-functions
+    healthcheck:
+      # Healthy while it waits for scripts that an older Studio image does not have
+      test: ["CMD", "bash", "-c", "[ ! -f /runtime/.stamp ] || { exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /_internal/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3; }"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    environment:
+      SOCKET_PROJECT_REF: default
+      SOCKET_API_URL: http://kong:8000
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      SOCKET_ANON_KEY: ${ANON_KEY}
+      SOCKET_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      SOCKET_JWT_SECRET: ${JWT_SECRET}
+      # Memory one running function may use, and how long a call may take
+      SOCKET_FUNCTIONS_MEMORY_MB: ${SOCKET_FUNCTIONS_MEMORY_MB:-256}
+      SOCKET_FUNCTIONS_TIMEOUT_SECONDS: ${SOCKET_FUNCTIONS_TIMEOUT_SECONDS:-150}
+      SOCKET_FUNCTIONS_DIR: /var/lib/socket-functions/work
+      DENO_DIR: /var/lib/socket-functions/cache
+      HOME: /var/lib/socket-functions/home
+    # Waits for its scripts instead of failing over and over when they are not there.
+    # The scripts are read once, at start, so when an update brings new ones the
+    # runtime is stopped here and Docker starts the service again.
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        until [ -f /runtime/.stamp ]; do sleep 5; done
+        started=$$(cat /runtime/.stamp)
+        # Shorter waits than the defaults, so a stop ends inside the ten seconds Docker allows
+        edge-runtime start --main-service /runtime/main --event-worker /runtime/events \
+          --graceful-exit-timeout 5 --event-worker-exit-timeout 3 &
+        runtime=$$!
+        stopping=
+        trap 'stopping=1; kill -TERM $$runtime 2>/dev/null' TERM INT
+        while [ -z "$$stopping" ] && kill -0 $$runtime 2>/dev/null; do
+          sleep 10 &
+          wait $$!
+          if [ "$$(cat /runtime/.stamp 2>/dev/null || echo "$$started")" != "$$started" ]; then
+            echo "The runtime scripts changed, starting again"
+            kill -TERM $$runtime 2>/dev/null
+            break
+          fi
+        done
+        wait $$runtime
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -233,7 +351,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.14.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -290,6 +408,20 @@ services:
       # Empty: the Supabase CLI is told there is none.
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
       SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
+      # The log store behind the Logs page. Studio is the only way in to it, and Studio
+      # asks for the dashboard login.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      SOCKET_LOG_RETENTION_DAYS: ${SOCKET_LOG_RETENTION_DAYS:-7}
+      # Alerts about problems on the server go out through the same mail service as Auth's mails
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Socket}
+      SOCKET_SITE_URL: ${SITE_URL:-}
+      SOCKET_HEALTH_CHECKS: ${SOCKET_HEALTH_CHECKS:-on}
       AUTH_CONFIG_DIR: /app/auth-config
       # Settings saved in Studio that a service only reads when it starts. Studio writes
       # them here from the database, and the services below read them on every start,
@@ -311,7 +443,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.14.0}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
@@ -322,6 +454,8 @@ services:
       # What the auth service starts with, so that Studio shows the real values. Keep
       # these the same as in the auth service (tests/test_auth_settings_parity.py).
       GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS}
       GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP}
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
@@ -446,6 +580,7 @@ services:
       - default
       - internal
       - dokploy-network
+      - logs
     # NO ports: — reachable only via the Kong dashboard route above.
 
   # Creates, starts, stops and removes the containers of a project's own stack, and starts
@@ -453,7 +588,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.14.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -484,6 +619,16 @@ services:
       # request can only ever choose a version number.
       SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
+      # The helper also reads what the containers write and hands it to the log store,
+      # with secrets removed, so that no second service needs access to Docker.
+      # SOCKET_LOGS=off stops the collecting.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      # true also hides email addresses and the end of IP addresses in what is kept
+      SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+    networks:
+      - default
+      - logs
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - default_helper-secret:/run/socket-helper
@@ -495,7 +640,7 @@ services:
   cluster:
     container_name: default-cluster
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.14.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     command: ["node", "apps/studio/cluster/hub.mjs"]
     healthcheck:
@@ -517,9 +662,36 @@ services:
       # The token Studio shows this service. Made here; Studio reads it and nothing else does.
       - cluster-token:/app/cluster-token
 
+  # Keeps what every service wrote, for the Logs page in Studio. One small program
+  # (VictoriaLogs), about 100 MB of memory. It deletes lines older than
+  # SOCKET_LOG_RETENTION_DAYS and never fills more disk than SOCKET_LOG_MAX_DISK.
+  # It has no login of its own, so it sits on a network that only Studio and the helper
+  # are on, and has no published port.
+  logs:
+    container_name: default-logs
+    image: victoriametrics/victoria-logs:v1.57.0
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${SOCKET_LOG_RETENTION_DAYS:-7}d
+      - -retention.maxDiskSpaceUsageBytes=${SOCKET_LOG_MAX_DISK:-2GiB}
+      - -memory.allowedBytes=64MiB
+      - -search.maxQueryDuration=20s
+      - -loggerLevel=WARN
+    mem_limit: ${SOCKET_LOG_MEM_LIMIT:-256m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - logs-data:/data
+    networks:
+      - logs
+
   auth:
     container_name: default-auth
-    image: supabase/gotrue:v2.184.0
+    image: supabase/gotrue:v2.200.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -566,6 +738,12 @@ services:
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      # Who issued a token: read by apps that sign in through this server's OAuth server
+      GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL}/auth/v1
+
+      # The addresses identity providers send people back to. Auth is reached under /auth/v1.
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
 
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
@@ -1256,6 +1434,13 @@ volumes:
     name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
   # Holds one random token. If it is lost, a new one is made at the next start.
   cluster-token:
+  # What the services wrote, for the Logs page. Not part of a backup: it is deleted
+  # by age anyway.
+  logs-data:
+  # The functions service keeps no data in these: its own scripts, copied from the
+  # Studio image at every start, and a cache of unpacked functions and packages.
+  functions-runtime:
+  functions-cache:
 
 networks:
   default:
@@ -1264,6 +1449,14 @@ networks:
   # listen only here. The containers of projects with their own stack are not on it.
   internal:
     name: default-internal
+  # Only the log store, Studio and the helper. `internal` also keeps the log store
+  # from reaching the internet.
+  logs:
+    name: default-logs-network
+    internal: true
+  # Only the gateway and the functions service are on it
+  functions:
+    name: default-functions-network
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.

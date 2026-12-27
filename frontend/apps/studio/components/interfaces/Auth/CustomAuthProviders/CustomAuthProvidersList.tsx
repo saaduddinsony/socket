@@ -42,6 +42,7 @@ import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
 import { useOAuthCustomProvidersQuery } from '@/data/oauth-custom-providers/oauth-custom-providers-query'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PLATFORM } from '@/lib/constants'
 
 const CUSTOM_PROVIDERS_SORT_VALUES = [
   'name:asc',
@@ -89,7 +90,8 @@ export const CustomAuthProvidersList = () => {
   const { data: authConfig, isPending: isAuthConfigLoading } = useAuthConfigQuery({ projectRef })
   const nextPlan = getNextPlanForCustomProviders(organization?.plan?.id)
   const isCustomProvidersEnabled = !!authConfig?.CUSTOM_OAUTH_ENABLED
-  const providerLimit = authConfig?.CUSTOM_OAUTH_MAX_PROVIDERS || 0
+  // On hosted Supabase the plan sets the number. A self-hosted Auth service reads 0 as no limit.
+  const providerLimit = authConfig?.CUSTOM_OAUTH_MAX_PROVIDERS || (IS_PLATFORM ? 0 : Infinity)
 
   const queryClient = useQueryClient()
   const { mutate: updateAuthConfig, isPending: isEnabling } = useAuthConfigUpdateMutation({

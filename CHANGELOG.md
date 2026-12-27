@@ -40,10 +40,21 @@ untested; the pins are validated together.
   copies on the main server only.
 - **Added: backups of a project on a joined server hold its uploaded files**, and can be
   restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
 - **Fixed: the project home and the globe show the server a project is on.** They named the
   main server for every project.
 - Update the main server as usual. Joined servers follow by themselves, and a joined server
   on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
+
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
 
 **Stack** · **[config]** **[image]**
 
@@ -107,6 +118,18 @@ untested; the pins are validated together.
 - **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
   through the gateway landed on a connection Studio was closing.
 
+**Realtime Replay** · **[image]**
+
+- **Added: a Replay page under Realtime.** An app that was offline can be sent the messages
+  it missed when it joins a private channel again. Realtime 2.190.20 stores the messages an
+  app sends with `persist` for up to 72 hours, and every message sent from the database.
+  The page sets who may join and replay, who may store, and on which channels, as row
+  security policies on `realtime.messages`. It has a switch that stops apps from storing
+  whatever other policies allow, lists the stored messages, and gives the code for an app.
+  Nothing can be stored by an app until you save the page. The app needs
+  `@supabase/supabase-js` 2.119.0 or newer. For now it covers the default project, as the
+  other Realtime pages do.
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to
@@ -126,6 +149,39 @@ untested; the pins are validated together.
   which have no row security. New imports no longer do, and the next sync of an existing
   connector takes those rights away. To offer such a table to app users, publish a view
   or a function of your own with the checks you need.
+
+**Logs** · **[config]** and **[image]**: take the new `docker-compose.yml` together with
+the Studio image and run `docker compose up -d`. The update button does both.
+
+- **New: Observability > Logs shows what every service wrote.** Search the text, filter by
+  service (API gateway, database, Auth, Data API, Storage, Realtime, AI, dashboard) and by
+  level, see errors over time, watch live, and open a line to see its fields. A project
+  with a stack of its own sees its own services and its own gateway requests.
+- **A new service, `logs`** (VictoriaLogs, about 15 MB of memory, plus about 60 MB for the
+  collector inside the project helper). Lines are deleted after `SOCKET_LOG_RETENTION_DAYS`
+  (default 7) and never take more disk than `SOCKET_LOG_MAX_DISK` (default 2 GiB). They
+  live in the new `default_logs-data` volume and are not part of a backup.
+- **Keys, tokens and passwords are removed before a line is kept**, including every secret
+  from the server's own settings. Email and IP addresses stay readable unless
+  `SOCKET_LOG_HIDE_PERSONAL_DATA=true`. Only signed-in dashboard users can read logs; the
+  log service has no address outside the server.
+- **New: a metrics address for Grafana and Prometheus.** `GET /socket/v1/metrics` on the
+  API address answers in Prometheus format: processor, memory, disk, database size and
+  connections, and requests, errors and response time per service. It takes the service
+  key only, as `Authorization: Bearer <service key>`.
+- **New: send logs on to other tools.** Observability > Logs > "Send to other tools" takes
+  an address, a format (a JSON list over HTTP, or Grafana Loki) and the headers or user
+  name and password the tool wants. New lines follow every few seconds, without keys in
+  them; a tool that was down gets what it missed, up to a day back. Each destination can
+  be tested, paused and removed. Up to 10 per project.
+- **New: Observability > Issues, with alerts.** Every minute Socket checks its services
+  (stopped, unhealthy, restarting), disk, memory, database connections, backups,
+  certificates, waiting updates and errors in the logs, and lists what is wrong until it is
+  over. Alerts go to a webhook (Slack and Discord work as they are) or by email through the
+  server's mail service: one when a problem begins, one when it ends. Without either, the
+  page says that no alert can be sent. `SOCKET_HEALTH_CHECKS=off` turns the checks off.
+- The MCP `get_logs` tool now answers from the same logs. `SOCKET_LOGS=off` turns
+  collecting off.
 
 **Gateway** · **[config]**
 

@@ -72,8 +72,13 @@ What to know before you rely on it:
   work only for projects on the main server. Socket says so and changes nothing otherwise.
 - **The connection pooler** of such a project runs on the main server, so an app connects
   to it there and each query pays the delay to the joined server.
-- **Realtime, AI features and custom email templates** are available only for projects on
-  the main server for now.
+- **Realtime, server functions, AI features and custom email templates** are available only
+  for projects on the main server for now.
+- **Logs**: the Logs page of such a project has the API gateway's lines. What its database,
+  Auth, Data API and Storage wrote stays on the joined server
+  (`docker logs socket-<project>-<service>`). The page says so.
+- **Issues** tells you when a joined server has been out of contact for five minutes, and
+  sends an alert if you set alerts up.
 - A server that runs a project cannot be removed. Delete the project first. A deleted
   project's data is kept for 7 days, and the server has to stay for that time.
 - On the joined server the containers are named `socket-<project ID>-db`, `-auth`,

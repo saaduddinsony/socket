@@ -39,6 +39,16 @@ export function generateObservabilityMenuItems(
       key: 'observability',
       url: `/project/${ref}/observability${preservedQueryParams}`,
     },
+    {
+      name: 'Issues',
+      key: 'issues',
+      url: `/project/${ref}/issues`,
+    },
+    {
+      name: 'Logs',
+      key: 'logs',
+      url: `/project/${ref}/logs`,
+    },
     ...(isSupamonitorEnabled
       ? [
           {

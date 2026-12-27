@@ -103,6 +103,10 @@ describe('generateObservabilityMenuItems - GENERAL section', () => {
     expect(sectionTitles(menu)).toContain('GENERAL')
     const generalSection = findSection(menu, 'GENERAL')
     expect(itemKeys(generalSection)).toContain('observability')
+    // Logs are kept per project, at an address outside /observability
+    expect(generalSection?.items.find((item) => item.key === 'logs')?.url).toBe(
+      `/project/${REF}/logs`
+    )
     expect(itemKeys(generalSection)).toContain('api-overview')
     expect(itemKeys(generalSection)).toContain('connections')
   })
@@ -193,6 +197,8 @@ describe('generateObservabilityMenuItems - complete structure', () => {
     expect(sectionTitles(menu)).toEqual(['GENERAL', 'PRODUCT'])
     expect(itemKeys(menu[0])).toEqual([
       'observability',
+      'issues',
+      'logs',
       'query-performance',
       'api-overview',
       'connections',
@@ -215,6 +221,8 @@ describe('generateObservabilityMenuItems - complete structure', () => {
     const generalSection = findSection(menu, 'GENERAL')
     expect(itemKeys(generalSection)).toEqual([
       'observability',
+      'issues',
+      'logs',
       'query-insights',
       'api-overview',
       'connections',

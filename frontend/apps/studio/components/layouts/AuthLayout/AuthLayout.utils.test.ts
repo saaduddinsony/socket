@@ -49,13 +49,18 @@ describe('generateAuthMenu', () => {
     expect(flatItemNames(generateAuthMenu(allFeaturesEnabled))).toEqual([
       'Overview',
       'Users',
+      'OAuth Apps',
       'Email',
       'Policies',
       'Sign In / Providers',
+      'Passkeys',
+      'Company SSO',
+      'OAuth Server',
       'Sessions',
       'Rate Limits',
       'Multi-Factor',
       'URL Configuration',
+      'Auth Hooks',
       'Attack Protection',
     ])
   })
@@ -63,19 +68,21 @@ describe('generateAuthMenu', () => {
   it('with all features disabled shows only core items', () => {
     expect(flatItemNames(generateAuthMenu(allFeaturesDisabled))).toEqual([
       'Users',
+      'OAuth Apps',
       'Policies',
+      'Passkeys',
+      'Company SSO',
+      'OAuth Server',
       'Sessions',
       'URL Configuration',
+      'Auth Hooks',
     ])
   })
 
   // These pages only redirect: nothing behind them works yet
-  it.each(['OAuth Apps', 'OAuth Server', 'Passkeys', 'Auth Hooks', 'Audit Logs', 'Performance'])(
-    'does not link to %s',
-    (name) => {
-      expect(flatItemNames(generateAuthMenu(allFeaturesEnabled))).not.toContain(name)
-    }
-  )
+  it.each(['Audit Logs', 'Performance'])('does not link to %s', (name) => {
+    expect(flatItemNames(generateAuthMenu(allFeaturesEnabled))).not.toContain(name)
+  })
 
   it('shows Overview when showOverview is true', () => {
     const menu = generateAuthMenu({
