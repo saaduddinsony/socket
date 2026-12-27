@@ -1,6 +1,7 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
 import { runProjectBackupsIfDue, syncGatewayKeys, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
+import { projectsWithSecrets } from './integrations/secrets'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 
@@ -12,6 +13,13 @@ const GATEWAY_TICK = 10 * 1000
 const shared = globalThis as unknown as {
   __socketScheduler?: NodeJS.Timeout
   __socketGatewayTick?: NodeJS.Timeout
+}
+
+/** The engine behind this is large, so a server that never connected Stripe never loads it. */
+async function syncStripe() {
+  if (projectsWithSecrets('stripe').length === 0) return
+  const { runStripeSyncIfDue } = await import('./integrations/stripe')
+  await runStripeSyncIfDue()
 }
 
 /** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
@@ -43,6 +51,7 @@ export function startScheduler() {
       console.error('Could not check the project stacks:', error)
     )
     syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
+    syncStripe().catch((error) => console.error('Could not check the Stripe data:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 

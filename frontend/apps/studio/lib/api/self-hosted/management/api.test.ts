@@ -29,6 +29,9 @@ vi.mock('../metadata', () => ({
   getSocketProjects: mocks.getSocketProjects,
   getSocketOrganizations: vi.fn().mockResolvedValue([{ id: 1, slug: 'acme', name: 'Acme' }]),
   getSocketUserProfile: vi.fn(),
+  createSocketProject: vi.fn(),
+  updateSocketProject: vi.fn(),
+  deleteSocketProject: vi.fn(),
   refreshSocketProjectStatus: vi.fn().mockResolvedValue(null),
   getProjectStack: vi.fn(async (ref: string) => ({
     ref,
@@ -292,7 +295,7 @@ describe('the management API', () => {
     expect(unknown.status).toBe(501)
     expect(unknown.body.message).toContain('/v1/projects/default/custom-hostname')
 
-    const method = await call('DELETE', 'projects/default')
+    const method = await call('PUT', 'projects/default')
     expect(method.status).toBe(405)
   })
 

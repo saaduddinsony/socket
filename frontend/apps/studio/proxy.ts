@@ -42,7 +42,6 @@ const HOSTED_SUPPORTED_API_URLS = [
   '/incident-status',
   '/incident-banner',
   '/status-override',
-  '/api/integrations/stripe-sync',
   '/content/graphql',
 ]
 
