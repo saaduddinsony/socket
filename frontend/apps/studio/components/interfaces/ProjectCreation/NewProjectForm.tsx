@@ -10,6 +10,12 @@ import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creat
 import { useIsBillingUiEnabled } from '@/hooks/misc/useIsBillingUiEnabled'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import {
+  cleanProjectIdInput,
+  PROJECT_ID_MAX_LENGTH,
+  projectIdProblem,
+  suggestProjectId,
+} from '@/lib/api/self-hosted/project-id'
 import { IS_PLATFORM } from '@/lib/constants'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
@@ -18,6 +24,8 @@ export interface NewProjectFormSubmit {
   name: string
   aiProviderKeys: AIProviderKeysValue
   computeSizeId: ComputeTierId
+  /** Self-hosted: the project ID. Left out, the server makes one from the name. */
+  projectId?: string
 }
 
 interface NewProjectFormProps {
@@ -91,6 +99,10 @@ export const NewProjectForm = ({
       : 'Upgrade to a paid plan to create more projects.'
 
   const [projectName, setProjectName] = useState('')
+  // The ID follows the name until it is typed by hand. Emptying the field hands it back to the name.
+  const [typedProjectId, setTypedProjectId] = useState<string | null>(null)
+  const projectId = typedProjectId ?? suggestProjectId(projectName)
+  const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
   const [aiProviderKeys, setAiProviderKeys] = useState<AIProviderKeysValue>(EMPTY_KEYS)
   const [computeSizeId, setComputeSizeId] = useState<ComputeTierId>('nano')
 
@@ -109,11 +121,16 @@ export const NewProjectForm = ({
   // still want to create projects that will use Anthropic / Gemini models
   // via balance.
   const isNameValid = projectName.trim().length >= 3
-  const canSubmit = isAdmin && isNameValid && !isSubmitting
+  const canSubmit = isAdmin && isNameValid && !projectIdError && !isSubmitting
 
   function submit(keys: AIProviderKeysValue) {
-    if (!isNameValid || isSubmitting) return
-    onCreate({ name: projectName.trim(), aiProviderKeys: keys, computeSizeId })
+    if (!isNameValid || projectIdError || isSubmitting) return
+    onCreate({
+      name: projectName.trim(),
+      aiProviderKeys: keys,
+      computeSizeId,
+      ...(!IS_PLATFORM && projectId ? { projectId } : {}),
+    })
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -215,6 +232,37 @@ export const NewProjectForm = ({
                 </p>
               )}
             </div>
+            {!IS_PLATFORM && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="projectId">Project ID</Label_Shadcn_>
+                <Input_Shadcn_
+                  id="projectId"
+                  className="font-mono"
+                  placeholder="my-project"
+                  value={projectId}
+                  maxLength={PROJECT_ID_MAX_LENGTH}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={!!projectIdError}
+                  aria-describedby="projectIdHelp"
+                  onChange={(e) => {
+                    const next = cleanProjectIdInput(e.target.value)
+                    setTypedProjectId(next === '' ? null : next)
+                  }}
+                />
+                {projectIdError ? (
+                  <p id="projectIdHelp" className="text-sm text-destructive">
+                    {projectIdError}
+                  </p>
+                ) : (
+                  <p id="projectIdHelp" className="text-xs text-foreground-light">
+                    {projectId
+                      ? `Used in the dashboard address and in the API address: /projects/${projectId}. You can change it later.`
+                      : 'Used in the dashboard address and in the API address. Leave it empty and Socket makes one.'}
+                  </p>
+                )}
+              </div>
+            )}
             {computeTierEnabled && (
               <div className="space-y-1">
                 <Label_Shadcn_>Compute size</Label_Shadcn_>

@@ -2,7 +2,12 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import apiWrapper from './apiWrapper'
-import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
+import {
+  getProjectStack,
+  isProjectStackPaused,
+  ProjectRemovedError,
+  resolveProjectRef,
+} from './self-hosted/metadata'
 import { currentStack, type ProjectStack } from './self-hosted/project-stack'
 
 vi.mock('@/lib/constants', () => ({ IS_PLATFORM: false, API_URL: '' }))
@@ -13,7 +18,12 @@ vi.mock('./self-hosted/metadata', () => {
       super('Project not found')
     }
   }
-  return { ProjectRemovedError, getProjectStack: vi.fn(), isProjectStackPaused: vi.fn(() => false) }
+  return {
+    ProjectRemovedError,
+    getProjectStack: vi.fn(),
+    isProjectStackPaused: vi.fn(() => false),
+    resolveProjectRef: vi.fn(),
+  }
 })
 
 const response = () =>
@@ -23,7 +33,29 @@ const response = () =>
   }) as unknown as NextApiResponse
 
 describe('apiWrapper on a self-hosted server', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(resolveProjectRef).mockImplementation(async (id) => id)
+  })
+
+  it('hands the handler the internal ID, whatever ID the address carries', async () => {
+    const stack = { kind: 'stack', ref: 'abcdefghij' } as ProjectStack
+    vi.mocked(getProjectStack).mockResolvedValue(stack)
+    vi.mocked(resolveProjectRef).mockImplementation(async (id) =>
+      id === 'my-shop' || id === 'old-shop' ? 'abcdefghij' : id
+    )
+
+    for (const id of ['my-shop', 'old-shop', 'abcdefghij']) {
+      let seen: unknown
+      const req = { query: { ref: id } } as unknown as NextApiRequest
+      await apiWrapper(req, response(), async (request) => {
+        seen = [request.query.ref, currentStack()]
+      })
+      expect(seen).toEqual(['abcdefghij', stack])
+    }
+    expect(getProjectStack).toHaveBeenCalledTimes(3)
+    expect(getProjectStack).toHaveBeenCalledWith('abcdefghij')
+  })
 
   it('runs the handler against the stack of the project in the address', async () => {
     const stack = { kind: 'stack', ref: 'abcdefghij' } as ProjectStack
@@ -47,6 +79,7 @@ describe('apiWrapper on a self-hosted server', () => {
     })
 
     expect(getProjectStack).not.toHaveBeenCalled()
+    expect(resolveProjectRef).not.toHaveBeenCalled()
     expect(kind).toBe('default')
   })
 
@@ -60,7 +93,9 @@ describe('apiWrapper on a self-hosted server', () => {
 
     expect(handler).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(404)
-    expect(res.json).toHaveBeenCalledWith({ error: { message: 'Project not found' } })
+    expect(res.json).toHaveBeenCalledWith({
+      error: { message: 'Project not found' },
+    })
   })
 
   it('answers 503 for the data of a paused project, and still lets it be resumed', async () => {
@@ -72,7 +107,10 @@ describe('apiWrapper on a self-hosted server', () => {
     const handler = vi.fn()
 
     const res = response()
-    const data = { query: { ref: 'abcdefghij' }, url: '/api/platform/pg-meta/abcdefghij/query' }
+    const data = {
+      query: { ref: 'abcdefghij' },
+      url: '/api/platform/pg-meta/abcdefghij/query',
+    }
     await apiWrapper(data as unknown as NextApiRequest, res, handler)
     expect(handler).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(503)
