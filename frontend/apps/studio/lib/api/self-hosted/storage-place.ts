@@ -67,6 +67,9 @@ type SavedPlace =
 
 type FileValues = Record<string, string>
 
+/** What the secret key is sealed for, see sealSecret */
+const PLACE_PURPOSE = 'storage-place:default'
+
 const OWN_STACK =
   'The files of a project with a stack of its own stay on this server for now. Only the default project can keep its files in S3.'
 
@@ -278,7 +281,7 @@ async function savePlace(values: FileValues) {
         kind: 's3',
         ...place,
         server: values.SOCKET_STORAGE_SERVER_ID,
-        secret: sealSecret(values.AWS_SECRET_ACCESS_KEY),
+        secret: sealSecret(values.AWS_SECRET_ACCESS_KEY, PLACE_PURPOSE),
       }
     : { kind: 'file', server: values.SOCKET_STORAGE_SERVER_ID }
   await setProjectSetting('default', 'storage_place', saved)
@@ -291,7 +294,7 @@ function sameAsSaved(values: FileValues, saved: SavedPlace | undefined) {
     saved?.kind === 's3' &&
     saved.server === values.SOCKET_STORAGE_SERVER_ID &&
     (Object.keys(place) as (keyof S3Place)[]).every((key) => saved[key] === place[key]) &&
-    openSecret(saved.secret) === values.AWS_SECRET_ACCESS_KEY
+    openSecret(saved.secret, PLACE_PURPOSE) === values.AWS_SECRET_ACCESS_KEY
   )
 }
 
@@ -323,7 +326,7 @@ export async function syncStoragePlace(now = Date.now()): Promise<boolean> {
     if (job.state === 'running') return false
     // Set before the attempt: a move that keeps failing must not stop Storage every minute
     failedAt = now
-    const secretKey = openSecret(saved.secret)
+    const secretKey = openSecret(saved.secret, PLACE_PURPOSE)
     if (!secretKey) {
       throw new SettingsError(
         'The files are in an S3 bucket, but its secret key cannot be read any more. Enter it again under Storage, Settings.',

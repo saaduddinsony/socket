@@ -128,6 +128,10 @@ export function storageServiceEnv(
   return env
 }
 
+/** There is one, for the default project. */
+export const S3_KEY_PURPOSE = 'storage-s3:default'
+const LINK_KEY_PURPOSE = 'storage-link-key:default'
+
 async function readS3Key(): Promise<SavedS3Key | undefined> {
   const saved = await getProjectSetting<SavedS3Key>('default', 'storage_s3')
   return saved?.id && saved.access_key ? saved : undefined
@@ -141,9 +145,9 @@ export async function syncStorageService(): Promise<boolean> {
   return runWithDefaultStack(async () => {
     const saved = await getProjectSetting<Partial<StorageSettings>>('default', 'storage')
     const key = await readS3Key()
-    const secret = key ? openSecret(key.secret_key) : undefined
+    const secret = key ? openSecret(key.secret_key, S3_KEY_PURPOSE) : undefined
     const linkKey = await readLinkKey()
-    const linkSecret = linkKey ? openSecret(linkKey.secret) : undefined
+    const linkSecret = linkKey ? openSecret(linkKey.secret, LINK_KEY_PURPOSE) : undefined
     return applyServiceEnv(
       'storage',
       storageServiceEnv(
@@ -185,7 +189,7 @@ export async function changeLinkKey(): Promise<LinkKey> {
   const saved: SavedLinkKey = {
     id: `url-signing-key-${crypto.randomUUID()}`,
     created_at: new Date().toISOString(),
-    secret: sealSecret(crypto.randomBytes(64).toString('base64url')),
+    secret: sealSecret(crypto.randomBytes(64).toString('base64url'), LINK_KEY_PURPOSE),
   }
   await setProjectSetting('default', 'storage_link_key', saved)
   await syncStorageService()
@@ -238,7 +242,7 @@ export async function createS3Key(description: unknown) {
     description: text,
     created_at: new Date().toISOString(),
     access_key: accessKey,
-    secret_key: sealSecret(secretKey),
+    secret_key: sealSecret(secretKey, S3_KEY_PURPOSE),
   }
   await setProjectSetting('default', 'storage_s3', saved)
   await syncStorageService()

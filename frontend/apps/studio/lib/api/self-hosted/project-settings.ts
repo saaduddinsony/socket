@@ -9,6 +9,18 @@ import crypto from 'node:crypto'
 
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery, type QueryOptions } from './query'
+import {
+  databaseMark,
+  ensureServerKeys,
+  isSealedRecord,
+  jsonField,
+  openRecord,
+  recordIsGenuine,
+  recordsAreProtected,
+  sealRecord,
+  SERVER_KEYS_TABLE,
+  signRecord,
+} from './server-keys'
 
 // Deployment settings, read when used so that tests can set them
 const env: NodeJS.ProcessEnv = process.env
@@ -37,13 +49,19 @@ function metadataQuery<T = unknown>(options: QueryOptions) {
   return runWithDefaultStack(() => executeQuery<T>(options))
 }
 
-const shared = globalThis as unknown as { __socketProjectSettingsReady?: Promise<void> }
+const shared = globalThis as unknown as {
+  __socketProjectSettingsReady?: { mark: string; done: Promise<void> }
+}
 
 export function ensureProjectSettingsTable(): Promise<void> {
-  shared.__socketProjectSettingsReady ??= (async () => {
+  const mark = databaseMark()
+  if (shared.__socketProjectSettingsReady?.mark === mark) {
+    return shared.__socketProjectSettingsReady.done
+  }
+  const done = (async () => {
     const { error } = await metadataQuery({
       query: `
-        CREATE SCHEMA IF NOT EXISTS _socket_metadata;
+        ${SERVER_KEYS_TABLE}
         CREATE TABLE IF NOT EXISTS _socket_metadata.project_settings (
           project_ref TEXT NOT NULL,
           key TEXT NOT NULL,
@@ -51,15 +69,37 @@ export function ensureProjectSettingsTable(): Promise<void> {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (project_ref, key)
         );
+        ALTER TABLE _socket_metadata.project_settings ADD COLUMN IF NOT EXISTS signature TEXT;
         REVOKE ALL ON _socket_metadata.project_settings FROM anon, authenticated;
       `,
     })
-    if (error) {
-      shared.__socketProjectSettingsReady = undefined
-      throw error
-    }
-  })()
-  return shared.__socketProjectSettingsReady
+    if (error) throw error
+    await ensureServerKeys()
+  })().catch((error) => {
+    shared.__socketProjectSettingsReady = undefined
+    throw error
+  })
+  shared.__socketProjectSettingsReady = { mark, done }
+  return done
+}
+
+type SettingRow<T> = { project_ref: string; key: string; value: T; signature: string | null }
+
+export const signProjectSetting = (row: Omit<SettingRow<unknown>, 'signature'>) =>
+  signRecord('project-setting', [row.project_ref, row.key, jsonField(row.value)])
+
+const isGenuine = (row: SettingRow<unknown>) => {
+  const genuine = recordIsGenuine(row.signature, 'project-setting', [
+    row.project_ref,
+    row.key,
+    jsonField(row.value),
+  ])
+  if (!genuine) {
+    console.warn(
+      `The saved ${row.key} settings of project ${row.project_ref} were not saved by this dashboard and are left out. Save them again.`
+    )
+  }
+  return genuine
 }
 
 export async function getProjectSetting<T>(
@@ -67,23 +107,26 @@ export async function getProjectSetting<T>(
   key: ProjectSettingKey
 ): Promise<T | undefined> {
   await ensureProjectSettingsTable()
-  const { data, error } = await metadataQuery<{ value: T }>({
-    query: `SELECT value FROM _socket_metadata.project_settings WHERE project_ref = $1 AND key = $2`,
+  const { data, error } = await metadataQuery<SettingRow<T>>({
+    query: `SELECT project_ref, key, value, signature FROM _socket_metadata.project_settings WHERE project_ref = $1 AND key = $2`,
     parameters: [ref, key],
   })
   if (error) throw error
-  return data?.[0]?.value
+  return data?.[0] && isGenuine(data[0]) ? data[0].value : undefined
 }
 
 export async function setProjectSetting(ref: string, key: ProjectSettingKey, value: unknown) {
   await ensureProjectSettingsTable()
+  const text = JSON.stringify(value)
+  const stored = JSON.parse(text) // what comes back later: without undefined and the like
   const { error } = await metadataQuery({
     query: `
-      INSERT INTO _socket_metadata.project_settings (project_ref, key, value)
-      VALUES ($1, $2, $3::jsonb)
-      ON CONFLICT (project_ref, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+      INSERT INTO _socket_metadata.project_settings (project_ref, key, value, signature)
+      VALUES ($1, $2, $3::jsonb, $4)
+      ON CONFLICT (project_ref, key) DO UPDATE
+      SET value = EXCLUDED.value, signature = EXCLUDED.signature, updated_at = now()
     `,
-    parameters: [ref, key, JSON.stringify(value)],
+    parameters: [ref, key, text, signProjectSetting({ project_ref: ref, key, value: stored })],
   })
   if (error) throw error
 }
@@ -102,21 +145,21 @@ export async function listProjectSettings<T>(
   key: ProjectSettingKey
 ): Promise<{ ref: string; value: T }[]> {
   await ensureProjectSettingsTable()
-  const { data, error } = await metadataQuery<{ project_ref: string; value: T }>({
-    query: `SELECT project_ref, value FROM _socket_metadata.project_settings WHERE key = $1`,
+  const { data, error } = await metadataQuery<SettingRow<T>>({
+    query: `SELECT project_ref, key, value, signature FROM _socket_metadata.project_settings WHERE key = $1`,
     parameters: [key],
   })
   if (error) throw error
-  return (data ?? []).map((row) => ({ ref: row.project_ref, value: row.value }))
+  return (data ?? []).filter(isGenuine).map((row) => ({ ref: row.project_ref, value: row.value }))
 }
 
 // ---------------------------------------------------------------------------
 // Secrets among the settings
 // ---------------------------------------------------------------------------
 //
-// A secret is stored encrypted with a key that is in .env and not in the database, so a copy
-// of the database alone does not give the secret away. The key is SOCKET_ENCRYPTION_KEY; a
-// server installed before that existed has none, and uses one made from its JWT_SECRET.
+// A secret is stored encrypted with a key that is not in the database, so a copy of the
+// database alone does not give the secret away: see server-keys.ts. Secrets saved before
+// 0.12.1 (`sealed:v1:`) used a key from .env. They are sealed again after the update.
 
 const SEALED = 'sealed:v1:'
 
@@ -138,16 +181,24 @@ function sealingKeys(): Buffer[] {
   return keys
 }
 
-export function sealSecret(text: string): string {
+function sealWithEnvKey(text: string): string {
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv('aes-256-gcm', sealingKeys()[0], iv)
   const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
   return SEALED + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url')
 }
 
+/** `purpose` says what the secret is for and whose it is. It opens with the same words only. */
+export function sealSecret(text: string, purpose: string): string {
+  return sealRecord(text, purpose) ?? sealWithEnvKey(text)
+}
+
 /** The secret, or undefined when it was sealed with another key or is damaged. */
-export function openSecret(sealed: unknown): string | undefined {
-  if (typeof sealed !== 'string' || !sealed.startsWith(SEALED)) return undefined
+export function openSecret(sealed: unknown, purpose: string): string | undefined {
+  if (isSealedRecord(sealed)) return openRecord(sealed, purpose)
+  if (typeof sealed !== 'string' || !sealed.startsWith(SEALED) || recordsAreProtected()) {
+    return undefined
+  }
   const raw = Buffer.from(sealed.slice(SEALED.length), 'base64url')
   for (const key of sealingKeys()) {
     try {
