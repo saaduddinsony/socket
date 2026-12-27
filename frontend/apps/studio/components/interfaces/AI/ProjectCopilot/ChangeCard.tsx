@@ -2,7 +2,11 @@ import { Check, CircleAlert, Loader2, Play, TriangleAlert, X } from 'lucide-reac
 import { useState } from 'react'
 import { Button, cn } from 'ui'
 
+import { lineCount, ProgramText, VisibleText } from '@/components/interfaces/AI/Shared/ProgramText'
 import type { ProjectCopilotChange } from '@/lib/ai-api'
+
+/** SQL with more lines than this does not fit into its box, so the button names them all. */
+const LINES_IN_VIEW = 13
 
 interface ChangeCardProps {
   change: ProjectCopilotChange
@@ -25,6 +29,7 @@ export function ChangeCard({ change, canDecide, onDecide, onAskForFix }: ChangeC
   const [pressed, setPressed] = useState<'run' | 'dismiss' | null>(null)
   const { title, explanation, sql, removes, status, result } = change
   const waiting = status === 'waiting'
+  const lines = lineCount(sql)
 
   const decide = async (decision: 'run' | 'dismiss') => {
     setPressed(decision)
@@ -44,18 +49,18 @@ export function ChangeCard({ change, canDecide, onDecide, onAskForFix }: ChangeC
       )}
     >
       <div className="flex flex-col gap-y-1">
-        <h3 className="text-sm font-medium text-foreground break-words">{title}</h3>
-        {explanation && <p className="text-foreground-light break-words">{explanation}</p>}
+        <h3 className="text-sm font-medium text-foreground break-words">
+          <VisibleText text={title} />
+        </h3>
+        {explanation && (
+          <p className="text-foreground-light break-words">
+            <VisibleText text={explanation} />
+          </p>
+        )}
       </div>
 
       {/* A person has to be able to read all of what they say yes to */}
-      <pre
-        aria-label="SQL of this change"
-        tabIndex={0}
-        className="max-h-[280px] overflow-auto rounded border border-default bg-surface-200 p-2.5 font-mono text-xs text-foreground whitespace-pre-wrap break-words"
-      >
-        {sql}
-      </pre>
+      <ProgramText code={sql} label="SQL of this change" className="max-h-[280px] p-2.5" />
 
       {removes && waiting && (
         <p className="flex items-start gap-x-1.5 text-warning-600">
@@ -74,7 +79,7 @@ export function ChangeCard({ change, canDecide, onDecide, onAskForFix }: ChangeC
             loading={pressed === 'run'}
             onClick={() => void decide('run')}
           >
-            Run
+            {lines > LINES_IN_VIEW ? `Run all ${lines.toLocaleString('en-US')} lines` : 'Run'}
           </Button>
           <Button
             type="default"

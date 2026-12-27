@@ -43,6 +43,13 @@ describe('ChangeCard', () => {
     expect(onDecide).toHaveBeenCalledWith(change(), 'run')
   })
 
+  it('shows hidden characters as their code, and names the length of long SQL on the button', () => {
+    show({ sql: `select 1; --\u202e\n${'select 2;\n'.repeat(40)}` })
+    expect(screen.getByLabelText('SQL of this change').textContent).toContain('--U+202E')
+    expect(screen.getByRole('alert')).toHaveTextContent('contains 1 character that')
+    expect(screen.getByRole('button', { name: 'Run all 41 lines' })).toBeInTheDocument()
+  })
+
   it('cannot be pressed twice', async () => {
     const { onDecide } = show()
     onDecide.mockReturnValue(new Promise(() => {}))
