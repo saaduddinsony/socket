@@ -54,44 +54,37 @@ export const ConfirmPostgresDialog = ({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogSectionSeparator />
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (matches && !isPending) onConfirm()
-          }}
-        >
-          <DialogSection className="flex flex-col gap-3 text-sm text-foreground-light">
-            <ul className="m-0 flex list-disc flex-col gap-2 pl-5">
-              {points.map((point) => (
-                <li key={point}>{point}</li>
-              ))}
-            </ul>
-            <div className="mt-2 flex flex-col gap-2">
-              <Label_Shadcn_ htmlFor="postgres-confirm">
-                Type <span className="text-foreground font-medium">{projectName}</span> to confirm
-              </Label_Shadcn_>
-              <Input_Shadcn_
-                id="postgres-confirm"
-                autoComplete="off"
-                value={typed}
-                onChange={(event) => setTyped(event.target.value)}
-              />
-            </div>
-          </DialogSection>
-          <DialogFooter>
-            <Button type="default" onClick={close}>
-              Cancel
-            </Button>
-            <Button
-              type={danger ? 'danger' : 'primary'}
-              htmlType="submit"
-              loading={isPending}
-              disabled={!matches}
-            >
-              {action}
-            </Button>
-          </DialogFooter>
-        </form>
+        <DialogSection className="flex flex-col gap-3 text-sm text-foreground-light">
+          <ul className="m-0 flex list-disc flex-col gap-2 pl-5">
+            {points.map((point) => (
+              <li key={point}>{point}</li>
+            ))}
+          </ul>
+          <div className="mt-2 flex flex-col gap-2">
+            <Label_Shadcn_ htmlFor="postgres-confirm">
+              Type <span className="text-foreground font-medium">{projectName}</span> to confirm
+            </Label_Shadcn_>
+            <Input_Shadcn_
+              id="postgres-confirm"
+              autoComplete="off"
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          </div>
+        </DialogSection>
+        <DialogFooter>
+          <Button type="default" onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type={danger ? 'danger' : 'primary'}
+            loading={isPending}
+            disabled={!matches}
+            onClick={onConfirm}
+          >
+            {action}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

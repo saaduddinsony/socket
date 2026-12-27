@@ -39,7 +39,6 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 import { demux, docker, dockerRaw, execIn, inspectContainer } from '../docker.mjs'
-import { goneExtensions, goneMessage } from '../postgres.mjs'
 import {
   backupKeyId,
   decryptBuffer,
@@ -56,7 +55,6 @@ import {
   assertRef,
   backupDirOf,
   backupParts,
-  eachPermission,
   expiredBackups,
   filterToc,
   fullCopyIsDue,
@@ -74,13 +72,16 @@ import {
   settingsTime,
   sideDatabaseName,
   storageRootOf,
+  tailSql,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   WAL_FOLDER,
   WAL_FOLDER_IN_DB,
   walgCommand,
   walSettings,
+  whyNotHere,
 } from './lib.mjs'
+import { dropLines } from './lines.mjs'
 import { createMoves, MOVE_JOBS } from './moves.mjs'
 import { createS3 } from './s3.mjs'
 
@@ -301,26 +302,11 @@ async function entriesAsSql(dumpPath, toc) {
 }
 
 /** SQL that follows a restore, in the same transaction. `parts` is what filterToc() made of it. */
-async function afterRestore(parts, dumpPath) {
-  const lines = []
-  if (parts.ofExtension) {
-    lines.push(eachPermission(await entriesAsSql(dumpPath, parts.ofExtension)))
-  }
-  lines.push(await scriptText('./after-restore.sql'))
-  lines.push(parts.graphql)
-  // Backups from before Socket kept queues name them and do not hold their messages
-  for (const queue of parts.emptyQueues) {
-    lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)
-  }
-  for (const { owner, toc } of parts.eventTriggers) {
-    lines.push(
-      `set role ${ident(owner)};`,
-      await entriesAsSql(dumpPath, toc),
-      'reset role;'
-    )
-  }
-  return lines.join('\n')
-}
+const afterRestore = async (parts, dumpPath) =>
+  tailSql(parts, {
+    script: await scriptText('./after-restore.sql'),
+    entries: (toc) => entriesAsSql(dumpPath, toc),
+  })
 
 async function ownAs(reference, ...files) {
   const { uid, gid } = await stat(reference)
@@ -360,24 +346,6 @@ function sha256File(file) {
 async function serverMajor(server) {
   const [[number]] = await sql('show server_version_num', { database: 'template1', server })
   return Math.floor(Number(number) / 10000)
-}
-
-/** Drops whole lines from a stream of SQL. */
-function dropLines(pattern) {
-  let rest = ''
-  return new Transform({
-    transform(chunk, _encoding, done) {
-      const lines = (rest + chunk.toString('latin1')).split('\n')
-      rest = lines.pop()
-      const kept = lines.filter((line) => !pattern.test(line))
-      if (kept.length) this.push(Buffer.from(kept.join('\n') + '\n', 'latin1'))
-      done()
-    },
-    flush(done) {
-      if (rest && !pattern.test(rest)) this.push(Buffer.from(rest, 'latin1'))
-      done()
-    },
-  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,20 +1311,13 @@ async function runRestore({
     const parsed = filterToc(rawToc)
     const { toc, late, entries, major, extensions } = parsed
     const here = await serverMajor()
-    if (major && major > here) {
-      throw new Error(
-        `This backup is from Postgres ${major}, and this project runs Postgres ${here}, which cannot read it. Move the project to Postgres ${major} first, or restore the backup into a new project. Nothing was changed.`
-      )
-    }
-    const available = new Set(
-      (await sql('select name from pg_available_extensions')).map(([item]) => item)
-    )
-    const gone = extensions.filter((item) => !available.has(item))
-    if (gone.length) {
-      throw new Error(
-        `${goneExtensions(gone, here).length === gone.length ? goneMessage(gone, here) : `This database cannot have these extensions, which the backup needs: ${gone.join(', ')}.`} Nothing was changed.`
-      )
-    }
+    const refused = whyNotHere({
+      major,
+      extensions,
+      here,
+      available: (await sql('select name from pg_available_extensions')).map(([item]) => item),
+    })
+    if (refused) throw new Error(`${refused} Nothing was changed.`)
     const tocPath = `/tmp/socket-restore-${status.job.id}.toc`
     await writeFile(tocPath, toc)
     const [[currentSize]] = await sql('select pg_database_size(current_database())')

@@ -15,7 +15,9 @@ def test_the_backup_service_runs_once_and_never_restarts():
     backup = _services()["ai-backup"]
     assert backup["restart"] == "no"
     assert backup["healthcheck"] == {"disable": True}
-    assert backup["image"] == _services()["db"]["image"], "pg_dump must match the database"
+    # Studio's tools read a database of Postgres 15 and of 17. Those of the database image
+    # could not, once the default project moved to 17 and the image stayed at 15.
+    assert backup["image"] == _services()["studio"]["image"]
     assert "default_db-backups:/backups" in backup["volumes"]
     assert "default_ai-gate:/gate" in backup["volumes"]
     script = backup["command"][0]

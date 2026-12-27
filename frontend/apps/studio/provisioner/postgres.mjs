@@ -2,7 +2,7 @@
 // from one to another. Pure functions: no Docker, no network.
 //
 // The files of one major version cannot be opened by another, so a move copies the data into
-// a second database beside the first (backup/upgrade.mjs). Both keep volumes of their own:
+// a second database beside the first (backup/moves.mjs). Both keep volumes of their own:
 //
 //   a project     socket-<ref>-db-data      15        its container keeps its name, socket-<ref>-db,
 //                 socket-<ref>-db-data-17   17        and is made again on the new volumes

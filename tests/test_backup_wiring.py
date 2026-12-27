@@ -95,9 +95,11 @@ def test_a_moment_is_rebuilt_beside_the_running_database_never_over_it():
     assert "containers/${temp}?force=true&v=true" in build, "the copy is removed afterwards"
 
 
-def test_the_database_image_brings_the_tool_that_saves_changes():
-    """No new image: going back to a minute relies on WAL-G inside the pinned database image."""
+def test_both_database_versions_have_the_tool_that_saves_changes():
+    """Postgres 15's image brings WAL-G. That of 17 does not, so Studio's image hands it over."""
     db = _service_block(_compose_text(), "db")
-    assert re.search(r"image: supabase/postgres:15\.", db)
+    tag = re.search(r"image: supabase/postgres:\$\{SOCKET_POSTGRES:-(15\.[\d.]+)\}", db).group(1)
+    dockerfile = (OSS / "frontend/apps/studio/Dockerfile").read_text()
+    assert f"FROM supabase/postgres:{tag} AS wal-g" in dockerfile
     job = (BACKUP / "job.mjs").read_text()
-    assert "['wal-g', '--version']" in job, "turning it on checks that the tool is there"
+    assert "'--version']" in job, "turning it on checks that the tool is there"

@@ -107,8 +107,11 @@ async function readMove(ref: string): Promise<PostgresMove | null> {
       () => []
     )
   }
+  const { state, movedAt, undoneAt, oldRemovedAt, error, stuck, notes, backup, backupAtUndo } =
+    record
   return {
-    ...record,
+    ...{ state, movedAt, undoneAt, oldRemovedAt, error, stuck, notes, backup, backupAtUndo },
+    report: record.report,
     from: record.from.major,
     to: record.to.major,
     canUndo: record.state === 'moved' && !record.oldRemovedAt,

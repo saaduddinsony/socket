@@ -74,9 +74,12 @@ def test_scheduler_backs_up_projects_with_their_own_stack():
 def test_restore_reads_the_backup_with_studios_tools():
     """The database containers cannot read a dump written by Studio's newer pg_dump."""
     script = (OSS / "restore-backup.sh").read_text()
-    assert 'docker exec -i "$STUDIO" sh -s' in script
+    assert "node provisioner/backup/restore-sql.mjs" in script
     assert 'docker exec "$DB" pg_restore' not in script
-    assert "transaction_timeout" in script and "restrict" in script
+    # The same rules as a restore from the dashboard, not a second version of them
+    reader = (OSS / "frontend/apps/studio/provisioner/backup/restore-sql.mjs").read_text()
+    for shared in ("filterToc", "tailSql", "whyNotHere", "UNKNOWN_TO_OLDER_SERVERS"):
+        assert shared in reader, shared
     # A step that fails has to reach undo: set -e does not apply before ||
     assert "restore_database || undo" in script
     assert script.count("|| return 1") >= 5

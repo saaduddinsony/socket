@@ -26,8 +26,7 @@ export const usePostgresVersionQuery = (projectRef?: string) =>
     enabled: !!projectRef,
     // A move of the default project takes the database away from under the dashboard for a
     // moment. The last answer stays on the page, and it asks until there is a new one.
-    refetchInterval: (query) =>
-      query.state.data?.busy || query.state.error ? 1500 : 60_000,
+    refetchInterval: (query) => (query.state.data?.busy || query.state.error ? 1500 : 60_000),
     retry: false,
   })
 

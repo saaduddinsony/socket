@@ -2,6 +2,8 @@
 
 import crypto from 'node:crypto'
 
+import { goneExtensions, goneMessage } from '../postgres.mjs'
+
 export const BACKUP_NAME =
   /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual|moment)\.dump$/
 export const PROJECT_REF = /^[a-z][a-z0-9]{3,39}$/
@@ -186,6 +188,40 @@ export const eachPermission = (text) =>
     (statement) =>
       `do $socket$ begin ${statement} exception when undefined_function or undefined_object or invalid_schema_name then null; end $socket$;`
   )
+
+/**
+ * SQL that follows a restore, in the same transaction.
+ * @param {ReturnType<typeof filterToc>} parts
+ * @param {object} read
+ * @param {string} read.script                          the text of after-restore.sql
+ * @param {(toc: string) => Promise<string>} read.entries  some entries of the backup, as SQL
+ */
+export async function tailSql(parts, { script, entries }) {
+  const lines = []
+  if (parts.ofExtension) lines.push(eachPermission(await entries(parts.ofExtension)))
+  lines.push(script, parts.graphql)
+  // Backups from before Socket kept queues name them and do not hold their messages
+  for (const queue of parts.emptyQueues) {
+    lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)
+  }
+  for (const { owner, toc } of parts.eventTriggers) {
+    lines.push(`set role ${ident(owner)};`, await entries(toc), 'reset role;')
+  }
+  return lines.join('\n')
+}
+
+/** Why a backup cannot be read by the database it is for, or null. */
+export function whyNotHere({ major, extensions, here, available }) {
+  if (major && major > here) {
+    return `This backup is from Postgres ${major}, and this project runs Postgres ${here}, which cannot read it. Move the project to Postgres ${major} first, or restore the backup into a new project.`
+  }
+  const has = new Set(available)
+  const gone = extensions.filter((name) => !has.has(name))
+  if (!gone.length) return null
+  return goneExtensions(gone, here).length === gone.length
+    ? goneMessage(gone, here)
+    : `This database cannot have these extensions, which the backup needs: ${gone.join(', ')}.`
+}
 
 /** Schemas a project cannot run without. */
 const NEEDED_SCHEMAS =

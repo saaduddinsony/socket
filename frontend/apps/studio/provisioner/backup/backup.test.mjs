@@ -794,6 +794,8 @@ describe('what a copy brings beside the data', () => {
     expect(sql).toEqual([
       'create role "Report ""x""" with NOSUPERUSER LOGIN CONNECTION LIMIT 5;',
       'grant "anon" to "Report ""x""" with admin option;',
+      // Since Postgres 16 `postgres` manages only the roles it was given the right to
+      `do $socket$ begin if current_setting('server_version_num')::int >= 160000 then execute 'grant "Report ""x""" to postgres with admin true, inherit false, set false'; end if; end $socket$;`,
       `alter role "anon" set "statement_timeout" = '9s';`,
       `alter role "anon" in database "postgres_restoring" set "work_mem" = '8MB';`,
       `alter database "postgres_restoring" set "app"."shop" = '1';`,

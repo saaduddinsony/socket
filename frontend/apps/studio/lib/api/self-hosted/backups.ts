@@ -458,10 +458,12 @@ export async function startJob(request: JobRequest) {
   starting().add(ref)
   try {
     await callProvisioner('POST', '/backup-jobs', { ...request, ref })
-  } finally {
-    // The worker writes its status within a second of starting
-    setTimeout(() => starting().delete(ref), 3000).unref()
+  } catch (error) {
+    starting().delete(ref)
+    throw error
   }
+  // The worker writes its status within a second of starting
+  setTimeout(() => starting().delete(ref), 3000).unref()
 }
 
 /** Waits until this project's worker has ended, and returns how. */
@@ -473,7 +475,10 @@ export async function waitForWorker(ref: string, seconds: number) {
       exitCode: number | null
       error?: string
     }>('GET', `/backup-jobs/${ref}`)
-    if (!state.running) return state
+    if (!state.running) {
+      starting().delete(ref)
+      return state
+    }
     if (Date.now() > deadline) throw new Error('The backup worker did not finish in time')
     await sleep(1000)
   }
