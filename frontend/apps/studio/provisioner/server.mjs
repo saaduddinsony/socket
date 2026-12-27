@@ -19,6 +19,7 @@ import {
   poolerSettingsOf,
   publishedPorts,
 } from './pooler.mjs'
+import { backupJobName, buildBackupJob, checkBackupJobRequest } from './backup/spec.mjs'
 import {
   assertBackupName,
   assertRepo,
@@ -190,6 +191,10 @@ async function setRunning(ref, running) {
 
 async function removeProject(ref, withData) {
   await removeContainers(ref)
+  // What its last backup or restore left behind
+  await docker('DELETE', `/containers/${backupJobName(PREFIX, ref)}?force=true`, undefined, {
+    allow: [404],
+  })
   if (!withData) return
   for (const volume of [...projectVolumes(ref), poolerNames(ref, PREFIX).volume]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
@@ -489,6 +494,79 @@ async function startUpdate(version, backupName) {
   return { started: true, version }
 }
 
+/**
+ * Starts the backup worker for one project, in a container of its own with that project's
+ * volumes. A caller chooses what to do, for which project and with which backup: which
+ * volumes, database and passwords that means is read here, from the containers themselves.
+ */
+async function startBackupJob(input) {
+  const job = checkBackupJobRequest(input)
+  const name = backupJobName(PREFIX, job.ref)
+  const running = await inspectContainer(name)
+  if (running?.State?.Running) {
+    throw new HttpError(409, 'A backup or restore of this project is already running.')
+  }
+  // A restore and an undo replace the database under the server's list of projects
+  if (job.usesDocker) {
+    const updater = await inspectContainer(UPDATER)
+    if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
+  }
+
+  const roleNames = (ref) =>
+    ref === 'default'
+      ? Object.fromEntries(PROJECT_ROLES.map((role) => [role, `${PREFIX}${role}`]))
+      : projectNames(ref)
+  const inspectRoles = async (ref) => {
+    const found = {}
+    for (const role of ['db', 'storage']) {
+      found[role] = await inspectContainer(roleNames(ref)[role])
+    }
+    if (!found.db) throw new HttpError(404, `Project ${ref} has no database on this server`)
+    if (!found.db.State?.Running && job.type !== 'offsite-test' && job.type !== 'offsite-list') {
+      throw new HttpError(409, `The database of project ${ref} is not running. Resume the project first.`)
+    }
+    return found
+  }
+  const target = await inspectRoles(job.ref)
+  const source = job.fromRef && job.fromRef !== job.ref ? await inspectRoles(job.fromRef) : null
+  const self = await inspectContainer(SELF)
+  const studio = await inspectContainer(`${PREFIX}studio`)
+  if (!self || !studio) throw new HttpError(503, 'The Studio container was not found')
+  const { network } = await baseStack()
+
+  const body = buildBackupJob({ job, prefix: PREFIX, self, studio, target, source, network })
+  if (running) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+
+  // A worker that cannot even start says why at once, not through a status nobody wrote
+  await sleep(1200)
+  const started = await inspectContainer(name)
+  if (started && !started.State.Running && started.State.ExitCode !== 0) {
+    const { body: logs } = await dockerRaw('GET', `/containers/${name}/logs?stdout=true&stderr=true&tail=20`)
+    const lines = demux(logs).trim().split('\n')
+    throw new HttpError(502, lines.at(-1)?.replace(/^Failed: /, '') || 'The backup worker stopped at once')
+  }
+  return { started: true, type: job.type, ref: job.ref }
+}
+
+/** Whether a project's backup worker runs, and how it ended if it does not. */
+async function backupJobState(ref) {
+  const info = await inspectContainer(backupJobName(PREFIX, ref))
+  if (!info) return { running: false, exitCode: null }
+  if (info.State.Running) return { running: true, exitCode: null }
+  const { body: logs } = await dockerRaw(
+    'GET',
+    `/containers/${backupJobName(PREFIX, ref)}/logs?stdout=true&stderr=true&tail=20`
+  )
+  const last = demux(logs).trim().split('\n').at(-1) || ''
+  return {
+    running: false,
+    exitCode: info.State.ExitCode,
+    error: info.State.ExitCode === 0 ? null : last.replace(/^Failed: /, ''),
+  }
+}
+
 function readBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0
@@ -579,6 +657,21 @@ async function route(request) {
       return [200, await poolerCertificate(ref)]
     }
     throw new HttpError(404, 'Not found')
+  }
+
+  if (parts[0] === 'backup-jobs') {
+    try {
+      if (method === 'POST' && parts.length === 1) {
+        return [202, await startBackupJob(await readBody(request))]
+      }
+      if (method === 'GET' && parts.length === 2) {
+        const ref = parts[1] === 'default' ? 'default' : assertProjectRef(parts[1])
+        return [200, await backupJobState(ref)]
+      }
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof DockerError) throw error
+      throw new HttpError(400, error.message)
+    }
   }
 
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')

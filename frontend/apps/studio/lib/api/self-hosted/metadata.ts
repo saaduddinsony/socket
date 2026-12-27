@@ -13,7 +13,12 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject } from './api-keys'
-import { removeProjectBackups, runBackupIfDue } from './backups'
+import {
+  dropSafetyCopyIfDue,
+  removeProjectBackups,
+  runBackupIfDue,
+  runPitrTickIfDue,
+} from './backups'
 import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
@@ -1184,6 +1189,20 @@ async function listStackProjects(): Promise<SocketProject[]> {
   return (data ?? []).filter(hasOwnStack)
 }
 
+/** Resolves when a new project's services answer, and rejects when they did not come up. */
+export async function waitForProjectStack(ref: string, seconds = 600): Promise<void> {
+  const deadline = Date.now() + seconds * 1000
+  for (;;) {
+    const state = await refreshSocketProjectStatus(ref)
+    if (state?.status === 'ACTIVE_HEALTHY') return
+    if (!state || state.status === 'INIT_FAILED') {
+      throw new Error(state?.detail || 'The new project did not start')
+    }
+    if (Date.now() > deadline) throw new Error('The new project was not ready in time')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+  }
+}
+
 /**
  * Tells the gateway the routes and keys of every project stack, the API keys made in the
  * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
@@ -1278,15 +1297,26 @@ export async function syncProjectStacks(): Promise<void> {
  * A project that fails does not stop the others; its Backups page shows the reason.
  */
 export async function runProjectBackupsIfDue(): Promise<void> {
-  if (!provisionerConfigured()) return
-  await ensureMetadataSchema()
-  for (const project of await listStackProjects()) {
-    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
-    await runWithProjectStack(stackOfProject(project), () => runBackupIfDue()).catch((error) =>
-      console.error(`Scheduled backup of project ${project.ref} failed:`, error)
-    )
+  if (!provisionerConfigured() || projectBackupsRunning.busy) return
+  projectBackupsRunning.busy = true
+  try {
+    await ensureMetadataSchema()
+    for (const project of await listStackProjects()) {
+      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+      await runWithProjectStack(stackOfProject(project), async () => {
+        await runBackupIfDue(new Date(), { wait: true })
+        await dropSafetyCopyIfDue()
+      }).catch((error) => console.error(`Scheduled backup of project ${project.ref} failed:`, error))
+    }
+  } finally {
+    projectBackupsRunning.busy = false
   }
 }
+
+/** The scheduler ticks every minute, and a round of backups can take longer than that. */
+const projectBackupsRunning = ((
+  globalThis as unknown as { __socketProjectBackups?: { busy: boolean } }
+).__socketProjectBackups ??= { busy: false })
 
 export async function setSocketProjectRunning(ref: string, running: boolean): Promise<void> {
   const project = await getSocketProjectByRef(ref)

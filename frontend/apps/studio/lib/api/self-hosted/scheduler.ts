@@ -1,4 +1,4 @@
-import { runBackupIfDue } from './backups'
+import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
 import { runProjectBackupsIfDue, syncGatewayKeys, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
@@ -27,7 +27,14 @@ export function startScheduler() {
 
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
-    runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
+    // One after the other: a project runs one backup job at a time
+    runBackupIfDue()
+      .catch((error) => console.error('Scheduled backup failed:', error))
+      .then(() => runPitrTickIfDue())
+      .catch((error) => console.error('Could not look after the saved changes:', error))
+    dropSafetyCopyIfDue().catch((error) =>
+      console.error('Could not remove the data kept from before a restore:', error)
+    )
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
     )

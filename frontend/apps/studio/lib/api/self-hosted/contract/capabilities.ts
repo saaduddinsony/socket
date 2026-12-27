@@ -105,6 +105,10 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'admin.import': yes(),
       'admin.rows': yes(),
       'admin.users': facts.auth ? yes() : no(authDown),
+      'backups': yes('Database and uploaded files'),
+      'backups.restore': yes('In place with undo, or into a new project'),
+      'backups.offsite': yes('Encrypted copies on S3-compatible storage'),
+      'backups.point_in_time': yes('Turned on per project'),
       // For the people who run the install: both take an access token made in the dashboard
       'tools.supabase_cli': yes(),
       'tools.mcp': yes(),
