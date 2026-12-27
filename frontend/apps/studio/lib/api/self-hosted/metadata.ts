@@ -1632,7 +1632,9 @@ export async function syncProjectStacks(): Promise<void> {
         if (remoteServerOf(project)) continue
         throw error
       }
-      if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${project.ref}`)
+      if (remoteServerOf(project)) {
+        await callProvisioner('DELETE', `/relays/${project.ref}?data=delete`)
+      }
       await executeQuery({
         query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
         parameters: [project.ref],
