@@ -58,7 +58,7 @@ final class MySqlEngine implements Engine
         return $result;
     }
 
-    public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults): array
+    public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults, bool $keys = true): array
     {
         $catalog = $this->project->catalog();
         $types = [];
@@ -99,7 +99,7 @@ final class MySqlEngine implements Engine
         };
     }
 
-    public function update(Caller $caller, array $table, string $where, array $values): array
+    public function update(Caller $caller, array $table, string $where, array $values, bool $keys = true): array
     {
         $catalog = $this->project->catalog();
         $set = [];

@@ -31,7 +31,7 @@ final class Dump
         return implode(', ', array_map(self::id(...), $names));
     }
 
-    private function type(string $type): string
+    public function type(string $type): string
     {
         $list = str_ends_with($type, '[]');
         $element = $list ? substr($type, 0, -2) : $type;

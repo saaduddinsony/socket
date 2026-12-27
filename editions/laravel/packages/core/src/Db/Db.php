@@ -27,6 +27,9 @@ final class Db
 
     private int $depth = 0;
 
+    /** The open transaction only reads, on Postgres */
+    public bool $reading = false;
+
     /** @var list<callable> */
     private array $afterCommit = [];
 
@@ -50,7 +53,7 @@ final class Db
             $this->maria = false;
             $this->version = preg_match('/^[\d.]+/', (string) $pdo->getAttribute(PDO::ATTR_SERVER_VERSION), $m) ? $m[0] : '';
             $this->collation = '';
-            $pdo->exec("set time zone 'UTC'; set client_encoding = 'UTF8'; set standard_conforming_strings = on; set datestyle = 'ISO, YMD'; set intervalstyle = 'postgres'; set bytea_output = 'hex'");
+            $pdo->exec("set time zone 'UTC'; set client_encoding = 'UTF8'; set standard_conforming_strings = on; set datestyle = 'ISO, YMD'; set intervalstyle = 'postgres'; set bytea_output = 'hex'; set search_path = public, extensions; set application_name = 'socket'; set jit = off");
         }
     }
 
@@ -111,6 +114,19 @@ final class Db
                     default => PDO::PARAM_STR,
                 });
             }
+            $statement->execute();
+
+            return $statement;
+        } catch (PDOException $error) {
+            throw Errors::from($error, $this);
+        }
+    }
+
+    /** Runs one statement as it is written, on Postgres, where "?" is an operator too */
+    public function raw(string $sql): PDOStatement
+    {
+        try {
+            $statement = $this->pdo->prepare($sql, [PDO::ATTR_EMULATE_PREPARES => true]);
             $statement->execute();
 
             return $statement;

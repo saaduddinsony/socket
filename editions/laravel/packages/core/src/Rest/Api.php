@@ -360,7 +360,7 @@ final class Api
         }
 
         return $this->write(function () use ($table, $rows, $columns, $conflict, $reader, $node) {
-            $keys = $rows === [] ? [] : $this->engine->insert($this->caller, $table, $rows, $columns, $conflict, ($this->prefer['missing'] ?? '') === 'default' || $columns === []);
+            $keys = $rows === [] ? [] : $this->engine->insert($this->caller, $table, $rows, $columns, $conflict, ($this->prefer['missing'] ?? '') === 'default' || $columns === [], in_array($this->prefer['return'] ?? '', ['representation', 'headers-only'], true));
             $headers = [];
             if (($this->prefer['return'] ?? '') === 'headers-only' && count($keys) === 1) {
                 $headers['location'] = "/{$table['name']}?".implode('&', array_map(fn ($name, $value) => rawurlencode($name).'=eq.'.rawurlencode((string) $value), array_keys($keys[0]), $keys[0]));
@@ -436,7 +436,7 @@ final class Api
         $values = array_intersect_key($rows[0] ?? [], array_flip($columns));
 
         return $this->write(function () use ($table, $node, $reader, $where, $values) {
-            $keys = $values === [] ? [] : $this->engine->update($this->caller, $table, $where, $values);
+            $keys = $values === [] ? [] : $this->engine->update($this->caller, $table, $where, $values, $this->wantsRows());
             $this->limitChange(count($keys));
             if (! $this->wantsRows()) {
                 return $this->nothing(204, count($keys));

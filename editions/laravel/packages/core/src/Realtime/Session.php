@@ -203,7 +203,7 @@ final class Session
             try {
                 $db->transaction(function () use ($caller, $extension, $name) {
                     $row = ['uuid' => Uuid::v4(), 'topic' => $name, 'extension' => $extension, 'private' => true];
-                    $this->project->engine()->insert($caller, $this->project->catalog()->find('realtime', 'messages'), [$row], array_keys($row), null, true);
+                    $this->project->engine()->insert($caller, $this->project->catalog()->find('realtime', 'messages'), [$row], array_keys($row), null, true, false);
                     throw new Tried(1);
                 });
             } catch (Tried) {

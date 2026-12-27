@@ -23,12 +23,13 @@ interface Engine
      * @param  list<array<string,mixed>>  $rows  decoded JSON
      * @param  ?array{columns:?list<string>,update:bool}  $conflict
      * @param  bool  $defaults  a column a row leaves out gets its default instead of null
+     * @param  bool  $keys  false when nobody asks for them: a role may add rows that it may not read
      * @return list<array> a key for each row that was written
      */
-    public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults): array;
+    public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults, bool $keys = true): array;
 
     /** Changes the rows that match. @param string $where a condition on the alias "t", or '' @return list<array> their keys */
-    public function update(Caller $caller, array $table, string $where, array $values): array;
+    public function update(Caller $caller, array $table, string $where, array $values, bool $keys = true): array;
 
     /** @param ?\Closure(list<array>):void $first sees the keys while the rows are still there @return int how many are gone */
     public function delete(Caller $caller, array $table, string $where, ?\Closure $first = null): int;

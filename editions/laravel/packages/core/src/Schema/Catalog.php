@@ -67,7 +67,10 @@ final class Catalog
     /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
     public array $stored = [];
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid'];
+    /** What Postgres::print() said when the catalog was read, to see whether it still holds */
+    public string $print = '';
+
+    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
 
     public static function fromArray(array $data, int $version = 0): self
     {
@@ -143,7 +146,7 @@ final class Catalog
             return $table['pk'];
         }
         if (! empty($table['rowid'])) {
-            return [self::ROWID];
+            return [is_string($table['rowid']) ? $table['rowid'] : self::ROWID];
         }
         foreach ($table['columns'] as $column) {
             if ($column['identity'] !== null) {

@@ -1,0 +1,458 @@
+<?php
+
+namespace Socket\Core\Engine;
+
+use Socket\Core\Caller;
+use Socket\Core\Db\Db;
+use Socket\Core\Db\DbError;
+use Socket\Core\Fail;
+use Socket\Core\Project;
+use Socket\Core\Schema\Applier;
+use Socket\Core\Schema\Catalog;
+use Socket\Core\Schema\Dump;
+use Socket\Core\Schema\Postgres;
+use Socket\Core\Schema\Rights;
+use Socket\Core\Sql\Lexer;
+use Socket\Core\Sql\Parser;
+use Socket\Core\Sql\SqlError;
+
+/**
+ * Runs a script of the owner's on Postgres. Postgres does nearly all of it itself. What needs the
+ * roles of a Supabase project, which a shared host has not, is done here: policies, rights, and
+ * running as somebody else.
+ */
+final class PostgresScript
+{
+    use Rights;
+
+    private Catalog $catalog;
+
+    private Db $db;
+
+    /** Whether the script may change Socket's own tables */
+    private bool $system = false;
+
+    /** @var list<array> */
+    private array $results = [];
+
+    /** @var array<string,string> what the script set: the role and the claims to run as */
+    private array $session = [];
+
+    /** @var array<string,?string> what stood there before, for a change that ends with the transaction */
+    private array $local = [];
+
+    /** Statements about rights, which are looked at again once the tables they name are there */
+    private bool $changed = false;
+
+    public function __construct(private Project $project, private PostgresEngine $engine)
+    {
+        $this->db = $project->db;
+    }
+
+    /** @return array{results:list<array>,notes:list<string>} */
+    public function run(string $sql, bool $dry = false, ?\Closure $then = null, bool $system = false): array
+    {
+        $statements = Lexer::statements($sql);
+        if (count($statements) === 1 && preg_match('/^vacuum\b/i', $statements[0])) {
+            return ['results' => [], 'notes' => []];
+        }
+        $this->system = $system;
+        $reads = $this->db->reading;
+        $rows = $then === null && array_filter($statements, fn ($text) => ! preg_match('/^\(*\s*(select|insert|update|delete|with|values|explain|table|merge|truncate|show|set|reset|begin|commit|end|start)\b/i', $text)) === [];
+        $locked = ! $rows && ! $dry && ! $reads && ! $this->db->inTransaction();
+        if ($locked && ! $this->db->lock('schema:'.$this->project->ref(), 20)) {
+            throw new Fail(409, 'busy', 'Another change to this database is still running. Try again in a moment.');
+        }
+        $before = $this->project->catalog();
+        try {
+            $rehearsal = new \Socket\Core\Rest\Rehearsal;
+            $done = null;
+            try {
+                $this->db->transaction(function () use ($statements, $dry, $then, $rows, $reads, $before, $rehearsal, &$done) {
+                    $this->catalog = clone $before;
+                    $this->results = $this->session = $this->local = [];
+                    $this->changed = false;
+                    $known = count($before->stored);
+                    $postgres = new Postgres($this->db);
+                    $kept = $rows || $this->system ? '' : $postgres->kept();
+                    foreach ($statements as $statement) {
+                        $this->statement($statement);
+                    }
+                    if (! $reads && ($this->changed || ! $rows || $postgres->print() !== $before->print)) {
+                        if ($kept !== '' && $postgres->kept() !== $kept) {
+                            throw new SqlError('This changes tables or functions that belong to Socket', '42501');
+                        }
+                        $this->settle();
+                    }
+                    if ($then !== null && ! $dry) {
+                        $this->project->useCatalog($this->catalog);
+                        $then();
+                    }
+                    $done = ['results' => $this->results, 'notes' => array_map(fn ($item) => "{$item['name']}: {$item['reason']}", array_slice($this->catalog->stored, $known))];
+                    if ($dry) {
+                        throw $rehearsal;
+                    }
+                });
+                $this->project->useCatalog($this->catalog);
+            } catch (\Throwable $error) {
+                $this->project->useCatalog($before);
+                if ($error !== $rehearsal) {
+                    throw $error;
+                }
+            }
+
+            return $done;
+        } finally {
+            if ($locked) {
+                $this->db->unlock('schema:'.$this->project->ref());
+            }
+        }
+    }
+
+    /** Reads what the script made, closes what it left open, and writes the catalog down */
+    private function settle(): void
+    {
+        $postgres = new Postgres($this->db);
+        $postgres->fill($this->catalog, true);
+        $postgres->close($this->catalog);
+        $this->catalog->print = $postgres->print();
+        $this->project->store()->save($this->catalog);
+        $this->changed = false;
+    }
+
+    /** What a script made so far, when a statement needs to know */
+    private function look(): void
+    {
+        $postgres = new Postgres($this->db);
+        $postgres->fill($this->catalog, true);
+    }
+
+    private function key(array $name): string
+    {
+        return ($name[0] ?? 'public').'.'.$name[1];
+    }
+
+    private function columnMust(array $table, string $name): array
+    {
+        return $table['columns'][$name] ?? throw new SqlError("column \"{$name}\" of relation \"{$table['name']}\" does not exist", '42703');
+    }
+
+    private function keep(string $kind, string $name, string $sql, string $reason): void
+    {
+        $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => $item['kind'] !== $kind || $item['name'] !== $name));
+        $this->catalog->stored[] = ['kind' => $kind, 'name' => $name, 'sql' => $sql, 'reason' => $reason];
+        $this->changed = true;
+    }
+
+    // ------------------------------------------------------------------ one statement
+
+    private function statement(string $sql): void
+    {
+        preg_match_all('/[a-z_][\w$]*/i', substr($sql, 0, 300), $m);
+        $words = strtolower(implode(' ', array_slice($m[0], 0, 6)));
+        $is = fn (string $pattern) => preg_match("/^(?:{$pattern})\\b/", $words) === 1;
+        $role = $this->session['role'] ?? '';
+        if ($role !== '' && ! $is('select|insert|update|delete|with|values|explain|table|do|set|reset|begin|commit|end|start|rollback')) {
+            throw new SqlError("permission denied: the role {$role} cannot do this", '42501');
+        }
+        match (true) {
+            $is('begin|start transaction') => $this->db->raw('savepoint script'),
+            $is('commit|end') => $this->commit(),
+            $is('rollback|abort') => $this->rollback(),
+            $is('set|reset') => $this->set($sql),
+            $is('create policy|alter policy|drop policy') => $this->policy(Parser::statement($sql)),
+            $is('grant|revoke|alter default privileges') => $this->rights($sql),
+            $is('create role|create user|alter role|alter user|drop role|drop user|create group|alter database|reassign owned|vacuum|set session authorization') => null,
+            $is('create extension') => $this->extension($sql),
+            $is('create event trigger') => $this->keep('event trigger', explode(' ', $words)[3] ?? 'event trigger', $sql, 'Only a superuser of the database can make an event trigger'),
+            $is('do') => $this->block($sql),
+            $is('alter table') && preg_match('/\brow\s+level\s+security\b/i', $sql) === 1 => $this->closedAnyway($sql),
+            $is('alter') && preg_match('/\sowner\s+to\s+\S+\s*$/i', $sql) === 1 => null,
+            $is('create( unique)? index concurrently|drop index concurrently|reindex') => $this->plain(preg_replace('/\bconcurrently\b/i', '', $sql, 1)),
+            $is('select|insert|update|delete|with|values|table|merge|explain|show') => $this->rows($sql),
+            default => $this->plain($sql),
+        };
+    }
+
+    private function plain(string $sql): void
+    {
+        $this->db->raw($sql);
+    }
+
+    /** Every table is closed until a policy opens it, whatever a script says */
+    private function closedAnyway(string $sql): void
+    {
+        $rest = preg_replace('/,?\s*\b(?:no\s+)?(?:enable|disable|force)\s+row\s+level\s+security\b\s*,?/i', '', $sql);
+        if (! preg_match('/^alter\s+table\s+(if\s+exists\s+)?(only\s+)?(?:"[^"]+"|[\w$]+)(\s*\.\s*(?:"[^"]+"|[\w$]+))?\s*$/i', $rest)) {
+            $this->plain($rest);
+
+            return;
+        }
+        // The table has to be there all the same
+        $node = Parser::statement($sql);
+        if (empty($node['if']) && ! $this->exists($node['name'])) {
+            throw new SqlError("relation \"{$node['name'][1]}\" does not exist", '42P01');
+        }
+    }
+
+    private function exists(array $name): bool
+    {
+        return (bool) $this->db->value('select to_regclass(?) is not null', [Db::quote($name[0] ?? 'public').'.'.Db::quote($name[1])]);
+    }
+
+    private function rows(string $sql): void
+    {
+        // Who runs it is a setting here, and only that setting
+        if (stripos($sql, 'set_config') !== false) {
+            $this->results[] = $this->configure($sql);
+
+            return;
+        }
+        $this->results[] = $this->person(fn () => $this->engine->read($this->db->raw($sql)), $sql);
+    }
+
+    // ------------------------------------------------------------------ running as somebody
+
+    private function setting(string $name, ?string $value, bool $local): void
+    {
+        if ($local) {
+            $this->local += [$name => $this->session[$name] ?? null];
+        } else {
+            unset($this->local[$name]);
+        }
+        if ($name === 'role') {
+            $value = in_array($value, [null, '', 'none', 'postgres', 'supabase_admin', 'service_role'], true) ? '' : $value;
+            if ($value !== '' && ! in_array($value, Caller::ROLES, true)) {
+                throw new SqlError("role \"{$value}\" does not exist", '22023');
+            }
+        }
+        $this->session[$name] = (string) $value;
+    }
+
+    private function commit(): void
+    {
+        foreach ($this->local as $name => $value) {
+            $this->session[$name] = (string) $value;
+        }
+        $this->local = [];
+    }
+
+    private function rollback(): void
+    {
+        $this->commit();
+        try {
+            $this->db->raw('rollback to savepoint script');
+        } catch (DbError) {
+            throw new SqlError('there is no transaction in progress', '25P01');
+        }
+    }
+
+    private function set(string $sql): void
+    {
+        if (preg_match('/^set\s+constraints\b/i', $sql)) {
+            $this->plain($sql);
+
+            return;
+        }
+        $node = Parser::statement($sql);
+        if ($node['name'] === null) {
+            $this->session = $this->local = [];
+        } elseif ($node['name'] !== '') {
+            $this->setting($node['name'], $node['value'], $node['local']);
+        } else {
+            // It ends with this script, because the connection goes on to do other work
+            preg_match('/^reset\b/i', $sql) ? $this->plain($sql) : $this->plain(preg_replace('/^set\s+(session\s+|local\s+)?/i', 'set local ', $sql));
+        }
+    }
+
+    /** `select set_config('role', 'authenticated', true), set_config('request.jwt.claims', …)` */
+    private function configure(string $sql): array
+    {
+        $asks = fn (string $name) => $name === 'role' || str_starts_with($name, 'request.');
+        $done = $this->person(fn () => $this->engine->read($this->db->raw(preg_replace("/(set_config\\s*\\(\\s*)'role'/i", "\$1'socket.asked'", $sql))), $sql);
+        preg_match_all("/set_config\\s*\\(\\s*'([^']+)'/i", $sql, $m);
+        foreach (array_unique($m[1]) as $name) {
+            $name = strtolower($name);
+            if ($asks($name)) {
+                $value = $this->db->value('select current_setting(?, true)', [$name === 'role' ? 'socket.asked' : $name]);
+                $this->setting($name, $value, true);
+            }
+        }
+
+        return $done;
+    }
+
+    /** Runs the work the way the script asked: as the owner, or the way a person would see it */
+    private function person(\Closure $work, string $sql): mixed
+    {
+        $role = $this->session['role'] ?? '';
+        $claims = json_decode($this->session['request.jwt.claims'] ?? '', true);
+        $claims = is_array($claims) ? $claims : [];
+        $more = array_filter($this->session, fn ($value, $name) => $value !== '' && ! in_array($name, ['role', 'request.jwt.claims'], true), ARRAY_FILTER_USE_BOTH);
+        if ($role === '' && $claims === [] && $more === []) {
+            return $work();
+        }
+        $caller = new Caller($role === '' ? 'service_role' : $role, $claims + ($role === '' ? [] : ['role' => $role]), $more);
+        $this->look();
+        $this->project->useCatalog($this->catalog);
+        $this->engine->mayOrFail($caller, $sql);
+
+        return $this->engine->as($caller, $work);
+    }
+
+    // ------------------------------------------------------------------ rights and policies
+
+    private function rights(string $sql): void
+    {
+        $node = Parser::statement($sql);
+        if ($node['k'] !== 'grant') {
+            return;
+        }
+        $this->look();
+        $this->grant($node);
+        $this->changed = true;
+    }
+
+    private function policy(array $node): void
+    {
+        if ($node['k'] === 'drop') {
+            foreach ($node['names'] as $name) {
+                $table = $this->policyTable($node['table']);
+                $this->db->raw('drop policy '.(empty($node['if']) ? '' : 'if exists ').Db::quote(is_array($name) ? $name[1] : $name).' on '.$table);
+            }
+
+            return;
+        }
+        $table = $this->policyTable($node['table']);
+        if (str_starts_with($node['name'], Postgres::OWN) || str_starts_with((string) ($node['rename'] ?? ''), Postgres::OWN)) {
+            throw new SqlError('Names that start with "'.Postgres::OWN.'" belong to Socket', '42939');
+        }
+        $name = ['schema' => $node['table'][0] ?? 'public', 'name' => $node['table'][1]];
+        if ($node['k'] === 'create_policy') {
+            $this->db->raw(Postgres::policySql($name, $node));
+
+            return;
+        }
+        if ($node['rename'] !== null) {
+            $this->db->raw('alter policy '.Db::quote($node['name'])." on {$table} rename to ".Db::quote($node['rename']));
+
+            return;
+        }
+        // The parts that stay have to be known, because the roles stand inside them
+        $this->look();
+        foreach ($this->catalog->policies[$this->key($node['table'])] ?? [] as $policy) {
+            if ($policy['name'] === $node['name']) {
+                foreach (['roles', 'using', 'check'] as $part) {
+                    $policy[$part] = $node[$part] ?? $policy[$part];
+                }
+                [$using, $check] = Postgres::guarded($policy);
+                $this->db->raw('alter policy '.Db::quote($node['name'])." on {$table}".($using === null ? '' : " using ({$using})").($check === null ? '' : " with check ({$check})"));
+
+                return;
+            }
+        }
+        throw new SqlError("policy \"{$node['name']}\" for table \"{$node['table'][1]}\" does not exist", '42704');
+    }
+
+    private function policyTable(array $name): string
+    {
+        if (! $this->system && Catalog::isReserved($name[0] ?? 'public') && ! in_array($this->key($name), Applier::POLICY_TABLES, true)) {
+            throw new SqlError("The schema \"{$name[0]}\" belongs to Socket", '42501');
+        }
+
+        return Dump::name($name[0] ?? 'public', $name[1]);
+    }
+
+    // ------------------------------------------------------------------ extensions
+
+    /** Extensions of Supabase that Socket does itself, and the functions some of them need */
+    private const STAND_INS = [
+        'pg_cron' => '', 'pg_net' => '', 'supabase_vault' => '', 'pg_stat_statements' => '', 'pg_graphql' => '', 'http' => null, 'pgjwt' => null,
+        'uuid-ossp' => "create or replace function extensions.uuid_generate_v4() returns uuid language sql volatile as 'select pg_catalog.gen_random_uuid()'",
+        'moddatetime' => 'create or replace function extensions.moddatetime() returns trigger language plpgsql as $$ begin return jsonb_populate_record(new, jsonb_build_object(tg_argv[0], now())); end $$',
+    ];
+
+    private function extension(string $sql): void
+    {
+        $node = Parser::statement($sql);
+        $name = $node['name'];
+        $done = function () use ($name, $node) {
+            $this->catalog->extensions[$name] = ['schema' => $node['schema'], 'stands_in' => true];
+            $this->changed = true;
+        };
+        if ((self::STAND_INS[$name] ?? null) === '') {
+            $done();
+
+            return;
+        }
+        $schema = $node['schema'] ?? 'extensions';
+        try {
+            $this->db->transaction(function () use ($name, $schema) {
+                $this->db->raw('create schema if not exists '.Db::quote($schema));
+                $this->db->raw('create extension if not exists '.Db::quote($name).' with schema '.Db::quote($schema));
+            });
+        } catch (DbError $error) {
+            if (isset(self::STAND_INS[$name])) {
+                $this->db->raw(self::STAND_INS[$name]);
+                $done();
+
+                return;
+            }
+            $this->keep('extension', $name, $sql, 'This host does not offer it: '.$error->getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ blocks
+
+    /**
+     * A DO block runs in Postgres. Statements in it that need the roles are taken out, noted down
+     * when the block gets to them, and done right after it.
+     */
+    private function block(string $sql): void
+    {
+        $node = Parser::statement($sql);
+        $body = $node['body'];
+        $tokens = Lexer::tokens($body);
+        $text = '';
+        $at = 0;
+        $found = false;
+        $starts = true;
+        foreach ($tokens as $index => $token) {
+            $word = $token[0] === 'id' ? $token[1] : '';
+            $next = $tokens[$index + 1][1] ?? '';
+            $ours = $starts && $token[2] >= $at && (in_array($word, ['grant', 'revoke'], true) || ($next === 'policy' && in_array($word, ['create', 'alter', 'drop'], true)) || ($word === 'alter' && in_array($next, ['default', 'role', 'user'], true)) || ($word === 'create' && in_array($next, ['role', 'user', 'extension'], true)));
+            $dynamic = $starts && $token[2] >= $at && $word === 'execute';
+            if ($ours || $dynamic) {
+                for ($end = $index; $tokens[$end][0] !== 'end' && ! ($tokens[$end][0] === 'op' && $tokens[$end][1] === ';'); $end++) {
+                    if ($dynamic && $end > $index && $tokens[$end][0] === 'id' && in_array($tokens[$end][1], ['into', 'using'], true)) {
+                        break;
+                    }
+                }
+                $inside = substr($body, $tokens[$index + ($dynamic ? 1 : 0)][2], $tokens[$end][2] - $tokens[$index + ($dynamic ? 1 : 0)][2]);
+                $text .= substr($body, $at, $token[2] - $at).($dynamic ? "execute socket.instead({$inside}) " : 'perform socket.instead('.Dump::text($inside).')');
+                $at = $tokens[$end][2];
+                $found = true;
+            }
+            $starts = ($token[0] === 'op' && $token[1] === ';') || in_array($word, ['begin', 'then', 'else', 'loop'], true);
+        }
+        if (! $found) {
+            $this->person(fn () => $this->db->raw($sql), '');
+
+            return;
+        }
+        $this->db->raw('create temporary table if not exists socket_later (id serial, sql text not null) on commit drop');
+        $this->db->raw('delete from socket_later');
+        $this->person(fn () => $this->db->raw('do language '.Dump::id($node['language']).' '.Dump::text($text.substr($body, $at))), '');
+        foreach ($this->db->column('select sql from socket_later order by id') as $later) {
+            try {
+                $this->db->transaction(fn () => $this->statement($later));
+            } catch (DbError|SqlError $error) {
+                // Blocks are how scripts say "unless it is there already"
+                if ($error->sqlstate !== '42710') {
+                    throw $error;
+                }
+            }
+        }
+        $this->db->raw('delete from socket_later');
+    }
+}

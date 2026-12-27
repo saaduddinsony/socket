@@ -6,7 +6,7 @@ use Socket\Core\Db\Db;
 use Socket\Core\Db\DbError;
 use Socket\Core\Support\Json;
 
-/** Keeps the catalog. On MySQL as one document in a table, on Postgres by asking the database. */
+/** Keeps the catalog as one document in a table. On Postgres it is a copy, made again when the database changed. */
 final class Store
 {
     public function __construct(private Db $db, private string $prefix) {}
@@ -44,21 +44,40 @@ final class Store
     {
         $row = $this->db->one("select version, doc from {$this->table()} where id = 1".($lock ? ' for update' : ''));
         $catalog = Catalog::fromArray(Json::arrays($row['doc'] ?? null), (int) ($row['version'] ?? 0));
-        if (! $this->db->mysql) {
-            (new Postgres($this->db))->fill($catalog);
+
+        return $this->db->mysql ? $catalog : $this->check($catalog);
+    }
+
+    /** Whoever has the database's password can change it without Socket. Then it is read again, and closed again. */
+    private function check(Catalog $catalog): Catalog
+    {
+        $postgres = new Postgres($this->db);
+        if ($postgres->print() === $catalog->print) {
+            return $catalog;
+        }
+        if ($this->db->reading) {
+            $postgres->fill($catalog);
+
+            return $catalog;
         }
 
-        return $catalog;
+        return $this->db->transaction(function () use ($postgres) {
+            $row = $this->db->one("select version, doc from {$this->table()} where id = 1 for update");
+            $catalog = Catalog::fromArray(Json::arrays($row['doc'] ?? null), (int) ($row['version'] ?? 0));
+            if ($postgres->print() !== $catalog->print) {
+                $postgres->fill($catalog);
+                $postgres->close($catalog);
+                $catalog->print = $postgres->print();
+                $this->save($catalog);
+            }
+
+            return $catalog;
+        });
     }
 
     public function save(Catalog $catalog): void
     {
         $catalog->version++;
-        $data = $catalog->toArray();
-        if (! $this->db->mysql) {
-            // Postgres itself knows the rest
-            $data = array_intersect_key($data, array_flip(['grants', 'stored', 'policies', 'functions', 'step']));
-        }
-        $this->db->run("update {$this->table()} set version = ?, doc = ?, updated_at = ? where id = 1", [$catalog->version, Json::encode($data), gmdate('Y-m-d H:i:s')]);
+        $this->db->run("update {$this->table()} set version = ?, doc = ?, updated_at = ? where id = 1", [$catalog->version, Json::encode($catalog->toArray()), gmdate('Y-m-d H:i:s')]);
     }
 }

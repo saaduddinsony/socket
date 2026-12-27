@@ -2,6 +2,7 @@
 
 namespace Socket\Core\Schema;
 
+use Socket\Core\Engine\PostgresScript;
 use Socket\Core\Project;
 use Socket\Core\Sql\SqlError;
 
@@ -41,6 +42,8 @@ final class Setup
             }
             if ($db->mysql) {
                 Applier::prepare($db, $project->config['prefix']);
+            } else {
+                (new Postgres($db))->helpers(false);
             }
             $project->useCatalog(null);
             $at = $project->catalog()->step;
@@ -48,11 +51,16 @@ final class Setup
                 if ($number <= $at) {
                     continue;
                 }
-                $db->mysql ? (new Applier($project))->sql($sql, false, true) : (new Postgres($db))->setup($sql);
+                $db->mysql ? (new Applier($project))->sql($sql, false, true) : (new PostgresScript($project, $project->engine()))->run($sql, system: true);
                 $project->useCatalog(null);
                 $catalog = $project->store()->load();
                 $catalog->step = $number;
                 $store->save($catalog);
+                $project->useCatalog(null);
+            }
+
+            if (! $db->mysql) {
+                (new Postgres($db))->helpers(true);
                 $project->useCatalog(null);
             }
 
