@@ -250,3 +250,54 @@ describe('dropping tables that refer to each other', () => {
     expect(dropFk).toBeLessThan(dropChild)
   })
 })
+
+describe('dropping a table that a kept table points at', () => {
+  it('drops the kept table\u2019s foreign key but not the kept table itself', () => {
+    const fk = (table: string, name: string, ref: string): SnapshotObject => ({
+      kind: 'constraint',
+      schema: 'public',
+      table,
+      name,
+      def: { type: 'f', def: `FOREIGN KEY (ref_id) REFERENCES public.${ref}(id)` },
+    }) as SnapshotObject
+    const keeper = [table('keeper'), column('keeper', 'id', 'bigint'), column('keeper', 'ref_id', 'bigint')]
+    const dropped = [table('dropped'), column('dropped', 'id', 'bigint')]
+    // production has the keeper, its link, and the referenced table; the branch kept the
+    // keeper and its rows but removed the link and the table it pointed at
+    const target = snapshot(...keeper, fk('keeper', 'keeper_ref_fk', 'dropped'), ...dropped)
+    const source = snapshot(...keeper)
+    const result = plan(target, source, target)
+    const dropFk = result.sql.indexOf('DROP CONSTRAINT "keeper_ref_fk"')
+    const dropReferenced = result.sql.indexOf('DROP TABLE "public"."dropped"')
+    expect(dropFk).toBeGreaterThan(-1)
+    expect(dropReferenced).toBeGreaterThan(-1)
+    expect(dropFk).toBeLessThan(dropReferenced)
+    expect(result.sql).not.toContain('DROP TABLE "public"."keeper"')
+  })
+})
+
+describe('dropping interdependent tables in different schemas', () => {
+  it('drops the foreign key first across schemas', () => {
+    const obj = (o: SnapshotObject): SnapshotObject => o
+    const objs: SnapshotObject[] = [
+      obj({ kind: 'schema', name: 'app', def: { owner: 'postgres' } } as SnapshotObject),
+      obj({ kind: 'table', schema: 'app', name: 'parent', def: { owner: 'postgres', rls: false } } as SnapshotObject),
+      obj({ kind: 'column', schema: 'app', table: 'parent', name: 'id', order: 1, def: { type: 'bigint', notnull: true, default: null } } as SnapshotObject),
+      obj({ kind: 'table', schema: 'public', name: 'child', def: { owner: 'postgres', rls: false } } as SnapshotObject),
+      obj({ kind: 'column', schema: 'public', table: 'child', name: 'id', order: 1, def: { type: 'bigint', notnull: true, default: null } } as SnapshotObject),
+      obj({ kind: 'column', schema: 'public', table: 'child', name: 'parent_id', order: 2, def: { type: 'bigint', notnull: false, default: null } } as SnapshotObject),
+      obj({ kind: 'constraint', schema: 'public', table: 'child', name: 'child_app_parent_fk', def: { type: 'f', def: 'FOREIGN KEY (parent_id) REFERENCES app.parent(id)' } } as SnapshotObject),
+    ]
+    const full = snapshot(...objs)
+    const empty = snapshot()
+    const result = plan(full, empty, full)
+    const dropFk = result.sql.indexOf('DROP CONSTRAINT "child_app_parent_fk"')
+    const dropParent = result.sql.indexOf('DROP TABLE "app"."parent"')
+    const dropChild = result.sql.indexOf('DROP TABLE "public"."child"')
+    expect(dropFk).toBeGreaterThan(-1)
+    expect(dropParent).toBeGreaterThan(-1)
+    expect(dropChild).toBeGreaterThan(-1)
+    expect(dropFk).toBeLessThan(dropParent)
+    expect(dropFk).toBeLessThan(dropChild)
+  })
+})
