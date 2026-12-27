@@ -70,13 +70,13 @@ export const AnalyticsTableRow = ({
         </TableCell>
       ) : (
         <>
-          <TableCell className="text-foreground-light tabular-nums">
+          <TableCell className="text-foreground-light">
             {table.columns.length}
           </TableCell>
-          <TableCell className="text-foreground-light tabular-nums">
+          <TableCell className="text-foreground-light">
             {table.rows === null ? 'Not recorded' : table.rows.toLocaleString()}
           </TableCell>
-          <TableCell className="text-foreground-light tabular-nums whitespace-nowrap">
+          <TableCell className="text-foreground-light whitespace-nowrap">
             {table.sizeBytes === null ? 'Not recorded' : formatBytes(table.sizeBytes)}
           </TableCell>
           <TableCell className="whitespace-nowrap">

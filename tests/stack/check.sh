@@ -156,6 +156,8 @@ nearest_vectors() {
     '{"vectorBucketName":"embeddings","indexName":"docs","queryVector":{"float32":[0.9,0.1,0]},"topK":2}' |
     json "' '.join(v['key'] for v in d['vectors'])"
 }
+vector_tables() { docker exec "$1" psql -U postgres -qtAc "select count(*) from pg_tables where schemaname = 'storage_vectors'"; }
+in_default=$(vector_tables default-db)
 storage_json POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
 storage_json POST /vector/CreateIndex \
   '{"vectorBucketName":"embeddings","indexName":"docs","dataType":"float32","dimension":3,"distanceMetric":"cosine"}' >/dev/null
@@ -175,9 +177,8 @@ for path in /iceberg/bucket /iceberg/v1/lake/namespaces; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$api/storage/v1$path")
   case $code in 2*) fail "the default project's key opened $path of the new project" ;; esac
 done
-vector_tables() { docker exec "$1" psql -U postgres -qtAc "select count(*) from pg_tables where schemaname = 'storage_vectors'"; }
 [ "$(vector_tables "socket-$internal-db")" = 1 ] || fail "the vectors are not in the project's own database"
-[ "$(vector_tables default-db)" = 0 ] || fail "the default project's database holds vectors"
+[ "$(vector_tables default-db)" = "$in_default" ] || fail "the default project's database holds the new project's vectors"
 # The dashboard sees the same
 answer=$(studio GET "/api/platform/storage/$ref/vector-buckets/embeddings/indexes")
 [ "$(body_of "$answer" | json "(d['indexes'][0]['indexName'], d['indexes'][0]['dimension'])")" = "('docs', 3)" ] ||
