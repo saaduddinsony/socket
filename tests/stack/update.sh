@@ -8,6 +8,8 @@
 #
 # The "release" is this checkout under the number 99.0.0, served from this machine, with
 # the Studio image that already runs under that tag. Nothing is downloaded from GitHub.
+# SOCKET_RELEASE_SOURCE=<folder> builds the release from another checkout instead, to
+# update an install of an older version to the files of a newer one.
 # It replaces docker-compose.yml in place, so it is for a throwaway install only.
 # NEVER run it on a server that holds real data.
 set -euo pipefail
@@ -17,6 +19,7 @@ set -euo pipefail
 
 base=${SOCKET_URL:-http://localhost:8000}
 version=99.0.0
+source=${SOCKET_RELEASE_SOURCE:-.}
 port=8899
 jar=$(mktemp)
 work=$(mktemp -d)
@@ -56,7 +59,7 @@ step "Machine: $(uname -m)"
 step "Build release $version from this checkout and serve it from this machine"
 image=$(docker inspect -f '{{.Config.Image}}' default-studio)
 docker tag "$image" "${image%:*}:$version"
-python3 .github/scripts/build-release-bundle.py "$version" "$work/v$version" \
+python3 "$source/.github/scripts/build-release-bundle.py" "$version" "$work/v$version" \
   --url "https://github.com/saaduddinsony/socket/releases/tag/v$version" >/dev/null
 mkdir -p "$work/latest"
 cp "$work/v$version/socket-release.json" "$work/latest/"
@@ -77,6 +80,15 @@ step "A row that must still be there afterwards"
 docker exec default-db psql -U postgres -qtAc \
   "create table if not exists public.update_check (id int primary key, note text);
    insert into public.update_check values (1, 'before the update') on conflict do nothing;"
+
+step "An agent that must still be there afterwards"
+service=$(env_value SERVICE_ROLE_KEY)
+code=$(curl -sS -o "$work/agent.json" -w '%{http_code}' -X POST -H "apikey: $service" -H "Authorization: Bearer $service" \
+  -H 'Content-Type: application/json' -d '{"name": "update check"}' "$base/api/agents")
+[ "$code" = 201 ] || fail "creating an agent answered $code"
+agent=$(json "d['id']" <"$work/agent.json")
+tables_before=$(docker exec default-db psql -U postgres -qtAc "select version_num from ai.alembic_version")
+echo "agent $agent, AI tables at $tables_before"
 
 step "Studio offers the release"
 sign_in || fail "sign-in failed"
@@ -122,5 +134,16 @@ note=$(docker exec default-db psql -U postgres -qtAc "select note from public.up
 service=$(env_value SERVICE_ROLE_KEY)
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/api/agents/$agent")
+[ "$code" = 200 ] || fail "the agent answered $code after the update"
+tables_after=$(docker exec default-db psql -U postgres -qtAc "select version_num from ai.alembic_version")
+if [ "$tables_after" != "$tables_before" ]; then
+  # The AI tables changed, so they must have been saved first
+  saved=$(docker exec default-studio sh -c "ls /app/backups/ai 2>/dev/null | grep -c -- '-from-$tables_before.dump$'" || true)
+  [ "${saved:-0}" -ge 1 ] || fail "the AI tables went from $tables_before to $tables_after without a backup in ai/"
+  echo "AI tables $tables_before -> $tables_after, saved first"
+else
+  echo "AI tables stayed at $tables_after"
+fi
 
 printf '\nUpdate with the button works on %s.\n' "$(uname -m)"
