@@ -30,6 +30,10 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Cloudflare cache** · **[image]**
+
+- **New: clear a project's Cloudflare cache from Project Settings, General.** Connect a zone with a Cloudflare API token that has the Cache Purge permission, then clear the whole cache with one button after a change. The token is kept with the project’s other service keys, out of SQL, access tokens and backups; it is never shown again and nothing but Cloudflare’s own API is ever asked.
+
 **AI, deleting an agent** · **[config]** · **[image]**
 
 - **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The
