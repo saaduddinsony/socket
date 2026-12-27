@@ -38,7 +38,7 @@
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
   - Remote MySQL/cPanel connector via `mysql_fdw` with foreign schema auto-sync and live table/data explorer.
-- **Full Self-Hosted Database Branching**: a branch is a project stack of its own (database, sign-ins, API keys, files) that starts with production's structure, and a reviewed merge carries its changes to production. See "Database Branches and Merging". A branch per GitHub pull request and a custom address per branch are not built yet.
+- **Full Self-Hosted Database Branching**: a branch is a project stack of its own (database, sign-ins, API keys, files) that starts with production's structure, and a reviewed merge carries its changes to production. See "Database Branches and Merging". A connected GitHub repository gets a branch for each open pull request. A custom address per branch is not built yet.
 - **Native AI, RAG & Visual Workflows**:
   - Integrated Sources, RAG Knowledge Bases (`pgvector`, hybrid dense + sparse vectors, GraphIndex), Autonomous AI Agents, Orchestrations, and Runs.
   - StackAI/Opal-inspired infinite canvas **Workflows** (draggable Bencho expandable action cards, multiple Webhook/Response nodes, `Cmd+K` pill search).
@@ -77,7 +77,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 19 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -96,6 +96,7 @@
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
 18. `branch_merges` (every merge between a branch and its project: direction, the steps, the backup taken before, the result)
+19. `branch_github` (the GitHub repository whose pull requests get a branch each, with the access token encrypted)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -179,12 +180,12 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Update from production**: the same engine in the other direction (`direction: 'update'`), to bring a branch up to date.
 - **Routes**: `/api/v1/projects/<ref>/branches`, `/api/v1/branches/<id>`, `/api/platform/projects/<ref>/branches/<id>/merge` (GET preview, POST merge), `/api/platform/projects/<ref>/branches/merges` (history from `_socket_metadata.branch_merges`).
 - **Pages**: `BranchManagement/SocketBranches.tsx`, `SocketCreateBranchDialog.tsx`, `SocketMerge.tsx`.
+- **A branch for each GitHub pull request** (`branching/pull-requests.ts`, page `/project/<ref>/branches/pull-requests`): a project is given a repository (`owner/name`), a fine-grained access token and a migrations folder (default `supabase/migrations`). Socket asks GitHub once a minute; GitHub never calls Socket, so there is no webhook address and it works on a server the internet cannot reach. An open pull request gets a branch `pr-<number>` (never with production's data), one new branch per check. The SQL files the pull request adds directly in the folder run on the branch in name order, one transaction per file, each file once. The result goes to the pull request as the commit status "Socket branch". A closed or merged pull request's branch is deleted, but only after GitHub itself says it is closed. Production changes only through the reviewed merge. The token is stored encrypted (AES-256-GCM, key made from the server's JWT secret) in `_socket_metadata.branch_github` and never returned. `SOCKET_GITHUB_API_URL` points at a GitHub Enterprise Server (`https://<host>/api/v3`). Not built: a comment on the pull request, running seed files, and re-running a migration file that was edited after it ran (delete the branch and it is made again).
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branches of the older kind** (a copy of the tables in a schema of the same database, made before branches had a database of their own): kept and listed, with their data. They can be compared (added and removed tables) and deleted, not merged, and the page says so.
 - **Branch custom address, certificate, logs, reset, type switch**: a branch is reached at `<API address>/projects/<branch ref>`; nothing gives it a domain of its own, so these controls are shown only when `IS_PLATFORM` (`BranchManagement/BranchPanels.tsx`, `Overview.tsx`).
-- **A branch per GitHub pull request**: not built. The GitHub entry in the branch sidebar is hidden on self-hosted servers.
 - **Read replicas / Add Location**: `READ_REPLICAS_AVAILABLE = false` in `InfrastructureDiagramCanvas.tsx` hides the button and ignores replica boxes an older version kept in the browser. The drawing code stays for a real replica.
 - **Audit logs**: nothing records dashboard actions. `getSocketAuditLogs()` returns an empty list, `/account/audit` and `/org/[slug]/audit` redirect, and the account menu has no Audit Logs entry.
 - **Third-party auth** (Clerk, Firebase, Auth0, Cognito, WorkOS): no service checks such tokens. The tab is hidden, the page redirects to the providers list, and the API lists nothing and answers 501 to a write.

@@ -17,6 +17,12 @@ export const generateBranchMenu = (ref: string): ProductMenuGroup[] => {
           url: `/project/${ref}/branches/merge-requests`,
           items: [],
         },
+        {
+          name: 'Pull requests',
+          key: 'pull-requests',
+          url: `/project/${ref}/branches/pull-requests`,
+          items: [],
+        },
       ],
     },
   ]

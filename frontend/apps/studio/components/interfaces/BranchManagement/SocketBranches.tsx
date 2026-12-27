@@ -48,6 +48,7 @@ function BranchRow({ branch, onDelete }: { branch: SocketBranch; onDelete: () =>
             <span className="truncate text-sm text-foreground" title={branch.name}>
               {branch.name}
             </span>
+            {branch.pr_number ? <Badge variant="default">Pull request #{branch.pr_number}</Badge> : null}
             {ownStack ? (
               <BranchState branch={branch} />
             ) : (

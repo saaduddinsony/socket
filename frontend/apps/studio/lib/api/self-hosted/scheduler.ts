@@ -1,5 +1,6 @@
 import { runBackupIfDue } from './backups'
 import { failAbandonedBranches } from './branching/branches'
+import { syncAllPullRequests } from './branching/pull-requests'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
@@ -30,6 +31,9 @@ export function startScheduler() {
       console.error('Could not check the project stacks:', error)
     )
     failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
+    syncAllPullRequests().catch((error) =>
+      console.error('Could not check the pull requests:', error)
+    )
   }, TICK)
   shared.__socketScheduler.unref()
 }

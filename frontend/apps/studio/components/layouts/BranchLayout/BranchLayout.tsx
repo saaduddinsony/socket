@@ -17,7 +17,7 @@ const BranchProductMenu = () => {
   return (
     <>
       <ProductMenu page={page} menu={generateBranchMenu(projectRef)} />
-      {/* A branch per GitHub pull request is not built for self-hosted servers yet */}
+      {/* Self-hosted servers connect a repository on the Pull requests page instead */}
       {IS_PLATFORM && (
         <div className="px-6">
           <h3 className="text-sm font-mono text-foreground-lighter uppercase mb-3">Configure</h3>

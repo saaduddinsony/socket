@@ -284,6 +284,22 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS status_detail TEXT;
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS branch_of TEXT;
+    -- A branch made for a GitHub pull request: its number, and what was run on the branch
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS pr_number INT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS pr_state JSONB;
+
+    -- The repository whose pull requests get a branch each. The token is stored encrypted.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.branch_github (
+      project_ref TEXT PRIMARY KEY,
+      repo TEXT NOT NULL,
+      token_enc TEXT,
+      migrations_path TEXT NOT NULL DEFAULT 'supabase/migrations',
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      report_status BOOLEAN NOT NULL DEFAULT TRUE,
+      last_checked_at TIMESTAMPTZ,
+      last_error TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
 
     CREATE TABLE IF NOT EXISTS _socket_metadata.branch_merges (
       id BIGSERIAL PRIMARY KEY,
@@ -1834,7 +1850,7 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
              subdomain, custom_domain, ssl_status, api_url,
-             kind, stack_ref, status_detail, merged_at,
+             kind, stack_ref, status_detail, merged_at, pr_number, pr_state,
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE project_ref = $1
@@ -1899,6 +1915,9 @@ function branchIdentity(b: any) {
     kind: b.is_default ? 'main' : ownStack ? 'stack' : 'schema',
     status_detail: b.status_detail ?? null,
     merged_at: b.merged_at ?? null,
+    /** Set on a branch that was made for a GitHub pull request */
+    pr_number: b.pr_number ?? null,
+    pr_url: b.pr_state?.url ?? null,
     db_schema: b.db_schema,
     subdomain: address.subdomain,
     // The API of a branch with its own stack is a path of this server's API
@@ -2108,7 +2127,7 @@ export async function getSocketBranchByIdOrRef(branchIdOrRef: string): Promise<a
     query: `
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
-             kind, stack_ref, status_detail, merged_at,
+             kind, stack_ref, status_detail, merged_at, pr_number, pr_state,
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE id = $1 OR stack_ref = $1 OR name = $1 OR project_ref || '-' || name = $1

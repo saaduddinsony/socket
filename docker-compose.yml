@@ -240,6 +240,7 @@ services:
       SOCKET_BACKUP_RETENTION_DAYS: ${SOCKET_BACKUP_RETENTION_DAYS:-7}
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
+      SOCKET_GITHUB_API_URL: ${SOCKET_GITHUB_API_URL:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       AUTH_CONFIG_DIR: /app/auth-config
       # Request counts for the Observability pages

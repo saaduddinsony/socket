@@ -14,6 +14,7 @@ import { BackupUnavailableError, createBackup, getBackupStatus } from '../backup
 import {
   createSocketProject,
   deleteSocketProject,
+  ensureMetadataSchema,
   executeQuery,
   getProjectStack,
   getSocketProjectByRef,
@@ -74,9 +75,14 @@ const shared = globalThis as unknown as {
 const jobs = () => (shared.__socketBranchJobs ??= new Set<string>())
 const merges = () => (shared.__socketBranchMerges ??= new Set<string>())
 
+const query = branchQuery
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function query<T = any>(sql: string, parameters?: unknown[]): Promise<T[]> {
+/** A query on Socket's own tables */
+export async function branchQuery<T = any>(sql: string, parameters?: unknown[]): Promise<T[]> {
+  // After an update the first request may be this one: make sure the new columns exist
+  await ensureMetadataSchema()
   // Socket's own tables are in the default database, whatever project the request is about
   const { data, error } = await runWithDefaultStack(() =>
     executeQuery<T>({ query: sql, parameters })
@@ -232,8 +238,19 @@ async function finishBranch(id: string) {
 
     // 1. Wait for the stack
     const deadline = Date.now() + 15 * 60 * 1000
+    let stumbles = 0
     for (;;) {
-      const state = await refreshSocketProjectStatus(ref)
+      let state: Awaited<ReturnType<typeof refreshSocketProjectStatus>>
+      try {
+        state = await refreshSocketProjectStatus(ref)
+        stumbles = 0
+      } catch (error) {
+        // Two stacks that come up in the same second can both hand the gateway its new
+        // routes, and one of them is turned away. Asking again settles it.
+        if (++stumbles > 5 || Date.now() > deadline) throw error
+        await sleep(3000)
+        continue
+      }
       if (!state) throw new Error('The branch was removed while it was being made')
       if (state.status === 'ACTIVE_HEALTHY') break
       if (state.status === 'INIT_FAILED') {
