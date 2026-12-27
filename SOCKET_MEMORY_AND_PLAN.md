@@ -13,7 +13,7 @@
 | **GitHub Repo** | `https://github.com/saaduddinsony/socket` (branch: `main`, HEAD commit: `f83aa72`) |
 | **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:<version>` for x86 and ARM, published by `release.yml`; `latest` is the newest release and `edge` a build of `main`. `docker-compose.yml` names the version; `SOCKET_STUDIO_VERSION` in `.env` overrides it. The image includes the PostgreSQL 17 client tools. |
 | **Default Gateway Port** | Kong API Gateway on port `:8000` (routing Studio, GoTrue Auth, PostgREST, Storage, Realtime, and Socket AI Engine) |
-| **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`) |
+| **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`), OpenShip (`openship.json` → `deploy/openship/docker-compose.yml`) |
 | **Database Engine** | PostgreSQL 15 with `pgvector` and isolated `_socket_metadata` schema |
 
 ### Critical Safety Rules
@@ -104,6 +104,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Key Generator**: `gen-keys.py`
 - **Dokploy Template**: `templates/dokploy.json`
 - **Coolify Template**: `templates/coolify.yaml`
+- **OpenShip**: `openship.json` selects `deploy/openship/docker-compose.yml`, one service that starts the launcher (`frontend/apps/studio/provisioner/launch.mjs`). See "Platforms That Do Not Run Compose".
 - **Releases**: `.github/workflows/release.yml` (by hand, on `main`) publishes the Studio image for x86 and ARM under the number in `version.txt` and a GitHub release with `socket-release.json` and `socket-stack-<version>.tar.gz` (`.github/scripts/build-release-bundle.py`). `build-studio.yml` still publishes `latest` builds without a version number.
 
 ---
@@ -177,6 +178,15 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Related things are links**: `components/interfaces/AI/Shared/EntityLink.tsx` is the link with an optional hover preview. Use it wherever a page names an agent, knowledge base or source.
 - **First steps on the project home**: `ProjectHome/FirstStepsChecklist.tsx` ticks from the database (`FIRST_STEPS_SQL`), and hides itself when done or dismissed. No slide tour.
 - **What changed after an update**: `ProjectHome/WhatsNew.tsx` shows the first lines of the release notes once, when the browser last saw an older version and the notes are for the version now running.
+
+### Platforms That Do Not Run Compose (OpenShip)
+- **Why**: OpenShip (oblien/openship, tested with 2.1.2) reads a compose file into its own service list and starts the containers itself. It refuses host mounts unless the operator sets `OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true`, does not mount paths relative to the repository at all, names containers `openship-<project>-<service>` and volumes after the project, and drops `container_name`, `user`, `networks`, `cap_drop`, `read_only` and `depends_on` conditions. It also saves interpolated `environment:` values at import time, and passes every project variable to every service. The full `docker-compose.yml` cannot run there, and what it starts belongs to the OpenShip project.
+- **What the host-mount setting costs**: `OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true` is one switch for the whole OpenShip instance, not for one project. With it on, every author of a deployment there can mount any host path and the Docker socket, which is control of the server. OpenShip's own text calls it a setting for "an instance with trusted deployment authors". The README says so before the command. There is no narrower setting in 2.1.2; on a shared OpenShip server, Socket belongs on a server of its own.
+- **How**: OpenShip starts one service (`deploy/openship/docker-compose.yml`, image `docker:<pinned>-cli`, the only image there that runs as root). Its script starts the Studio image as a helper container `socket-launcher` that shares its network and runs `provisioner/launch.mjs` (pure parts in `launch-lib.mjs`).
+- **The launcher** downloads the release bundle of its own version (the newest release for an unnumbered build), writes it to `/opt/socket` (`SOCKET_INSTALL_DIR`), makes the keys (the same shapes as `gen-keys.py`) and runs the ordinary compose project `default` from that folder. So the install is exactly what `install.sh` makes: container names, volumes, compose labels, updater and project stacks all work unchanged. Then it joins `default-network` and passes every connection on port 8000 to `default-kong:8000`; until the install is ready it answers with a small "Socket is starting" page.
+- **Redeploy**: the launcher starts again and finds the install. It applies changed non-secret settings from the platform's variables, never a secret and never the version. If its image has a newer version number than the install, it makes a backup in Studio's container and asks the provisioner for the same update the Updates page runs. An older launcher never moves the install back.
+- **Safety**: the launcher never removes a container, volume or file. Deleting the OpenShip project removes only the launcher. A database volume without the `.env` that holds its keys stops the launcher with a message instead of new keys. If Socket already runs on the server from another folder, it is used as it is.
+- **Tested** (December 2026, OpenShip 2.1.2 in Compose mode): first install, redeploy, restart, update by redeploy, update from the dashboard, project delete and re-create, a project with its own stack, lost install folder, taken gateway port. Not tested: a real domain through OpenShip's edge (needs public DNS), and OpenShip's Git import, which asked for a GitHub connection.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
@@ -259,6 +269,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
+33. **A platform that starts containers itself gets the launcher, not the stack**: never adapt `docker-compose.yml` to OpenShip, and never put `environment:` values, relative mounts or more services into `deploy/openship/docker-compose.yml` (`tests/test_openship_launcher.py`). The launcher must stay unable to delete: it only starts, and it writes a secret exactly once.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
