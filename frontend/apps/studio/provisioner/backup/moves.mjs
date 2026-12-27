@@ -297,6 +297,10 @@ const MAY_WRITE = { PGOPTIONS: '-c default_transaction_read_only=off -c statemen
 export const rowsQuery = (schema, table, columns, whole) =>
   `select count(*)${whole ? `, coalesce(sum(hashtextextended(row(${columns.map((name) => `t.${ident(name)}`).join(', ')})::text, 0)::numeric), 0)` : ''} from only ${ident(schema)}.${ident(table)} t`
 
+/** Ends the connections that follow a database's changes. Runs inside its container. */
+const END_READERS =
+  "for p in /proc/[0-9]*; do grep -qs 'wal[s]ender' $p/cmdline && kill -TERM ${p#/proc/}; done; true"
+
 // ---------------------------------------------------------------------------
 // The jobs
 // ---------------------------------------------------------------------------
@@ -339,6 +343,24 @@ export function createMoves(tools) {
     docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
   const stop = (name, seconds = 60) =>
     docker('POST', `/containers/${name}/stop?t=${seconds}`, undefined, { allow: [304, 404] })
+  /**
+   * Stops a database container. Realtime follows every project from outside, comes back within
+   * seconds when it is sent away, and a database that stops waits until its last reader has
+   * everything. So readers still there after a moment are ended. They go on from the place that
+   * the database keeps for them, or from the start of the new one.
+   */
+  async function stopDatabase(name, seconds = 60) {
+    let stopped = false
+    const stopping = stop(name, seconds).finally(() => (stopped = true))
+    const letGo = async () => {
+      await sleep(3000)
+      while (!stopped) {
+        await execIn(name, ['sh', '-c', END_READERS], [], { user: '0' }).catch(() => {})
+        await sleep(1000)
+      }
+    }
+    await Promise.all([stopping, letGo()])
+  }
   const start = (name) =>
     docker('POST', `/containers/${name}/start`, undefined, { allow: [304, 404] })
   const renameContainer = (name, to) => docker('POST', `/containers/${name}/rename?name=${to}`)
@@ -819,7 +841,7 @@ export function createMoves(tools) {
     await remove(names.building)
     if (record.ref === 'default') {
       if (await exists(note())) {
-        await stop(names.address)
+        await stopDatabase(names.address)
         await markMoved(null)
       }
       await remove(names.database)
@@ -1085,11 +1107,11 @@ export function createMoves(tools) {
       if (ref === 'default') {
         await create(names.database, body)
         await waitReady(names.database, 300)
-        await stop(names.address)
+        await stopDatabase(names.address)
         await markMoved(movedNote({ ...names, major: target }))
         await start(names.address)
       } else {
-        await stop(names.address)
+        await stopDatabase(names.address)
         await renameContainer(names.address, names.before)
         await create(names.address, body)
       }
@@ -1186,8 +1208,8 @@ export function createMoves(tools) {
       // Every step looks first whether it was done already: a worker that was cut off goes on here
       await status.start('switch')
       if (ref === 'default') {
-        await stop(names.address)
-        await stop(names.database, 120)
+        await stopDatabase(names.address)
+        await stopDatabase(names.database, 120)
         await markMoved(null)
         await start(names.address)
       } else if (majorOf((await inspectContainer(names.address))?.Config?.Image) !== record.from.major) {
@@ -1202,7 +1224,7 @@ export function createMoves(tools) {
           labels: { 'socket.project': ref, 'socket.role': 'db' },
         })
         if (!(await inspectContainer(names.before))) {
-          await stop(names.address, 120)
+          await stopDatabase(names.address, 120)
           await renameContainer(names.address, names.before)
         }
         await remove(names.address)

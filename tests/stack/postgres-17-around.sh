@@ -289,4 +289,45 @@ ok "deleting the project" "$(studio DELETE "/api/platform/projects/$ref")"
 [ -z "$(docker ps -aq --filter "name=socket-$branch_ref")" ] || fail "the branch of the deleted project still runs"
 echo "the project's branch went with it"
 
+step "A project on 15 on a joined server: it says that it cannot move, and a copy of it stays on 15"
+network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' default-kong | awk '{print $1}')
+docker rm -f socket-node >/dev/null 2>&1 || true
+docker volume rm socket-node >/dev/null 2>&1 || true
+answer=$(studio POST /api/self-hosted/servers "{\"name\":\"Around check $(date +%s)\",\"location\":\"Frankfurt, Germany\",\"coordinates\":\"50.11,8.68\",\"hub\":\"http://default-kong:8000\"}")
+ok "adding a server" "$answer"
+server=$(body_of "$answer" | json "d['server']['id']")
+command=$(body_of "$answer" | json "d['command']")
+eval "${command/docker run -d/docker run -d --network $network}" >/dev/null
+for attempt in $(seq 40); do
+  [ "$(body_of "$(studio GET /api/self-hosted/servers)" | json "next((s['state'] for s in d['servers'] if s['id'] == '$server'), 'missing')")" = connected ] && break
+  [ "$attempt" -lt 40 ] || fail "the joined server did not connect"
+  sleep 2
+done
+answer=$(studio POST /api/platform/projects "{\"name\":\"Around far\",\"organization_slug\":\"default\",\"server_id\":\"$server\",\"postgres_engine\":\"15\"}")
+ok "creating a project on the joined server" "$answer"
+ref=$(body_of "$answer" | json "d['ref']")
+db=socket-$(body_of "$answer" | json "d.get('internal_ref') or d['ref']")-db
+wait_ready "$ref"
+[ "$(major)" = 15 ] || fail "the project on the joined server is on $(major)"
+in_db "create table public.notes (id int primary key, body text); insert into public.notes values (1, 'far away')"
+answer=$(postgres)
+body_of "$answer" | json "d['unavailable']" | grep -q 'joined server' || fail "the page does not say why it cannot move: $answer"
+answer=$(postgres POST '{"action":"check"}')
+[[ $(status_of "$answer") = 4?? ]] && grep -q 'joined server' <<<"$answer" || fail "checking a project on a joined server answered $answer"
+answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Around near"}')
+ok "copying the project to the main server" "$answer"
+for attempt in $(seq 100); do
+  answer=$(studio GET "/api/platform/projects/$ref/copy")
+  state=$(body_of "$answer" | json "d['copy']['state']" 2>/dev/null || true)
+  [ "$state" = done ] && break
+  [ "$state" != failed ] && [ "$attempt" -lt 100 ] || fail "the copy is $state: $(body_of "$answer")"
+  sleep 3
+done
+near=$(body_of "$answer" | json "d['copy']['targetId']")
+near_db=$(body_of "$answer" | json "d['copy']['targetRef']")
+[ "$(docker exec "socket-$near_db-db" psql -XqAt -U postgres -d postgres -c "select current_setting('server_version_num')::int / 10000 || ' ' || body from public.notes")" = "15 far away" ] || fail "the copy is not on 15 with the data"
+ok "deleting the copy" "$(studio DELETE "/api/platform/projects/$near")"
+ok "deleting the project on the joined server" "$(studio DELETE "/api/platform/projects/$ref")"
+docker rm -f socket-node >/dev/null
+
 printf '\nA project moves to Postgres 17 and back with everything around it on %s.\n' "$(uname -m)"
