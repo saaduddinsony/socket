@@ -79,6 +79,8 @@ interface Palette {
   shadow: string
   /** Air around the photographed Earth: red, green, blue and strength, each 0..1. */
   air: [number, number, number, number]
+  /** Greys of the photographed Earth: water, the darkest land, the brightest land. */
+  tone: [number, number, number]
 }
 
 // The canvas cannot read Tailwind tokens, so the two themes are spelled out here.
@@ -93,7 +95,8 @@ const PALETTES: Record<'dark' | 'light', Palette> = {
     glow: 'rgba(255, 255, 255, 0.13)',
     highlight: 'rgba(255, 255, 255, 0.10)',
     shadow: 'rgba(0, 0, 0, 0.62)',
-    air: [0.42, 0.66, 1, 0.55],
+    air: [0.75, 0.75, 0.75, 0.3],
+    tone: [0.09, 0.3, 0.92],
   },
   light: {
     oceanLit: '#ffffff',
@@ -105,7 +108,8 @@ const PALETTES: Record<'dark' | 'light', Palette> = {
     glow: 'rgba(0, 0, 0, 0.10)',
     highlight: 'rgba(255, 255, 255, 0.16)',
     shadow: 'rgba(0, 0, 0, 0.26)',
-    air: [0.3, 0.52, 0.95, 0.4],
+    air: [0.55, 0.55, 0.55, 0.3],
+    tone: [0.97, 0.16, 0.6],
   },
 }
 
@@ -235,7 +239,7 @@ export function ServerGlobe({
       .clipAngle(90)
     const earth = earthReady ? earthRef.current : null
     if (earth) {
-      earth.render({ width, height, ratio, radius, rotation: state.rotation, glow: palette.air })
+      earth.render({ width, height, ratio, radius, rotation: state.rotation, glow: palette.air, tone: palette.tone })
     } else {
       drawGlobe(context, geoPath(projection, context), { cx, cy, radius, palette, land, graticule })
     }
