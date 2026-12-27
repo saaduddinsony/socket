@@ -87,6 +87,11 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/read-only.sh
 
+      - name: Sign in as people with each role, and try what each may not do
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/team.sh
+
       # A stand-in answers for the model provider, so no key is needed
       # Also after a failure above, which says nothing about the AI service
       - name: Ask about a PDF and check the page the answer names
