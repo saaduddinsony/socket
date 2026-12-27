@@ -50,10 +50,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           const projectName = String(body.projectName ?? '').trim()
           if (!projectName) throw new Error('The new project needs a name')
           await requireAdministratorOf(req, body.organizationSlug || DEFAULT_ORGANIZATION_SLUG)
-          await restoreToNewProject(what, projectName, async (wanted) => {
+          await restoreToNewProject(what, projectName, async (wanted, postgres) => {
             const created = await createSocketProject({
               name: wanted,
               organizationSlug: body.organizationSlug,
+              postgres,
             })
             await waitForProjectStack(created.ref)
             return created

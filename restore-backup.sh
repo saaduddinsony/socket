@@ -114,6 +114,14 @@ else
 fi
 
 database=$(docker exec "$DB" printenv POSTGRES_DB)
+# After a move to another Postgres version from the dashboard, the default project's database
+# runs in a container of its own and $DB passes connections on to it.
+server=$DB
+if [ -z "$project" ]; then
+  moved=$(docker exec "$DB" sed -n 's/.*"host": *"\([a-z0-9-]*\)".*/\1/p' \
+    /var/lib/postgresql/data/socket-moved-to 2>/dev/null || true)
+  if [ -n "$moved" ]; then server=$moved; fi
+fi
 old_database="${database}_before_$(date -u +%Y%m%d_%H%M%S)"
 
 # Backups are written by the pg_dump inside Studio, which is newer than the tools in
@@ -121,54 +129,18 @@ old_database="${database}_before_$(date -u +%Y%m%d_%H%M%S)"
 # anything is stopped.
 [ "$(docker inspect -f '{{.State.Running}}' "$STUDIO" 2>/dev/null)" = true ] ||
   fail "The $STUDIO container has to be running to read the backup."
-trap 'rm -rf "$work_dir"; docker exec "$STUDIO" rm -f /tmp/socket-restore.dump /tmp/socket-restore.toc; docker exec "$DB" rm -f /tmp/socket-restore.sql' EXIT
-docker exec -i "$STUDIO" sh -c 'umask 077; cat > /tmp/socket-restore.dump' <"$work_dir/backup.dump"
+copy=/tmp/socket-restore-$$.dump
+trap 'rm -rf "$work_dir"; docker exec "$STUDIO" rm -f "$copy"; docker exec "$DB" rm -f /tmp/socket-restore.sql' EXIT
+docker exec -i "$STUDIO" sh -c "umask 077; cat > $copy" <"$work_dir/backup.dump"
 
-# pg_graphql creates graphql_public.graphql() through an event trigger, which a
-# restore adds last. Skip the grants on it and create the extension again after.
-# transaction_timeout and \restrict are only known to newer servers and tools.
-docker exec -i "$STUDIO" sh -s <<'SH' >"$work_dir/restore.sql" || fail "This is not a readable backup. Nothing was changed."
-set -eu
-dump=/tmp/socket-restore.dump
-toc=/tmp/socket-restore.toc
-pg_restore --list $dump >$toc.all
-grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' $toc.all >$toc
-# Message queues: see withoutLostQueues in provisioner/backup/lib.mjs. An older Studio lacks it.
-node -e 'const { readFileSync, writeFileSync } = require("node:fs")
-const [toc, sql] = process.argv.slice(1)
-const backup = "/app/apps/studio/provisioner/backup/"
-import(backup + "lib.mjs").then((lib) => {
-  if (!lib.withoutLostQueues) return writeFileSync(sql, "")
-  const { toc: kept, lostQueues } = lib.withoutLostQueues(readFileSync(toc, "utf8"))
-  writeFileSync(toc, kept)
-  writeFileSync(sql, lib.queuesSql(readFileSync(backup + "after-restore.sql", "utf8"), lostQueues))
-})' $toc $toc.queues
-# Event triggers and publications of a project's owner need a hand: see withOwners in
-# provisioner/backup/lib.mjs
-owned='^[0-9]+; [0-9]+ [0-9]+ (COMMENT - )?(EVENT TRIGGER|PUBLICATION|PUBLICATION TABLE|PUBLICATION TABLES IN SCHEMA) '
-grep -E "$owned" $toc >$toc.owned || true
-grep -vE "$owned" $toc >$toc.all
-mv $toc.all $toc
-pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
-echo
-cat $toc.queues
-echo
-if [ -s $toc.owned ]; then
-  pg_restore --use-list=$toc.owned --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )' |
-    node -e 'import("/app/apps/studio/provisioner/backup/lib.mjs").then(({ withOwners }) => {
-      const sql = require("node:fs").readFileSync(0, "utf8")
-      process.stdout.write(withOwners ? withOwners(sql) : sql)
-    })'
-fi
-rm -f $toc.owned $toc.queues
-if grep -q ' EXTENSION - pg_graphql ' $toc; then
-  echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
-  # The right to use its schema counts as part of the extension, so a backup leaves it
-  # out, unless a person changed it (graphqlTail in provisioner/backup/lib.mjs)
-  grep -q ' ACL - SCHEMA graphql_public ' $toc ||
-    echo 'grant usage on schema graphql_public to anon, authenticated, service_role;'
-fi
-SH
+# The same rules as a restore from the dashboard: which parts of a backup come last, what a
+# newer Postgres needs, and which backups this database cannot read.
+version=$(db_psql "$database" -c "select current_setting('server_version_num')::int / 10000" </dev/null)
+db_psql "$database" -c 'select name from pg_available_extensions' </dev/null >"$work_dir/extensions"
+docker exec -i -w /app/apps/studio "$STUDIO" \
+  node provisioner/backup/restore-sql.mjs "$copy" "$version" \
+  <"$work_dir/extensions" >"$work_dir/restore.sql" ||
+  fail "This backup cannot be restored here. Nothing was changed."
 [ -s "$work_dir/restore.sql" ] || fail "This is not a readable backup. Nothing was changed."
 docker exec -i "$DB" sh -c 'umask 077; cat > /tmp/socket-restore.sql' <"$work_dir/restore.sql"
 
@@ -262,7 +234,7 @@ SQL
 restore_database || undo
 
 # The background workers of pg_net and pg_cron still look at the old database
-docker restart "$DB" >/dev/null
+docker restart "$server" >/dev/null
 for _ in $(seq 60); do
   if docker exec "$DB" pg_isready -q -h localhost; then break; fi
   sleep 1

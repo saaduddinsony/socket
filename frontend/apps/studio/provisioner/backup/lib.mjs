@@ -5,6 +5,8 @@ import path from 'node:path'
 
 import { DATA_BUCKET } from '../iceberg-catalog.mjs'
 
+import { goneExtensions, goneMessage } from '../postgres.mjs'
+
 export const BACKUP_NAME =
   /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual|moment)\.dump$/
 export const PROJECT_REF = /^[a-z][a-z0-9]{3,39}$/
@@ -167,36 +169,6 @@ end $socket$;`
 }
 
 /**
- * Backups made before Socket kept message queues name them and hold neither their tables nor
- * their messages. Those lines could not be restored, so they are left out, and the queues are
- * made again, empty.
- */
-export function withoutLostQueues(toc) {
-  const queue = / (ACL|SEQUENCE SET) pgmq (?:TABLE |SEQUENCE )?([qa]_[a-z0-9_]+?)(_msg_id_seq)? /
-  const kept = new Set([...toc.matchAll(/ TABLE pgmq ([qa]_[a-z0-9_]+) /g)].map(([, name]) => name))
-  const lost = new Set()
-  const lines = toc.split('\n').filter((line) => {
-    const [, , name] = queue.exec(line) ?? []
-    if (!name || kept.has(name)) return true
-    lost.add(name.slice(2))
-    return false
-  })
-  return { toc: lines.join('\n'), lostQueues: [...lost] }
-}
-
-/**
- * What a filled database needs for its message queues, before any event trigger of a person is
- * there. `script` is the text of after-restore.sql.
- */
-export const queuesSql = (script, lostQueues) =>
-  [
-    script,
-    ...lostQueues.map(
-      (queue) => `set role postgres; select pgmq.create(${literal(queue)}); reset role;`
-    ),
-  ].join('\n')
-
-/**
  * The lines of `pg_restore --list`, split for a restore into a fresh database.
  *
  * Left out: graphql_public.graphql(), which pg_graphql makes itself through an event trigger
@@ -205,26 +177,105 @@ export const queuesSql = (script, lostQueues) =>
  * `late` is pg_cron with its jobs. PostgreSQL has it in one database only, the one named in
  * its settings, so it is restored after the new database has taken that name.
  *
- * `owned` is what `withOwners` has to look at first.
+ * `owned` is what `withOwners` has to look at: event triggers and publications of the project's
+ * owner. They come after everything else, because the triggers would react to it.
  */
 export function filterToc(toc) {
   const skip =
     / (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public /
   const cron =
     / EXTENSION - pg_cron | COMMENT - EXTENSION pg_cron | (ACL|COMMENT) - SCHEMA cron | (DEFAULT ACL|ACL|COMMENT|POLICY|ROW SECURITY|TABLE DATA|SEQUENCE SET) cron /
-  const { toc: found, lostQueues } = withoutLostQueues(toc)
-  const lines = found.split('\n').filter((line) => !skip.test(line))
+  // The permissions of a message queue whose table is not in the backup, which backups made
+  // before Socket kept queues have. Restoring those needs the queue, so it is made again, empty.
+  const queue = / (ACL|SEQUENCE SET) pgmq (?:TABLE |SEQUENCE )?([qa]_[a-z0-9_]+?)(_msg_id_seq)? /
+  const queueTables = new Set(
+    [...toc.matchAll(/ TABLE pgmq ([qa]_[a-z0-9_]+) /g)].map(([, name]) => name)
+  )
+  const emptyQueues = new Set()
+  // Permissions on functions that the backup does not define: they belong to an extension, and
+  // another version of it may have them with other arguments. They are restored one by one.
+  const defined = new Set(
+    [...toc.matchAll(/^\d+; \d+ \d+ (?:FUNCTION|PROCEDURE|AGGREGATE) (\S+) ([^(]+)\(/gm)].map(
+      ([, schema, name]) => `${schema} ${name}`
+    )
+  )
+  const ofExtension = []
+  const lines = toc.split('\n').filter((line) => {
+    if (skip.test(line)) return false
+    const [, , name] = queue.exec(line) ?? []
+    if (!name || queueTables.has(name)) return true
+    emptyQueues.add(name.slice(2))
+    return false
+  }).filter((line) => {
+    const [, schema, name] = / ACL (\S+) (?:FUNCTION|PROCEDURE|AGGREGATE) ([^(]+)\(/.exec(line) ?? []
+    if (!name || schema === 'cron' || defined.has(`${schema} ${name}`)) return true
+    ofExtension.push(line)
+    return false
+  })
   const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
   const isLate = (line) => hasCron && !line.startsWith(';') && cron.test(line)
-  const isOwned = (line) => !line.startsWith(';') && NEEDS_SUPERUSER_OWNER.test(line)
+  // Those of the database image have to be there earlier: some extensions rely on them
+  const isOwned = (line) =>
+    !line.startsWith(';') &&
+    NEEDS_SUPERUSER_OWNER.test(line) &&
+    !/ EVENT TRIGGER .* supabase_admin *$/.test(line)
   return {
     toc: lines.filter((line) => !isLate(line) && !isOwned(line)).join('\n'),
     owned: lines.some(isOwned) ? lines.filter(isOwned).join('\n') + '\n' : null,
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
-    lostQueues,
+    /** What a restore ends with for GraphQL, or nothing without it */
+    graphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)) ? graphqlTail(toc) : '',
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
+    /** The Postgres version the backup is from, or null when it does not say */
+    major: Number(/^;\s+Dumped from database version: (\d+)/m.exec(toc)?.[1]) || null,
+    extensions: [...toc.matchAll(/ EXTENSION - (\S+) *$/gm)].map(([, name]) => name),
+    emptyQueues: [...emptyQueues],
+    ofExtension: ofExtension.length ? ofExtension.join('\n') + '\n' : null,
   }
+}
+
+/**
+ * Permissions as pg_restore writes them, each on its own: one on a function that is not there
+ * is left out, and the others are kept. Only for text that holds nothing but permissions.
+ */
+export const eachPermission = (text) =>
+  String(text).replace(
+    /^(GRANT|REVOKE) .* ON (FUNCTION|PROCEDURE) .*;$/gm,
+    (statement) =>
+      `do $socket$ begin ${statement} exception when undefined_function or undefined_object or invalid_schema_name then null; end $socket$;`
+  )
+
+/**
+ * SQL that follows a restore, in the same transaction.
+ * @param {ReturnType<typeof filterToc>} parts
+ * @param {object} read
+ * @param {string} read.script                          the text of after-restore.sql
+ * @param {(toc: string) => Promise<string>} read.entries  some entries of the backup, as SQL
+ */
+export async function tailSql(parts, { script, entries }) {
+  const lines = []
+  if (parts.ofExtension) lines.push(eachPermission(await entries(parts.ofExtension)))
+  lines.push(script, parts.graphql)
+  // Backups from before Socket kept queues name them and do not hold their messages
+  for (const queue of parts.emptyQueues) {
+    lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)
+  }
+  if (parts.owned) lines.push(withOwners(await entries(parts.owned)))
+  return lines.join('\n')
+}
+
+/** Why a backup cannot be read by the database it is for, or null. */
+export function whyNotHere({ major, extensions, here, available }) {
+  if (major && major > here) {
+    return `This backup is from Postgres ${major}, and this project runs Postgres ${here}, which cannot read it. Move the project to Postgres ${major} first, or restore the backup into a new project.`
+  }
+  const has = new Set(available)
+  const gone = extensions.filter((name) => !has.has(name))
+  if (!gone.length) return null
+  return goneExtensions(gone, here).length === gone.length
+    ? goneMessage(gone, here)
+    : `This database cannot have these extensions, which the backup needs: ${gone.join(', ')}.`
 }
 
 /** Schemas a project cannot run without. */
@@ -286,6 +337,13 @@ export function rolesSql({ roles, known, members, settings = [], database }) {
     if (![role, member].every((name) => has.has(name) || made.has(name))) continue
     lines.push(`grant ${ident(role)} to ${ident(member)}${admin ? ' with admin option' : ''};`)
   }
+  // Since Postgres 16 `postgres` may change only the roles it was given the right to
+  for (const name of made) {
+    const grant = `grant ${ident(name)} to postgres with admin true, inherit false, set false`
+    lines.push(
+      `do $socket$ begin if current_setting('server_version_num')::int >= 160000 then execute ${literal(grant)}; end if; end $socket$;`
+    )
+  }
   for (const { role, inDatabase, setting } of settings) {
     if (OWN_SETTINGS.test(setting.slice(0, setting.indexOf('=')))) continue
     if (role !== null && !has.has(role) && !made.has(role)) continue
@@ -340,6 +398,12 @@ export function jobIsAlive(job, now, staleAfterMs = 90_000) {
 /** Inside the database's settings volume, which is the only place both it and the worker see. */
 export const WAL_FOLDER = 'socket-wal'
 export const WAL_FOLDER_IN_DB = `/etc/postgresql-custom/${WAL_FOLDER}`
+/**
+ * Shell text that runs WAL-G: the image's own, or the copy Socket put into the folder. The
+ * copy comes with its libraries, because the image may be of another kind of Linux.
+ */
+export const walgCommand = (folder = WAL_FOLDER_IN_DB) =>
+  `$(command -v wal-g || echo ${folder}/bin/lib/loader --library-path ${folder}/bin/lib ${folder}/bin/wal-g)`
 const BLOCK_BEGIN = '# socket-pitr begin (written by Socket, do not edit)'
 const BLOCK_END = '# socket-pitr end'
 
@@ -359,7 +423,8 @@ export function walSettings(text, enabled) {
     ? [
         BLOCK_BEGIN,
         'archive_mode = on',
-        `archive_command = '${WAL_FOLDER_IN_DB}/archive.sh %p'`,
+        // Before the script is there, as after a move, the pieces wait
+        `archive_command = 'test -x ${WAL_FOLDER_IN_DB}/archive.sh && ${WAL_FOLDER_IN_DB}/archive.sh %p'`,
         'archive_timeout = 60',
         BLOCK_END,
       ]
@@ -387,7 +452,7 @@ if [ "\${used:-0}" -ge "$MAX_KB" ] || [ "\${free:-0}" -le "$MIN_FREE_KB" ]; then
   date -u +%Y-%m-%dT%H:%M:%SZ > "$D/gap"
   exit 0
 fi
-WALG_FILE_PREFIX="$D/archive" /usr/local/bin/wal-g wal-push "$1" >> "$D/push.log" 2>&1
+WALG_FILE_PREFIX="$D/archive" ${walgCommand()} wal-push "$1" >> "$D/push.log" 2>&1
 code=$?
 # The log of this command itself may not grow without end either
 [ "$(stat -c %s "$D/push.log" 2>/dev/null || echo 0)" -gt 1048576 ] && : > "$D/push.log"

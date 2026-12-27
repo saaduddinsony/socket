@@ -73,6 +73,8 @@ for attempt in $(seq 60); do
   sleep 5
 done
 project_db=$(docker ps --format '{{.Names}}' | grep -E '^socket-.*-db$' | head -n 1)
+postgres_version() { sql default-db "show server_version"; sql "$project_db" "show server_version"; }
+postgres_before=$(postgres_version)
 sql "$project_db" "create table public.kept (id int primary key); insert into public.kept select generate_series(1, 300)"
 project_key=$(studio GET "/api/platform/projects/$ref/connection" | json "d['service_role_key']")
 echo "agent $agent, AI tables at $ai_before, project $ref"
@@ -112,6 +114,8 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "the project's Data API counts '$rows' rows"
   sleep 3
 done
+# Only a person moves a database to another version of Postgres
+[ "$(postgres_version)" = "$postgres_before" ] || fail "Postgres changed from $postgres_before to $(postgres_version)"
 sql default-db "create table public.after_update (id int); drop table public.after_update"
 echo "rows, user, file, agent and project are all there; AI tables $ai_before -> $ai_after"
 printf '\nMoving a published release to this checkout works on %s (%s).\n' "$(uname -m)" "$way"

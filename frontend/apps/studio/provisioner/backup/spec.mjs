@@ -1,5 +1,7 @@
 // What a backup worker container is made of. Pure functions: no Docker, no network.
 
+import { assertMajor, NEWEST_POSTGRES } from '../postgres.mjs'
+import { MOVE_JOBS, RESUMES } from './moves.mjs'
 import { assertBackupName, assertDroppableSchemas, assertMoment, assertRef } from './lib.mjs'
 
 const TYPES = [
@@ -12,9 +14,10 @@ const TYPES = [
   'pitr-on',
   'pitr-off',
   'pitr-tick',
+  ...MOVE_JOBS,
 ]
 /** Jobs that reach into the database container or restart it, which takes the Docker socket. */
-const WITH_DOCKER = ['restore', 'undo', 'pitr-on', 'pitr-off', 'pitr-tick']
+const WITH_DOCKER = ['restore', 'undo', 'pitr-on', 'pitr-off', 'pitr-tick', ...MOVE_JOBS]
 /** Settings of Studio that the worker follows too. */
 const PASSED_ON =
   /^(SOCKET_BACKUP_[A-Z_]+|SOCKET_RESTORE_[A-Z_]+|SOCKET_PITR_[A-Z_]+|SOCKET_VERSION)$/
@@ -31,7 +34,18 @@ export function checkBackupJobRequest(input) {
     ref,
     usesDocker: WITH_DOCKER.includes(type),
     // Jobs that report through a file of their own and not as steps on the page
-    quiet: ['offsite-test', 'offsite-list', 'delete', 'pitr-off', 'pitr-tick'].includes(type),
+    quiet: [
+      'offsite-test',
+      'offsite-list',
+      'delete',
+      'pitr-off',
+      'pitr-tick',
+      'postgres-check',
+      'postgres-cleanup',
+    ].includes(type),
+  }
+  if (type === 'postgres-check' || type === 'postgres-move') {
+    job.postgres = assertMajor(input?.postgres ?? NEWEST_POSTGRES)
   }
   if (type === 'backup') {
     job.kind = input?.kind === 'scheduled' ? 'scheduled' : 'manual'
@@ -127,8 +141,18 @@ const volumeAt = (container, destination) =>
  * @param {{db: object, storage: object | null}} input.target  the project's containers
  * @param {{db: object, storage: object | null} | null} input.source  the project a backup comes from, when it is another one
  * @param {string} input.network  the network the stack shares
+ * @param {string | null} [input.firstData]  the data volume of the default database service, for a move of the default project
  */
-export function buildBackupJob({ job, prefix, self, studio, target, source, network }) {
+export function buildBackupJob({
+  job,
+  prefix,
+  self,
+  studio,
+  target,
+  source,
+  network,
+  firstData = null,
+}) {
   const studioEnv = envToMap(studio.Config?.Env)
   const backupDir = studioEnv.get('SOCKET_BACKUP_DIR') || '/app/backups'
   const backups = volumeAt(studio, backupDir)
@@ -152,6 +176,7 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   // The key of the other project's Vault, without which its secrets cannot be read
   const sourceDbConfig = source ? volumeAt(source.db, '/etc/postgresql-custom') : null
   const writes = WITH_DOCKER.includes(job.type)
+  const moves = MOVE_JOBS.includes(job.type)
 
   const binds = [`${backups}:/backups`]
   // A backup adds second names for files inside the storage volume, so it writes there too
@@ -163,6 +188,8 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   if (sourceDbConfig) binds.push(`${sourceDbConfig}:/source-db-config:ro`)
   if (dbConfig) binds.push(`${dbConfig}:/db-config${writes ? '' : ':ro'}`)
   if (authConfig) binds.push(`${authConfig}:/auth-config${writes ? '' : ':ro'}`)
+  // The note that the default project's data has moved is a file in its first data volume
+  if (moves && firstData) binds.push(`${firstData}:/first-data`)
   if (job.usesDocker) {
     const socket =
       (self.HostConfig?.Binds ?? [])
@@ -175,7 +202,10 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
     `SOCKET_JOB_TYPE=${job.type}`,
     `SOCKET_JOB_REF=${job.ref}`,
     `SOCKET_DEFAULT_PREFIX=${prefix}`,
-    `PGHOST=${target.db.Name.replace(/^\//, '')}`,
+    // The name every service of the project uses, whichever container its database is in
+    `PGHOST=${job.ref === 'default' ? `${prefix}db` : `socket-${job.ref}-db`}`,
+    `SOCKET_JOB_DB=${target.db.Name.replace(/^\//, '')}`,
+    ...(source ? [`SOCKET_JOB_SOURCE_DB=${source.db.Name.replace(/^\//, '')}`] : []),
     'PGPORT=5432',
     'PGUSER=supabase_admin',
     `PGPASSWORD=${dbEnv.get('POSTGRES_PASSWORD') || ''}`,
@@ -194,6 +224,7 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
     env.push(`SOCKET_JOB_STORAGE=${broughtFiles(job.ref)}`)
   }
   if (source?.remote) env.push(`SOCKET_JOB_SOURCE_STORAGE=${broughtFiles(job.fromRef)}`)
+  if (job.postgres) env.push(`SOCKET_JOB_POSTGRES=${job.postgres}`)
   if (job.kind) env.push(`SOCKET_JOB_KIND=${job.kind}`)
   if (job.backup) env.push(`SOCKET_JOB_BACKUP=${job.backup}`)
   if (job.source) env.push(`SOCKET_JOB_SOURCE=${job.source}`)
@@ -217,11 +248,17 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
     Entrypoint: ['node'],
     Cmd: ['apps/studio/provisioner/backup/job.mjs'],
     Env: env,
-    Labels: { 'socket.backup-job': job.type, 'socket.project': job.ref },
+    Labels: {
+      'socket.backup-job': job.type,
+      'socket.project': job.ref,
+      ...(moves ? { 'socket.postgres-move': job.type } : {}),
+    },
     HostConfig: {
       Binds: binds,
       NetworkMode: network,
-      RestartPolicy: { Name: 'no' },
+      // A move that is cut off, by a restart of the server for one, starts again by itself and
+      // puts back what it had begun. It ends that when it is done (see moves.mjs).
+      RestartPolicy: { Name: RESUMES.includes(job.type) ? 'unless-stopped' : 'no' },
       SecurityOpt: ['no-new-privileges:true'],
       // Root inside, to read and keep files of any owner, and nothing beyond that
       CapDrop: ['ALL'],

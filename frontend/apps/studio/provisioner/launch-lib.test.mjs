@@ -160,6 +160,12 @@ describe('an install that exists', () => {
     expect(changes).toEqual({ SMTP_HOST: 'mail.example.com' })
   })
 
+  it('never changes the Postgres version of a server that has data', () => {
+    const exampleText = `${EXAMPLE}SOCKET_POSTGRES=17\n`
+    const environment = { SOCKET_POSTGRES: '17' }
+    expect(settingsToApply({ exampleText, envText, environment })).toEqual({})
+  })
+
   it('reports the secrets it did not use', () => {
     expect(
       ignoredSecrets({

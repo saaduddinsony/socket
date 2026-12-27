@@ -29,6 +29,7 @@ import {
   suggestProjectId,
 } from '@/lib/api/self-hosted/project-id'
 import { IS_PLATFORM } from '@/lib/constants'
+import { NEWEST_POSTGRES, POSTGRES_MAJORS } from '@/lib/postgres-versions'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
 
@@ -40,6 +41,8 @@ export interface NewProjectFormSubmit {
   projectId?: string
   /** The joined server to run the project on. Undefined: this server. */
   serverId?: string
+  /** Self-hosted: the major version of Postgres */
+  postgresEngine?: string
 }
 
 interface NewProjectFormProps {
@@ -119,6 +122,7 @@ export const NewProjectForm = ({
   const [typedProjectId, setTypedProjectId] = useState<string | null>(null)
   const projectId = typedProjectId ?? suggestProjectId(projectName)
   const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
+  const [postgresMajor, setPostgresMajor] = useState(String(NEWEST_POSTGRES))
   const [aiProviderKeys, setAiProviderKeys] = useState<AIProviderKeysValue>(EMPTY_KEYS)
   const [computeSizeId, setComputeSizeId] = useState<ComputeTierId>('nano')
   // Other servers are offered only when one is connected: with a single server there is
@@ -156,6 +160,7 @@ export const NewProjectForm = ({
       computeSizeId,
       ...(!IS_PLATFORM && projectId ? { projectId } : {}),
       serverId: chosenServer?.id,
+      ...(!IS_PLATFORM ? { postgresEngine: postgresMajor } : {}),
     })
   }
 
@@ -316,6 +321,33 @@ export const NewProjectForm = ({
                   {chosenServer
                     ? `The database, Auth, Data API and files of this project run on ${chosenServer.name}. Requests still arrive at the main server and travel over the encrypted link, so each one takes ${chosenServer.delayMs !== null ? `about ${formatDelay(chosenServer.delayMs)}` : 'a little'} longer. It cannot be moved to another server yet.`
                     : 'Where the database, Auth, Data API and files of this project run. It cannot be moved to another server yet.'}
+                </p>
+              </div>
+            )}
+            {!IS_PLATFORM && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="postgresVersion">Postgres version</Label_Shadcn_>
+                <Select_Shadcn_ value={postgresMajor} onValueChange={setPostgresMajor}>
+                  <SelectTrigger_Shadcn_
+                    id="postgresVersion"
+                    className="w-full sm:w-60"
+                    aria-describedby="postgresVersionHelp"
+                  >
+                    <SelectValue_Shadcn_ />
+                  </SelectTrigger_Shadcn_>
+                  <SelectContent_Shadcn_>
+                    {[...POSTGRES_MAJORS].reverse().map((major) => (
+                      <SelectItem_Shadcn_ key={major} value={String(major)}>
+                        Postgres {major}
+                        {major === NEWEST_POSTGRES ? ' (recommended)' : ''}
+                      </SelectItem_Shadcn_>
+                    ))}
+                  </SelectContent_Shadcn_>
+                </Select_Shadcn_>
+                <p id="postgresVersionHelp" className="text-xs text-foreground-light">
+                  {Number(postgresMajor) === NEWEST_POSTGRES
+                    ? 'Fits every new project. Choose 15 only if you need TimescaleDB or functions in JavaScript (PLV8), which 17 does not have.'
+                    : 'For TimescaleDB or functions in JavaScript (PLV8). You can move the project to 17 later, once it no longer uses them.'}
                 </p>
               </div>
             )}

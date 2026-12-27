@@ -113,6 +113,11 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           key: 'copies',
           url: getDatabaseURL('copies'),
         },
+        {
+          name: 'Postgres version',
+          key: 'postgres-version',
+          url: getDatabaseURL('postgres-version'),
+        },
         // Settings — gated: needs Supabase cloud infra (disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },

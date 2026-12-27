@@ -162,3 +162,46 @@ def test_database_waits_for_the_guard():
     compose = (OSS / "docker-compose.yml").read_text()
     db = re.search(r"^  db:\n(.*?)(?=^  [a-z][\w-]*:\n|^volumes:)", compose, re.M | re.S).group(1)
     assert "install-guard:\n        condition: service_completed_successfully" in db
+
+
+def test_the_postgres_version_has_to_fit_the_data(server):
+    """Postgres cannot open the files of another major version, so the guard says so in words."""
+    data = server.new / "db-data"
+    (data / "PG_VERSION").write_text("15\n")
+    assert server.run("app").returncode == 0
+    assert server.run("app", SOCKET_POSTGRES="").returncode == 0
+    refused = server.run("app", SOCKET_POSTGRES="17")
+    assert refused.returncode == 1
+    assert "Database > Postgres version" in refused.stdout
+
+    # Moved from the dashboard: the file says where to, and the setting has to go
+    (data / "socket-moved-to").write_text("{}")
+    assert server.run("app").returncode == 0
+    refused = server.run("app", SOCKET_POSTGRES="17")
+    assert refused.returncode == 1
+    assert "already moved to Postgres 17" in refused.stdout
+
+    (data / "socket-moved-to").unlink()
+    (data / "PG_VERSION").write_text("17\n")
+    assert server.run("app", SOCKET_POSTGRES="17").returncode == 0
+    refused = server.run("app")
+    assert refused.returncode == 1
+    assert "SOCKET_POSTGRES=17" in refused.stdout
+
+
+def test_an_older_app_of_another_version_is_not_copied(server):
+    server.old_app("old")
+    before = server.snapshot()
+    refused = server.run("app", SOCKET_POSTGRES="17")
+    assert refused.returncode == 1
+    assert "is Postgres 15" in refused.stdout
+    assert not (server.new / "db-data" / "PG_VERSION").exists()
+    assert server.snapshot() == before
+
+
+def test_a_new_server_starts_with_the_newest_version():
+    example = (OSS / ".env.example").read_text()
+    assert re.search(r"^SOCKET_POSTGRES=17$", example, re.M)
+    # An existing server has no such line, and stays on what it has
+    compose = (OSS / "docker-compose.yml").read_text()
+    assert "image: supabase/postgres:${SOCKET_POSTGRES:-15." in compose

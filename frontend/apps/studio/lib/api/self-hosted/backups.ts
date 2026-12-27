@@ -46,6 +46,8 @@ export type BackupFile = {
   offsiteError: string | null
   /** Uploaded files in this backup. Null for a backup made before files were part of one. */
   files: { count: number; bytes: number } | null
+  /** The major version of Postgres it was made of. Null when only the off-server copy knows. */
+  postgres: number | null
   /** The files were in an S3 bucket, so the backup does not hold them */
   filesOutside: boolean
 }
@@ -63,11 +65,13 @@ export type BackupJobStep = {
 }
 export type BackupJob = {
   id: string
-  type: 'backup' | 'restore' | 'undo' | 'pitr-on'
+  type: 'backup' | 'restore' | 'undo' | 'pitr-on' | 'postgres-move' | 'postgres-undo'
   state: 'running' | 'done' | 'failed'
   backup: string | null
   /** Set on a restore to a chosen minute */
   moment?: string
+  /** Set on a move between Postgres versions: the one it goes to */
+  postgres?: number
   startedAt: string
   finishedAt: string | null
   error: string | null
@@ -152,9 +156,9 @@ export function projectBackupDir(ref: string) {
 }
 
 const isOnJoinedServer = () => currentStack().kind !== 'default' && !!currentStack().serverId
-const currentRef = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
+export const currentRef = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
 /** The folder of the current project's backups. */
-const getBackupDir = () => {
+export const getBackupDir = () => {
   const stack = currentStack()
   return stack.kind === 'default' ? getBaseDir() : projectBackupDir(stack.ref)
 }
@@ -189,7 +193,7 @@ async function isWritable(dir: string) {
   }
 }
 
-async function readJson<T>(file: string): Promise<T | null> {
+export async function readJson<T>(file: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(file, 'utf8')) as T
   } catch {
@@ -220,6 +224,7 @@ export function toBackupName(date: Date, kind: BackupKind) {
 }
 
 type Manifest = {
+  database?: { postgres?: number }
   files?: { included: boolean; outside?: boolean; count?: number; bytes?: number }
   offsite?: { state: 'done' | 'failed'; error?: string } | null
 }
@@ -254,6 +259,8 @@ export async function listBackups(): Promise<BackupFile[]> {
       files: manifest?.files?.included
         ? { count: manifest.files.count ?? 0, bytes: manifest.files.bytes ?? 0 }
         : null,
+      // Backups from before Socket ran two versions do not say, and are all of 15
+      postgres: manifest?.database?.postgres ?? 15,
       filesOutside: manifest?.files?.outside === true,
       ...parsed,
     })
@@ -274,6 +281,7 @@ export async function listBackups(): Promise<BackupFile[]> {
         offsite: true,
         offsiteError: null,
         files: null,
+        postgres: null,
         filesOutside: false,
         ...parsed,
       })
@@ -284,7 +292,7 @@ export async function listBackups(): Promise<BackupFile[]> {
 
 type JobFile = BackupJob & { updatedAt?: string }
 
-async function readJob(dir: string): Promise<{ job: BackupJob | null; running: boolean }> {
+export async function readJob(dir: string): Promise<{ job: BackupJob | null; running: boolean }> {
   const file = await readJson<JobFile>(path.join(dir, 'job.json'))
   if (!file) return { job: null, running: false }
   const { updatedAt, ...job } = file
@@ -436,7 +444,7 @@ const NOT_IN_PLACE =
 /** The project helper (provisioner/server.mjs) refuses a second job in the same words. */
 const BUSY = 'A backup or restore of this project is already running.'
 
-function assertAvailable(status: BackupStatus) {
+export function assertAvailable(status: BackupStatus) {
   if (!status.enabled) {
     throw new BackupUnavailableError(
       'Backups need the backups volume and the provisioner service from the current docker-compose.yml. Update it and restart Socket.'
@@ -465,6 +473,8 @@ type JobRequest =
   | { type: 'pitr-on' }
   | { type: 'pitr-off' }
   | { type: 'pitr-tick' }
+  | { type: 'postgres-check' | 'postgres-move'; postgres: number }
+  | { type: 'postgres-undo' | 'postgres-cleanup' }
   | { type: 'offsite-test' }
   | { type: 'offsite-list' }
 
@@ -487,19 +497,21 @@ function remoteSecrets(stack: ProjectStack = currentStack()) {
 }
 
 /** Asks the helper to start the worker. Answers once it runs. */
-async function startJob(request: JobRequest) {
+export async function startJob(request: JobRequest) {
   const ref = ('ref' in request && request.ref) || currentRef()
   starting().add(ref)
   try {
     await callProvisioner('POST', '/backup-jobs', { ...request, ref, ...remoteSecrets() })
-  } finally {
-    // The worker writes its status within a second of starting
-    setTimeout(() => starting().delete(ref), 3000).unref()
+  } catch (error) {
+    starting().delete(ref)
+    throw error
   }
+  // The worker writes its status within a second of starting
+  setTimeout(() => starting().delete(ref), 3000).unref()
 }
 
 /** Waits until this project's worker has ended, and returns how. */
-async function waitForWorker(ref: string, seconds: number) {
+export async function waitForWorker(ref: string, seconds: number) {
   const deadline = Date.now() + seconds * 1000
   for (;;) {
     const state = await callProvisioner<{
@@ -507,7 +519,10 @@ async function waitForWorker(ref: string, seconds: number) {
       exitCode: number | null
       error?: string
     }>('GET', `/backup-jobs/${ref}`)
-    if (!state.running) return state
+    if (!state.running) {
+      starting().delete(ref)
+      return state
+    }
     if (Date.now() > deadline) throw new Error('The backup worker did not finish in time')
     await sleep(1000)
   }
@@ -704,6 +719,14 @@ export async function getOtherServerKeys() {
   return { jwtSecret, anonKey, serviceKey }
 }
 
+/** The major version of Postgres a project runs, or undefined when it cannot be told. */
+export async function postgresMajorOf(ref: string): Promise<number | undefined> {
+  const state = await callProvisioner<{ major: number | null }>('GET', `/postgres/${ref}`).catch(
+    () => null
+  )
+  return state?.major ?? undefined
+}
+
 /**
  * Restores a backup of this project into a new project with a stack of its own.
  * Answers at once: making a project takes a minute or two, and the Backups page shows
@@ -712,7 +735,7 @@ export async function getOtherServerKeys() {
 export async function restoreToNewProject(
   what: string | { moment: unknown },
   projectName: string,
-  createProject: (name: string) => Promise<{ ref: string }>
+  createProject: (name: string, postgres?: number) => Promise<{ ref: string }>
 ) {
   const status = await getBackupStatus()
   if (!status.enabled) assertAvailable(status)
@@ -740,7 +763,10 @@ export async function restoreToNewProject(
 
   void (async () => {
     try {
-      const project = await createProject(projectName)
+      // The version the data is from, so that everything in it works as it did. A backup that
+      // does not say goes into the newest one, which reads them all.
+      const postgres = moment ? await postgresMajorOf(fromRef) : (backup!.postgres ?? undefined)
+      const project = await createProject(projectName, postgres)
       entry.ref = project.ref
       entry.state = 'restoring'
       await whenFree(() =>

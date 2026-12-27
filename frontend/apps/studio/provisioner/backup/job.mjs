@@ -11,6 +11,7 @@
 //   pitr-on       starts saving every change, so the project can go back to any minute
 //   pitr-off      stops that and removes what was saved
 //   pitr-tick     looks after the saved changes: full copies, their age and their size
+//   postgres-*    moves the database to a newer Postgres, or back (see moves.mjs)
 //
 // What it does is written to job.json in the project's backup folder as it goes. Studio
 // shares that folder and shows it; nothing has to ask this container.
@@ -21,6 +22,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import {
   chown,
   copyFile,
+  cp,
   link,
   mkdir,
   readdir,
@@ -60,7 +62,6 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
-  graphqlTail,
   ident,
   literal,
   membersScript,
@@ -78,13 +79,17 @@ import {
   sideDatabaseName,
   storageRootOf,
   storedFile,
+  tailSql,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   WAL_FOLDER,
   WAL_FOLDER_IN_DB,
+  walgCommand,
   walSettings,
-  withOwners,
+  whyNotHere,
 } from './lib.mjs'
+import { dropLines } from './lines.mjs'
+import { createMoves, MOVE_JOBS } from './moves.mjs'
 import { mirrorFiles } from './remote-files.mjs'
 import { createS3 } from './s3.mjs'
 
@@ -116,7 +121,7 @@ const exists = (file) =>
 // What the dashboard sees
 // ---------------------------------------------------------------------------
 
-function createStatus({ dir, type, ref, steps, extra = {} }) {
+function createStatus({ dir, type, ref, steps, extra = {}, report }) {
   const file = path.join(dir, 'job.json')
   const job = {
     id: crypto.randomBytes(6).toString('hex'),
@@ -135,6 +140,12 @@ function createStatus({ dir, type, ref, steps, extra = {} }) {
   let owner = null
 
   const write = () => {
+    if (report) {
+      // Part of another job: only how far the running step is
+      const running = job.steps.find((item) => item.state === 'running')
+      if (running) report({ percent: running.percent, bytes: running.bytes })
+      return writing
+    }
     job.updatedAt = new Date().toISOString()
     lastWrite = Date.now()
     const body = JSON.stringify(job)
@@ -195,7 +206,7 @@ function createStatus({ dir, type, ref, steps, extra = {} }) {
 // function that somebody made in the database by the name of one of PostgreSQL.
 const OWN_FUNCTIONS_ONLY = '-c search_path=pg_catalog'
 
-const pgEnv = (database, server = {}) => ({
+const pgEnv = (database, server = {}, extra = {}) => ({
   PATH: env.PATH,
   HOME: '/tmp',
   PGCONNECT_TIMEOUT: '15',
@@ -204,12 +215,16 @@ const pgEnv = (database, server = {}) => ({
   PGUSER: env.PGUSER || 'supabase_admin',
   PGPASSWORD: server.password || env.PGPASSWORD,
   PGDATABASE: database || env.PGDATABASE || 'postgres',
-  PGOPTIONS: OWN_FUNCTIONS_ONLY,
+  ...extra,
+  PGOPTIONS: [OWN_FUNCTIONS_ONLY, extra.PGOPTIONS].filter(Boolean).join(' '),
 })
 
 /** Starts a PostgreSQL tool. `done` rejects with the end of what it printed. */
-function pgTool(tool, args, { database, onStderrLine, server } = {}) {
-  const child = spawn(tool, args, { env: pgEnv(database, server), stdio: ['pipe', 'pipe', 'pipe'] })
+function pgTool(tool, args, { database, onStderrLine, server, extra } = {}) {
+  const child = spawn(tool, args, {
+    env: pgEnv(database, server, extra),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
   let stderr = ''
   let partial = ''
   child.stderr.on('data', (data) => {
@@ -241,11 +256,11 @@ function pgTool(tool, args, { database, onStderrLine, server } = {}) {
 }
 
 /** Runs SQL and returns the rows as lists of text. */
-async function sql(query, { database, server } = {}) {
+async function sql(query, { database, server, extra } = {}) {
   const tool = pgTool(
     'psql',
     ['-X', '-q', '-At', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', query],
-    { database, server }
+    { database, server, extra }
   )
   tool.child.stdin.end()
   let out = ''
@@ -270,11 +285,11 @@ const ACCESS_TABLES = [
 ]
 
 /** Runs a script on one connection. */
-async function sqlScript(script, { database, server } = {}) {
+async function sqlScript(script, { database, server, extra } = {}) {
   const tool = pgTool(
     'psql',
     ['-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-o', '/dev/null', '-f', '-'],
-    { database, server }
+    { database, server, extra }
   )
   tool.child.stdout.resume()
   tool.child.stdin.end(script)
@@ -285,9 +300,51 @@ const scriptText = (name) => readFile(new URL(name, import.meta.url), 'utf8')
 
 /** Makes sure that a dump holds the message queues too. A failure costs the queues, not the backup. */
 async function beforeDump(options) {
-  await sqlScript(await scriptText('./before-dump.sql'), options).catch((error) =>
-    console.error('Message queues are not in this backup:', error.message)
+  return sqlScript(await scriptText('./before-dump.sql'), options).then(
+    () => null,
+    (error) => {
+      console.error('Message queues are not in this backup:', error.message)
+      return error
+    }
   )
+}
+
+/** Some entries of a backup, as text. */
+async function entriesAsSql(dumpPath, toc) {
+  const file = `/tmp/socket-entries-${crypto.randomBytes(4).toString('hex')}.toc`
+  await writeFile(file, toc)
+  try {
+    const reader = pgTool('pg_restore', [`--use-list=${file}`, '--file=-', dumpPath])
+    reader.child.stdin.end()
+    let text = ''
+    reader.child.stdout.on('data', (chunk) => (text += chunk))
+    await reader.done
+    return text
+      .split('\n')
+      .filter((line) => !UNKNOWN_TO_OLDER_SERVERS.test(line))
+      .join('\n')
+  } finally {
+    await rm(file, { force: true })
+  }
+}
+
+/** SQL that follows a restore, in the same transaction. `parts` is what filterToc() made of it. */
+const afterRestore = async (parts, dumpPath) =>
+  tailSql(parts, {
+    script: await scriptText('./after-restore.sql'),
+    entries: (toc) => entriesAsSql(dumpPath, toc),
+  })
+
+/**
+ * A backup leaves out who owns `public`. Without it the owner of the project could not make
+ * tables there. It is read from the database that is replaced.
+ */
+async function publicOwnerSql(database) {
+  const [owner] = await sql(
+    `select nspowner::regrole from pg_namespace where nspname = 'public'`,
+    { database }
+  )
+  return owner ? `alter schema public owner to ${owner[0]};\n` : ''
 }
 
 async function ownAs(reference, ...files) {
@@ -324,22 +381,10 @@ function sha256File(file) {
   })
 }
 
-/** Drops whole lines from a stream of SQL. */
-function dropLines(pattern) {
-  let rest = ''
-  return new Transform({
-    transform(chunk, _encoding, done) {
-      const lines = (rest + chunk.toString('latin1')).split('\n')
-      rest = lines.pop()
-      const kept = lines.filter((line) => !pattern.test(line))
-      if (kept.length) this.push(Buffer.from(kept.join('\n') + '\n', 'latin1'))
-      done()
-    },
-    flush(done) {
-      if (rest && !pattern.test(rest)) this.push(Buffer.from(rest, 'latin1'))
-      done()
-    },
-  })
+/** The major version of a database server, as a number. */
+async function serverMajor(server) {
+  const [[number]] = await sql('show server_version_num', { database: 'template1', server })
+  return Math.floor(Number(number) / 10000)
 }
 
 // ---------------------------------------------------------------------------
@@ -674,12 +719,20 @@ async function pruneOffsite({ offsite, scope, dir, remove = [] }) {
   return doomed.size
 }
 
-async function runBackup({ ref, kind }) {
+/**
+ * @param {object} input
+ * @param {(fields: object) => void} [input.report]  given when the backup is a step of another
+ *   job, which then shows how far it is and stays the one that runs
+ * @returns {Promise<string>} the name of the backup
+ */
+async function runBackup({ ref, kind, report }) {
   const dir = path.join(BACKUPS, backupDirOf(ref))
   await mkdir(dir, { recursive: true, mode: 0o700 })
   await ownAs(BACKUPS, dir, path.dirname(dir))
   const offsite =
-    env.SOCKET_JOB_OFFSITE === 'off' ? null : await readOffsite().catch((error) => ({ error }))
+    report || env.SOCKET_JOB_OFFSITE === 'off'
+      ? null
+      : await readOffsite().catch((error) => ({ error }))
   if (REMOTE_STORAGE) await mkdir(STORAGE, { recursive: true, mode: 0o700 })
   const hasStorage = await exists(STORAGE)
 
@@ -688,6 +741,7 @@ async function runBackup({ ref, kind }) {
   const parts = backupParts(name)
   const status = createStatus({
     dir,
+    report,
     type: 'backup',
     ref,
     extra: { backup: name, kind },
@@ -809,6 +863,7 @@ async function runBackup({ ref, kind }) {
       socketVersion: env.SOCKET_VERSION || null,
       database: {
         name: env.PGDATABASE || 'postgres',
+        postgres: await serverMajor(),
         bytes: written,
         sizeBytes: Number(databaseSize),
         sha256: await sha256File(partial),
@@ -878,6 +933,7 @@ async function runBackup({ ref, kind }) {
       })
     }
     await status.finish()
+    return name
   } catch (error) {
     await rm(partial, { force: true }).catch(() => {})
     await letStudioRemoveFiles().catch(() => {})
@@ -947,6 +1003,13 @@ async function runOffsiteTest() {
 const prefix = env.SOCKET_DEFAULT_PREFIX || 'default-'
 const containerOf = (ref, role) =>
   ref === 'default' ? `${prefix}${role}` : `socket-${ref}-${role}`
+/**
+ * The container a project's database runs in. For the default project that is another one than
+ * the service its apps connect to, once the database has moved to a newer Postgres.
+ */
+const databaseOf = (ref) =>
+  (ref === env.SOCKET_JOB_REF ? env.SOCKET_JOB_DB : env.SOCKET_JOB_SOURCE_DB) ||
+  containerOf(ref, 'db')
 /** What talks to a project's database and is started again after it was replaced. */
 const dependants = (ref) =>
   ref === 'default'
@@ -981,7 +1044,7 @@ async function waitDatabase(seconds = 240) {
 
 /** Restarts the database and what depends on it, and waits until all of it answers. */
 async function restartServices(ref) {
-  const db = containerOf(ref, 'db')
+  const db = databaseOf(ref)
   // The background workers of pg_net and pg_cron still look at the database they started with
   await docker('POST', `/containers/${db}/restart?t=60`)
   await waitReady(db)
@@ -1223,25 +1286,12 @@ async function bringRoles({ fromRef, database, withSettings }) {
   if (script) await sqlScript(script, { database: 'template1' })
 }
 
-/** The SQL of a few entries of a backup. */
-async function readEntries(dumpPath, tocPath) {
-  const reader = pgTool('pg_restore', [`--use-list=${tocPath}`, '--file=-', dumpPath])
-  reader.child.stdin.end()
-  let text = ''
-  reader.child.stdout.on('data', (chunk) => (text += chunk))
-  await reader.done
-  return text
-    .split('\n')
-    .filter((line) => !UNKNOWN_TO_OLDER_SERVERS.test(line))
-    .join('\n')
-}
-
 /** Restores the listed entries of a backup into a database: all of them, or none. */
 async function restoreEntries({
   dumpPath,
   tocPath,
-  ownedPath = null,
   database,
+  server,
   onEntry = () => {},
   first = '',
   tail = '',
@@ -1270,7 +1320,7 @@ async function restoreEntries({
       '-f',
       '-',
     ],
-    { database }
+    { database, server }
   )
   writer.child.stdout.resume()
   const feed = (async () => {
@@ -1279,8 +1329,7 @@ async function restoreEntries({
     })
     // psql commits when its input ends, so its input ends only after the backup was read whole
     await reader.done
-    const owned = ownedPath ? withOwners(await readEntries(dumpPath, ownedPath)) : ''
-    writer.child.stdin.end(`\n${first}\n${owned}\n${tail}\n`)
+    writer.child.stdin.end(`\n${tail}\n`)
   })().catch((error) => {
     writer.child.kill()
     throw error
@@ -1392,11 +1441,18 @@ async function runRestore({
     await list.done.catch(() => {
       throw new Error('This backup cannot be read. Nothing was changed.')
     })
-    const { toc, owned, late, hasGraphql, lostQueues, entries } = filterToc(rawToc)
+    const parsed = filterToc(rawToc)
+    const { toc, late, entries, major, extensions } = parsed
+    const here = await serverMajor()
+    const refused = whyNotHere({
+      major,
+      extensions,
+      here,
+      available: (await sql('select name from pg_available_extensions')).map(([item]) => item),
+    })
+    if (refused) throw new Error(`${refused} Nothing was changed.`)
     const tocPath = `/tmp/socket-restore-${status.job.id}.toc`
     await writeFile(tocPath, toc)
-    const ownedPath = owned ? `${tocPath}.owned` : null
-    if (ownedPath) await writeFile(ownedPath, owned)
     const [[currentSize]] = await sql('select pg_database_size(current_database())')
     const needed =
       Math.max(Number(manifest?.database?.sizeBytes ?? 0), Number(currentSize) / 2) + MIN_FREE_BYTES
@@ -1450,21 +1506,10 @@ async function runRestore({
     await restoreEntries({
       dumpPath,
       tocPath,
-      ownedPath,
       database: restoring,
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
-      first: queuesSql(await scriptText('./after-restore.sql'), lostQueues),
-      tail: hasGraphql ? graphqlTail(rawToc) : '',
+      tail: (await publicOwnerSql(database)) + (await afterRestore(parsed, dumpPath)),
     })
-    // A backup leaves out who owns `public`. Without it the owner of the project could not make
-    // tables there.
-    const [publicOwner] = await sql(
-      `select nspowner::regrole from pg_namespace where nspname = 'public'`,
-      { database }
-    )
-    if (publicOwner) {
-      await sqlScript(`alter schema public owner to ${publicOwner[0]};`, { database: restoring })
-    }
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {
       await sqlScript(FORGET_SERVER, { database: restoring })
@@ -1543,7 +1588,6 @@ async function runRestore({
       })
     }
     await rm(tocPath, { force: true })
-    if (ownedPath) await rm(ownedPath, { force: true })
     const record = {
       id: status.job.id,
       at: now.toISOString(),
@@ -1788,8 +1832,9 @@ async function runUndo({ ref }) {
 // Going back to a minute
 //
 // PostgreSQL hands every finished piece of its change log (WAL) to archive.sh, which stores
-// it with WAL-G in a folder of the database's settings volume. WAL-G is part of the database
-// image. A full copy of the data folder is made there once a day. A chosen minute is rebuilt
+// it with WAL-G in a folder of the database's settings volume. WAL-G is part of the image of
+// Postgres 15. That of 17 does not have it, so it is put beside the script from a copy that
+// Socket's own image carries. A full copy of the data folder is made there once a day. A chosen minute is rebuilt
 // in a second, short-lived database container from the full copy before it plus the changes
 // up to it, read out as an ordinary backup, and restored the way every backup is: beside the
 // current data, with a switch and a way back.
@@ -1804,11 +1849,17 @@ const WALG_ENV = [
   `PGOPTIONS=${OWN_FUNCTIONS_ONLY}`,
 ]
 
+/** Socket's own copy of WAL-G with the libraries it needs, for images that lack it. */
+const WALG_COPY = env.SOCKET_WALG_DIR || '/app/wal-g'
+
 /** Runs WAL-G inside a project's database container, as the user that owns the data. */
 async function walg(ref, args) {
-  const result = await execIn(containerOf(ref, 'db'), ['wal-g', ...args], WALG_ENV, {
-    user: 'postgres',
-  })
+  const result = await execIn(
+    databaseOf(ref),
+    ['sh', '-c', `${walgCommand()} "$@"`, 'sh', ...args],
+    WALG_ENV,
+    { user: 'postgres' }
+  )
   if (result.exitCode !== 0) {
     const lines = result.output.trim().split('\n')
     throw new Error(lines.at(-1)?.replace(/^ERROR: \S+ \S+ /, '') || `wal-g ${args[0]} failed`)
@@ -1819,7 +1870,7 @@ async function walg(ref, args) {
 /** One statement in a project's database, asked from inside its container. */
 async function sqlIn(ref, query) {
   const result = await execIn(
-    containerOf(ref, 'db'),
+    databaseOf(ref),
     ['psql', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-c', query],
     ['PGHOST=127.0.0.1', 'PGUSER=supabase_admin', 'PGDATABASE=postgres', `PGOPTIONS=${OWN_FUNCTIONS_ONLY}`]
   )
@@ -1852,9 +1903,28 @@ async function ownTree(reference, dir) {
 const readGap = async () =>
   (await readFile(path.join(walDir(), 'gap'), 'utf8').catch(() => '')).trim() || null
 
-async function writeWalFiles() {
+/** Puts WAL-G beside the script when the database image does not have it. */
+async function bringWalg(ref) {
+  const own = await execIn(databaseOf(ref), ['sh', '-c', 'command -v wal-g'])
+  if (own.exitCode === 0) return
+  const from = path.join(WALG_COPY, 'wal-g')
+  const target = path.join(walDir(), 'bin')
+  if (!(await exists(from))) {
+    throw new Error('The database image of this project has no WAL-G, which saves the changes.')
+  }
+  const [mine, there] = await Promise.all(
+    [from, path.join(target, 'wal-g')].map((file) => stat(file).catch(() => null))
+  )
+  if (there?.size === mine.size && (await exists(path.join(target, 'complete')))) return
+  await rm(target, { recursive: true, force: true })
+  await cp(WALG_COPY, target, { recursive: true, dereference: true })
+  await writeFile(path.join(target, 'complete'), '')
+}
+
+async function writeWalFiles(ref) {
   const dir = walDir()
   await mkdir(path.join(dir, 'archive'), { recursive: true })
+  await bringWalg(ref)
   await writeFile(path.join(dir, 'archive.sh'), archiveScript(), { mode: 0o755 })
   await writeFile(
     path.join(dir, 'settings'),
@@ -1927,14 +1997,11 @@ async function runPitrOn({ ref }) {
       throw new Error('This database has no settings volume, so its changes cannot be saved.')
     }
     await status.start('settings')
-    const version = await execIn(containerOf(ref, 'db'), ['wal-g', '--version'])
-    if (version.exitCode !== 0) {
-      throw new Error('The database image of this project has no WAL-G, which saves the changes.')
-    }
     // Starting again leaves nothing of an earlier time behind: a change log with a hole is of no use
     await rm(path.join(walDir(), 'archive'), { recursive: true, force: true })
     await rm(path.join(walDir(), 'gap'), { force: true })
-    await writeWalFiles()
+    await writeWalFiles(ref)
+    await walg(ref, ['--version'])
     await writeWalSettings(true)
     await status.done('settings')
 
@@ -2004,7 +2071,7 @@ async function runPitrTick({ ref }) {
   let paused = null
   try {
     // An update of Socket or a new limit: the script and its numbers follow
-    await writeWalFiles()
+    await writeWalFiles(ref)
     const now = new Date()
     let copies = parseFullCopies(
       await walg(ref, ['backup-list', '--detail', '--json']).catch(() => '')
@@ -2054,12 +2121,31 @@ async function runPitrTick({ ref }) {
 }
 
 /**
+ * Counters of unlogged tables that a rebuild left without a value. Postgres empties unlogged
+ * tables when it recovers, and their counters may come back unreadable, which stops pg_dump.
+ * Left out of the data, they start from the beginning, like the empty tables they count for.
+ */
+async function lostSequences(server) {
+  const names = await sql(
+    `select format('%I.%I', n.nspname, c.relname) from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'S' and c.relpersistence = 'u'`,
+    { server }
+  )
+  const lost = []
+  for (const [name] of names) {
+    const rows = await sql(`select last_value from ${name}`, { server }).catch(() => [])
+    if (!rows.length) lost.push(name)
+  }
+  return lost
+}
+
+/**
  * Rebuilds the database of project `fromRef` as it was at `moment` and writes it as a backup
  * named `name` into `sourceDir`. The project itself keeps running and is only read.
  */
 async function buildMoment({ fromRef, moment, sourceDir, name, status, storageRoot }) {
-  const db = containerOf(fromRef, 'db')
-  const temp = `${db}-moment`
+  const db = databaseOf(fromRef)
+  const temp = `${containerOf(fromRef, 'db')}-moment`
   const password = env.SOCKET_JOB_SOURCE_PGPASSWORD || env.PGPASSWORD
   const parts = backupParts(name)
   const state = await readJson(path.join(sourceDir, 'pitr.json'))
@@ -2103,14 +2189,15 @@ async function buildMoment({ fromRef, moment, sourceDir, name, status, storageRo
   if (!settingsVolume || !network)
     throw new Error('The database container is not set up as expected.')
 
+  const liveWal = `/live-config/${WAL_FOLDER}`
   const script = `set -e
 C=/etc/postgresql-custom
 D=/var/lib/postgresql/data
 cp /live-config/pgsodium_root.key /live-config/supautils.conf /live-config/read-replica.conf $C/ 2>/dev/null || true
-cp -r /live-config/extension-custom-scripts $C/ 2>/dev/null || true
+cp -r /live-config/extension-custom-scripts /live-config/conf.d $C/ 2>/dev/null || true
 cat > $C/wal-g.conf <<EOF
 archive_mode = off
-restore_command = 'WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive /usr/local/bin/wal-g wal-fetch %f %p'
+restore_command = 'WALG_DOWNLOAD_CONCURRENCY=1 WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive ${walgCommand(liveWal)} wal-fetch %f %p'
 recovery_target_time = '$SOCKET_MOMENT'
 recovery_target_action = 'promote'
 EOF
@@ -2118,10 +2205,10 @@ mkdir -p $D
 chown -R postgres:postgres $C $D
 chmod 700 $D
 find $D -mindepth 1 -delete
-gosu postgres env WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive wal-g backup-fetch $D "$SOCKET_FULL_COPY"
+gosu postgres env WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive sh -c '${walgCommand(liveWal)} backup-fetch "$0" "$1"' $D "$SOCKET_FULL_COPY"
 gosu postgres touch $D/recovery.signal
 libraries=$(gosu postgres postgres -C shared_preload_libraries -c config_file=/etc/postgresql/postgresql.conf | tr -d ' ' | sed -E 's/(^|,)pg_cron//; s/(^|,)pg_net//; s/^,//')
-exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=warning -c "shared_preload_libraries=$libraries"
+exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=warning -c restart_after_crash=off -c "shared_preload_libraries=$libraries"
 `
   await docker('DELETE', `/containers/${temp}?force=true&v=true`, undefined, { allow: [404] })
   try {
@@ -2133,6 +2220,10 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
       HostConfig: {
         Binds: [`${settingsVolume}:/live-config:ro`],
         Tmpfs: { '/etc/postgresql-custom': 'rw,size=16m' },
+        // Postgres takes the end of any child process for a crash, and starts over without the
+        // wanted moment. What WAL-G leaves running belongs to this first process instead. Should
+        // it ever crash for real, it stops (restart_after_crash) and the job says so.
+        Init: true,
         NetworkMode: network,
         RestartPolicy: { Name: 'no' },
         SecurityOpt: ['no-new-privileges:true'],
@@ -2164,11 +2255,16 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
       status.progress('rebuild', {})
       await sleep(2000)
     }
+    await beforeDump({ server })
 
     const [[databaseSize]] = await sql('select pg_database_size(current_database())', { server })
     const partial = path.join(sourceDir, `${parts.dump}.partial`)
-    await beforeDump({ server })
-    const dump = pgTool('pg_dump', ['--format=custom'], { server })
+    const lost = await lostSequences(server)
+    const dump = pgTool(
+      'pg_dump',
+      ['--format=custom', ...lost.map((name) => `--exclude-table-data=${name}`)],
+      { server }
+    )
     dump.child.stdin.end()
     let written = 0
     dump.child.stdout.on('data', (chunk) => {
@@ -2225,6 +2321,7 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
       socketVersion: env.SOCKET_VERSION || null,
       database: {
         name: env.PGDATABASE || 'postgres',
+        postgres: await serverMajor(server),
         bytes: written,
         sizeBytes: Number(databaseSize),
         sha256: await sha256File(partial),
@@ -2280,6 +2377,31 @@ async function main() {
     await runPitrTick({ ref })
   } else if (type === 'undo') {
     await runUndo({ ref })
+  } else if (MOVE_JOBS.includes(type)) {
+    const run = createMoves({
+      env,
+      prefix,
+      backupsRoot: BACKUPS,
+      dbConfig: DB_CONFIG,
+      exists,
+      freeBytes,
+      makeBackup: ({ progress }) => runBackup({ ref, kind: 'manual', report: progress }),
+      afterRestore,
+      beforeDump,
+      ownAs,
+      pgTool,
+      readJson,
+      publicOwnerSql,
+      restoreEntries,
+      serverMajor,
+      sleep,
+      sql,
+      sqlScript,
+      status: createStatus,
+      waitReady,
+      writeJson,
+    })
+    await run(type, ref, path.join(BACKUPS, backupDirOf(ref)))
   } else {
     throw new Error(`Unknown job: ${type}`)
   }

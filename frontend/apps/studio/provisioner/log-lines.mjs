@@ -351,9 +351,11 @@ export function containerIdentity(name, prefix = 'default-') {
   const stack = /^socket-([a-z]{20})-([a-z0-9-]+)$/.exec(clean)
   // A read copy is no project. Studio looks after it, and starts and stops it as part of that
   if (stack && COPY_ID.test(stack[1])) return null
-  if (stack) return { project: stack[1], service: stack[2] }
-  if (clean.startsWith(prefix) && clean.length > prefix.length) {
-    return { project: 'default', service: clean.slice(prefix.length) }
-  }
-  return null
+  const service =
+    stack?.[2] ??
+    (clean.startsWith(prefix) && clean.length > prefix.length ? clean.slice(prefix.length) : null)
+  // Copies of a database that exist only while something is done with it
+  if (!service || /^db-(next|before|moment)$/.test(service)) return null
+  // The default project's database after it moved to a newer Postgres (see postgres.mjs)
+  return { project: stack ? stack[1] : 'default', service: service.replace(/^db-\d+$/, 'db') }
 }

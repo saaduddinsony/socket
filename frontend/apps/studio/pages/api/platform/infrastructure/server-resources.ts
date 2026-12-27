@@ -265,7 +265,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           activeConnections: Number(row.active_connections) || 0,
           maxConnections: Number(row.max_connections) || 100,
           cacheHitRatio: Number(row.cache_hit_ratio) || 0,
-          version: row.pg_version || 'PostgreSQL 15',
+          version: row.pg_version || 'PostgreSQL',
         }
       }
     } catch {
@@ -302,7 +302,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         category: 'Data Storage',
         host: 'db',
         port: 5432,
-        description: 'Postgres 15 relational engine with pgvector, pg_graphql, and cron support',
+        description: 'Relational engine with pgvector, pg_graphql, and cron support',
       },
       {
         name: 'Kong API Gateway',

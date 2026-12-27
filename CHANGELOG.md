@@ -30,6 +30,26 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Postgres 17** · **[config]** · **[image]**
+
+- **New: new servers and new projects start with Postgres 17.** The version of a new project can
+  be chosen in its form. Existing databases stay on 15: no update moves them.
+- **New: Database, Postgres version** moves a project from 15 to 17 with all its data when you
+  press the button. It first checks and says what stands in the way, makes a backup, compares
+  every table, and goes back by itself when anything fails. The project does not answer for
+  about a minute, longer for large databases. The old database is kept until you remove it,
+  and **Go back** returns to it. Free disk space of about twice the database is needed.
+- **Do not set `SOCKET_POSTGRES` on a server that has data.** It is for new servers only. If it
+  does not fit the data, Socket does not start and says why, and nothing is changed.
+- Postgres 17 has no `timescaledb` and no `plv8`. A project that uses one of them stays on 15,
+  and the check says so.
+- **Fixed: backups left out message queues** (`pgmq`). A backup now holds the queues and their
+  messages. A restore of an older backup makes its queues again, empty.
+- **Fixed: going back to an exact minute** could land after that minute, or fail while a
+  project had an unlogged queue.
+- **Changed: `restore-backup.sh`** follows the same rules as a restore from the dashboard, and
+  refuses a backup from a newer Postgres version before it changes anything.
+
 **Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
 
 - **New: Copy project** (Project Settings, General). Makes a second project with the same tables
@@ -37,6 +57,7 @@ untested; the pins are validated together.
   an address and keys of its own. Its scheduled jobs start switched off, and roles you made
   have no password in it. The project you copy keeps running. A copy needs as much disk space
   as the project and about 250 MB of memory, and counts toward `SOCKET_MAX_PROJECTS`.
+  The default project cannot be copied while its files are in an outside S3 bucket.
 - **New: Transfer project** moves a project to another organization of the same server. Its
   address, keys and data stay the same. The default project cannot move.
 - **New: a domain for each project** (Project Settings, General). Type the name, set the DNS
@@ -55,17 +76,8 @@ untested; the pins are validated together.
   addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
 - **Fixed: links in the emails of a project with its own stack** led to the default project, and
   such a project sent the email texts of the default project instead of its own.
-- **Fixed: requests to a project under the ID you see** were filed under the default project in
-  Logs. They now show in the logs of their own project.
-- **Fixed: "The dashboard is closed"** could still be shown for half a minute after the first
-  start of a new server.
-- **Fixed: the connection pooler** could stay without its database for up to ten minutes after an
-  update or anything else that gave the database container a new address. It now follows
-  within seconds.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
-- **Fixed: restoring the default project from the dashboard** failed at its last step, and a
-  database with scheduled jobs (`pg_cron`) could not be restored from the dashboard at all.
 - **Fixed: a restore into a new project** brings the roles and the Vault key of the project
   the backup is from, so Vault secrets can be read there.
 **AI service** `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` · **[image]**

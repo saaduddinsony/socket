@@ -62,7 +62,7 @@ flowchart TD
   K --> ST["Storage · S3-compatible Object Storage"]
   K --> RT["Realtime · WebSocket Broadcasts"]
   K --> API["Socket AI Engine · Agents, Knowledge, Workflows"]
-  API --> DB[("PostgreSQL 15 + pgvector + _socket_metadata")]
+  API --> DB[("PostgreSQL 17 + pgvector + _socket_metadata")]
   API --> RD[("Redis · Task Queue")]
   WK["Celery Worker · Ingestion & Embeddings"] --> DB
   WK --> RD
@@ -83,7 +83,7 @@ flowchart TD
 | `imgproxy` | **Image Proxy** | Dynamic image resizing and WebP conversion |
 | `meta` | **Postgres Meta** | Database schema introspection and table editor backplane |
 | `realtime` | **Realtime** | Change-data-capture broadcasts via WebSockets |
-| `db` | **Postgres 15** | Relational database with `pgvector` and `_socket_metadata` |
+| `db` | **Postgres 17** (15 on servers set up before) | Relational database with `pgvector` and `_socket_metadata` |
 
 ---
 
@@ -179,7 +179,7 @@ Under **Database > Backups** you can:
 
 **Copies off the server.** Backups on the server are lost with the server. On the same page, enter any S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): every backup is then encrypted on the server and copied there. Socket shows the backup key once. Keep it somewhere else, because nobody can read the copies without it. Scheduled copies stay 30 days (`SOCKET_BACKUP_OFFSITE_RETENTION_DAYS`).
 
-**Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G, which is part of the database image), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
+**Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
 
 **Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
 
@@ -240,6 +240,21 @@ The server checks the role on every request. Things to know before you hand out 
 ```
 
 A forgotten server password is changed in `.env` (`docker compose up -d studio` afterwards). For anyone else, an owner or administrator opens the Team page and chooses **Make a link to set a new password** next to the member.
+## Postgres versions
+
+A new server and a new project start with Postgres 17. An existing one keeps the version it has: **no update of Socket ever moves a database by itself.** To move, open **Database > Postgres version** in the project:
+
+1. **Check this project** looks for anything that would stop the move, such as an extension that Postgres 17 does not have (`timescaledb`, `plv8`) or too little disk space, and says how long the project will not answer. It changes nothing.
+2. **Move to Postgres 17** makes a backup, copies everything into a new database beside the old one, compares every table, and only then switches. Addresses, passwords and API keys stay the same. A database of a few hundred megabytes takes about a minute, and a larger one about a minute more for every gigabyte.
+3. If anything goes wrong on the way, or the server restarts in the middle, the project goes on with its old database.
+
+The old database stays on the server, not in use, until you press **Remove the old database**. Until then **Go back to Postgres 15** returns to it. Everything written since the move is not in the old database: Socket puts it into a backup first, which you can download or restore into a new project.
+
+The move needs free disk space of about twice the database, plus 1 GB, and 2 GB more the first time for the download. Each project with a stack of its own moves separately. The first project's database also holds Socket's own records, so the dashboard cannot save anything during its move, and going back forgets projects made since (their containers and data stay).
+
+`SOCKET_POSTGRES=17` in `.env` is for a server that is being set up. Never add it to one that has data: Postgres 17 cannot open the files of 15, and Socket refuses to start with a message that says so.
+
+A backup made on 15 can be restored on 17, but not the other way round.
 
 ---
 

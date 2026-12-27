@@ -10,7 +10,14 @@
 import crypto from 'node:crypto'
 
 import { copyAuthConfig } from './auth-config'
-import { copyBackupInto, createBackup, deleteBackup, getBackupStatus, whenFree } from './backups'
+import {
+  copyBackupInto,
+  createBackup,
+  deleteBackup,
+  getBackupStatus,
+  postgresMajorOf,
+  whenFree,
+} from './backups'
 import { foreignSchemas } from './branching/branches'
 import { copyFunctions } from './functions/store'
 import {
@@ -116,9 +123,12 @@ function ensureCopiesTable(): Promise<void> {
           FROM postgres, service_role, anon, authenticated;
       `,
     })
-  })().catch((error) => {
-    shared.__socketProjectCopiesReady = undefined
-    throw error
+  })()
+  shared.__socketProjectCopiesReady = { mark, done }
+  done.catch(() => {
+    if (shared.__socketProjectCopiesReady?.done === done) {
+      shared.__socketProjectCopiesReady = undefined
+    }
   })
   shared.__socketProjectCopiesReady = { mark, done }
   return done
@@ -207,6 +217,7 @@ export async function startProjectCopy({
     if (problem) throw new ProjectCopyError(problem, 409)
     target = await createSocketProject({
       name: wanted,
+      postgres: await postgresMajorOf(ref),
       ...(organizationSlug ? { organizationSlug } : { organizationId: source.organization_id }),
     })
     id = crypto.randomUUID()

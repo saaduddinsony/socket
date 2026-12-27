@@ -9,7 +9,12 @@ import { Readable } from 'node:stream'
 import { createClient } from '@supabase/supabase-js'
 
 import { copyAuthConfig } from '../auth-config'
-import { BackupUnavailableError, createBackup, getBackupStatus } from '../backups'
+import {
+  BackupUnavailableError,
+  createBackup,
+  getBackupStatus,
+  postgresMajorOf,
+} from '../backups'
 import {
   createSocketProject,
   deleteSocketProject,
@@ -210,6 +215,8 @@ export async function createStackBranch({
       name: `${parent.name} (${name})`,
       organizationId: parent.organization_id,
       branchOf: projectRef,
+      // A branch is for trying things out, so its database is the same as that of its project
+      postgres: await postgresMajorOf(projectRef),
     })
   } catch (error) {
     if (error instanceof ProvisionerError && error.status === 409) {

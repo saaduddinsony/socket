@@ -30,7 +30,6 @@ import {
   parseBackupName,
   parseFullCopies,
   pickFullCopy,
-  queuesSql,
   quietLibraries,
   rolesSql,
   setClause,
@@ -395,34 +394,16 @@ describe('reading a backup for a restore', () => {
       '27; 1255 16560 FUNCTION extensions grant_pg_cron_access() supabase_admin',
       '29; 0 0 TABLE DATA public cron postgres',
     ]
-    const owned = '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin'
-    const result = filterToc([toc, ...cron, ...early, owned].join('\n'))
+    const image = '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin'
+    const owned = '30; 3466 18031 EVENT TRIGGER - watch postgres'
+    const result = filterToc([toc, ...cron, ...early, image, owned].join('\n'))
     expect(result.late.trim().split('\n')).toEqual(cron)
     for (const line of early) expect(result.toc).toContain(line)
+    // Extensions made at the end rely on the triggers of the database image
+    expect(result.toc).toContain(image)
     expect(result.toc).not.toContain(owned)
     expect(result.owned).toBe(`${owned}\n`)
-    expect(result.entries).toBe(5)
-  })
-
-  it('restores message queues, and makes those anew that an older backup only names', () => {
-    const result = filterToc(
-      [
-        toc,
-        '30; 3079 2 EXTENSION - pgmq ',
-        '31; 1259 11 TABLE pgmq q_emails postgres',
-        '32; 0 0 ACL pgmq TABLE q_emails postgres',
-        '33; 0 0 ACL pgmq TABLE q_old_queue postgres',
-        '34; 0 0 ACL pgmq TABLE a_old_queue postgres',
-        '35; 0 0 SEQUENCE SET pgmq q_old_queue_msg_id_seq postgres',
-      ].join('\n')
-    )
-    expect(result.toc).toContain('ACL pgmq TABLE q_emails')
-    expect(result.toc).not.toContain('old_queue')
-    expect(result.lostQueues).toEqual(['old_queue'])
-    expect(queuesSql('-- script', result.lostQueues)).toBe(
-      "-- script\nset role postgres; select pgmq.create('old_queue'); reset role;"
-    )
-    expect(filterToc(toc).lostQueues).toEqual([])
+    expect(result.entries).toBe(6)
   })
 
   it('lets the owner of a project keep event triggers and publications', () => {
@@ -763,7 +744,7 @@ describe('going back to a minute', () => {
     const on = walSettings(original, true)
     expect(on).toContain('# a comment\nhot_standby = off\n')
     expect(on).toContain('archive_mode = on')
-    expect(on).toContain("archive_command = '/etc/postgresql-custom/socket-wal/archive.sh %p'")
+    expect(on).toContain("/etc/postgresql-custom/socket-wal/archive.sh %p'")
     // Written twice, it is there once
     expect(walSettings(on, true)).toBe(on)
     const off = walSettings(on, false)
@@ -913,6 +894,8 @@ describe('what a copy brings beside the data', () => {
     expect(sql).toEqual([
       'create role "Report ""x""" with NOSUPERUSER LOGIN CONNECTION LIMIT 5;',
       'grant "anon" to "Report ""x""" with admin option;',
+      // Since Postgres 16 `postgres` manages only the roles it was given the right to
+      `do $socket$ begin if current_setting('server_version_num')::int >= 160000 then execute 'grant "Report ""x""" to postgres with admin true, inherit false, set false'; end if; end $socket$;`,
       `alter role "anon" set "statement_timeout" = '9s';`,
       `alter role "anon" in database "postgres_restoring" set "work_mem" = '8MB';`,
       `alter database "postgres_restoring" set "app"."shop" = '1';`,

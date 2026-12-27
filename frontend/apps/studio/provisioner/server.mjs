@@ -8,10 +8,24 @@ import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
-import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
+import { demux, docker, DockerError, dockerRaw, ensureImage, execIn, inspectContainer, inspectWithOwnEnv } from './docker.mjs'
 import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import { tarOf } from '../cluster/projects.mjs'
+import {
+  assertMajor,
+  databaseBody,
+  databaseVolumes,
+  imageOf,
+  majorOf,
+  MOVED_FILE,
+  movedVolumes,
+  moveNames,
+  NEWEST_POSTGRES,
+  POSTGRES_TAGS,
+  readMovedNote,
+  stackNetwork,
+} from './postgres.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertPoolerRef,
@@ -32,6 +46,7 @@ import {
   copyVolumes,
   FEED_SOURCE,
 } from './copies.mjs'
+import { MOVE_JOBS } from './backup/moves.mjs'
 import {
   assertRemoteCan,
   backupJobName,
@@ -62,6 +77,7 @@ import {
 } from './update-lib.mjs'
 import {
   assertProjectRef,
+  allProjectVolumes,
   assertRestartableService,
   buildProjectContainers,
   containerWithEnv,
@@ -118,7 +134,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function baseStack() {
   const base = {}
   for (const role of PROJECT_ROLES) {
-    base[role] = await inspectContainer(`${PREFIX}${role}`)
+    // Projects run a Postgres version of their own, so the database's settings come without
+    // those of its image
+    const inspect = role === 'db' ? inspectWithOwnEnv : inspectContainer
+    base[role] = await inspect(`${PREFIX}${role}`)
     if (!base[role])
       throw new HttpError(503, `The default ${role} container (${PREFIX}${role}) was not found`)
   }
@@ -187,6 +206,150 @@ async function volumeExists(name) {
   return status === 200
 }
 
+// ---------------------------------------------------------------------------
+// Which Postgres a project runs (see postgres.mjs)
+// ---------------------------------------------------------------------------
+
+/**
+ * The container a project's database runs in. For the default project that is another one than
+ * the compose service once its database has moved to a newer Postgres.
+ */
+async function databaseContainer(ref) {
+  if (ref !== 'default') return inspectContainer(projectNames(ref).db)
+  const door = await inspectContainer(`${PREFIX}db`)
+  const note = door && (await readMoved())
+  return (note && (await inspectContainer(note.host))) || door
+}
+
+/** Where the default project's database moved to, or null when it did not. */
+async function readMoved() {
+  const door = await inspectContainer(`${PREFIX}db`)
+  if (!door) return null
+  const { status, body } = await dockerRaw(
+    'GET',
+    `/containers/${PREFIX}db/archive?path=/var/lib/postgresql/data/${MOVED_FILE}`
+  )
+  if (status !== 200) return null
+  // One file in a tar: a header of 512 bytes, then the text
+  const note = readMovedNote(body.subarray(512).toString('utf8').split('\0')[0])
+  const names = note && moveNames('default', note.major, PREFIX)
+  return names && note.host === names.database && note.data === names.data ? note : null
+}
+
+/** The job that moves a project's database right now, or null. */
+async function runningMove(ref) {
+  const info = await inspectContainer(backupJobName(PREFIX, ref))
+  const type = info?.Config?.Labels?.['socket.postgres-move']
+  return info?.State?.Running && type && type !== 'postgres-check' ? type : null
+}
+
+async function refuseDuringMove(ref) {
+  if (await runningMove(ref)) {
+    throw new HttpError(
+      409,
+      `The database of project ${ref} is being moved to another Postgres version. Try again when that is done.`
+    )
+  }
+}
+
+/** Every project whose database is being moved right now. */
+async function movesRunning() {
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.postgres-move'] }))
+  const { data } = await docker('GET', `/containers/json?filters=${filters}`)
+  return (data ?? []).map((item) => item.Labels['socket.project'])
+}
+
+/**
+ * Keeps the default project's database there after it moved. Docker Compose does not know the
+ * container it runs in, so the helper makes it again when it is gone, starts it when it
+ * stopped, and gives it what the db service of docker-compose.yml says today: memory, processors,
+ * password and the image of its own version.
+ */
+async function ensureMovedDatabase() {
+  if (await runningMove('default')) return
+  const note = await readMoved()
+  if (!note) return
+  const door = await inspectWithOwnEnv(`${PREFIX}db`)
+  const network = stackNetwork(door)
+  if (!network) return
+  const existing = await inspectContainer(note.host)
+  const image = imageOf(note.major, door.Config.Image)
+  const same =
+    existing &&
+    existing.Config.Image === image &&
+    Object.keys(existing.NetworkSettings?.Networks ?? {}).includes(network)
+  if (same) {
+    const { Memory = 0, NanoCpus = 0 } = door.HostConfig
+    if (existing.HostConfig.Memory !== Memory || existing.HostConfig.NanoCpus !== NanoCpus) {
+      await docker('POST', `/containers/${note.host}/update`, {
+        Memory: Memory || -1,
+        MemorySwap: Memory ? Memory * 2 : -1,
+        ...(NanoCpus ? { NanoCpus } : {}),
+      })
+    }
+    if (!existing.State.Running) {
+      await docker('POST', `/containers/${note.host}/start`, undefined, { allow: [304] })
+    }
+    return
+  }
+  // Data that is not there must never become an empty database under the same name
+  for (const volume of [note.data, note.config]) {
+    if (!(await volumeExists(volume))) {
+      throw new Error(`The volume ${volume} with the data of the default project is missing`)
+    }
+  }
+  await ensureImage(image)
+  if (existing) {
+    await docker('POST', `/containers/${note.host}/stop?t=120`, undefined, { allow: [304, 404] })
+    await docker('DELETE', `/containers/${note.host}?force=true`, undefined, { allow: [404] })
+  }
+  await docker(
+    'POST',
+    `/containers/create?name=${note.host}`,
+    databaseBody({
+      like: door,
+      major: note.major,
+      name: note.host,
+      network,
+      volumes: note,
+      labels: { 'socket.project': 'default', 'socket.role': 'db' },
+      scripts: false,
+    })
+  )
+  await docker('POST', `/containers/${note.host}/start`)
+  console.log(`Started ${note.host}, the database of the default project`)
+}
+
+function watchMovedDatabase() {
+  let failed = ''
+  const look = () =>
+    ensureMovedDatabase().then(
+      () => (failed = ''),
+      (error) => {
+        if (error.message !== failed) console.log(`The default database: ${error.message}`)
+        failed = error.message
+      }
+    )
+  // One at a time, and again every half minute: a redeploy may have changed something
+  const round = () => look().finally(() => setTimeout(round, 30_000).unref())
+  void round()
+}
+
+/** What a project's page about its Postgres version shows. */
+async function postgresStatus(ref) {
+  const info = await databaseContainer(ref)
+  if (!info) throw new HttpError(404, `Project ${ref} has no database on this server`)
+  return {
+    ref,
+    major: majorOf(info.Config.Image),
+    image: info.Config.Image,
+    running: info.State.Running,
+    newest: NEWEST_POSTGRES,
+    versions: Object.keys(POSTGRES_TAGS).map(Number),
+    moving: await runningMove(ref),
+  }
+}
+
 async function removeContainers(ref) {
   const names = projectNames(ref)
   await docker(
@@ -209,6 +372,12 @@ async function removeContainers(ref) {
   })
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
+  }
+  // What a move to another Postgres version left when it was cut off
+  for (const side of ['next', 'before']) {
+    await docker('DELETE', `/containers/${names.db}-${side}?force=true`, undefined, {
+      allow: [404],
+    })
   }
 }
 
@@ -370,6 +539,9 @@ async function planStackUpdate(input) {
     ...input,
     base,
     network,
+    // Its own version and its own volumes: an update never moves a database
+    postgres: majorOf(existing.db.Config.Image) ?? undefined,
+    dbVolumes: databaseVolumes(existing.db),
     ...(memory ? { dbMemoryMb: Math.round(memory / (1024 * 1024)) } : {}),
   })
   const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
@@ -393,6 +565,7 @@ async function updateStack(input) {
     try {
       for (const step of plan) {
         job.step = `Updating ${step.role}`
+        if (step.role === 'db') await ensureImage(step.body.Image)
         changed.push(step)
         // A project from an older release lacks what this Storage needs in its database
         if (step.role === 'storage') await prepareForStorage(projectNames(ref).db)
@@ -428,7 +601,9 @@ async function createProject(input) {
   const createdVolumes = []
   try {
     const { base, network } = await baseStack()
+    const postgres = assertMajor(input.postgres ?? NEWEST_POSTGRES)
     const containers = buildProjectContainers({
+      postgres,
       ref,
       base,
       network,
@@ -443,6 +618,11 @@ async function createProject(input) {
       createdVolumes.push(volume)
     }
 
+    // The default project may run another version, so this image can be new to the server
+    job.step = `Getting Postgres ${postgres}`
+    await ensureImage(containers.find(({ role }) => role === 'db').body.Image, (percent) => {
+      job.step = `Downloading Postgres ${postgres} (${percent}%)`
+    })
     for (const { role, name, body } of containers) {
       job.step = `Starting ${role}`
       await docker('POST', `/containers/create?name=${name}`, body)
@@ -552,12 +732,15 @@ async function projectStatus(ref) {
   }
   const volumes = {}
   for (const volume of projectVolumes(ref)) volumes[volume] = await volumeExists(volume)
+  const own = databaseVolumes(await inspectContainer(names.db))
+  for (const volume of [own.data, own.config]) if (volume) volumes[volume] = true
   // Which of its containers run an older version than the default project's
   const versions = await baseStack()
     .then(async ({ base }) => versionReport(await projectContainers(ref), base))
     .catch(() => ({}))
   return {
     ref,
+    moving: await runningMove(ref),
     containers,
     volumes,
     versions,
@@ -677,7 +860,7 @@ async function removeProject(ref, withData) {
   })
   if (!withData) return
   for (const volume of [
-    ...projectVolumes(ref),
+    ...allProjectVolumes(ref),
     ...allServiceVolumes(ref),
     poolerNames(ref, PREFIX).volume,
   ]) {
@@ -689,7 +872,8 @@ async function removeProject(ref, withData) {
 // Read copies of a database
 // ---------------------------------------------------------------------------
 
-const databaseContainer = (ref) => (ref === 'default' ? `${PREFIX}db` : projectNames(ref).db)
+/** The name a project's database answers to, whichever container it is in. */
+const databaseAddress = (ref) => (ref === 'default' ? `${PREFIX}db` : projectNames(ref).db)
 
 /** The containers of a copy, as this server or (`remote`) a joined server runs them. */
 async function copyContainers(body, { remote }) {
@@ -699,7 +883,7 @@ async function copyContainers(body, { remote }) {
   // under the same name, through its stand-in.
   const nextToIt = !remote || body.nextToIt === true
   const ref = assertSource(body.ref, { remote })
-  const local = await inspectContainer(databaseContainer(ref))
+  const local = await databaseContainer(ref)
   return {
     id,
     ref,
@@ -708,7 +892,7 @@ async function copyContainers(body, { remote }) {
       ref,
       base,
       network: remote ? 'unused' : network,
-      source: nextToIt ? { host: databaseContainer(ref), port: 5432 } : FEED_SOURCE,
+      source: nextToIt ? { host: databaseAddress(ref), port: 5432 } : FEED_SOURCE,
       // The copy runs what its database runs, which is not always what the default one runs
       dbImage: local?.Config?.Image ?? body.dbImage,
       secrets: body.secrets ?? {},
@@ -976,6 +1160,7 @@ async function refreshPoolers() {
 }
 
 let appliedHash = null
+
 let gatewayQueue = Promise.resolve()
 
 /** One after the other: two at once write into the same file, and the gateway refuses both. */
@@ -1070,6 +1255,8 @@ async function startUpdate(version, backupName) {
 
   const running = await inspectContainer(UPDATER)
   if (running?.State?.Running) throw new HttpError(409, 'An update is already running')
+  const [moving] = await movesRunning()
+  if (moving) await refuseDuringMove(moving)
   if (storageMove.state === 'running')
     throw new HttpError(409, 'Stored files are being moved. Update when that is done.')
   if (!existsSync(COMPOSE_BIN)) {
@@ -1341,7 +1528,8 @@ async function startBackupJob(input) {
   const inspectRoles = async (ref) => {
     const found = {}
     for (const role of ['db', 'storage']) {
-      found[role] = await inspectContainer(roleNames(ref)[role])
+      found[role] =
+        role === 'db' ? await databaseContainer(ref) : await inspectContainer(roleNames(ref)[role])
     }
     // Studio knows which projects are on a joined server, and with which passwords
     if (!found.db && ref !== 'default' && input.remote?.[ref]) {
@@ -1359,9 +1547,29 @@ async function startBackupJob(input) {
   const self = await inspectContainer(SELF)
   const studio = await inspectContainer(`${PREFIX}studio`)
   if (!self || !studio) throw new HttpError(503, 'The Studio container was not found')
-  const { network } = await baseStack()
+  const { base, network } = await baseStack()
+  if (MOVE_JOBS.includes(job.type)) {
+    if ([jobs, serviceJobs, updateJobs].some((all) => all.get(job.ref)?.state === 'running')) {
+      throw new HttpError(409, `Project ${job.ref} is still being changed. Try again in a moment.`)
+    }
+    // Two databases at once per move is what the server was checked for
+    const others = (await movesRunning()).filter((ref) => ref !== job.ref)
+    if (others.length && job.type !== 'postgres-check') {
+      throw new HttpError(409, `The database of project ${others[0]} is being moved. One at a time.`)
+    }
+  }
+  const firstData = job.ref === 'default' ? databaseVolumes(base.db).data : null
 
-  const body = buildBackupJob({ job, prefix: PREFIX, self, studio, target, source, network })
+  const body = buildBackupJob({
+    job,
+    prefix: PREFIX,
+    self,
+    studio,
+    target,
+    source,
+    network,
+    firstData,
+  })
   if (running) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
   await docker('POST', `/containers/create?name=${name}`, body)
   await docker('POST', `/containers/${name}/start`)
@@ -1454,7 +1662,14 @@ async function existingProjectRefs() {
 async function projectPlan(body) {
   const ref = assertProjectRef(body.ref)
   const { base } = await baseStack()
-  const containers = buildProjectContainers({ ...body, ref, base, network: 'unused', remote: true })
+  const containers = buildProjectContainers({
+    ...body,
+    postgres: assertMajor(body.postgres ?? NEWEST_POSTGRES),
+    ref,
+    base,
+    network: 'unused',
+    remote: true,
+  })
   const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
   if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
     throw new HttpError(502, "The database's start scripts could not be read")
@@ -1539,6 +1754,7 @@ async function route(request) {
     if (service === 'storage' && storageMove.state === 'running')
       throw new HttpError(409, 'stored files are being moved')
     const container = `${PREFIX}${service}`
+    await refuseDuringMove('default')
     if (!(await inspectContainer(container)))
       throw new HttpError(404, `The ${service} container (${container}) was not found`)
     await docker('POST', `/containers/${encodeURIComponent(container)}/restart?t=10`)
@@ -1554,6 +1770,7 @@ async function route(request) {
     }
     if (parts.length === 2) {
       if (method === 'GET') return [200, await poolerStatus(ref)]
+      await refuseDuringMove(ref)
       if (method === 'POST') {
         const { settings, dbPassword } = await readBody(request)
         return [200, await applyPooler(ref, settings, dbPassword)]
@@ -1608,6 +1825,10 @@ async function route(request) {
     }
   }
 
+  if (method === 'GET' && parts[0] === 'postgres' && parts.length === 2) {
+    return [200, await postgresStatus(parts[1] === 'default' ? 'default' : assertProjectRef(parts[1]))]
+  }
+
   if (method === 'GET' && url.pathname === '/services') {
     const { base } = await baseStack()
     return [200, { services: describeServices(base) }]
@@ -1645,6 +1866,7 @@ async function route(request) {
 
   const ref = assertProjectRef(parts[1])
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
+  await refuseDuringMove(ref)
   if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
     const body = await readBody(request)
     if (
@@ -1797,7 +2019,7 @@ export function startLogCollector() {
   const start = () => {
     const child = fork(new URL('./log-collector.mjs', import.meta.url), {
       execArgv: ['--max-old-space-size=96'],
-      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+      stdio: 'inherit',
     })
     collector = child
     if (projectAliases) child.send({ aliases: projectAliases })
@@ -1810,6 +2032,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   startProvisioner()
   startLogCollector()
   console.log(`Socket project helper listening on ${PORT}`)
+  watchMovedDatabase()
   existingProjectRefs()
     .then((refs) => Promise.all(refs.map((ref) => tidyStorage(projectNames(ref).storage))))
     .catch((error) => console.log(`Storage containers were not checked: ${error.message}`))

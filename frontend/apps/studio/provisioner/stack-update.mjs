@@ -1,5 +1,6 @@
 // Moving a project's own containers to what the installed release would create today.
 // Pure: nothing here calls Docker. server.mjs does what the plan says.
+import { imageOf, majorOf, POSTGRES_TAGS } from './postgres.mjs'
 import { envToMap, mapToEnv } from './spec.mjs'
 
 /** A container description with some settings changed. A value of null removes the setting. */
@@ -77,7 +78,12 @@ export function versionReport(existing, base) {
   for (const [role, info] of Object.entries(existing)) {
     if (!info || !base[role]) continue
     const current = info.Config.Image
-    const wanted = base[role].Config.Image
+    let wanted = base[role].Config.Image
+    // Another major version of Postgres is a move of its own (postgres.mjs), not an update
+    const major = role === 'db' ? majorOf(current) : null
+    if (major !== majorOf(wanted) && Object.hasOwn(POSTGRES_TAGS, major)) {
+      wanted = imageOf(major, wanted)
+    }
     report[role] = { current, wanted, outdated: current !== wanted }
   }
   return report
