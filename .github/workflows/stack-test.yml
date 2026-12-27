@@ -95,6 +95,19 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/team.sh
 
+      - name: Check what used to work on the first project only
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/every-project.sh
+
+      # What apps may rely on, on the first project and on another one
+      - name: Run the contract tests
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/contract.sh
+
       # A stand-in answers for the model provider, so no key is needed
       # Also after a failure above, which says nothing about the AI service
       - name: Ask about a PDF and check the page the answer names

@@ -16,6 +16,7 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
+import { runMySQLSyncsIfDue } from './mysql-connectors'
 import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
 import { failAbandonedCopies } from './project-copy'
 import { hasOwnStack, stackOfProject } from './project-stack'
@@ -141,6 +142,9 @@ export function startScheduler() {
     failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
     syncAllPullRequests().catch((error) =>
       console.error('Could not check the pull requests:', error)
+    )
+    runMySQLSyncsIfDue().catch((error) =>
+      console.error('Could not look after the MySQL connections:', error)
     )
     syncDomains().catch((error) => console.error('Could not check the custom domains:', error))
     runWebhooksIfDue().catch((error) => console.error('Could not send the webhooks:', error))

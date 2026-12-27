@@ -32,7 +32,7 @@ import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { BASE_PATH } from '@/lib/constants'
+import { BASE_PATH, IS_PLATFORM } from '@/lib/constants'
 import { Metric, TIME_PERIODS_REPORTS } from '@/lib/constants/metrics'
 import { uuidv4 } from '@/lib/helpers'
 import { useProfile } from '@/lib/profile'
@@ -419,6 +419,7 @@ const Reports = () => {
                   <div className="px-2 py-1">
                     <p className="text-xs text-foreground-lighter">
                       SQL blocks are independent of the selected date range
+                      {!IS_PLATFORM && '. Figures of this server are kept for 7 days'}
                     </p>
                   </div>
                 }

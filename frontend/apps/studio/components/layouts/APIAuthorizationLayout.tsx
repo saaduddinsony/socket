@@ -23,7 +23,7 @@ export const APIAuthorizationLayout = ({
     <>
       <Head
         HeadProvider={HeadProvider}
-        title={`Authorize API access | ${appTitle || 'Powabase'}`}
+        title={`Authorize API access | ${appTitle || 'Socket'}`}
       />
       <main className="h-screen flex flex-col w-full h-full overflow-y-auto">
         <div>

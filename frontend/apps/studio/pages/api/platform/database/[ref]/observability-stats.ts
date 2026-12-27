@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { executeQuery } from '@/lib/api/self-hosted/query'
+import { getSessions } from '@/lib/api/self-hosted/sessions'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -10,43 +11,6 @@ async function query<T>(sql: string) {
   const { data, error } = await executeQuery<T>({ query: sql })
   if (error) throw error
   return data!
-}
-
-async function getConnections() {
-  const [[stats], sessions] = await Promise.all([
-    query(`SELECT
-      count(*)::int AS total,
-      current_setting('max_connections')::int AS max,
-      count(*) FILTER (WHERE state = 'active')::int AS active,
-      count(*) FILTER (WHERE state = 'idle')::int AS idle,
-      count(*) FILTER (WHERE state = 'idle in transaction')::int AS "idleInTransaction",
-      count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0)::int AS blocked,
-      coalesce(
-        to_char(max(now() - query_start) FILTER (WHERE state = 'active'), 'HH24:MI:SS'), '-'
-      ) AS "longestRunning"
-    FROM pg_stat_activity
-    WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'`),
-    query<{ blockedBy: number | null }>(`SELECT
-      pid,
-      coalesce(state, 'idle') AS state,
-      coalesce(query, '') AS query,
-      coalesce(application_name, '') AS "applicationName",
-      coalesce(usename, '') AS username,
-      coalesce(to_char(now() - query_start, 'HH24:MI:SS'), '-') AS duration,
-      (pg_blocking_pids(pid))[1] AS "blockedBy"
-    FROM pg_stat_activity
-    WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
-    ORDER BY (state = 'active') DESC, query_start DESC NULLS LAST
-    LIMIT 100`),
-  ])
-  const blocked = sessions.find((session) => session.blockedBy !== null)
-  return {
-    connections: {
-      ...(stats as Record<string, unknown>),
-      topBlocker: blocked ? `PID ${blocked.blockedBy}` : '-',
-    },
-    sessions,
-  }
 }
 
 async function getSize() {
@@ -80,7 +44,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    const result = req.query.section === 'connections' ? await getConnections() : await getSize()
+    const result = req.query.section === 'connections' ? await getSessions() : await getSize()
     return res.status(200).json(result)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error'

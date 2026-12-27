@@ -167,8 +167,8 @@ export async function copyProblem(project: SocketProject): Promise<string | null
       ? 'This project is paused. Resume it, then copy it.'
       : 'This project is not running yet. Copy it once it is.'
   }
-  if (project.ref === 'default') {
-    const files = await runWithDefaultStack(getStorageLocation)
+  if (project.ref === 'default' || (await getProjectSetting(project.ref, 'storage_place'))) {
+    const files = await runWithProjectStack(await getProjectStack(project.ref), getStorageLocation)
     if (files.available && files.job.state === 'running') {
       return 'The files of this project are being moved. Copy the project when that has finished.'
     }
@@ -314,6 +314,14 @@ async function copySettings(source: SocketProject, target: SocketProject): Promi
     // Put to work by the scheduler within a minute (saved-settings.ts)
     const saved = await getProjectSetting(source.ref, 'postgrest')
     if (saved !== undefined) await setProjectSetting(target.ref, 'postgrest', saved)
+  })
+
+  await part('The upload size and the Realtime limits were not copied.', async () => {
+    // Keys and the place of the files belong to the source alone
+    for (const key of ['storage', 'realtime'] as const) {
+      const saved = await getProjectSetting(source.ref, key)
+      if (saved !== undefined) await setProjectSetting(target.ref, key, saved)
+    }
   })
 
   await part('The server functions were not copied.', async () => {

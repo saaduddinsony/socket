@@ -362,7 +362,7 @@ export const ORMS: ConnectionType[] = [
     key: 'prisma',
     label: 'Prisma',
     icon: 'prisma',
-    guideLink: 'https://docs.powabase.ai/concepts/platform-overview',
+    guideLink: 'https://supabase.com/docs/guides/database/prisma',
     children: [],
   },
   {

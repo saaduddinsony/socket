@@ -75,7 +75,7 @@ export default function McpConsentPage() {
       } catch {
         // Network/CORS/parse failure — surface an error instead of wedging on "Loading…".
         if (!cancelled)
-          setError('We could not reach Powabase to load this request. Please try again.')
+          setError('We could not reach Socket to load this request. Please try again.')
       }
     })()
     return () => {
@@ -124,12 +124,12 @@ export default function McpConsentPage() {
 
   return (
     <div className="mx-auto mt-24 max-w-md rounded-md border p-6">
-      <h1 className="text-lg font-medium">Connect to Powabase</h1>
+      <h1 className="text-lg font-medium">Connect to Socket</h1>
       <p className="mt-2 text-sm text-foreground-light">
         {/* RFC 7591: when client_name is omitted the server MAY show the raw client_id. */}
         <span className="font-medium text-foreground">{details.client.name || details.client.id}</span>{' '}
         wants to access your
-        Powabase account as <span className="font-medium text-foreground">{details.user.email}</span>.
+        Socket account as <span className="font-medium text-foreground">{details.user.email}</span>.
       </p>
       <p className="mt-2 text-sm text-foreground-light">
         Requested scopes: <span className="font-mono">{details.scope}</span>

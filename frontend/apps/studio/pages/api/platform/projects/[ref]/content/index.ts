@@ -4,6 +4,13 @@ import { NextApiRequest, NextApiResponse } from 'next'
 import { z } from 'zod'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { SettingsError } from '@/lib/api/self-hosted/project-settings'
+import {
+  deleteSavedContent,
+  isSavedContentType,
+  listSavedContent,
+  saveContent,
+} from '@/lib/api/self-hosted/saved-content'
 import {
   deleteSnippet,
   getSnippets,
@@ -36,6 +43,7 @@ type GetResponseData =
   paths['/platform/projects/{ref}/content']['get']['responses']['200']['content']['application/json']
 
 const getRequestParamsSchema = z.object({
+  type: z.string().optional(),
   visibility: z.enum(['project', 'user']).optional(),
   name: z.string().optional(),
   limit: z
@@ -56,6 +64,18 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetRespons
   }
 
   const params = result.data
+
+  // Custom reports and saved log searches belong to the project. SQL snippets are files.
+  if (isSavedContentType(params.type)) {
+    const saved = await listSavedContent(req.query.ref as string, params.type, {
+      name: params.name,
+      limit: params.limit,
+      cursor: params.cursor,
+      sort: params.sort_by,
+      order: params.sort_order,
+    })
+    return res.status(200).json(saved as unknown as GetResponseData)
+  }
 
   // Platform specific endpoint
   if (params.visibility === 'project') {
@@ -79,6 +99,14 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetRespons
 }
 
 const handlePut = async (req: NextApiRequest, res: NextApiResponse) => {
+  if (isSavedContentType(req.body?.type)) {
+    try {
+      return res.status(200).json(await saveContent(req.query.ref as string, req.body))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to save'
+      return res.status(error instanceof SettingsError ? error.status : 500).json({ message })
+    }
+  }
   try {
     const updates = req.body
     const updatedSnippet = await updateSnippet(updates.id, updates)
@@ -121,7 +149,8 @@ const handleDelete = async (req: NextApiRequest, res: NextApiResponse) => {
   const snippetIds = result.data
 
   try {
-    for (const id of snippetIds) {
+    const deleted = await deleteSavedContent(req.query.ref as string, snippetIds)
+    for (const id of snippetIds.filter((id) => !deleted.includes(id))) {
       await deleteSnippet(id)
     }
     res.setHeader('Content-Type', 'application/json')

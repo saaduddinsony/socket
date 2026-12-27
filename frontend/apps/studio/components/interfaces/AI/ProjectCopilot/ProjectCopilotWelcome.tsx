@@ -2,9 +2,10 @@ import { Database, KeyRound, Plug, Sparkles } from 'lucide-react'
 
 import { Button, Dialog, DialogContent, DialogHeader, DialogSection, DialogTitle } from 'ui'
 import { GUIDE_SEQUENCES } from '@/components/interfaces/AI/GuideBubbles/guide-sequences'
+import { SOCKET_URL } from '@/lib/constants'
 
-const DOCS_CONNECTION = 'https://docs.powabase.ai/guides/auth-connection'
-const INTEGRATIONS = 'https://powabase.ai/integrations/'
+const DOCS_CONNECTION = `${SOCKET_URL}#readme`
+const INTEGRATIONS = `${SOCKET_URL}/tree/main/docs`
 
 /** Quick-start chips that launch a guide sequence. */
 const QUICK_STARTS: Array<{ id: string; label: string }> = [

@@ -5,7 +5,7 @@
 > `docker compose pull` is enough. Release tooling does not write here — the
 > commit-derived record lives in `CHANGELOG-RELEASES.md`.
 
-All notable changes to the Powabase OSS self-hosted stack.
+All notable changes to the Socket self-hosted stack.
 
 Changes are grouped by component rather than by change type, and only changes
 that affect a self-hosted deployment are listed here.
@@ -35,6 +35,30 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
+**Every project gets what the first one has** · **[image]**
+
+- **New: storage settings for every project.** The upload size limit, the S3 access key, the key
+  for signed links and "Where files are kept" (an outside S3 bucket) worked on the first project
+  only. Each project now has its own. A project that has none keeps running as it does; saving
+  the first setting starts its Storage service again, which takes a few seconds. Each project
+  needs a bucket of its own.
+- **New: Realtime limits for every project** that has Realtime switched on.
+- Projects on a joined server get the storage settings once Socket on that server is updated
+  too. An outside bucket and Realtime are not available there yet, and the pages say so.
+- For projects other than the first, the address of an outside S3 service must be public. For
+  one inside your private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`.
+- **New: live MySQL tables work** (Database, MySQL connections), in every project on Postgres 17.
+  On Postgres 15 the page says so and offers a one-time copy. The connection to MySQL is not
+  encrypted, so use it inside a private network or for data that may travel openly.
+- **New: Custom Reports are saved**, in Socket's own database, and their charts show requests and
+  traffic of the last 7 days. They could not be saved before.
+- **New: stop a query or close a session** under Observability, Database connections, which also
+  shows what holds a waiting query up.
+- **New: Authentication, Audit log** lists sign-ins, sign-ups and account changes, with search.
+- **Fixed: the S3 address** shown under Storage, S3 left out the project for every project but
+  the first.
+- **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
+- **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
 
 **Postgres 17** · **[config]** · **[image]**
 

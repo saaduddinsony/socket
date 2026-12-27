@@ -152,7 +152,9 @@ describe('copying a project', () => {
       'backup',
       'auth',
       'fill',
-      'settings',
+      'settings', // Data API
+      'settings', // upload size
+      'settings', // Realtime limits
       'functions',
       'service secrets',
       'services',

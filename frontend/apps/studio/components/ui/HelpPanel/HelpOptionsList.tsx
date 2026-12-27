@@ -6,7 +6,7 @@ import { HELP_OPTION_IDS } from './HelpPanel.constants'
 import type { SupportFormUrlKeys } from '@/components/interfaces/Support/SupportForm.utils'
 import { SupportLink } from '@/components/interfaces/Support/SupportLink'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
-import { DOCS_URL } from '@/lib/constants'
+import { DOCS_URL, SOCKET_URL } from '@/lib/constants'
 
 type HelpOptionsListProps = {
   excludeIds?: HelpOptionId[]
@@ -64,7 +64,7 @@ export const HelpOptionsList = ({
                 icon={<BookOpen strokeWidth={1.5} size={14} />}
                 asChild
               >
-                <a href={`${DOCS_URL}/`} target="_blank" rel="noreferrer">
+                <a href={SOCKET_URL} target="_blank" rel="noreferrer">
                   Docs
                 </a>
               </ButtonGroupItem>

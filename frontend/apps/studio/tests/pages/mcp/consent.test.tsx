@@ -80,7 +80,7 @@ describe('McpConsentPage', () => {
     getAccessToken.mockResolvedValue('tok-abc')
     ;(globalThis.fetch as any).mockRejectedValueOnce(new TypeError('Failed to fetch')) // GET details rejects (network/CORS)
     render(<McpConsentPage />)
-    expect(await screen.findByText(/could not reach Powabase/i)).toBeInTheDocument()
+    expect(await screen.findByText(/could not reach Socket/i)).toBeInTheDocument()
     expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
   })
 
