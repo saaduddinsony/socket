@@ -1578,9 +1578,14 @@ async function route(request) {
     }
     if (method === 'DELETE' && parts.length === 2) {
       const ref = assertProjectRef(parts[1])
-      await docker('DELETE', `/containers/${projectNames(ref).relay}?force=true`, undefined, {
-        allow: [404],
-      })
+      // The pooler runs next to the relay, and without it has no database to reach
+      const pooler = poolerNames(ref, PREFIX)
+      for (const name of [pooler.container, projectNames(ref).relay]) {
+        await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+      }
+      if (url.searchParams.get('data') === 'delete') {
+        await docker('DELETE', `/volumes/${pooler.volume}`, undefined, { allow: [404] })
+      }
       return [200, { ref, removed: true }]
     }
     throw new HttpError(404, 'Not found')
