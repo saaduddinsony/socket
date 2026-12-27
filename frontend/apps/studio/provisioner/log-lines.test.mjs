@@ -250,6 +250,8 @@ describe('which containers are followed', () => {
       service: 'auth',
     })
     expect(containerIdentity('dokploy-traefik')).toBeNull()
+    // A read copy of a database is not a project
+    expect(containerIdentity('socket-copyabcdefghijklmnop-db')).toBeNull()
     expect(containerIdentity('someone-elses-postgres')).toBeNull()
   })
 

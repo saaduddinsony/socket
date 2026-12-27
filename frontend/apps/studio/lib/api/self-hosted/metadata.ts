@@ -1319,7 +1319,9 @@ function generateStackRef(): string {
   // Letters only: the ref is part of container names, volume names and gateway paths
   const letters = 'abcdefghijklmnopqrstuvwxyz'
   const bytes = crypto.randomBytes(20)
-  return Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  const ref = Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  // Those are the names of read copies
+  return ref.startsWith('copy') ? generateStackRef() : ref
 }
 
 function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: string) {
