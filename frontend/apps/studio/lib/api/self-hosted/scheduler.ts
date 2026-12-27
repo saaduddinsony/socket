@@ -14,6 +14,7 @@ import {
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
+import { pruneAuditLog } from './team/audit'
 import { refreshThirdPartyKeys } from './third-party-auth'
 
 const TICK = 60 * 1000
@@ -51,6 +52,10 @@ export function startScheduler() {
       )
     }
     loadSignedOut()
+    // Once a day: audit entries older than a year go
+    if (ticks % (24 * 60) === 1) {
+      pruneAuditLog().catch((error) => console.error('Could not tidy the audit log:', error))
+    }
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))

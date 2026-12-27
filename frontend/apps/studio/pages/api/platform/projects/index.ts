@@ -12,6 +12,14 @@ import {
 } from '@/lib/api/self-hosted/metadata'
 import { PROJECT_REST_URL } from '@/lib/constants/api'
 
+import {
+  getSocketOrganizationBySlug,
+  DEFAULT_ORGANIZATION_SLUG,
+} from '@/lib/api/self-hosted/metadata'
+import { roleIn } from '@/lib/api/self-hosted/team/directory'
+import { requireCaller } from '@/lib/api/self-hosted/team/request'
+import { atLeast, ROLE } from '@/lib/api/self-hosted/team/roles'
+
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -33,7 +41,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
-    const rawProjects = await getSocketProjects()
+    const caller = await requireCaller(req)
+    // Only the projects of organizations this person belongs to
+    const rawProjects = (await getSocketProjects()).filter(
+      (project) => roleIn(caller, project.organization_id) !== null
+    )
     const projects = rawProjects.map((p) => ({
       id: p.id,
       ref: publicProjectId(p),
@@ -75,6 +87,16 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 
   try {
+    // The proxy only knows that the caller administers some organization. It must be this one.
+    const caller = await requireCaller(req)
+    const organization = await getSocketOrganizationBySlug(
+      organization_slug || organizationSlug || DEFAULT_ORGANIZATION_SLUG
+    )
+    if (!organization || !atLeast(roleIn(caller, organization.id), ROLE.ADMINISTRATOR)) {
+      const message = 'Only owners and administrators of an organization create projects in it'
+      return res.status(403).json({ message, error: { message } })
+    }
+
     const project = await createSocketProject({
       name: name.trim(),
       organizationSlug: organization_slug || organizationSlug,

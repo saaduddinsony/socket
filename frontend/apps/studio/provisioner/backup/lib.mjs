@@ -257,3 +257,17 @@ export function fullCopyIsDue({ copies, gapAt, now, everyHours = 24 }) {
   if (!copies.length || gapAt) return true
   return now.getTime() - new Date(copies.at(-1).finishedAt).getTime() > everyHours * 60 * 60 * 1000
 }
+
+/** Puts today's roles in place of those of a backup. `members` is a JSON list of the rows. */
+export function membersScript(members) {
+  return `begin;
+delete from _socket_metadata.organization_members;
+insert into _socket_metadata.organization_members
+select m.* from json_populate_recordset(null::_socket_metadata.organization_members, ${literal(members)}::json) m
+ where m.organization_id in (select id from _socket_metadata.organizations);
+select setval(pg_get_serial_sequence('_socket_metadata.organization_members', 'id'),
+              coalesce((select max(id) from _socket_metadata.organization_members), 1));
+delete from _socket_metadata.organization_invitations;
+commit;
+`
+}

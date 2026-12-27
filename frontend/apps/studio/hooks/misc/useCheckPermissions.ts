@@ -5,8 +5,11 @@ import { useMemo } from 'react'
 import { useSelectedOrganizationQuery } from './useSelectedOrganization'
 import { useSelectedProjectQuery } from './useSelectedProject'
 import { usePermissionsQuery } from '@/data/permissions/permissions-query'
+import { isReadAction, useRoleIn } from '@/data/self-hosted-team/team'
 import { IS_PLATFORM } from '@/lib/constants'
 import type { Permission } from '@/types'
+
+const READ_ONLY_ROLE = 4
 
 const toRegexpString = (actionOrResource: string) =>
   `^${actionOrResource.replace('.', '\\.').replace('%', '.*')}$`
@@ -157,8 +160,12 @@ export function useAsyncCheckPermissions(
     isSuccess: isPermissionsSuccess,
   } = useGetProjectPermissions(permissions, organizationSlug, projectRef, isLoggedIn)
 
+  const selfHostedRole = useRoleIn(_organizationSlug)
+
   const can = useMemo(() => {
-    if (!IS_PLATFORM) return true
+    // Self-hosted: the server checks every request against the person's role. Here only the
+    // controls a read-only member cannot use are left out. Until the role is known, show them.
+    if (!IS_PLATFORM) return selfHostedRole !== READ_ONLY_ROLE || isReadAction(action)
     if (!isLoggedIn) return false
     if (!isPermissionsSuccess || !allPermissions) return false
 
@@ -171,6 +178,7 @@ export function useAsyncCheckPermissions(
       _projectRef
     )
   }, [
+    selfHostedRole,
     isLoggedIn,
     isPermissionsSuccess,
     allPermissions,

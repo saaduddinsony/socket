@@ -128,6 +128,7 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
       return {
         getProjectStack: async () => defaultStack(),
         isProjectStackPaused: () => false,
+        resolveProjectRef: async (id: string) => id,
         ProjectRemovedError: class extends Error {},
       }
     })
@@ -253,6 +254,7 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
       vi.doMock('@/lib/api/self-hosted/metadata', () => ({
         getProjectStack: async () => stack,
         isProjectStackPaused: () => false,
+        resolveProjectRef: async (id: string) => id,
         ProjectRemovedError: class extends Error {},
       }))
       const handler = await loadHandler()
