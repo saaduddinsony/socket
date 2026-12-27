@@ -90,6 +90,9 @@ same_as_before() {
   echo "$ref: $(wc -l <"$work/$internal.after") lines about tables, jobs, secrets, roles and rules are the same"
 }
 
+# What a person's SQL may do and may not, which has to be the same on both versions
+owner_sql() { SOCKET_JAR=$jar "$here/owner-sql.sh" "$ref" "$db" "$@"; }
+
 fill() {
   psql_as postgres -o /dev/null -f - <"$here/postgres-17/seed.sql" 2>&1 | grep -v NOTICE || true
   [ "$(query 'select count(*) from shop.orders')" = 40002 ] || fail "$ref: the test data is not complete"
@@ -100,6 +103,7 @@ fill() {
       'http://$gateway${api#$base}/rest/v1/pg17_hooks', 'POST',
       '{\"Content-type\":\"application/json\",\"apikey\":\"$secret\",\"Authorization\":\"Bearer $secret\"}', '{}', '5000');
     select cron.schedule('pg17-tick', '5 seconds', 'insert into public.pg17_ticks default values');
+    alter publication supabase_realtime add table public.pg17_calls;
     notify pgrst, 'reload schema';" >/dev/null
   answer=$(request "$secret" POST /auth/v1/admin/users -H 'Content-Type: application/json' \
     -d "{\"email\":\"$1\",\"password\":\"$2\",\"email_confirm\":true}")
@@ -108,14 +112,39 @@ fill() {
   [ "$(status_of "$answer")" = 200 ] || fail "$ref: making a bucket answered $(status_of "$answer"): $(body_of "$answer")"
   answer=$(request "$secret" POST /storage/v1/object/pg17/letter.txt -H 'Content-Type: text/plain' --data-binary 'a letter')
   [ "$(status_of "$answer")" = 200 ] || fail "$ref: storing a file answered $(status_of "$answer"): $(body_of "$answer")"
+  owner_sql
   sleep 1
   fingerprint >"$work/$internal.before"
   echo "$ref: $(wc -l <"$work/$internal.before") lines to compare, $(query 'select pg_size_pretty(pg_database_size(current_database()))')"
 }
 
+# Prints "listening" once Realtime follows the table, then "heard" when a new row arrives
+listen() { # address below the gateway
+  docker exec -i -e SOCKET_KEY="$secret" default-studio node --input-type=module - "ws://$gateway${api#$base}/realtime/v1/websocket" <<'JS'
+const key = process.env.SOCKET_KEY
+const socket = new WebSocket(`${process.argv[2]}?apikey=${key}&vsn=1.0.0`)
+const end = (code, text) => (console.log(text), process.exit(code))
+setTimeout(() => end(1, 'nothing arrived'), 60_000)
+socket.onerror = () => end(1, 'no connection')
+socket.onopen = () =>
+  socket.send(JSON.stringify({ topic: 'realtime:pg17', event: 'phx_join', ref: '1', join_ref: '1', payload: {
+    access_token: key,
+    config: { postgres_changes: [{ event: 'INSERT', schema: 'public', table: 'pg17_calls' }] },
+  } }))
+socket.onmessage = ({ data }) => {
+  const { event, payload } = JSON.parse(data)
+  if (event === 'system' && payload.extension === 'postgres_changes') {
+    if (payload.status !== 'ok') end(1, payload.message)
+    console.log('listening')
+  }
+  if (event === 'postgres_changes') end(0, 'heard')
+}
+JS
+}
+
 # What people and apps do with the project
 works() { # email, password, a number not used before
-  local ticks path
+  local ticks path listener second
   for path in '/rest/v1/pg17_calls?select=id' /auth/v1/settings /storage/v1/bucket; do
     for attempt in $(seq 40); do
       answer=$(request "$secret" GET "$path" || true)
@@ -131,6 +160,16 @@ works() { # email, password, a number not used before
   # Whether the address answers is a setting of the Data API, so the database is asked itself
   answer=$(query "set role anon; select graphql_public.graphql(query := '{ __typename }')")
   grep -q '"__typename"' <<<"$answer" || fail "$ref: GraphQL answered $answer"
+  # A new row reaches apps that listen
+  for attempt in $(seq 5); do
+    listen >"$work/heard" 2>&1 &
+    listener=$!
+    for second in $(seq 30); do grep -q . "$work/heard" && break; sleep 1; done
+    grep -q listening "$work/heard" && break
+    wait "$listener" || true
+    [ "$attempt" -lt 5 ] || fail "$ref: Realtime does not follow a table: $(cat "$work/heard")"
+    sleep 5
+  done
   # A row that was added is told to an address: the database's own web requests
   answer=$(request "$secret" POST /rest/v1/pg17_calls -H 'Content-Type: application/json' -d "{\"id\":$3}")
   [ "$(status_of "$answer")" = 201 ] || fail "$ref: adding a row answered $(status_of "$answer"): $(body_of "$answer")"
@@ -141,6 +180,7 @@ works() { # email, password, a number not used before
     [ "$attempt" -lt 20 ] || fail "$ref: a webhook did not arrive or a scheduled job did not run"
     sleep 2
   done
+  wait "$listener" || fail "$ref: Realtime did not tell about a new row: $(tail -n 1 "$work/heard")"
   # A login an operator made, with its own password and settings. The rules on the table let it
   # read no rows, before and after.
   [ "$(docker exec -e PGPASSWORD=Report-password-42 "$db" \
@@ -148,7 +188,7 @@ works() { # email, password, a number not used before
     fail "$ref: the reporting login does not work"
   [ "$(query "select (pgmq.send('emails', '{\"new\":true}')) is not null")" = t ] || fail "$ref: the queue takes no message"
   query "delete from public.pg17_calls where id = $3; delete from pgmq.q_emails where message ? 'new'" >/dev/null
-  echo "$ref: sign-in, files, GraphQL, webhooks, scheduled jobs, queues and a made login work"
+  echo "$ref: sign-in, files, GraphQL, Realtime, webhooks, scheduled jobs, queues and a made login work"
 }
 
 # ---- The buttons
@@ -283,6 +323,11 @@ for which in project default; do
   press move
   wait_done 17 done
   same_as_before
+  # At once, before anything had time to put a rule back
+  [ "$(query "select pg_has_role('postgres', 'pg_write_all_data', 'member')")" = f ] || fail "$ref: the owner may write everywhere"
+  ! psql_as postgres -c 'grant pg_write_all_data to postgres' >/dev/null 2>&1 || fail "$ref: the owner can give itself the right to write everywhere"
+  owner_sql kept
+  owner_sql
   body_of "$(postgres)" | json "'%(tables)s tables with %(rows)s rows compared' % d['move']['report']"
   query 'select cron.alter_job(jobid, active := true) from cron.job where jobname = $$pg17-tick$$' >/dev/null
   works $which@example.com 'a long password 1' 3

@@ -87,8 +87,8 @@ works() { # statement
   [ "${answer:0:1}" = '[' ] || fail "refused: $1: ${answer:0:300}"
 }
 works 'create extension if not exists pg_cron'
-works 'create extension if not exists hstore schema extensions'
-works 'drop extension hstore'
+works 'create extension if not exists tablefunc schema extensions'
+works 'drop extension tablefunc'
 works 'create extension if not exists pgmq'
 works "select pgmq.create('owner_check')"
 works "select pgmq.send('owner_check', '{}')"
