@@ -350,9 +350,30 @@ final class Store
 
     // ------------------------------------------------------------------ files on the disk
 
+    /**
+     * What an owner allowed. PHP may do all that the hosting account may, in every project, so a function
+     * in PHP runs only as an owner saved it. This stands in the project's settings, out of reach of SQL.
+     */
+    public static function fingerprint(array $row): string
+    {
+        $files = Json::arrays($row['files']);
+        ksort($files);
+
+        return hash('sha256', serialize([$row['slug'], $row['entrypoint'], $files]));
+    }
+
+    public function isAllowed(array $row): bool
+    {
+        $allowed = $this->project->setting('functions.allowed')[$row['slug']] ?? null;
+
+        return is_string($allowed) && hash_equals($allowed, self::fingerprint($row));
+    }
+
     /** Puts the files of a version in a folder of their own, once */
     public function unpack(array $row): string
     {
+        // The table can be written by whoever may write SQL. Nothing it says leads out of the folder.
+        self::files(Json::arrays($row['files']), self::entrypoint($row['entrypoint']));
         $folder = $this->project->path('functions/'.$row['slug'].'-'.(int) $row['version'].'-'.substr(hash('sha256', $row['id'].$row['files']), 0, 16));
         if (is_dir($folder)) {
             return $folder;
