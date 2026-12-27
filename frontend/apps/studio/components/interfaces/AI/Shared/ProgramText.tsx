@@ -71,15 +71,15 @@ export function ProgramText({
       <p className="text-xs text-foreground-light">{length}</p>
       {hidden > 0 && (
         <p role="alert" className="text-xs text-warning-600">
-          This program contains {plural(hidden, 'character', 'characters')} that you would not see,
+          This text contains {plural(hidden, 'character', 'characters')} that you would not see,
           or that would change the order in which you see the others. They are marked with their
           code, like <VisibleText text={'\u202e'} />.
         </p>
       )}
       {rightToLeft && (
         <p className="text-xs text-warning-600">
-          This program contains right-to-left letters. They are shown from left to right, in the
-          order the program has them.
+          This text contains right-to-left letters. They are shown from left to right, in the
+          order they really have.
         </p>
       )}
       <pre
