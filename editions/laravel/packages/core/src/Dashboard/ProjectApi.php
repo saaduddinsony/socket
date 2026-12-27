@@ -102,6 +102,15 @@ final class ProjectApi
         return (new Server($this->project))->handle(new Request($method, $path, $query, $headers, $body === null ? '' : (is_string($body) ? $body : json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)), $this->request->ip));
     }
 
+    /** GraphQL from the dashboard, as the role that is chosen there, or as the owner */
+    private function graphql(): Reply
+    {
+        $token = preg_match('/^bearer\s+(\S+)$/i', $this->request->header('x-graphql-authorization'), $m) ? $m[1] : '';
+        $caller = $token === '' ? Caller::service() : (new Access($this->project))->user($token, $this->request);
+
+        return (new GraphQl($this->project))->ask($caller, json_encode($this->body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
     private static function text(Reply $reply): string
     {
         if (is_string($reply->body)) {
@@ -199,7 +208,7 @@ final class ProjectApi
             'GET /config/realtime' => Reply::json(['private_only' => false, 'max_concurrent_users' => 200, 'connection_pool' => null, 'suspend' => false, 'max_events_per_second' => 100, 'max_joins_per_second' => 100, 'max_channels_per_client' => 100, 'max_bytes_per_second' => 100_000, 'max_presence_events_per_second' => 100, 'max_payload_size_in_kb' => 256]),
             'GET /api/rest' => $this->ask('GET', '/rest/v1/'),
             'HEAD /api/rest' => new Reply(200),
-            'POST /api/graphql' => self::failed('GraphQL is not part of this edition yet', 400),
+            'POST /api/graphql' => $this->graphql(),
             'GET /billing/addons' => Reply::json(['ref' => $this->project->ref(), 'selected_addons' => [], 'available_addons' => []]),
             'GET /run-lints' => Reply::json([]),
             'GET /services' => Reply::json(['ref' => $this->project->ref(), 'ownStack' => false, 'services' => [], 'job' => null, 'outdated' => [], 'updateJob' => null]),

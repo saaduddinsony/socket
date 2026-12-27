@@ -502,7 +502,7 @@ final class Api
                 $args = $body instanceof JsonObject ? $body->fields : [];
                 // A function with one unnamed JSON argument gets the whole body
                 foreach ($overloads as $function) {
-                    $inputs = $this->inputs($function);
+                    $inputs = self::inputs($function);
                     if (count($inputs) === 1 && $inputs[0]['name'] === null && in_array($inputs[0]['type'], ['json', 'jsonb'], true)) {
                         return $this->run($function, [0 => $body], $pairs, []);
                     }
@@ -512,7 +512,7 @@ final class Api
         } else {
             $names = [];
             foreach ($overloads as $function) {
-                array_push($names, ...array_column($this->inputs($function), 'name'));
+                array_push($names, ...array_column(self::inputs($function), 'name'));
             }
             foreach ($pairs as [$key, $value]) {
                 if (in_array($key, $names, true)) {
@@ -530,7 +530,7 @@ final class Api
         return $this->run($function, $args, $pairs, $method === 'POST' ? [] : array_keys($args));
     }
 
-    private function inputs(array $function): array
+    private static function inputs(array $function): array
     {
         return array_values(array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out'));
     }
@@ -540,7 +540,7 @@ final class Api
         $fits = [];
         foreach ($overloads as $function) {
             $names = $needed = [];
-            foreach ($this->inputs($function) as $input) {
+            foreach (self::inputs($function) as $input) {
                 $names[] = $input['name'];
                 if ($input['default'] === null) {
                     $needed[] = $input['name'];
@@ -551,18 +551,18 @@ final class Api
             }
         }
         if (count($fits) > 1) {
-            throw new Fail(300, 'PGRST203', 'Could not choose the best candidate function between: '.implode(', ', array_map(fn ($function) => "{$function['name']}(".implode(', ', array_map(fn ($arg) => "{$arg['name']} => {$arg['type']}", $this->inputs($function))).')', $fits)),
+            throw new Fail(300, 'PGRST203', 'Could not choose the best candidate function between: '.implode(', ', array_map(fn ($function) => "{$function['name']}(".implode(', ', array_map(fn ($arg) => "{$arg['name']} => {$arg['type']}", self::inputs($function))).')', $fits)),
                 hint: 'Try renaming the parameters or the function itself in the database so function overloading can be resolved');
         }
 
         return $fits[0] ?? null;
     }
 
-    private function run(array $function, array $args, array $pairs, array $ignore): Reply
+    /** A function with its arguments, as it stands in a query. @param array<int|string,mixed> $args decoded JSON @param bool $text whether JSON among them is still text */
+    public static function written(Catalog $catalog, array $function, array $args, bool $text): string
     {
         $parts = [];
-        $enum = $this->project->catalog();
-        foreach ($this->inputs($function) as $index => $input) {
+        foreach (self::inputs($function) as $index => $input) {
             $key = $input['name'] ?? $index;
             if (! array_key_exists($key, $args)) {
                 continue;
@@ -570,20 +570,23 @@ final class Api
             $value = $args[$key];
             $type = $input['type'];
             if ($value === null) {
-                $text = 'null';
-            } elseif (is_string($value) && ! in_array(Types::kind($type), ['json'], true)) {
-                $text = Literal::text($value);
+                $sql = 'null';
+            } elseif (is_string($value) && ($text || Types::kind($type) !== 'json')) {
+                $sql = Literal::text($value);
             } elseif (is_array($value) && str_ends_with($type, '[]')) {
-                $text = Literal::text(Values::arrayText($value));
-            } elseif (is_string($value) && $ignore !== []) {
-                // JSON in an address is already JSON
-                $text = Literal::text($value);
+                $sql = Literal::text(Values::arrayText($value));
             } else {
-                $text = Literal::text(is_bool($value) ? ($value ? 'true' : 'false') : Json::encode($value));
+                $sql = Literal::text(is_bool($value) ? ($value ? 'true' : 'false') : Json::encode($value));
             }
-            $parts[] = ($input['name'] === null ? '' : Db::quote($input['name']).' => ')."({$text})::{$this->typeName($type)}";
+            $parts[] = ($input['name'] === null ? '' : Db::quote($input['name']).' => ')."({$sql})::".self::typeName($catalog, $type);
         }
-        $source = Db::quote($function['schema']).'.'.Db::quote($function['name']).'('.implode(', ', $parts).')';
+
+        return Db::quote($function['schema']).'.'.Db::quote($function['name']).'('.implode(', ', $parts).')';
+    }
+
+    private function run(array $function, array $args, array $pairs, array $ignore): Reply
+    {
+        $source = self::written($this->project->catalog(), $function, $args, $ignore !== []);
         $columns = $this->rowType($function);
         $table = ['schema' => $function['schema'], 'name' => $function['name'], 'columns' => [], 'pk' => [], 'fks' => [], 'unique' => []];
         if ($columns !== null) {
@@ -625,11 +628,11 @@ final class Api
         }, $this->request->method !== 'POST');
     }
 
-    private function typeName(string $type): string
+    private static function typeName(Catalog $catalog, string $type): string
     {
         // An enum's name may need quotes, a built-in type's may not have them
         $element = Types::element($type) ?? $type;
-        if ($this->project->catalog()->enumOf($element) !== null && ! preg_match('/^[a-z_][a-z0-9_.]*$/', $element)) {
+        if ($catalog->enumOf($element) !== null && ! preg_match('/^[a-z_][a-z0-9_.]*$/', $element)) {
             return implode('.', array_map(Db::quote(...), explode('.', $element))).($element === $type ? '' : '[]');
         }
 

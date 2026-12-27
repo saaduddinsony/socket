@@ -757,6 +757,9 @@ final class Runner
         if ($strict && count($rows) !== 1) {
             throw $rows === [] ? new SqlError('query returned no rows', 'P0002') : new SqlError('query returned more than one row', 'P0003');
         }
+        if (! $strict && $node['k'] !== 'select' && count($rows) > 1) {
+            throw new SqlError('query returned more than one row', 'P0003', hint: 'Make sure the query returns a single row, or use LIMIT 1.');
+        }
         $row = $rows[0] ?? null;
         if (count($into) === 1 && ! str_contains($into[0], '.') && $this->isRecord($into[0])) {
             $this->setRecord($into[0], $row, $result['cols']);
