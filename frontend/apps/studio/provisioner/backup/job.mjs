@@ -37,6 +37,8 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 import { demux, docker, dockerRaw, execIn, inspectContainer } from '../docker.mjs'
+import { DATA_BUCKET } from '../iceberg-catalog.mjs'
+import { STORAGE_PREPARE_SQL } from '../spec.mjs'
 import {
   backupKeyId,
   decryptBuffer,
@@ -46,6 +48,8 @@ import {
   parseBackupKey,
 } from './crypto.mjs'
 import {
+  ANALYTICS_FILES,
+  analyticsFolder,
   archiveScript,
   assertBackupName,
   assertMoment,
@@ -67,6 +71,7 @@ import {
   settingsTime,
   sideDatabaseName,
   storageRootOf,
+  storedFile,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   WAL_FOLDER,
@@ -374,7 +379,8 @@ async function readOffsiteFileList(offsite, scope, name) {
 
 /** Where Storage keeps this project's files inside its volume. */
 const storageSub = () => env.SOCKET_JOB_STORAGE_SUB || 'stub/stub'
-const liveRoot = (root = STORAGE) => path.join(root, storageSub())
+/** A file that a backup lists, where Storage has it: an upload or a part of an analytics table. */
+const liveFile = (listed, root = STORAGE) => storedFile(root, storageSub(), listed)
 const keptRoot = (root = STORAGE) => path.join(root, KEPT, 'files')
 
 const parseFileList = (text) =>
@@ -386,6 +392,16 @@ const parseFileList = (text) =>
 async function readFileList(dir, name) {
   const text = await readFile(path.join(dir, backupParts(name).files), 'utf8').catch(() => '')
   return parseFileList(text)
+}
+
+/** The files there were just before the last restore, for as long as that can be undone. */
+const UNDO_FILES = 'undo.files'
+const readUndoList = async (dir) =>
+  parseFileList(await readFile(path.join(dir, UNDO_FILES), 'utf8').catch(() => ''))
+
+const toFileList = (found) => {
+  const lines = [...found].map(([p, s]) => JSON.stringify({ p, s }))
+  return lines.length ? lines.join('\n') + '\n' : ''
 }
 
 async function* walk(root, relative = '') {
@@ -402,23 +418,31 @@ async function* walk(root, relative = '') {
   }
 }
 
+/** Everything of a project that Storage keeps as files, under the paths a backup lists. */
+async function* liveFiles() {
+  yield* walk(path.join(STORAGE, storageSub()))
+  // A file of a table is finished under another name and then gets its own
+  for await (const file of walk(path.join(STORAGE, DATA_BUCKET))) {
+    if (!file.endsWith('.partial')) yield `${ANALYTICS_FILES}/${file}`
+  }
+}
+
 /**
- * Keeps every uploaded file as it is now. A kept file is a second name for the same
- * data inside the storage volume: it takes no extra space, and it stays when the app
- * deletes or replaces the upload.
+ * Keeps every uploaded file, and every file of an analytics table, as it is now. A kept
+ * file is a second name for the same data inside the storage volume: it takes no extra
+ * space, and it stays when the app deletes or replaces the original.
  */
 async function keepFiles(found, onProgress) {
-  const live = liveRoot()
   const kept = keptRoot()
-  for await (const relative of walk(live)) {
+  for await (const relative of liveFiles()) {
     if (found.has(relative)) continue
     const target = path.join(kept, relative)
     let info
     try {
-      info = await stat(path.join(live, relative))
+      info = await stat(liveFile(relative))
       if (!(await exists(target))) {
         await mkdir(path.dirname(target), { recursive: true })
-        await link(path.join(live, relative), target)
+        await link(liveFile(relative), target)
       }
     } catch (error) {
       // Deleted while the backup ran
@@ -436,6 +460,12 @@ async function pruneKeptFiles(dir) {
   for (const file of await readdir(dir).catch(() => [])) {
     if (!parseBackupName(file)) continue
     for (const { p } of await readFileList(dir, file)) wanted.add(p)
+  }
+  // Undoing the last restore brings back rows that may need files deleted after it
+  if ((await readJson(path.join(dir, 'restore.json')))?.before) {
+    for (const { p } of await readUndoList(dir)) wanted.add(p)
+  } else {
+    await rm(path.join(dir, UNDO_FILES), { force: true })
   }
   const kept = keptRoot()
   // While the project can go back to any minute, a file may be wanted by a minute that no
@@ -583,7 +613,7 @@ async function runBackup({ ref, kind }) {
     extra: { backup: name, kind },
     steps: [
       ['database', 'Database'],
-      ['files', 'Uploaded files'],
+      ['files', 'Uploaded files and analytics tables'],
       ['check', 'Check that the backup can be read'],
       ...(offsite ? [['offsite', 'Copy to the off-server storage']] : []),
       ['cleanup', 'Remove backups past their time'],
@@ -669,8 +699,7 @@ async function runBackup({ ref, kind }) {
     } else {
       // Again, for what was uploaded while the database was read
       await keepFiles(found, (count) => status.progress('files', { done: count }))
-      const list = [...found].map(([p, s]) => JSON.stringify({ p, s })).join('\n')
-      await writeFile(path.join(dir, parts.files), list ? list + '\n' : '', { mode: 0o600 })
+      await writeFile(path.join(dir, parts.files), toFileList(found), { mode: 0o600 })
       const bytes = [...found.values()].reduce((sum, size) => sum + size, 0)
       await status.done('files', { done: found.size, total: found.size, bytes })
     }
@@ -952,24 +981,28 @@ async function fetchBackup({ offsite, scope, dir, name, status }) {
 }
 
 /**
- * Puts back every uploaded file the backup lists and the storage volume lacks. Nothing
+ * Puts back every file the backup lists and the storage volume lacks. Nothing
  * that is there now is removed, so this needs no undo.
  */
 async function restoreFiles({ files, sourceRoot, offsite, scope, status }) {
-  const live = liveRoot()
   let done = 0
   let copied = 0
   let lost = 0
   status.progress('files', { done: 0, total: files.length, unit: 'files' })
   for (const file of files) {
-    const target = path.join(live, file.p)
+    const target = liveFile(file.p)
     if (!(await exists(target))) {
       await mkdir(path.dirname(target), { recursive: true })
       const kept = path.join(keptRoot(sourceRoot), file.p)
+      const other = liveFile(file.p, sourceRoot)
       if (await exists(kept)) {
         // The same volume: a second name. Another volume: a copy.
         if (sourceRoot === STORAGE) await link(kept, target)
         else await copyFile(kept, target)
+        copied++
+      } else if (sourceRoot !== STORAGE && (await exists(other))) {
+        // Newer than the last look at the other project's files
+        await copyFile(other, target)
         copied++
       } else if (offsite) {
         const partial = `${target}.socket-partial`
@@ -998,7 +1031,7 @@ async function restoreFiles({ files, sourceRoot, offsite, scope, status }) {
 /**
  * Storage keeps a file's type and cache setting on the file itself, and a file that came
  * from another volume or from the off-server storage arrives without them. The database
- * knows both, so they are written again.
+ * knows both, so they are written again. A file of an analytics table needs its owner only.
  */
 async function repairFileAttributes(ref) {
   const storage = containerOf(ref, 'storage')
@@ -1023,6 +1056,10 @@ import json, os
 root = ${JSON.stringify(root)}
 live = os.path.join(root, ${JSON.stringify(storageSub())})
 owner = os.stat(root)
+for folder, folders, files in os.walk(os.path.join(root, ${JSON.stringify(DATA_BUCKET)})):
+    for path in [folder] + [os.path.join(folder, name) for name in files]:
+        if os.lstat(path).st_uid != owner.st_uid:
+            os.lchown(path, owner.st_uid, owner.st_gid)
 for line in open(os.path.join(root, ${JSON.stringify(KEPT)}, "attributes.jsonl")):
     line = line.strip()
     if not line:
@@ -1221,6 +1258,13 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     }
     // A dashboard session that was signed out after the backup stays signed out
     if (ref === 'default' && inPlace) await keepSignedOutSessions(restoring).catch(() => {})
+    // A backup from before vector and analytics buckets lacks what Storage needs for them.
+    // Storage starts without it too, so a statement that fails is passed over.
+    for (const statement of STORAGE_PREPARE_SQL) {
+      await sqlScript(`set client_min_messages = warning; ${statement};`, {
+        database: restoring,
+      }).catch((error) => console.error(`${statement}: ${error.message}`))
+    }
     await sqlScript('analyze;', { database: restoring }).catch(() => {})
     await status.done('database', { done: entries })
 
@@ -1234,6 +1278,13 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     ) {
       // One step back is kept. The copy from the restore before this one makes room.
       await dropDatabase(previous.before)
+    }
+    // The files as they are now, so that an undo finds those that are deleted after the restore
+    if (inPlace && (await exists(STORAGE))) {
+      const found = new Map()
+      await keepFiles(found, () => {})
+      await writeFile(path.join(dir, UNDO_FILES), toFileList(found), { mode: 0o600 })
+      await ownAs(BACKUPS, path.join(dir, UNDO_FILES))
     }
     // The Vault key of the server the backup comes from: without it, secrets in the
     // restored database cannot be read. The current key is kept beside it.
@@ -1402,6 +1453,7 @@ async function runUndo({ ref }) {
     extra: { backup: record?.backup ?? null },
     steps: [
       ['swap', 'Switch back to the data from before the restore'],
+      ['files', 'Put back files deleted since the restore'],
       ['services', 'Start the services again'],
     ],
   })
@@ -1427,6 +1479,16 @@ async function runUndo({ ref }) {
       before: null,
     })
     await status.done('swap')
+    await status.start('files')
+    if (await exists(STORAGE)) {
+      await restoreFiles({
+        files: await readUndoList(dir),
+        sourceRoot: STORAGE,
+        status,
+      })
+    }
+    await rm(path.join(dir, UNDO_FILES), { force: true })
+    await status.done('files')
     await status.start('services')
     await restartServices(ref)
     // The restored data can be had again from the backup it came from
@@ -1844,14 +1906,32 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
       `select bucket_id || '/' || name || '/' || version from storage.objects where version is not null`,
       { server }
     ).catch(() => [])
-    const list = []
-    for (const [relative] of objects) {
-      const info = await stat(path.join(liveRoot(storageRoot), relative)).catch(() => null)
-      list.push(JSON.stringify({ p: relative, s: info?.size ?? 0 }))
+    const sizeOf = async (listed) =>
+      (
+        (await stat(liveFile(listed, storageRoot)).catch(() => null)) ??
+        (await stat(path.join(keptRoot(storageRoot), listed)).catch(() => null))
+      )?.size
+    const list = new Map()
+    for (const [relative] of objects) list.set(relative, (await sizeOf(relative)) ?? 0)
+    // And the analytics tables there were. A table's older files stay when it changes, so its
+    // whole folder has what that minute needs, and maybe files from after it, which harm nothing.
+    const tables = await sql('select location from storage_catalog.tables', { server }).catch(
+      () => []
+    )
+    for (const [location] of tables) {
+      const folder = analyticsFolder(location)
+      if (!folder) continue
+      for (const place of [
+        liveFile(folder, storageRoot),
+        path.join(keptRoot(storageRoot), folder),
+      ]) {
+        for await (const file of walk(place)) {
+          const listed = `${folder}/${file}`
+          if (!file.endsWith('.partial')) list.set(listed, (await sizeOf(listed)) ?? 0)
+        }
+      }
     }
-    await writeFile(path.join(sourceDir, parts.files), list.length ? list.join('\n') + '\n' : '', {
-      mode: 0o600,
-    })
+    await writeFile(path.join(sourceDir, parts.files), toFileList(list), { mode: 0o600 })
     await writeJson(path.join(sourceDir, parts.manifest), {
       format: 2,
       name,
@@ -1866,7 +1946,7 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
         sizeBytes: Number(databaseSize),
         sha256: await sha256File(partial),
       },
-      files: { included: true, count: list.length, bytes: 0 },
+      files: { included: true, count: list.size, bytes: 0 },
       offsite: null,
     })
     await rename(partial, path.join(sourceDir, parts.dump))

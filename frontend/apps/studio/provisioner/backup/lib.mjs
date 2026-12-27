@@ -1,6 +1,9 @@
 // Rules shared by the backup job and its tests. Pure functions: no Docker, no network, no disk.
 
 import crypto from 'node:crypto'
+import path from 'node:path'
+
+import { DATA_BUCKET } from '../iceberg-catalog.mjs'
 
 export const BACKUP_NAME =
   /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual|moment)\.dump$/
@@ -83,6 +86,26 @@ export function storageRootOf(container) {
     line.startsWith('FILE_STORAGE_BACKEND_PATH=')
   )
   return setting?.slice(setting.indexOf('=') + 1) || '/var/lib/storage'
+}
+
+/**
+ * Tables of analytics buckets are files of the storage volume too, in a folder beside the
+ * uploads. In the list of a backup their paths start with this word. No upload can have such
+ * a path, because it starts with a bucket's name and Storage takes no # in one.
+ */
+export const ANALYTICS_FILES = '#analytics'
+
+/** Where a file that a backup lists is, below the storage folder `root`. */
+export function storedFile(root, uploads, listed) {
+  return listed.startsWith(`${ANALYTICS_FILES}/`)
+    ? path.join(root, DATA_BUCKET, listed.slice(ANALYTICS_FILES.length + 1))
+    : path.join(root, uploads, listed)
+}
+
+/** The folder of an analytics table as a backup lists it, or null for a location that is none. */
+export function analyticsFolder(location) {
+  const match = /^s3:\/\/([a-z0-9-]+)\/([0-9a-f-]{36}\/[0-9a-f-]{36})$/.exec(String(location))
+  return match?.[1] === DATA_BUCKET ? `${ANALYTICS_FILES}/${match[2]}` : null
 }
 
 /** A database name made of another, a word and the time. It stays inside PostgreSQL's 63 bytes. */

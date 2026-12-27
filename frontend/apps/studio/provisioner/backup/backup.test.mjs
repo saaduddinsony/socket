@@ -12,6 +12,8 @@ import {
 } from './crypto.mjs'
 import {
   advance,
+  ANALYTICS_FILES,
+  analyticsFolder,
   archiveScript,
   assertMoment,
   backupDirOf,
@@ -31,6 +33,7 @@ import {
   settingsTime,
   sideDatabaseName,
   storageRootOf,
+  storedFile,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   walSettings,
@@ -304,6 +307,39 @@ describe('backup names and folders', () => {
     expect(sideDatabaseName('x'.repeat(63), 'restoring', now).length).toBeLessThanOrEqual(63)
     expect(ident('a"b')).toBe('"a""b"')
     expect(literal("a'b")).toBe("'a''b'")
+  })
+})
+
+describe('files in a backup', () => {
+  const table = '0b6f2c1e-0000-4000-8000-000000000001/0b6f2c1e-0000-4000-8000-000000000002'
+
+  it('finds uploads and the files of analytics tables, each in its own folder', () => {
+    expect(storedFile('/storage', 'stub/stub', 'photos/cat.png/v1')).toBe(
+      '/storage/stub/stub/photos/cat.png/v1'
+    )
+    expect(storedFile('/storage', 'stub/stub', `${ANALYTICS_FILES}/${table}/data/a.parquet`)).toBe(
+      `/storage/warehouse--table-s3/${table}/data/a.parquet`
+    )
+  })
+
+  it('never mistakes an upload for a file of a table: Storage takes no # in a bucket name', () => {
+    expect(ANALYTICS_FILES).toMatch(/^#/)
+    expect(storedFile('/s', 'stub/stub', `${ANALYTICS_FILES}s/a`)).toBe(
+      `/s/stub/stub/${ANALYTICS_FILES}s/a`
+    )
+  })
+
+  it('takes the folder of a table from its location, and nothing else', () => {
+    expect(analyticsFolder(`s3://warehouse--table-s3/${table}`)).toBe(`${ANALYTICS_FILES}/${table}`)
+    for (const other of [
+      `s3://other/${table}`,
+      's3://warehouse--table-s3/../../etc',
+      `s3://warehouse--table-s3/${table}/..`,
+      '',
+      null,
+    ]) {
+      expect(analyticsFolder(other)).toBeNull()
+    }
   })
 })
 

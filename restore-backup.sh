@@ -14,8 +14,9 @@
 # Only that project is offline during its restore.
 #
 # The current database is not deleted. It is renamed, so a restore can be undone.
-# This script restores the database only and leaves uploaded files as they are. The
-# dashboard (Database > Backups) also puts back files, can undo a restore and can read
+# Uploaded files and analytics tables that were deleted since a backup on this server come
+# back too. Files are only ever added. With a downloaded backup the script restores the
+# database only. The dashboard (Database > Backups) can also undo a restore and read
 # backups from the off-server storage.
 set -euo pipefail
 
@@ -102,6 +103,8 @@ else
   case $backup in */*) fail "File not found: $backup" ;; esac
   docker cp "$STUDIO:$BACKUP_DIR/$backup" "$work_dir/backup.dump" >/dev/null 2>&1 ||
     fail "No backup named $backup. Run $0 without arguments to list them."
+  # The files that belong to it. An older backup has no such list.
+  docker cp "$STUDIO:$BACKUP_DIR/${backup%.dump}.files" "$work_dir/backup.files" >/dev/null 2>&1 || true
 fi
 
 database=$(docker exec "$DB" printenv POSTGRES_DB)
@@ -233,6 +236,31 @@ for statement in \
     echo "Storage may miss a kind of bucket: $statement failed." >&2
 done
 start_services
+
+# Every backup keeps second names for the files it lists, in the storage volume. One that is
+# missing where Storage looks for it gets its name back. '#analytics/' stands for the folder
+# of analytics tables (storedFile in frontend/apps/studio/provisioner/backup/lib.mjs).
+if [ -s "$work_dir/backup.files" ]; then
+  docker exec -i -u 0 "${DB%-db}-storage" node -e '
+    const fs = require("fs"), path = require("path"), env = process.env
+    const root = env.FILE_STORAGE_BACKEND_PATH || "/var/lib/storage"
+    const uploads = path.join(root, env.TENANT_ID || "stub", env.GLOBAL_S3_BUCKET || "stub")
+    let back = 0, lost = 0
+    for (const line of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+      const { p } = JSON.parse(line)
+      const target = p.startsWith("#analytics/")
+        ? path.join(root, "warehouse--table-s3", p.slice("#analytics/".length))
+        : path.join(uploads, p)
+      if (fs.existsSync(target)) continue
+      const kept = path.join(root, ".socket-backups/files", p)
+      if (!fs.existsSync(kept)) { lost++; continue }
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.linkSync(kept, target)
+      back++
+    }
+    console.log(`Files put back: ${back}.` + (lost ? ` Not kept any more: ${lost}.` : ""))
+  ' <"$work_dir/backup.files" || echo "Deleted files could not be put back. The database is restored." >&2
+fi
 echo "Done. $what now runs on $backup."
 echo "The previous database is kept as '$old_database'. When you no longer need it:"
 echo "  docker exec $DB psql -U supabase_admin -d template1 -c 'drop database \"$old_database\"'"

@@ -23,6 +23,8 @@ export const storageKeys = {
         sortOrder: params.sortOrder,
       },
     ] as const,
+  bucketTypes: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'bucket-types'] as const,
   analyticsBuckets: (projectRef: string | undefined) =>
     ['projects', projectRef, 'analytics-buckets'] as const,
   vectorBuckets: (projectRef: string | undefined) =>

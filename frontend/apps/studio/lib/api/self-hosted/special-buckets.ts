@@ -3,7 +3,7 @@
 
 import type { NextApiRequest, NextApiResponse } from 'next'
 
-import { currentStack } from './project-stack'
+import { callProvisioner, currentStack, ProvisionerError } from './project-stack'
 
 export class StorageServiceError extends Error {
   constructor(
@@ -49,6 +49,28 @@ async function storageRequest<T>(method: string, path: string, body?: unknown): 
     response.status,
     typeof message === 'string' ? message : `Storage answered ${response.status}`
   )
+}
+
+// ---------------------------------------------------------------------------------------
+// Projects whose Storage service was started by an older version
+
+export type BucketTypesUpgrade = {
+  /** Whether starting Storage again would add the kinds of bucket this project misses */
+  needed: boolean
+  job: { state: 'running' | 'done' | 'failed'; step: string; error?: string } | null
+}
+
+/** The default project follows docker-compose.yml, so only a stack of its own can be behind. */
+export async function getBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
+  const stack = currentStack()
+  if (stack.kind === 'default') return { needed: false, job: null }
+  return await callProvisioner('GET', `/projects/${stack.ref}/storage-upgrade`)
+}
+
+export async function startBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
+  const stack = currentStack()
+  if (stack.kind === 'default') return { needed: false, job: null }
+  return await callProvisioner('POST', `/projects/${stack.ref}/storage-upgrade`)
 }
 
 const segment = encodeURIComponent
@@ -303,7 +325,7 @@ export function bucketRoute(methods: Partial<Record<'GET' | 'POST' | 'DELETE', H
       const result = await handler(req)
       return res.status(req.method === 'POST' ? 201 : 200).json(result ?? {})
     } catch (error) {
-      if (!(error instanceof StorageServiceError)) throw error
+      if (!(error instanceof StorageServiceError || error instanceof ProvisionerError)) throw error
       // 401 and 403 would read as the person being signed out. Here it is Studio's own key.
       const status = [401, 403].includes(error.status) ? 502 : error.status
       return res.status(status).json({ message: error.message, error: { message: error.message } })
