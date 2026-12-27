@@ -30,6 +30,26 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Postgres 17** · **[config]** · **[image]**
+
+- **New: new servers and new projects start with Postgres 17.** The version of a new project can
+  be chosen in its form. Existing databases stay on 15: no update moves them.
+- **New: Database, Postgres version** moves a project from 15 to 17 with all its data when you
+  press the button. It first checks and says what stands in the way, makes a backup, compares
+  every table, and goes back by itself when anything fails. The project does not answer for
+  about a minute, longer for large databases. The old database is kept until you remove it,
+  and **Go back** returns to it. Free disk space of about twice the database is needed.
+- **Do not set `SOCKET_POSTGRES` on a server that has data.** It is for new servers only. If it
+  does not fit the data, Socket does not start and says why, and nothing is changed.
+- Postgres 17 has no `timescaledb` and no `plv8`. A project that uses one of them stays on 15,
+  and the check says so.
+- **Fixed: backups left out message queues** (`pgmq`). A backup now holds the queues and their
+  messages. A restore of an older backup makes its queues again, empty.
+- **Fixed: going back to an exact minute** could land after that minute, or fail while a
+  project had an unlogged queue.
+- **Changed: `restore-backup.sh`** follows the same rules as a restore from the dashboard, and
+  refuses a backup from a newer Postgres version before it changes anything.
+
 **Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
 
 - **New: Copy project** (Project Settings, General). Makes a second project with the same tables

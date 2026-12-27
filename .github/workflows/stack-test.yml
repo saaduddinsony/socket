@@ -1,7 +1,7 @@
 name: Stack test (x86 and ARM)
 
 # Starts the whole stack on a real x86 machine and a real ARM machine and does what a
-# client does on day one. Started by hand: it takes about 20 minutes per machine.
+# client does on day one. Started by hand: it takes about 25 minutes per machine.
 on:
   workflow_dispatch:
   workflow_call:
@@ -11,17 +11,16 @@ permissions:
 
 jobs:
   stack:
-    name: Whole stack on ${{ matrix.arch }}
+    # "new" is a server set up today. "moved" was set up before Postgres 17 and moves its
+    # databases from 15, which is what the update runs on afterwards.
+    name: ${{ matrix.server == 'new' && 'Whole stack' || 'Move to Postgres 17' }} on ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+        arch: [amd64, arm64]
+        server: [new, moved]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,6 +56,10 @@ jobs:
           # The image built above, which no registry has
           printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
 
+      - name: Leave out the setting that servers from before Postgres 17 do not have
+        if: matrix.server == 'moved'
+        run: sed -i '/^SOCKET_POSTGRES=/d' .env
+
       - name: Pull every other image for this machine
         run: |
           docker compose config --services | grep -vxE 'studio|provisioner' | xargs docker compose pull --quiet
@@ -68,6 +71,12 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/check.sh
+
+      - name: Move databases with real data from Postgres 15 to 17, and back
+        if: matrix.server == 'moved'
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/postgres-17.sh
 
       # The same steps as the Update button, with this checkout as the release
       - name: Install an update from the dashboard
