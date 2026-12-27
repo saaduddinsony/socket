@@ -108,6 +108,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/team.sh
 
+      - name: Network bans are enforced at the gateway on every public path
+        if: ${{ !cancelled() && !inputs.short }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/network-bans.sh
+
       - name: Check what used to work on the first project only
         if: ${{ !cancelled() && !inputs.short }}
         env:
