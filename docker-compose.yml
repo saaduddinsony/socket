@@ -177,7 +177,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "7"
+      KONG_CONFIG_REVISION: "8"
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
@@ -242,6 +242,16 @@ services:
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       AUTH_CONFIG_DIR: /app/auth-config
+      # Settings saved in Studio that a service only reads when it starts. Studio writes
+      # them here from the database, and the services below read them on every start,
+      # so a saved setting wins over this file and over .env after any redeploy.
+      SOCKET_SERVICE_CONFIG_DIR: /app/service-config
+      # What the Data API and storage start with, so that Studio shows it before
+      # anything is saved. Keep them equal to the values of `rest` and `storage` below.
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
+      SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
+      # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
+      SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://default-kong:8100/metrics
       # Where the Auth service downloads edited email templates from
@@ -363,6 +373,7 @@ services:
       - default_studio-snippets:/app/snippets
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
+      - default_service-config:/app/service-config
     depends_on:
       kong:
         condition: service_started
@@ -677,6 +688,22 @@ services:
     restart: unless-stopped
     volumes:
       - storage-data:/var/lib/storage
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
+    # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
+    # service-config volume. They are read here, after the values below, on every start.
+    # Without the file the service runs with the values below.
+    entrypoint:
+      - sh
+      - -c
+      - 'if [ -r /etc/socket-config/storage.env ]; then set -a; . /etc/socket-config/storage.env; set +a; fi; exec docker-entrypoint.sh "$$@"'
+      - socket-start
+    command: ["node", "dist/start/server.js"]
     healthcheck:
       test:
         [
@@ -1083,6 +1110,9 @@ volumes:
   default_studio-snippets:
   default_db-backups:
   default_auth-config:
+  # Settings saved in Studio, written out for the services that only read them on start.
+  # Studio writes it again from the database, so it may be lost without losing a setting.
+  default_service-config:
   # Uploaded files. It has a fixed name, not one that starts with the compose
   # project name, so that the files stay with the server when the app is renamed
   # or set up again, and can be copied in before an update. Two Socket installs

@@ -72,6 +72,12 @@ ${list('            ', exposed)}
           max_age: 3600`
 }
 
+const GRAPHQL_PROFILE = `      - name: request-transformer
+        config:
+          add:
+            headers:
+              - 'Content-Profile: graphql_public'`
+
 function keyAuth(ref) {
   return `      - name: key-auth
         config:
@@ -161,6 +167,13 @@ export function mergeKongConfig(baseYaml, projects) {
       ]),
       service(ref, 'auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref)]),
       service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
+      // GraphQL is PostgREST's graphql function in the graphql_public schema. It answers once
+      // that schema is among the project's exposed schemas (Data API settings).
+      service(ref, 'graphql', `http://${names.rest}:3000/rpc/graphql`, '/graphql/v1', [
+        GRAPHQL_PROFILE,
+        restCors,
+        keyAuth(ref),
+      ]),
       // Storage checks the token itself, as it does for the default project
       service(ref, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),

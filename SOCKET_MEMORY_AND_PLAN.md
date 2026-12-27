@@ -75,9 +75,9 @@
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
 | `db` | `supabase/postgres:15.8.1.085` | PostgreSQL 15 with `pgvector` and `_socket_metadata` |
 
-**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing).
 
-### The 17 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -95,6 +95,7 @@
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
+18. `project_settings` (settings saved in the dashboard, one row per project and subject: `postgrest`, `storage`, `storage_s3`, `realtime`; created by `project-settings.ts`; secrets in it are sealed, see "Settings saved in the dashboard")
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -170,6 +171,16 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Update test**: `tests/stack/update.sh` installs the checkout as release 99.0.0 through the same API as the button. The stack test runs it on x86 and ARM after `check.sh`.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Settings Saved in the Dashboard
+The rule: the database is the truth. A setting saved in the dashboard is a row in `_socket_metadata.project_settings`, each subject is applied to its service in that service's own way, and the scheduler applies all of them again every minute (`lib/api/self-hosted/saved-settings.ts`). So a redeploy, a recreated container or a different value in `.env` does not undo a saved setting, and a setting nobody saved keeps following `.env`.
+- **Data API** (exposed schemas, extra search path, max rows; `postgrest-config.ts`): written as `ALTER ROLE authenticator SET pgrst.db_schemas ...` followed by `NOTIFY pgrst`. PostgREST reads these after its environment, so they win. A schema that does not exist is refused, because PostgREST would answer 503 on every request. Max rows 0 means no limit. Works for projects with their own stack too. The Queues switch and the GraphQL address use the same list.
+- **GraphQL**: `/graphql/v1` on the gateway goes to PostgREST's `rpc/graphql` in `graphql_public`. It answers once `graphql_public` is among the exposed schemas; until then the dashboard says so.
+- **Storage** (upload size limit, image transformation, S3 protocol, S3 access key; `storage-config.ts`, `service-config.ts`): Studio writes `storage.env` into the `default_service-config` volume and asks the provisioner to restart Storage (`POST /services/storage/restart`, a fixed list of two services). The Storage container reads the file before its own start command. One S3 access key at a time (the single-tenant Storage service knows one pair); S3 clients use region `stub`. The key's secret is stored sealed.
+- **Realtime** (connection and message limits; `realtime-config.ts`): sent to Realtime's management API. Realtime writes its tenant row again from the compose values on every start, so the scheduler compares the row with the saved values and sends them again.
+- **Sealed secrets** (`sealSecret` / `openSecret` in `project-settings.ts`): AES-256-GCM with a key from `SOCKET_ENCRYPTION_KEY` when it is set, otherwise from the JWT secret. A copy of the database alone then does not give the secret away. Opening tries both keys, so setting `SOCKET_ENCRYPTION_KEY` later loses nothing.
+- **Limits**: Storage and Realtime settings are for the default project; a project with its own stack gets a plain message. Pool sizes are not offered.
+- Tests: `postgrest-config.test.ts`, `service-config.test.ts`, `saved-settings-values.test.ts`, `provisioner/spec.test.mjs`, `tests/test_saved_settings_wiring.py`.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
@@ -178,7 +189,6 @@ The rule: a control that does not do its work is left out, or the page says what
 - **Audit logs**: nothing records dashboard actions. `getSocketAuditLogs()` returns an empty list, `/account/audit` and `/org/[slug]/audit` redirect, and the account menu has no Audit Logs entry.
 - **Third-party auth** (Clerk, Firebase, Auth0, Cognito, WorkOS): no service checks such tokens. The tab is hidden, the page redirects to the providers list, and the API lists nothing and answers 501 to a write.
 - **Team invitations**: the dashboard has one shared login, so the Team page explains that instead of offering invitations. The invitation tables and API remain for the per-member login.
-- **Realtime settings**: shown read-only with a note (values are set in `docker-compose.yml`).
 - Tests: `tests/pages/honest-pages.test.tsx`, `tests/pages/api/honest-pages/`.
 
 ### Verified Live Audit Status
@@ -251,6 +261,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
+33. **A saved setting is applied again, not written once**:
+   Environment values come back with every recreated container, and Realtime rewrites its own settings on every start. Anything the dashboard saves must therefore live in `_socket_metadata.project_settings` and be applied again by the scheduler (`saved-settings.ts`), never only pushed to the service. The provisioner restarts a service by name from a fixed list (`RESTARTABLE_SERVICES` in `provisioner/spec.mjs`); it takes no other input for that. Storage settings change only after its restart, a few seconds without uploads.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)

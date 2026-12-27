@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin } from './kong.mjs'
 import {
+  assertRestartableService,
   assertProjectRef,
   buildProjectContainers,
   maxProjects,
@@ -231,6 +232,11 @@ describe('mergeKongConfig', () => {
     expect(merged).toContain('          - /projects/acmeshop/rest/v1\n')
     expect(merged).toContain('          - /projects/acmeshop/auth/v1/verify\n')
     expect(merged).toContain('          - /projects/acmeshop/storage/v1\n')
+    // GraphQL goes to the project's own PostgREST, with the schema header and the key check
+    const graphql = merged.slice(merged.indexOf('- name: p-acmeshop-graphql'))
+    expect(graphql).toContain('    url: http://socket-acmeshop-rest:3000/rpc/graphql\n')
+    expect(graphql).toContain('          - /projects/acmeshop/graphql/v1\n')
+    expect(graphql.slice(0, graphql.indexOf('- name: p-acmeshop-storage'))).toContain('name: key-auth')
     // each top-level section still appears once
     for (const key of ['consumers', 'acls', 'services']) {
       expect(merged.match(new RegExp(`^${key}:`, 'gm'))).toHaveLength(1)
@@ -302,5 +308,18 @@ describe('the limit on the number of projects', () => {
         '/socket-UPPER-db',
       ])
     ).toEqual(['aaaaaaaa', 'bbbbbbbb'])
+  })
+})
+
+describe('starting a service again', () => {
+  it('takes a service of the default stack from a fixed list', () => {
+    expect(assertRestartableService('storage')).toBe('storage')
+    expect(assertRestartableService('realtime')).toBe('realtime')
+  })
+
+  it('refuses everything else, so a request can never name a container', () => {
+    for (const name of ['db', 'provisioner', 'default-storage', '../storage', '', undefined]) {
+      expect(() => assertRestartableService(name), String(name)).toThrow(/Only these services/)
+    }
   })
 })

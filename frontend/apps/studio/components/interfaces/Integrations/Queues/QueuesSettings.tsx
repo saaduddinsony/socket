@@ -106,7 +106,6 @@ export const QueuesSettings = () => {
 
   const { mutate: toggleExposeQueuePostgrest } = useDatabaseQueueToggleExposeMutation({
     onSuccess: (_, values) => {
-      if (!IS_PLATFORM) return onPostgrestConfigUpdateSuccess()
       if (project && config) {
         if (values.enable) {
           const updatedSchemas = schemas.concat([QUEUES_SCHEMA])
@@ -222,20 +221,6 @@ export const QueuesSettings = () => {
                               <code className="text-code-inline">archive</code>, and{' '}
                               <code className="text-code-inline">delete</code>
                             </p>
-                            {!IS_PLATFORM ? (
-                              <div className="mt-6 max-w-2xl">
-                                When running Powabase locally with the CLI or self-hosting using
-                                Docker Compose, you also need to update your configuration to expose
-                                the <code className="text-code-inline">{QUEUES_SCHEMA}</code>{' '}
-                                schema.
-                                <br />
-                                <InlineLink
-                                  href={`${DOCS_URL}/guides/queues/expose-self-hosted-queues`}
-                                >
-                                  Learn more
-                                </InlineLink>
-                              </div>
-                            ) : null}
                           </>
                         }
                       >

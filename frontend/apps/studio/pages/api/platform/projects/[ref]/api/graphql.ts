@@ -38,5 +38,14 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(200).json(data)
   }
 
+  // PostgREST answers PGRST106 while the graphql_public schema is not exposed. Say what to
+  // do about it instead of a bare 500.
+  const failure = await response.json().catch(() => null)
+  if (failure?.code === 'PGRST106') {
+    const message =
+      'GraphQL is not exposed yet. Add graphql_public to the exposed schemas in the Data API settings, then try again.'
+    return res.status(400).json({ errors: [{ message }], error: { message } })
+  }
+
   return res.status(500).json({ error: { message: 'Internal Server Error' } })
 }

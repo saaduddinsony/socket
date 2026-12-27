@@ -186,6 +186,59 @@ services:
             - admin
             - anon
 
+  # GraphQL: the pg_graphql extension answers through the Data API. It works once the
+  # extension is on and graphql_public is among the exposed schemas (API settings in Studio).
+  - name: graphql-v1
+    url: http://rest:3000/rpc/graphql
+    routes:
+      - name: graphql-v1-route
+        paths:
+          - /graphql/v1
+    plugins:
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - 'Content-Profile: graphql_public'
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+            - Content-Profile
+          credentials: true
+          max_age: 3600
+      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
+            - anon
+
   # Storage service routes
   - name: storage-v1
     url: http://storage:5000

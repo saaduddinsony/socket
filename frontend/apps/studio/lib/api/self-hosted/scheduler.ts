@@ -2,6 +2,7 @@ import { runBackupIfDue } from './backups'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
+import { syncSavedSettings } from './saved-settings'
 
 const TICK = 60 * 1000
 
@@ -28,6 +29,7 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
+    syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 }

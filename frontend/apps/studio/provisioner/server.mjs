@@ -17,6 +17,7 @@ import {
 } from './update-lib.mjs'
 import {
   assertProjectRef,
+  assertRestartableService,
   buildProjectContainers,
   maxProjects,
   projectRefsFromContainerNames,
@@ -362,6 +363,21 @@ async function route(request) {
         throw new HttpError(400, error.message)
       }
     }
+  }
+
+  // Starts one service of the default stack again, so that it reads its saved settings
+  if (method === 'POST' && parts[0] === 'services' && parts[2] === 'restart' && parts.length === 3) {
+    let service
+    try {
+      service = assertRestartableService(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    const container = `${PREFIX}${service}`
+    if (!(await inspectContainer(container)))
+      throw new HttpError(404, `The ${service} container (${container}) was not found`)
+    await docker('POST', `/containers/${encodeURIComponent(container)}/restart?t=10`)
+    return [200, { service, restarted: true }]
   }
 
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
