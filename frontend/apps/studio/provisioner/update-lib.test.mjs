@@ -89,7 +89,7 @@ describe('the release file', () => {
   })
 
   it('refuses a release that needs a newer updater or a manual update', () => {
-    expect(() => assertManifest(manifest({ requires: { updater: 2 } }), '1.2.3')).toThrow(
+    expect(() => assertManifest(manifest({ requires: { updater: 3 } }), '1.2.3')).toThrow(
       /manual update steps/
     )
     expect(() => assertManifest(manifest({ requires: { manual: true } }), '1.2.3')).toThrow(

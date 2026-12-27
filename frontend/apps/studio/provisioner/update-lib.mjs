@@ -1,7 +1,10 @@
 // The decisions of an update that need no Docker and no network, so they can be tested alone.
 
-/** The newest updater contract this code understands. A release that needs more is refused. */
-export const UPDATER_CONTRACT = 1
+/**
+ * The newest updater contract this code understands. A release that needs more is refused.
+ * 1: the first updater. 2: going back also restores the AI tables from the backup.
+ */
+export const UPDATER_CONTRACT = 2
 
 export const DEFAULT_UPDATE_REPO = 'saaduddinsony/socket'
 export const KEEP_FILE = 'docker-compose.socket-keep.json'

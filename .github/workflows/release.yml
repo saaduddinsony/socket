@@ -51,6 +51,8 @@ jobs:
           # another version would never match its own image.
           grep -qF "powabase-studio:\${SOCKET_STUDIO_VERSION:-${VERSION}}" docker-compose.yml || {
             echo "::error::docker-compose.yml does not name version ${VERSION} as the Studio image. Raise it together with version.txt."; exit 1; }
+          test -s "release-notes/${VERSION}.md" || {
+            echo "::error::release-notes/${VERSION}.md is missing. Write what people should know about this release first."; exit 1; }
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
 
   # Same shape as build-studio.yml: one runner per architecture, pushed by digest.
@@ -172,8 +174,13 @@ jobs:
           MOVED_MOUNTS: ${{ inputs.moved_mounts }}
         run: |
           set -euo pipefail
+          # What people read first is written by hand, in release-notes/. The list of
+          # pull requests goes below it.
+          cp "release-notes/${VERSION}.md" notes.md
           gh api "repos/${{ github.repository }}/releases/generate-notes" \
-            -f tag_name="v${VERSION}" -f target_commitish="${GITHUB_SHA}" --jq .body > notes.md
+            -f tag_name="v${VERSION}" -f target_commitish="${GITHUB_SHA}" --jq .body > generated.md
+          printf '\n' >> notes.md
+          cat generated.md >> notes.md
           moved=()
           for mount in ${MOVED_MOUNTS}; do moved+=(--moved "$mount"); done
           python3 .github/scripts/build-release-bundle.py "${VERSION}" dist \
