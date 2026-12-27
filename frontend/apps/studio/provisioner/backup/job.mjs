@@ -1247,6 +1247,15 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
       tail: hasGraphql ? graphqlTail(rawToc) : '',
     })
+    // A backup leaves out who owns `public`. Without it the owner of the project could not make
+    // tables there.
+    const [publicOwner] = await sql(
+      `select nspowner::regrole from pg_namespace where nspname = 'public'`,
+      { database }
+    )
+    if (publicOwner) {
+      await sqlScript(`alter schema public owner to ${publicOwner[0]};`, { database: restoring })
+    }
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {
       await sqlScript('drop schema if exists _socket_metadata cascade;', { database: restoring })
