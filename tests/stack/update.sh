@@ -174,9 +174,15 @@ for attempt in $(seq 30); do
   sleep 3
 done
 [ -z "$(docker port socket-default-pooler)" ] || fail "the update opened a pooler port"
-got=$(docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
-  psql "host=socket-default-pooler port=6543 user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1')
-[ "$got" = 1 ] || fail "no answer through the pooler after the update"
+# It was replaced a moment ago, so the first tries may meet the one that is going away
+for attempt in $(seq 12); do
+  got=$(docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
+    psql "host=socket-default-pooler port=6543 user=postgres dbname=postgres connect_timeout=5" -qtAc 'select 1') && break
+  [ "$attempt" -lt 12 ] || { docker logs --tail 20 socket-default-pooler >&2; fail "no answer through the pooler after the update"; }
+  sleep 3
+done
+[ "$got" = 1 ] || fail "the pooler answered '$got' after the update"
+echo "the pooler answered at try $attempt"
 echo "the pooler runs the new version, with no port published"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/api/agents/$agent")
 [ "$code" = 200 ] || fail "the agent answered $code after the update"
