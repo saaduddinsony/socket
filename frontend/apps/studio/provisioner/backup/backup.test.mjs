@@ -21,6 +21,7 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
+  graphqlTail,
   ident,
   jobIsAlive,
   literal,
@@ -397,6 +398,14 @@ describe('reading a backup for a restore', () => {
     expect(result.entries).toBe(5)
   })
 
+
+  it('gives apps the right to use GraphQL again, unless a person changed that right', () => {
+    const grant = 'grant usage on schema graphql_public to anon, authenticated, service_role'
+    expect(graphqlTail(toc)).toContain(grant)
+    const changed = `${toc}\n4500; 0 0 ACL - SCHEMA graphql_public supabase_admin`
+    expect(graphqlTail(changed)).not.toContain('grant')
+    expect(graphqlTail(changed)).toContain('create extension pg_graphql')
+  })
 
   it('drops statements that PostgreSQL 15 does not know', () => {
     expect(UNKNOWN_TO_OLDER_SERVERS.test('SET transaction_timeout = 0;')).toBe(true)
