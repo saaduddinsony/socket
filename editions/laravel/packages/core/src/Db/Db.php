@@ -101,6 +101,21 @@ final class Db
 
     public function run(string $sql, array $params = []): PDOStatement
     {
+        // MySQL loses rows, or stops, where it merges the items of a list with the query around them
+        if ($this->mysql && ! $this->maria && str_contains($sql, 'json_table(')) {
+            $this->pdo->exec("set optimizer_switch = 'semijoin=off,derived_merge=off'");
+            try {
+                return $this->execute($sql, $params);
+            } finally {
+                $this->pdo->exec("set optimizer_switch = 'semijoin=default,derived_merge=default'");
+            }
+        }
+
+        return $this->execute($sql, $params);
+    }
+
+    private function execute(string $sql, array $params): PDOStatement
+    {
         try {
             if ($params === []) {
                 return $this->pdo->query($sql);

@@ -49,7 +49,7 @@ final class InstallController
                 throw new \RuntimeException('Choose a password of at least 10 letters and digits.');
             }
             $installer->run($db, $name, $password);
-            $response = new JsonResponse(['done' => true, 'url' => $install->get('url'), 'cron' => $install->get('url').'/cron/'.$install->get('cron_token'), 'command' => PHP_BINDIR.'/php '.$install->root.'/artisan socket:cron']);
+            $response = new JsonResponse(['done' => true, 'url' => $install->get('url'), 'cron' => $install->get('url').'/cron/'.$install->get('cron_token'), 'command' => PHP_BINDIR.'/php '.$install->root.(is_file($install->root.'/artisan.php') ? '/artisan.php' : '/artisan').' socket:cron']);
             $response->headers->setCookie($sessions->start('owner'));
 
             return $response;

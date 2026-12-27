@@ -258,8 +258,14 @@ final class Api
         $limits->hit('signup', $this->request->ip, 3600);
         $email = Users::email($this->body['email']);
         $password = $this->users->checkPassword($this->body['password'] ?? null);
-        $there = $this->users->byEmail($email);
         $confirmed = $this->settings->on('MAILER_AUTOCONFIRM');
+        if (! $confirmed) {
+            $this->links->mayMail('signup', $email);
+        }
+        // The same is looked at and done for an address that is taken, so neither a refusal nor the time tells it
+        [$data, $to, $flow] = [$this->metadata(), $this->redirectTo(), $confirmed ? null : $this->flow()];
+        $hash = Users::hash($password);
+        $there = $this->users->byEmail($email);
         if ($there !== null && ($there['email_confirmed_at'] !== null || $confirmed)) {
             if ($confirmed) {
                 throw new Fail(422, 'user_already_exists', 'User already registered');
@@ -271,7 +277,7 @@ final class Api
         if ($there === null) {
             $id = Uuid::v4();
             $user = $this->users->create([
-                'id' => $id, 'email' => $email, 'encrypted_password' => Users::hash($password), 'raw_user_meta_data' => $this->metadata() + ['sub' => $id, 'email' => $email, 'email_verified' => $confirmed, 'phone_verified' => false],
+                'id' => $id, 'email' => $email, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'email' => $email, 'email_verified' => $confirmed, 'phone_verified' => false],
                 'email_confirmed_at' => $confirmed ? Time::now() : null,
             ], [Users::emailIdentity($id, $email, $confirmed)]);
             $this->audit('user_signedup', $user, ['provider' => 'email']);
@@ -281,8 +287,8 @@ final class Api
         if ($confirmed) {
             return Reply::json($this->start($user, 'password'));
         }
-        $this->links->mail($user, 'signup', $email, $this->redirectTo(), $this->flow());
         $user = $this->users->update($user['id'], ['confirmation_sent_at' => Time::now()]);
+        $this->links->later(fn () => $this->links->send($user, 'signup', $email, $to, $flow));
 
         return $this->answerUser($user);
     }
@@ -393,6 +399,8 @@ final class Api
             throw new Fail(400, 'email_provider_disabled', 'Email logins are disabled');
         }
         $email = Users::email($this->body['email'] ?? null);
+        $this->links->mayMail('otp', $email);
+        [$to, $flow] = [$this->redirectTo(), $this->flow()];
         $user = $this->users->byEmail($email);
         if ($user === null) {
             if (($this->body['create_user'] ?? true) === false) {
@@ -403,11 +411,13 @@ final class Api
             $user = $this->users->create(['id' => $id, 'email' => $email, 'raw_user_meta_data' => $this->metadata()], [Users::emailIdentity($id, $email)]);
             $this->audit('user_signedup', $user, ['provider' => 'email']);
         }
-        if (Users::isBanned($user)) {
-            throw new Fail(400, 'user_banned', 'User is banned');
-        }
-        $this->links->mail($user, $user['email_confirmed_at'] === null ? 'signup' : 'magiclink', $email, $this->redirectTo(), $this->flow());
-        $this->users->update($user['id'], [$user['email_confirmed_at'] === null ? 'confirmation_sent_at' : 'recovery_sent_at' => Time::now()]);
+        $this->links->later(function () use ($user, $email, $to, $flow) {
+            if (Users::isBanned($user)) {
+                return;
+            }
+            $this->links->send($user, $user['email_confirmed_at'] === null ? 'signup' : 'magiclink', $email, $to, $flow);
+            $this->users->update($user['id'], [$user['email_confirmed_at'] === null ? 'confirmation_sent_at' : 'recovery_sent_at' => Time::now()]);
+        });
 
         return Reply::json(new \stdClass);
     }
@@ -415,17 +425,16 @@ final class Api
     private function recover(): Reply
     {
         $email = Users::email($this->body['email'] ?? null);
-        $user = $this->users->byEmail($email);
-        if ($user !== null) {
-            $this->links->mail($user, 'recovery', $email, $this->redirectTo(), $this->flow());
-            $this->users->update($user['id'], ['recovery_sent_at' => Time::now()]);
-            $this->audit('user_recovery_requested', $user);
-        } else {
-            // As slow to repeat as for an address that has an account
-            $limits = new Limits($this->project);
-            $limits->check('mail', "recovery|{$email}", 1);
-            $limits->hit('mail', "recovery|{$email}", max(1, $this->settings->number('SMTP_MAX_FREQUENCY')));
-        }
+        $this->links->mayMail('recovery', $email);
+        [$to, $flow] = [$this->redirectTo(), $this->flow()];
+        $this->links->later(function () use ($email, $to, $flow) {
+            $user = $this->users->byEmail($email);
+            if ($user !== null) {
+                $this->links->send($user, 'recovery', $email, $to, $flow);
+                $this->users->update($user['id'], ['recovery_sent_at' => Time::now()]);
+                $this->audit('user_recovery_requested', $user);
+            }
+        });
 
         return Reply::json(new \stdClass);
     }
@@ -437,22 +446,26 @@ final class Api
             throw new Fail(400, 'validation_failed', 'Missing one of these types: signup, email_change');
         }
         $email = Users::email($this->body['email'] ?? null);
-        $user = $type === 'signup' ? $this->users->byEmail($email) : ($this->users->byEmail($email) ?? (new Own($this->project))->one('auth.users', ['new_email' => $email]));
-        if ($user !== null && $type === 'signup' && $user['email_confirmed_at'] === null) {
-            $this->links->mail($user, 'signup', $email, $this->redirectTo(), $this->flow());
-        } elseif ($user !== null && $type === 'email_change' && ($user['new_email'] ?? '') !== '') {
-            $this->mailChange($user, $this->redirectTo(), $this->flow());
-        }
+        $this->links->mayMail("resend {$type}", $email);
+        [$to, $flow] = [$this->redirectTo(), $this->flow()];
+        $this->links->later(function () use ($type, $email, $to, $flow) {
+            $user = $this->users->byEmail($email) ?? ($type === 'signup' ? null : (new Own($this->project))->one('auth.users', ['new_email' => $email]));
+            if ($user !== null && $type === 'signup' && $user['email_confirmed_at'] === null) {
+                $this->links->send($user, 'signup', $email, $to, $flow);
+            } elseif ($user !== null && $type === 'email_change' && ($user['new_email'] ?? '') !== '') {
+                $this->mailChange($user, $to, $flow, 'send');
+            }
+        });
 
         return Reply::json(new \stdClass);
     }
 
-    private function mailChange(array $user, ?string $redirect, ?string $flow): void
+    private function mailChange(array $user, ?string $redirect, ?string $flow, string $how = 'mail'): void
     {
         if ($this->settings->on('MAILER_SECURE_EMAIL_CHANGE_ENABLED') && ($user['email'] ?? '') !== '') {
-            $this->links->mail($user, 'email_change_current', $user['email'], $redirect, $flow);
+            $this->links->{$how}($user, 'email_change_current', $user['email'], $redirect, $flow);
         }
-        $this->links->mail($user, 'email_change_new', $user['new_email'], $redirect, $flow);
+        $this->links->{$how}($user, 'email_change_new', $user['new_email'], $redirect, $flow);
     }
 
     // ------------------------------------------------------------------ links and codes that come back

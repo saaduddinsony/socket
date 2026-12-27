@@ -775,7 +775,7 @@ final class Rows
             }
             foreach (array_chunk($keys, self::CHUNK) as $chunk) {
                 $compiler = $this->asOwner()->compiler();
-                $condition = $compiler->condition(Parser::expression($check['expr']), $compiler->rowScope($table, 't'));
+                $condition = $compiler->rule($check['expr'], $table, 't');
                 [$where, $params] = $this->whereKeys($table, $chunk, 't');
                 foreach ($params as $value) {
                     $where = preg_replace('/\?/', $compiler->binds->add($value), $where, 1);

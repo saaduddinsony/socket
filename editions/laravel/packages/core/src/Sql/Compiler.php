@@ -89,7 +89,7 @@ final class Compiler
                     continue;
                 }
                 try {
-                    $condition = $this->condition(Parser::expression($text), $this->rowScope($table, $alias));
+                    $condition = $this->rule($text, $table, $alias);
                 } catch (Unsupported) {
                     // A rule that cannot be checked never lets anyone in
                     $condition = '0';
@@ -118,9 +118,16 @@ final class Compiler
         $columns = array_map(fn ($column) => $column['type'], $table['columns']);
         $columns = $asked ? $this->close($table, $columns) : $columns;
         $scope->table($alias, $columns);
-        $scope->tables[$alias]['name'] = $table['name'];
 
         return $scope;
+    }
+
+    /** The condition of a policy or of a check, which call the table by its own name */
+    public function rule(string $text, array $table, string $alias): string
+    {
+        $scope = (new Scope)->table($table['name'], array_map(fn ($column) => $column['type'], $table['columns']), Db::quote($alias));
+
+        return $this->apart([Db::quote($alias).'.'], fn () => $this->condition(Parser::expression($text), $scope));
     }
 
     /** SQL with its values written into it, for the places of a table definition that take no parameter */
@@ -716,7 +723,7 @@ final class Compiler
             return new X($tests === [] ? "(case when {$l->sql} is not null then 0 end)" : '('.implode(' or ', $tests).')', 'boolean', $constant);
         }
         if ($r->items !== null) {
-            $tests = array_map(fn ($item) => "json_contains({$l->sql}, {$this->jsonOf($this->as($item, Types::element($l->type)))})", $r->items);
+            $tests = array_map(fn ($item) => "json_contains({$l->sql}, {$this->jsonValue($this->jsonText($this->as($item, Types::element($l->type))))})", array_filter($r->items, fn ($item) => $item->type !== 'null'));
 
             return new X($tests === [] ? "(case when {$l->sql} is not null then 0 end)" : '('.implode(' or ', $tests).')', 'boolean', $constant);
         }
@@ -816,7 +823,19 @@ final class Compiler
     {
         if ($node['e']['k'] === 'row') {
             if (isset($node['q'])) {
-                throw SqlError::unsupported('IN with several columns');
+                $query = $this->select($node['q'], $scope);
+                if (count($query['cols']) !== count($node['e']['items'])) {
+                    throw new SqlError('subquery has too '.(count($query['cols']) > count($node['e']['items']) ? 'many' : 'few').' columns', '42601');
+                }
+                $left = [];
+                $right = [];
+                foreach (array_keys($query['cols']) as $index => $name) {
+                    [$l, $r] = $this->match($this->expr($node['e']['items'][$index], $scope), new X('q.'.Db::quote($name), $query['cols'][$name]), '=');
+                    [$left[], $right[]] = [$l->sql, $r->sql];
+                }
+                $sql = '(('.implode(', ', $left).') in '.$this->within($query, implode(', ', $right), $node['q']).')';
+
+                return new X($node['not'] ? "(not {$sql})" : $sql, 'boolean');
             }
             $tests = array_map(fn ($item) => $item['k'] === 'row' ? $this->rows('=', $node['e']['items'], $item['items'], $scope)->sql : throw new SqlError('operator does not exist: record = value', '42883'), $node['list']);
             $sql = '('.implode(' or ', $tests).')';
@@ -831,7 +850,7 @@ final class Compiler
             }
             $name = array_key_first($query['cols']);
             [$l, $r] = $this->match($e, new X('q.'.Db::quote($name), $query['cols'][$name]), '=');
-            $sql = "({$l->sql} in (select {$r->sql} from ({$query['sql']}) as q))";
+            $sql = "({$l->sql} in {$this->within($query, $r->sql, $node['q'])})";
 
             return new X($node['not'] ? "(not {$sql})" : $sql, 'boolean');
         }
@@ -845,6 +864,14 @@ final class Compiler
         }
 
         return new X("({$left->sql} ".($node['not'] ? 'not in' : 'in').' ('.implode(', ', $items).'))', 'boolean', $constant);
+    }
+
+    /** A query to compare with. It stands there as it is where it can: MariaDB shows a query in FROM nothing of what is around it. */
+    private function within(array $query, string $columns, array $node): string
+    {
+        $plain = $columns === implode(', ', array_map(fn ($name) => 'q.'.Db::quote($name), array_keys($query['cols'])));
+
+        return $plain && ($node['limit'] ?? null) === null && ($node['offset'] ?? null) === null ? "({$query['sql']})" : "(select {$columns} from ({$query['sql']}) as q)";
     }
 
     private function quantified(array $node, Scope $scope): X
@@ -1073,6 +1100,9 @@ final class Compiler
         if ($x->type === 'null') {
             return new X('null', $type, true);
         }
+        if ($enum !== null && $x->type !== 'unknown' && $this->catalog->enumOf($x->type) === $enum && Types::element($x->type) === null && Types::element($type) === null) {
+            return $x;
+        }
         if ($x->type === 'unknown') {
             if ($to === 'interval') {
                 return new X('null', 'interval', true, self::parseInterval($x->literal));
@@ -1113,7 +1143,7 @@ final class Compiler
             $to === 'bool' => match ($from) {
                 'int' => "({$sql} <> 0)",
                 'text' => "(case when lower(trim({$sql})) in ('t', 'true', 'y', 'yes', 'on', '1') then 1 when lower(trim({$sql})) in ('f', 'false', 'n', 'no', 'off', '0') then 0 end)",
-                'json' => "(case json_unquote({$sql}) when 'true' then 1 when 'false' then 0 end)",
+                'json' => "(case when {$this->bin("json_unquote({$sql})")} = 'true' then 1 when {$this->bin("json_unquote({$sql})")} = 'false' then 0 end)",
                 default => null,
             },
             $to === 'uuid' => $from === 'text' || $from === 'other'
@@ -1369,8 +1399,36 @@ final class Compiler
         return $result;
     }
 
+    /** `select unnest(list)`: what gives several rows moves to FROM, where MySQL can have it */
+    private function spread(array $query): array
+    {
+        if ($query['group'] !== [] || $query['having'] !== null || ! is_array($query['items'])) {
+            return $query;
+        }
+        foreach ($query['items'] as $index => $item) {
+            // Casts and the like may stand around it
+            for ($path = [], $at = $item['e']; in_array($at['k'] ?? '', ['cast'], true); $at = $at['e']) {
+                $path[] = 'e';
+            }
+            if (($at['k'] ?? '') !== 'func' || ! (new Builtins($this))->givesRows($at)) {
+                continue;
+            }
+            $query['from'][] = ['k' => 'fromfunc', 'f' => $at, 'as' => "~f{$index}", 'columns' => ['~v']];
+            $node = &$query['items'][$index]['e'];
+            foreach ($path as $step) {
+                $node = &$node[$step];
+            }
+            $node = ['k' => 'col', 'p' => ["~f{$index}", '~v']];
+            unset($node);
+            $query['items'][$index]['as'] ??= $at['name'];
+        }
+
+        return $query;
+    }
+
     private function simple(array $query, ?Scope $outer): array
     {
+        $query = $this->spread($query);
         $scope = new Scope($outer);
         $from = [];
         $only = count($query['from']) === 1 && $query['from'][0]['k'] === 'table' && ! isset($query['from'][0]['columns']) ? $query['from'][0] : null;
@@ -1700,13 +1758,13 @@ final class Compiler
                 $query = $this->select($item['q'], $item['lateral'] ? $scope : $scope->parent);
                 $alias = $item['as'] ?? 'subquery';
                 $columns = $this->renamed($query['cols'], $item['columns'] ?? null);
-                $this->claim($scope, $alias)->table($alias, $columns);
+                $as = $this->claim($scope, $alias, $columns);
                 $sql = $query['sql'];
                 if (isset($item['columns'])) {
                     $sql = 'select '.implode(', ', array_map(fn ($old, $new) => Db::quote($old).' as '.Db::quote($new), array_keys($query['cols']), array_keys($columns)))." from ({$sql}) as r";
                 }
 
-                return ($item['lateral'] ? 'lateral ' : '')."({$sql}) as ".Db::quote($alias);
+                return ($item['lateral'] ? 'lateral ' : '')."({$sql}) as ".$as;
             case 'join':
                 $left = $this->from($item['l'], $scope);
                 $right = $this->from($item['r'], $scope);
@@ -1739,13 +1797,45 @@ final class Compiler
         throw SqlError::unsupported('This source of rows');
     }
 
-    public function claim(Scope $scope, string $alias): Scope
+    /**
+     * Gives a table in FROM its name. @return string the name it has in the translated SQL, quoted
+     * @param array<string,string> $columns
+     */
+    public function claim(Scope $scope, string $alias, array $columns): string
     {
         if (isset($scope->tables[$alias])) {
             throw new SqlError("table name \"{$alias}\" specified more than once", '42712');
         }
+        // MySQL may take "A" and "a" for the same name
+        for ($n = 1, $name = $alias; isset($this->taken[mb_strtolower($name)]); $n++) {
+            $name = "{$alias}~{$n}";
+        }
+        $scope->table($alias, $columns, Db::quote($name));
 
-        return $scope;
+        return Db::quote($name);
+    }
+
+    /** @var array<string,true> names in the translated SQL that a table within it may not take */
+    private array $taken = [];
+
+    /**
+     * Compiles SQL that was written without knowledge of the query it is put into: a policy, or the
+     * body of a function. A table in it may have the name of one around it, but must not stand in its way.
+     *
+     * @param  list<string>  $around  the SQL that it is given from outside, with the names used there
+     */
+    public function apart(array $around, callable $work): mixed
+    {
+        $before = $this->taken;
+        preg_match_all('/"((?:[^"]|"")+)"\s*\./', implode(' ', $around), $names);
+        foreach ($names[1] as $name) {
+            $this->taken[mb_strtolower(str_replace('""', '"', $name))] = true;
+        }
+        try {
+            return $work();
+        } finally {
+            $this->taken = $before;
+        }
     }
 
     /** The table that a name in FROM stands for, unless it is a view or the result of a WITH */
@@ -1775,9 +1865,9 @@ final class Compiler
         }
         $alias = $item['as'] ?? $item['name'];
         $tests = array_filter([$this->policy($table, 'select', $alias), $this->policy($table, 'update', $alias)], fn ($test) => $test !== null);
-        $this->claim($scope, $alias)->table($alias, $this->close($table, array_map(fn ($column) => $column['type'], $table['columns'])));
+        $as = $this->claim($scope, $alias, $this->close($table, array_map(fn ($column) => $column['type'], $table['columns'])));
 
-        return [Db::quote($table['phys']).' as '.Db::quote($alias), $tests === [] ? null : implode(' and ', $tests)];
+        return [Db::quote($table['phys']).' as '.$as, $tests === [] ? null : implode(' and ', $tests)];
     }
 
     private function fromTable(array $item, Scope $scope): string
@@ -1788,14 +1878,14 @@ final class Compiler
                 if (isset($at->vars['with '.$item['name']]['rows'])) {
                     // It ran before, because it changes something
                     $with = $at->vars['with '.$item['name']];
-                    $this->claim($scope, $alias)->table($alias, $with['cols']);
+                    $as = $this->claim($scope, $alias, $with['cols']);
 
-                    return '('.$this->rowsSql($with['rows'], $with['cols']).') as '.Db::quote($alias);
+                    return '('.$this->rowsSql($with['rows'], $with['cols']).') as '.$as;
                 }
                 if (isset($at->vars['with '.$item['name']])) {
-                    $this->claim($scope, $alias)->table($alias, $at->vars['with '.$item['name']]['cols']);
+                    $as = $this->claim($scope, $alias, $at->vars['with '.$item['name']]['cols']);
 
-                    return Db::quote('w_'.$item['name']).' as '.Db::quote($alias);
+                    return Db::quote('w_'.$item['name']).' as '.$as;
                 }
             }
         }
@@ -1804,15 +1894,15 @@ final class Compiler
                 throw new SqlError('permission denied for view decrypted_secrets', '42501');
             }
             $columns = ['id' => 'uuid', 'name' => 'text', 'description' => 'text', 'secret' => 'text', 'decrypted_secret' => 'text', 'created_at' => 'timestamp with time zone', 'updated_at' => 'timestamp with time zone'];
-            $this->claim($scope, $alias)->table($alias, $columns);
+            $as = $this->claim($scope, $alias, $columns);
 
-            return '('.$this->rowsSql(($this->secrets)(), $columns).') as '.Db::quote($alias);
+            return '('.$this->rowsSql(($this->secrets)(), $columns).') as '.$as;
         }
         if (in_array($item['schema'], ['information_schema', 'pg_catalog'], true) || ($item['schema'] === null && str_starts_with($item['name'], 'pg_'))) {
             [$sql, $columns] = (new Mirror($this))->table($item['name']);
-            $this->claim($scope, $alias)->table($alias, $columns);
+            $as = $this->claim($scope, $alias, $columns);
 
-            return "({$sql}) as ".Db::quote($alias);
+            return "({$sql}) as ".$as;
         }
         $table = $this->catalog->find($item['schema'], $item['name']);
         if ($table === null) {
@@ -1825,9 +1915,9 @@ final class Compiler
             $sql = '(select '.implode(', ', array_map(fn ($old, $new) => Db::quote($old).' as '.Db::quote($new), array_keys($columns), array_keys($renamed)))." from {$sql} as r)";
             $columns = $renamed;
         }
-        $this->claim($scope, $alias)->table($alias, $columns);
+        $as = $this->claim($scope, $alias, $columns);
 
-        return "{$sql} as ".Db::quote($alias);
+        return "{$sql} as ".$as;
     }
 
     /** What stands for a table in FROM: the table itself, or only the rows and rights the caller has */

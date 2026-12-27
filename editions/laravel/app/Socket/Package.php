@@ -18,8 +18,8 @@ final class Package
     /** null when it runs from the repository */
     public static function number(): ?string
     {
-        $about = @file_get_contents(dirname(__DIR__, 2).'/package.json');
+        $about = dirname(__DIR__, 2).'/package.php';
 
-        return $about === false ? null : (json_decode($about, true)['package'] ?? null);
+        return is_file($about) ? ((require $about)['package'] ?? null) : null;
     }
 }

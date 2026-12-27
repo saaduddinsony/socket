@@ -1713,7 +1713,7 @@ final class Applier
                 foreach (Caller::ROLES as $role) {
                     // The conditions of a policy never depend on the values, but do on the tables it reads
                     $compiler = new Compiler($this->catalog, $this->db, new Caller($role), false);
-                    $compiler->condition(Parser::expression($expression), $compiler->rowScope($table, 't'));
+                    $compiler->rule($expression, $table, 't');
                 }
             } catch (Unsupported $problem) {
                 return rtrim($problem->getMessage(), '.');

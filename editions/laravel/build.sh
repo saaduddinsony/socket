@@ -20,9 +20,11 @@ find "$top/system/bootstrap/cache" -name '*.php' -delete
 (cd "$top/system" && composer install --no-dev --no-scripts --no-interaction --no-progress --classmap-authoritative --quiet)
 # Tests and documents of other people's packages are not needed on a server
 find "$top/system/vendor" -type d \( -iname tests -o -iname test -o -iname docs -o -iname .github \) -prune -exec rm -rf {} +
-printf '{"version": "%s", "package": "%s", "commit": "%s", "made": "%s"}\n' "$version" "$number" "$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$top/system/package.json"
+printf "<?php return ['version' => '%s', 'package' => '%s', 'commit' => '%s', 'made' => '%s'];\n" "$version" "$number" "$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$top/system/package.php"
 printf 'Require all denied\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n' > "$top/system/.htaccess"
 cp "$here/../../LICENSE" "$here/../../NOTICE" "$top/system/"
+php -r 'require $argv[1]."/vendor/autoload.php"; App\Socket\Needless::pack($argv[1]);' "$top/system"
+find "$top/system" -type d -empty -not -path '*/bootstrap/cache' -delete
 cp "$here/INSTALL.txt" "$top/"
 if [ -n "$dashboard" ]; then cp -R "$dashboard" "$top/system/dashboard"; fi
 # Hosts refuse to run a file that others may write to

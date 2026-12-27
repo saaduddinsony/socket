@@ -16,7 +16,7 @@ final class AuthSettings
     {
         static $fields;
 
-        return $fields ??= json_decode((string) file_get_contents(dirname(__DIR__, 2).'/resources/auth-fields.json'), true);
+        return $fields ??= json_decode(\Socket\Core\Support\Resource::text('auth-fields.json'), true);
     }
 
     public function all(): array

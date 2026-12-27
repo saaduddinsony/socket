@@ -26,8 +26,9 @@ final class Exposure
             array_push($probes, self::FOLDER.'/probe.txt', self::FOLDER.'/probe.php');
         }
         if (str_starts_with($install->root, $install->web.'/')) {
+            // The program is all PHP. A server that runs it shows nothing of it, and one that does not would show its text.
             $system = substr($install->root, strlen($install->web) + 1);
-            array_push($probes, "{$system}/composer.json", "{$system}/probe.php");
+            $probes[] = "{$system}/probe.php";
         }
 
         return $probes;
@@ -65,7 +66,7 @@ final class Exposure
         } while ($running && $state === CURLM_OK);
         foreach ($asked as $one) {
             $code = (int) curl_getinfo($one, CURLINFO_RESPONSE_CODE);
-            if ($code >= 200 && $code < 300 && preg_match('#'.self::WORD.'|socket/laravel#', (string) curl_multi_getcontent($one))) {
+            if ($code >= 200 && $code < 300 && preg_match('#'.self::WORD.'#', (string) curl_multi_getcontent($one))) {
                 return self::advice($install);
             }
         }
@@ -78,7 +79,7 @@ final class Exposure
         $base = Address::base();
         $folders = ['system' => "{$base}/system/"] + ($install->dataIsBelowWeb() ? ['data' => "{$base}/".rtrim(Install::shown($install->data), '…')] : []);
 
-        return 'Anybody could open files in the '.(count($folders) > 1 ? 'folders "system" and "data-…"' : 'folder "system"').', because this web server does not read .htaccess files. Ask your host for Apache or LiteSpeed for this website. On a server of your own with nginx, add this to the website\'s "server" part, reload nginx and try again: '
+        return 'Anybody could open files in the folder '.($install->dataIsBelowWeb() ? '"data-…"' : '"system"').', because this web server does not read .htaccess files. Ask your host for Apache or LiteSpeed for this website. On a server of your own with nginx, add this to the website\'s "server" part, reload nginx and try again: '
             .implode(' ', array_map(fn ($folder) => "location ^~ {$folder} { return 404; }", $folders));
     }
 }

@@ -117,7 +117,7 @@ final class Runner
         $cache = $this->project->path('cache/deno-files');
         @mkdir($cache, 0700, true);
         $environment = $store->environment();
-        $wrapper = dirname(__DIR__, 2).'/resources/functions.js';
+        $wrapper = \Socket\Core\Support\Resource::file($this->project, 'functions.js');
         $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
         $command[] = is_file("{$folder}/deno.json") ? "--config={$folder}/deno.json" : '--no-config';
         if (is_file("{$folder}/import_map.json")) {

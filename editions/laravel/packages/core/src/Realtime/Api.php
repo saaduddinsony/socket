@@ -25,7 +25,7 @@ final class Api
         $path = rtrim($request->path, '/');
         $method = $request->method;
         if ($path === '/client.js' && ($method === 'GET' || $method === 'HEAD')) {
-            return new Reply(200, (string) file_get_contents(__DIR__.'/../../resources/realtime.js'), ['content-type' => 'text/javascript; charset=utf-8', 'cache-control' => 'public, max-age=3600', 'access-control-allow-origin' => '*']);
+            return new Reply(200, \Socket\Core\Support\Resource::text('realtime.js'), ['content-type' => 'text/javascript; charset=utf-8', 'cache-control' => 'public, max-age=3600', 'access-control-allow-origin' => '*']);
         }
         if ($path === '/info') {
             return Reply::json(['websocket' => Sockets::running($this->project), 'every' => $this->every()], 200, ['cache-control' => 'no-store']);

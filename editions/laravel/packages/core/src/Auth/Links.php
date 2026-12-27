@@ -54,6 +54,17 @@ final class Links
     /** Sends one of the project's mails, not more often than the settings allow */
     public function mail(array $user, string $kind, string $to, ?string $redirect = null, ?string $flow = null): array
     {
+        $this->mayMail($kind, $to);
+
+        return $this->send($user, $kind, $to, $redirect, $flow);
+    }
+
+    /**
+     * Counts a mail that is asked for. Where anybody can ask, it is counted before the address is
+     * looked up, so that nobody learns from a refusal which addresses have an account.
+     */
+    public function mayMail(string $kind, string $to): void
+    {
         $limits = new Limits($this->project);
         $pause = $this->settings->number('SMTP_MAX_FREQUENCY');
         if ($pause > 0) {
@@ -67,6 +78,30 @@ final class Links
         if ($pause > 0) {
             $limits->hit('mail', "{$kind}|{$to}", $pause);
         }
+    }
+
+    /**
+     * Does the work of a mail that anybody can ask for once the answer has gone out. Neither the answer
+     * nor the time that it takes then says whether there is an account, or whether a mail was sent.
+     */
+    public function later(callable $work): void
+    {
+        if ($this->project->host === null) {
+            $work();
+
+            return;
+        }
+        $this->project->host->later(function () use ($work) {
+            try {
+                $work();
+            } catch (Fail) {
+                // Is in the project's log
+            }
+        });
+    }
+
+    public function send(array $user, string $kind, string $to, ?string $redirect = null, ?string $flow = null): array
+    {
         $made = $this->make($user, $kind, $to, $redirect, $flow);
         $name = self::MAILS[$kind];
         $fields = [

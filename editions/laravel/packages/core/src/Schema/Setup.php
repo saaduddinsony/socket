@@ -12,7 +12,7 @@ final class Setup
     /** @return array<int,string> the steps in the order they run */
     public static function steps(): array
     {
-        $text = (string) file_get_contents(dirname(__DIR__, 2).'/resources/system.sql');
+        $text = \Socket\Core\Support\Resource::text('system.sql');
         $parts = preg_split('/^-- step (\d+)$/m', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
         $steps = [];
         for ($index = 1; $index < count($parts); $index += 2) {

@@ -204,6 +204,15 @@ describe('SQL in places where a value or a name belongs', () => {
     assert.equal((await rest(socket.anon, 'POST', 'rpc/find', { body: { col: 'body' } })).json, 3)
   })
 
+  test('a pattern that cannot be read is the mistake of who sent it', async () => {
+    for (const pattern of ['(', '[', '*a', 'a{2,1}', '(?<n', '[z-a]']) {
+      for (const how of ['match', 'imatch', 'not.match']) {
+        const { status, json } = await rest(ann.headers, 'GET', `notes?select=id&body=${how}.${encodeURIComponent(pattern)}`)
+        assert.deepEqual([status, json.code], [400, '2201B'], `${how} ${pattern}: ${JSON.stringify(json)}`)
+      }
+    }
+  })
+
   test('very deep and very long requests are refused, not fatal', async () => {
     const deep = `notes?or=${'(or'.repeat(400)}(id.eq.1${')'.repeat(401)}`
     for (const path of [deep, `notes?select=${'replies('.repeat(200)}id${')'.repeat(200)}`, `notes?body=eq.${'x'.repeat(60_000)}`]) assert.ok((await rest(ann.headers, 'GET', path)).status < 500)
