@@ -52,6 +52,10 @@ function serviceEnv(ctx, source) {
   // Provider keys saved in this project are locked with this project's key
   env.set('API_KEY_ENCRYPTION_KEY', key)
   env.set('PROJECT_ID', ctx.ref)
+  // The default AI service waits at its start for a backup of its tables, made by a service
+  // that only the default project has. A project's database is backed up by Studio before
+  // its services move to a newer version, so its own AI service has nothing to wait for.
+  env.set('SOCKET_AI_SKIP_BACKUP', 'yes')
   return env
 }
 

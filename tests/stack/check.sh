@@ -272,6 +272,15 @@ function_answers
 code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/functions/v1/stack-check")
 [ "$code" = 401 ] || fail "a function answered $code to a call without a key"
 echo "deployed, answers with a key, refuses without one"
+step "The AI service answers the service key only"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/api/agents")
+[ "$code" = 200 ] || fail "/api/agents answered $code with the service key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/api/agents")
+[ "$code" = 403 ] || fail "/api/agents answered $code with the public key, expected 403"
+tables=$(docker exec default-db psql -U postgres -qtAc "select version_num from ai.alembic_version")
+wanted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' default-project-api | sed -n 's/^AI_SCHEMA_HEAD=//p')
+[ -z "$wanted" ] || [ "$tables" = "$wanted" ] || fail "the AI tables are at $tables, the compose file says $wanted"
+echo "/api/agents 200 with the service key, 403 with the public key; AI tables at $tables"
 
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')

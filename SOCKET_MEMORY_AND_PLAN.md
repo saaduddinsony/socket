@@ -64,8 +64,9 @@
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
 | `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
-| `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
-| `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | Background worker (ingestion, chunking, embeddings) |
+| `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
+| `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | Background worker (ingestion, chunking, embeddings) |
+| `ai-backup` | same image as `db` | One-off: saves the `ai` schema into the backups volume before a newer AI service changes its tables |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
 | `auth` | `supabase/gotrue:v2.200.0` | GoTrue authentication, JWT, OAuth, MFA, passkeys, company SSO, OAuth server |
@@ -443,6 +444,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    The gateway's start command appends `- name: prometheus` to the file, so the file must end with the `plugins:` section, and `docker-compose.yml` and `kong.yml` must be released together. The helper replaces the text between the two markers in that section; keep both markers, and keep the three variables in the line between them. A key is checked against a strict pattern before it is written into the Lua table (`assertDashboardKey` in `provisioner/kong.mjs`). Kong runs only one instance of a plugin per request, the most specific one: this is why the key plugin is a `post-function` (no route has one) and not a `pre-function` (the dashboard and Storage routes have their own).
 41. **Port 8002 of the gateway is for Socket's own services**:
    It is the only place where a project's first keys still work after they were turned off. It is not in `ports:`. A proxy, a template or a tunnel must never point at it (`tests/test_api_keys_gateway.py`).
+42. **The AI tables are saved before a newer AI service changes them**:
+   `powabase-ai` runs its own migrations on start and the older version refuses the newer tables. `ai-backup` (one-off, database image) dumps the `ai` schema to `ai/` in the backups volume when `ai.alembic_version` differs from `AI_SCHEMA_HEAD`, then leaves a note in the `default_ai-gate` volume. `project-api` and `project-worker` start through a small Python wait in their `entrypoint` that asks the database and accepts only a note younger than 15 minutes. The wait is in the services themselves, not in `depends_on`, because some hosts ignore start order and a failed backup must not stop the deployment. When the AI image changes, set `AI_SCHEMA_HEAD` (three places, `tests/test_ai_backup_gate.py`) to the newest file in the image's `/app/migrations/versions`. Never go past `powabase-ai` 0.15.0: later versions are not Apache 2.0.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
