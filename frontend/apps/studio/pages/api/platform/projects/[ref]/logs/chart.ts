@@ -23,7 +23,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   } catch (error) {
     return res.status(400).json({ error: { message: (error as Error).message } })
   }
-  // The number of lines that hold a word tells what the lines say, so it goes with reading them
+  // Searching the logs goes with reading them
   if (filter.search?.trim() && !seesData(req)) {
     return res
       .status(403)

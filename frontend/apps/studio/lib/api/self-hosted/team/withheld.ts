@@ -18,12 +18,8 @@ type Trigger = { function_schema?: string; function_name?: string; function_args
 const METHOD = /^(GET|POST|PUT|PATCH|DELETE)$/
 
 /**
- * The arguments of a trigger are free text that can carry a literal secret, and a database
- * webhook keeps its address and headers among them. They are blanked, except a webhook's HTTP
- * method. The trigger's WHEN condition is left as it is: it is a boolean expression over the
- * row, the same kind of schema definition as a policy's USING clause, a check constraint or a
- * view's body, all of which a read-only member sees; it holds no credential, and blanking it
- * alone would not match those.
+ * Triggers without their arguments, except the HTTP method of a database webhook. The rest of
+ * a trigger is the shape of the schema, like a policy or a view, and stays as it is.
  */
 export function withoutArguments<T extends Trigger>(triggers: T[]): T[] {
   if (!Array.isArray(triggers)) return triggers

@@ -122,6 +122,34 @@ wait "$running"
 expect 200 reader GET "/api/platform/projects/$ref/logs/chart"
 expect 403 reader GET "/api/platform/projects/$ref/logs/chart?search=a"
 expect 200 developer GET "/api/platform/projects/$ref/logs/chart?search=a"
+# On the first project a developer reads along like a read-only person
+expect "200 201" server POST /api/platform/pg-meta/default/query "{\"query\":\"$hook\"}"
+default_query=$(body_of "$(as server PUT /api/platform/projects/default/content "{\"id\":\"22222222-2222-4222-8222-222222222222\",\"name\":\"First $mark\",\"type\":\"sql\",\"visibility\":\"user\",\"content\":{\"sql\":\"select 'first-$mark'\",\"content_id\":\"22222222-2222-4222-8222-222222222222\",\"schema_version\":\"1.0\"}}")" | json "d['id']")
+as server POST /api/platform/pg-meta/default/query "{\"query\":\"select pg_sleep(12), 'live-first-$mark'\"}" >/dev/null &
+running=$!
+sleep 2
+for person in server admin; do
+  shows "$person" /api/platform/pg-meta/default/triggers "Bearer hook-$mark" || fail "$person does not see the headers of a webhook of the first project"
+  shows "$person" "/api/platform/database/default/observability-stats?section=connections" "live-first-$mark" || fail "$person does not see a running query of the first project"
+  expect 200 "$person" GET "/api/platform/projects/default/content/item/$default_query"
+done
+for person in developer reader; do
+  shows "$person" /api/platform/pg-meta/default/triggers "role_$mark" || fail "$person does not see a webhook of the first project"
+  ! shows "$person" /api/platform/pg-meta/default/triggers "hook-$mark\|example.com/$mark" || fail "a webhook of the first project shows its headers to $person"
+  shows "$person" "/api/platform/database/default/observability-stats?section=connections" '"pid"' || fail "$person does not see the sessions of the first project"
+  ! shows "$person" "/api/platform/database/default/observability-stats?section=connections" "live-first-$mark" || fail "a running query of the first project shows its text to $person"
+  expect 403 "$person" GET "/api/platform/projects/default/logs/chart?search=a"
+  expect 403 "$person" GET "/api/platform/projects/default/content/item/$default_query"
+  shows "$person" "/api/platform/projects/default/content?type=sql" "First $mark" || fail "$person does not see the name of a query of the first project"
+  ! shows "$person" "/api/platform/projects/default/content?type=sql" "first-$mark" || fail "a list of the first project shows the SQL to $person"
+done
+wait "$running"
+# An administrator opens a webhook and saves it, the way the dashboard does: from what it was sent
+saved=$(body_of "$(as admin GET "/api/platform/pg-meta/default/triggers")" | NAME="role_$mark" json "json.dumps({'query': 'create or replace trigger ' + os.environ['NAME'] + ' after insert on public.' + os.environ['NAME'] + ' for each row execute function supabase_functions.http_request(' + ', '.join(chr(39) + a + chr(39) for a in next(t for t in d if t['name'] == os.environ['NAME'])['function_args']) + ')'})")
+expect "200 201" admin POST /api/platform/pg-meta/default/query "$saved"
+[ "$(sql "select encode(tgargs, 'escape') like '%Bearer hook-$mark%' from pg_trigger where tgname = 'role_$mark'")" = t ] || fail "a webhook that an administrator saved lost its headers"
+expect "200 201" server POST /api/platform/pg-meta/default/query "{\"query\":\"drop table public.role_$mark\"}"
+expect 200 server DELETE "/api/platform/projects/default/content?ids=$default_query"
 echo "each role does its part and no more; a read-only person sees no key"
 
 step "A person of another organization sees nothing of this one"

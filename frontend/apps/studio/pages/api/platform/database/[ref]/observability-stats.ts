@@ -38,7 +38,7 @@ async function getSize() {
   }
 }
 
-/** The text of a query holds the values that somebody looks for or writes */
+/** The sessions, with the text of their queries for people who may run SQL */
 async function getSessionsFor(req: NextApiRequest) {
   const answer = await getSessions()
   if (seesData(req)) return answer
