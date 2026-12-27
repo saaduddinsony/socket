@@ -236,8 +236,9 @@ describe('copying a project', () => {
     backups.getBackupStatus.mockResolvedValueOnce({
       enabled: true,
       running: true,
+      job: { type: 'restore', state: 'running' },
     })
-    await refuses({}, 'backup or restore')
+    await refuses({}, 'A restore of this project')
     backups.getBackupStatus.mockResolvedValueOnce({
       enabled: false,
       running: false,
@@ -246,6 +247,17 @@ describe('copying a project', () => {
     await expect(startProjectCopy({ ref: shop.ref, name: '  ' })).rejects.toThrow('needs a name')
     await expect(startProjectCopy({ ref: 'nowhere', name: 'x' })).rejects.toThrow('does not exist')
     expect(metadata.createSocketProject).not.toHaveBeenCalled()
+  })
+
+  it('waits for a backup that is running instead of refusing', async () => {
+    backups.getBackupStatus.mockResolvedValueOnce({
+      enabled: true,
+      running: true,
+      job: { type: 'backup', state: 'running' },
+    })
+    await startProjectCopy({ ref: shop.ref, name: 'Shop copy' })
+    await ended()
+    expect(await getProjectCopy(shop.ref)).toMatchObject({ state: 'done' })
   })
 
   it('does not copy the default project without its files', async () => {
