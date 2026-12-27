@@ -34,6 +34,7 @@ import { useOrganizationsQuery } from '@/data/organizations/organizations-query'
 import { useOrgProjectsInfiniteQuery } from '@/data/projects/org-projects-infinite-query'
 import { useCheckEntitlements } from '@/hooks/misc/useCheckEntitlements'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import { IS_PLATFORM } from '@/lib/constants'
 
 const logsUpgradeError = 'upgrade to Team or Enterprise Plan to access audit logs.'
 
@@ -347,15 +348,21 @@ export const AuditLogs = () => {
                         const logOrgSlug = log.target.metadata.org_slug ?? log.target.metadata.slug
 
                         const project = projects?.find((project) => project.ref === logProjectRef)
-                        const organization = organizations?.find((org) => logOrgSlug)
+                        const organization = organizations?.find((org) => org.slug === logOrgSlug)
 
                         const hasStatusCode = log.action.metadata[0]?.status !== undefined
+                        // Self-hosted entries carry who it was, also for someone since removed
+                        const actor = log.actor.metadata?.[0] as
+                          | { email?: string; role?: string }
+                          | undefined
                         const userIcon =
                           user === undefined ? (
                             <div className="flex h-[30px] w-[30px] items-center justify-center border-2 rounded-full border-strong">
                               <p>?</p>
                             </div>
-                          ) : user?.invited_id || user?.username === user?.primary_email ? (
+                          ) : !IS_PLATFORM ||
+                            user?.invited_id ||
+                            user?.username === user?.primary_email ? (
                             <div className="flex h-[30px] w-[30px] items-center justify-center border-2 rounded-full border-strong">
                               <User size={18} strokeWidth={2} />
                             </div>
@@ -379,10 +386,14 @@ export const AuditLogs = () => {
                               <div className="flex items-center space-x-4">
                                 <div>{userIcon}</div>
                                 <div>
-                                  <p className="text-foreground-light">{user?.username ?? '-'}</p>
-                                  {role && (
+                                  <p className="text-foreground-light">
+                                    {(IS_PLATFORM ? undefined : actor?.email) ??
+                                      user?.username ??
+                                      '-'}
+                                  </p>
+                                  {(role || actor?.role) && (
                                     <p className="mt-0.5 text-xs text-foreground-light">
-                                      {role?.name}
+                                      {actor?.role ?? role?.name}
                                     </p>
                                   )}
                                 </div>
@@ -410,7 +421,9 @@ export const AuditLogs = () => {
                                   : organization?.name
                                     ? 'Organization: '
                                     : null}
-                                {project?.name ?? organization?.name ?? 'Unknown'}
+                                {project?.name ??
+                                  organization?.name ??
+                                  (IS_PLATFORM ? 'Unknown' : 'This server')}
                               </p>
                               <p
                                 className="text-foreground-light text-xs mt-0.5 truncate"

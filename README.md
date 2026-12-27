@@ -167,6 +167,43 @@ If files were already copied without them, this checks every file against the da
 
 ---
 
+## Team Logins, Roles and the Audit Log
+
+The login in your `.env` (`DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`) is the **server login**. It is the first owner, it cannot be removed, and it is your way back in. Everyone else gets a login of their own:
+
+1. Open **Organization settings > Team** and choose **Invite a member**. Socket gives you a link. Pass it on yourself: no email service is needed.
+2. The person opens the link, chooses a password, and from then on signs in with their email address.
+
+| Role | May |
+| --- | --- |
+| Owner | Everything in the organization, including its name, its deletion and other owners |
+| Administrator | Invite and remove members up to their own role, change project settings and keys, read the audit log |
+| Developer | Work in projects: tables, SQL, storage, auth users, AI. See the API keys. No project settings, no members |
+| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords |
+
+The server checks the role on every request. Things to know before you hand out roles:
+
+- A Developer or Administrator of the default project can run SQL there, and SQL can read Socket's own tables and secrets. Give these roles to people you trust with the server.
+- Roles apply to a whole organization. To keep a client's team apart, give them an organization of their own.
+- Personal access tokens (for MCP) carry full rights. Only owners of the first organization can create them.
+
+**Two-step sign-in** is under **Account > Security**: scan the code with an authenticator app and keep the ten recovery codes. Once it is on for the server login, scripts can no longer send that login as a `Basic` header.
+
+**Audit log**: **Organization settings > Audit Logs** shows sign-ins, failed sign-ins, changes, refused requests, views of API keys and SQL that changed something, with who, when and from which address, for 365 days.
+
+**Locked out?** Run this on the server. It never deletes a login or any data:
+
+```bash
+./reset-dashboard-login.sh                          # list the logins
+./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login
+./reset-dashboard-login.sh --two-step-off <email>   # ...or of someone else
+./reset-dashboard-login.sh --sign-out everyone      # end every session
+```
+
+A forgotten server password is changed in `.env` (`docker compose up -d studio` afterwards). For anyone else, an owner or administrator opens the Team page and chooses **Make a link to set a new password** next to the member.
+
+---
+
 ## Multi-Tenancy
 
 Socket implements native multi-tenancy directly inside your PostgreSQL database via the isolated `_socket_metadata` schema:
@@ -179,11 +216,13 @@ To create an organization or project programmatically:
 ```bash
 # Create an organization
 curl -X POST http://localhost:8000/api/platform/organizations \
+  -u "$DASHBOARD_USERNAME:$DASHBOARD_PASSWORD" \
   -H "Content-Type: application/json" \
   -d '{"name": "Acme Corp"}'
 
 # Create a project
 curl -X POST http://localhost:8000/api/platform/projects \
+  -u "$DASHBOARD_USERNAME:$DASHBOARD_PASSWORD" \
   -H "Content-Type: application/json" \
   -d '{"name": "Production API", "organization_slug": "acme-corp"}'
 ```

@@ -6,6 +6,9 @@ import { apiAuthenticate } from './apiAuthenticate'
 import { isResponseOk } from './isResponseOk'
 import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
 import { runWithProjectStack } from './self-hosted/project-stack'
+import { withoutSecrets } from './self-hosted/team/redact'
+import { requestRole } from './self-hosted/team/request'
+import { ROLE } from './self-hosted/team/roles'
 import { ResponseError, ResponseFailure } from '@/types'
 
 // Lives in its own file, so that browser code can use it without the server-only parts below
@@ -42,6 +45,9 @@ async function apiWrapper(
       }
       claims = response
     }
+
+    // Self-hosted: a read-only member never gets secret keys, whatever route answers
+    if (!IS_PLATFORM && requestRole(req) === ROLE.READ_ONLY) withoutSecrets(res)
 
     // Self-hosted: everything the handler calls talks to the stack of the project in the address
     const ref = !IS_PLATFORM && typeof req.query?.ref === 'string' ? req.query.ref : undefined

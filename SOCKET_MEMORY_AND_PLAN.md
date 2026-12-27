@@ -95,6 +95,8 @@
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
+18. `dashboard_users` (one row per dashboard login: name, email, scrypt password hash, sealed authenticator secret, hashed recovery codes, the time before which its sessions no longer count; the row marked `is_server_login` is the login from `.env` and stores no password)
+19. `dashboard_audit_log` (who did what in the dashboard; rows are only added, and removed after 365 days)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -172,9 +174,10 @@ The rule: a control that does not do its work is left out, or the page says what
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
 - **Branch address, certificate, custom domain, logs, reset, type switch**: nothing routes a branch to an address of its own, so these are shown only when `IS_PLATFORM` (`BranchManagement/BranchPanels.tsx`, `Overview.tsx`).
 - **Read replicas / Add Location**: `READ_REPLICAS_AVAILABLE = false` in `InfrastructureDiagramCanvas.tsx` hides the button and ignores replica boxes an older version kept in the browser. The drawing code stays for a real replica.
-- **Audit logs**: nothing records dashboard actions. `getSocketAuditLogs()` returns an empty list, `/account/audit` and `/org/[slug]/audit` redirect, and the account menu has no Audit Logs entry.
 - **Third-party auth** (Clerk, Firebase, Auth0, Cognito, WorkOS): no service checks such tokens. The tab is hidden, the page redirects to the providers list, and the API lists nothing and answers 501 to a write.
-- **Team invitations**: the dashboard has one shared login, so the Team page explains that instead of offering invitations. The invitation tables and API remain for the per-member login.
+- **Roles are per organization, not per project**, and a Developer or Administrator of the default project is not walled off from the server's owner: whoever may run SQL there can read `_socket_metadata` and the JWT secret. The Team page says so next to the role. A Read-only member cannot run SQL or open table rows at all, because the database has no read-only path yet.
+- **Personal access tokens carry full rights**, whoever made them. Only owners of the first organization can create or list them.
+- **Invitations by email**: an invitation is a link that the inviting person passes on. Nothing is sent by email.
 - **Realtime settings**: shown read-only with a note (values are set in `docker-compose.yml`).
 - Tests: `tests/pages/honest-pages.test.tsx`, `tests/pages/api/honest-pages/`.
 
@@ -248,12 +251,22 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
+33. **Who may do what is decided in one place, and the default is no**:
+   `proxy.ts` works out who is calling (`team/resolve.ts`: session cookie, or the server login as `Basic`), what the request needs (`team/access-rules.ts`, `needOf(method, path)`) and whether the caller's role is enough (`decide`). A write to an API address that no rule names needs an owner of the first organization, so a new route is closed to everyone else until a rule opens it. Add the rule and a line to the table test in `team/team.test.ts` with every new route. Routes read the caller from the signed `x-socket-caller` header (`team/request.ts`, `requireCaller`); the proxy removes any such header that came from outside. Roles: 1 Owner, 2 Administrator, 3 Developer, 4 Read-only, per organization; "server" rights are the role in organization 1.
+34. **The login from `.env` is the way back in and must stay one**:
+   `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` sign in as the row `is_server_login`, which is an owner of every organization, cannot be removed or demoted, and works while the database is down. Its password is never stored and never checked against a stored hash. Everyone else's sign-in needs the database and answers 503 without it. `reset-dashboard-login.sh` (run on the server) lists logins, turns two-step sign-in off and ends sessions.
+35. **A session names a person, and a change to that person counts at once**:
+   Session cookies carry the login's id and their start time (`dashboardSessionIdentity`); sessions of the old format belong to the server login, so an update signs nobody out. Removing a member, changing a password or resetting two-step sets `sessions_valid_from`, and roles are read from the member directory (`team/directory.ts`, in memory for 5 seconds, 60 if the database does not answer, dropped on every membership write).
+36. **Read-only members are sent no secrets**:
+   The rules refuse the addresses that return keys, passwords and connection strings, and `apiWrapper` empties every field that looks like one (`team/redact.ts`) for a Read-only caller. `useCheckPermissions` hides controls for Read-only members; that is for looks, the server decides.
+37. **The audit log is written by the proxy, not by each route**:
+   Every write, every refusal and every view of a project's keys is recorded by `proxy.ts` (`team/audit.ts`, written in batches every 2 seconds). Sign-ins, failed sign-ins, SQL that changes something, member and role changes and imports are recorded by their routes with more detail. Request bodies, passwords and keys are never recorded; SQL is cut at 500 characters.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
 
 - **Metadata & Self-Hosted Backend Engine**:
-  - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (17 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
+  - `frontend/apps/studio/lib/api/self-hosted/metadata.ts` (19 `_socket_metadata` tables, HS256 JWT signing, org/project/branch/RBAC/gateway/compute CRUD)
   - `frontend/apps/studio/lib/api/self-hosted/query.ts`, `settings.ts`, `migrations.ts`, `logs.ts`, `lints.ts`, `generate-types.ts`, `mcp.ts`
   - `frontend/apps/studio/lib/api/self-hosted/backups.ts`, `scheduler.ts`, `pg-tools.ts`, `sql-restore-filter.ts`, `mysql-migration.ts`, `auth-config.ts`, `auth-config.fields.ts`, `metrics.ts`, `dashboard-auth.ts`
   - `frontend/apps/studio/lib/api/apiHelpers.ts` (`pg-meta` header stripping)

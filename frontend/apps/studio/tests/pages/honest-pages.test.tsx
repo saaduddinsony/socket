@@ -26,24 +26,13 @@ vi.mock('@/data/branches/branch-diff-query', () => ({
 vi.mock('@/components/interfaces/BranchManagement/DatabaseDiffPanel', () => ({
   DatabaseDiffPanel: () => <div data-testid="diff" />,
 }))
-vi.mock('@/components/layouts/DefaultLayout', () => ({ DefaultLayout: ({ children }: any) => children }))
-vi.mock('@/components/layouts/ProjectLayout', () => ({ ProjectLayout: ({ children }: any) => children }))
-
-vi.mock('@/components/interfaces/Organization/TeamSettings/InviteMemberButton', () => ({
-  InviteMemberButton: () => <button>Invite members</button>,
+vi.mock('@/components/layouts/DefaultLayout', () => ({
+  DefaultLayout: ({ children }: any) => children,
 }))
-vi.mock('@/components/interfaces/Organization/TeamSettings/MembersView', () => ({
-  default: () => <div data-testid="members" />,
-}))
-vi.mock('@/components/ui/DocsButton', () => ({ DocsButton: () => null }))
-vi.mock('@/data/organization-members/organization-roles-query', () => ({
-  useOrganizationRolesV2Query: () => ({ data: undefined }),
-}))
-vi.mock('@/data/projects/org-projects-infinite-query', () => ({
-  useOrgProjectsInfiniteQuery: () => ({ data: undefined }),
+vi.mock('@/components/layouts/ProjectLayout', () => ({
+  ProjectLayout: ({ children }: any) => children,
 }))
 
-import { TeamSettings } from '@/components/interfaces/Organization/TeamSettings/TeamSettings'
 import {
   InfrastructureDiagramCanvas,
   READ_REPLICAS_AVAILABLE,
@@ -79,15 +68,6 @@ describe('branch merge page', () => {
     render(<MergeBranchPage dehydratedState={undefined} />)
 
     expect(replace).toHaveBeenCalledWith('/project/default/branches')
-  })
-})
-
-describe('team settings on a self-hosted server', () => {
-  it('explains the shared login instead of offering invitations', () => {
-    render(<TeamSettings />)
-
-    expect(screen.queryByRole('button', { name: 'Invite members' })).toBeNull()
-    expect(screen.getByText('This dashboard has one shared login')).toBeTruthy()
   })
 })
 
