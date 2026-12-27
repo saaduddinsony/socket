@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { createServer as createDoor, request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -29,17 +29,36 @@ const account = () => {
   assert.equal(packed.stdout + packed.stderr, '')
   const limits = ['-d', `open_basedir=${site}`, '-d', `sys_temp_dir=${site}`, '-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'display_errors=1']
   const servers = []
+  const doors = []
   /** @param {boolean} careful whether this server keeps to .htaccess */
   const serve = async (careful) => {
-    const port = await freePort()
     const router = join(site, 'careful.php')
     writeFileSync(router, `<?php if (preg_match('#^/socket/(system|data(-[^/]*)?)(/|$)#', $_SERVER['REQUEST_URI'])) { http_response_code(403); return true; } return false;`)
-    const { SOCKET_DATA, ...env } = process.env
-    const server = spawn('php', [...limits, '-S', `127.0.0.1:${port}`, '-t', site, ...(careful ? [router] : [])], { env: { ...env, PHP_CLI_SERVER_WORKERS: '4' }, stdio: 'ignore', detached: true })
-    servers.push(server)
-    const url = `http://127.0.0.1:${port}/socket`
-    for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (await fetch(`${url}/index.php`).then(() => true, () => false)) break
-    // A connection for each request: PHP's own server may close one that waits, just as the next request takes it
+    const { SOCKET_DATA, PHP_CLI_SERVER_WORKERS, ...env } = process.env
+    // Four servers of PHP's that answer one request each at a time, with a door in front, as the workers of a host.
+    // PHP's own way to have several workers is an experiment, which now and then takes the whole server down.
+    const free = await Promise.all(Array.from({ length: 4 }, async () => {
+      const port = await freePort()
+      const server = spawn('php', [...limits, '-S', `127.0.0.1:${port}`, '-t', site, ...(careful ? [router] : [])], { env, stdio: 'ignore', detached: true })
+      server.on('exit', (code, signal) => signal === 'SIGTERM' || console.error(`PHP's server on port ${port} ended by itself: ${code ?? signal}`))
+      servers.push(server)
+      for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (await fetch(`http://127.0.0.1:${port}/socket/index.php`).then(() => true, () => false)) break
+      return port
+    }))
+    const waiting = []
+    const door = createDoor(async (asked, answer) => {
+      const port = free.pop() ?? (await new Promise((next) => waiting.push(next)))
+      const leave = () => (waiting.length ? waiting.shift()(port) : free.push(port))
+      const sent = request({ host: '127.0.0.1', port, path: asked.url, method: asked.method, headers: { ...asked.headers, connection: 'close' }, agent: false }, (got) => {
+        answer.writeHead(got.statusCode, got.headers)
+        got.on('close', leave).pipe(answer)
+      })
+      sent.on('error', (error) => (leave(), answer.destroy(error)))
+      asked.pipe(sent)
+    })
+    await new Promise((open) => door.listen(0, '127.0.0.1', open))
+    doors.push(door)
+    const url = `http://127.0.0.1:${door.address().port}/socket`
     return (path, body, headers = {}) =>
       new Promise((done, fail) => {
         const sent = request(url + path, { agent: false, method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers } }, async (answer) => {
@@ -70,6 +89,7 @@ const account = () => {
       return stdout
     },
     stop: () => {
+      for (const door of doors) door.close()
       for (const server of servers) try { process.kill(-server.pid) } catch {}
       rmSync(dirname(site), { recursive: true, force: true })
     },
