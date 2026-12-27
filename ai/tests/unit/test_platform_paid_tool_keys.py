@@ -14,6 +14,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 
+from agentic_project_service.services.tool_caller import ToolCaller
 from agentic_project_service.tools.builtin import (
     code_execute_handler,
     web_scrape_handler,
@@ -189,11 +190,8 @@ class TestPlatformErrorMarkerEmission:
         assert result.get("_platform_error") is True
 
     def test_code_execute_handler_emits_platform_error_marker(self, monkeypatch):
-        # CODE_SANDBOX_URL has zero infra wiring across the fleet today —
-        # missing-env is the default state, not an edge case. The marker
-        # prevents per-call debits while the operator wires the sandbox.
-        monkeypatch.delenv("CODE_SANDBOX_URL", raising=False)
-        result = json.loads(
-            code_execute_handler({"language": "python", "code": "print(1)"}, context=None)
-        )
+        # Off is the default state of the code runner, not an edge case.
+        monkeypatch.setenv("CODE_RUNNER_SOCKET", "/nowhere/runner.sock")
+        arguments = {"language": "python", "code": "print(1)", "_caller": ToolCaller.service()}
+        result = json.loads(code_execute_handler(arguments, context=None))
         assert result.get("_platform_error") is True

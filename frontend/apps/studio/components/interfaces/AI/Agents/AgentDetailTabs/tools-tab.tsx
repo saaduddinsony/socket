@@ -28,6 +28,8 @@ import {
 } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
 import { JsonSchemaEditor } from "@/components/interfaces/AI/Agents/JsonSchemaEditor";
+import { CodeToolNotice } from "@/components/interfaces/AI/Agents/CodeToolNotice";
+import { Checkbox_Shadcn_ } from "ui";
 
 type ToolOption = {
   key: string;
@@ -75,10 +77,21 @@ const TOOL_GROUPS: Array<{ category: string; tools: BuiltinToolMeta[] }> = [
   },
 ];
 
+/** Tools an agent could send data out with */
+const WEB_TOOLS = ["http_request", "web_search", "web_scrape"];
 const DB_TOOLS = new Set(["database_query", "database_write"]);
 const BUILTIN_TOOL_NAMES = new Set(TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.name)));
 
 const BUILTIN_TOOL_OPTIONS: Record<string, ToolOption[]> = {
+  code_execute: [
+    {
+      key: "ask_first",
+      label: "Ask a person before every run",
+      description: "The run waits up to 5 minutes for a yes, and goes on without the program if none comes",
+      type: "boolean",
+      default: true,
+    },
+  ],
   web_scrape: [
     {
       key: "include_images",
@@ -396,15 +409,16 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
     const currentValue = configOverride[opt.key] ?? opt.default;
     if (opt.type === "boolean") {
       return (
-        <label key={opt.key} className="flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
+        <label key={opt.key} className="flex items-start gap-2 cursor-pointer">
+          <Checkbox_Shadcn_
+            className="mt-0.5 shrink-0"
             checked={Boolean(currentValue)}
-            onChange={(e) => updateToolOption(toolName, opt.key, e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-default text-brand-600"
+            onCheckedChange={(checked) => updateToolOption(toolName, opt.key, checked === true)}
           />
-          <span className="text-sm text-foreground">{opt.label}</span>
-          <span className="text-xs text-foreground-muted">— {opt.description}</span>
+          <span className="min-w-0">
+            <span className="block text-sm text-foreground">{opt.label}</span>
+            <span className="block text-xs text-foreground-muted">{opt.description}</span>
+          </span>
         </label>
       );
     }
@@ -645,6 +659,13 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
                           (options ?? []).map((opt) =>
                             renderOption(tool.name, opt, configOverride)
                           )
+                        )}
+                        {tool.name === "code_execute" && (
+                          <CodeToolNotice
+                            projectRef={ref}
+                            asksFirst={configOverride.ask_first !== false}
+                            webTools={WEB_TOOLS.filter(isBuiltinAssigned)}
+                          />
                         )}
                       </div>
                     )}
