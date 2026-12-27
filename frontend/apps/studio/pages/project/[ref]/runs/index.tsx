@@ -739,6 +739,11 @@ const RunsPage: NextPageWithLayout = () => {
   const forceScrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "instant" });
   }, []);
+  // The run waits for an answer, so the question has to be on the screen, from its start
+  const approvalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (pendingApproval) approvalRef.current?.scrollIntoView({ behavior: "instant", block: "start" });
+  }, [pendingApproval]);
 
   // Debounce search query (300ms)
   useEffect(() => {
@@ -2248,7 +2253,7 @@ const RunsPage: NextPageWithLayout = () => {
                     ))}
                     {/* Approval card — shown inline when a run is paused for approval */}
                     {pendingApproval && !approvalResolved && (
-                      <div className="flex flex-col items-start">
+                      <div ref={approvalRef} className="flex flex-col items-start scroll-mt-4">
                         <div className="max-w-[90%]">
                           <ApprovalCard
                             runId={pendingApproval.runId}

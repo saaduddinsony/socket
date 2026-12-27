@@ -121,15 +121,19 @@ async function python() {
   } catch {
     // The program broke its own output. What was sent stays.
   }
-  const made = []
+  // A program that names no folder writes where it starts, next to the files it was given
+  const known = new Set(['.', '..', ...files.map((file) => file.name)])
+  const made = new Map()
   try {
-    for (const name of py.FS.readdir('/output')) {
-      if (name === '.' || name === '..') continue
-      if (!py.FS.isFile(py.FS.stat(`/output/${name}`).mode)) {
-        send({ t: 'skip', why: `${name} is a folder. Only files directly in /output are kept` })
-        continue
+    for (const folder of ['/input', '/output']) {
+      for (const name of py.FS.readdir(folder)) {
+        if (folder === '/input' ? known.has(name) : name === '.' || name === '..') continue
+        if (!py.FS.isFile(py.FS.stat(`${folder}/${name}`).mode)) {
+          send({ t: 'skip', why: `${name} is a folder. Only files directly in /output are kept` })
+          continue
+        }
+        made.set(name, py.FS.readFile(`${folder}/${name}`))
       }
-      made.push([name, py.FS.readFile(`/output/${name}`)])
     }
   } catch (problem) {
     send({ t: 'skip', why: `The files could not be read: ${problem?.message ?? problem}` })

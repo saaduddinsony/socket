@@ -1,7 +1,7 @@
 
 
 import { useState } from "react";
-import { CodeBlock } from "ui-patterns/CodeBlock";
+import { Button } from "ui";
 
 interface ApprovalCardProps {
   runId: string;
@@ -11,6 +11,22 @@ interface ApprovalCardProps {
   onApprove: (runId: string, approved: boolean, reason?: string) => Promise<void>;
   resolved?: boolean;
   resolvedAction?: "approved" | "denied";
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** The files a program gets, as bucket/path. Anything else is shown as it was sent. */
+function fileNames(value: unknown): string {
+  if (!Array.isArray(value)) return asText(value);
+  return value
+    .map((file) =>
+      typeof file?.bucket === "string" && typeof file?.path === "string"
+        ? `${file.bucket}/${file.path}`
+        : asText(file)
+    )
+    .join(", ");
 }
 
 export function ApprovalCard({
@@ -54,7 +70,7 @@ export function ApprovalCard({
   return (
     <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-lg space-y-3">
       <div className="flex items-center gap-2">
-        <span className="text-amber-600 font-medium text-sm">⚠ Approval Required</span>
+        <span className="text-warning font-medium text-sm">⚠ Approval Required</span>
       </div>
 
       <div className="text-sm space-y-1">
@@ -63,19 +79,19 @@ export function ApprovalCard({
           <span className="font-mono text-foreground">{toolName}</span>
         </div>
         {program !== null && (
-          <div className="max-h-[320px] overflow-auto rounded text-xs">
-            <CodeBlock
-              language={toolInput.language === "javascript" ? "js" : "python"}
-              hideLineNumbers={false}
-              value={program}
-            />
-          </div>
+          <pre
+            aria-label="Program"
+            tabIndex={0}
+            className="max-h-[320px] overflow-auto rounded border border-default bg-surface-200 p-3 font-mono text-xs text-foreground whitespace-pre"
+          >
+            {program}
+          </pre>
         )}
         {inputs.map(([key, value]) => (
           <div key={key}>
             <span className="text-foreground-muted capitalize">{key}:</span>{" "}
-            <code className="text-xs bg-surface-200 px-1 rounded text-foreground">
-              {typeof value === "string" ? value : JSON.stringify(value)}
+            <code className="text-xs bg-surface-200 px-1 rounded text-foreground break-words">
+              {program !== null && key === "files" ? fileNames(value) : asText(value)}
             </code>
           </div>
         ))}
@@ -87,20 +103,12 @@ export function ApprovalCard({
 
       <div className="space-y-2">
         <div className="flex gap-2">
-          <button
-            onClick={() => handleAction(true)}
-            disabled={isSubmitting}
-            className="px-4 py-1.5 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition"
-          >
+          <Button type="primary" size="small" onClick={() => handleAction(true)} disabled={isSubmitting}>
             Approve
-          </button>
-          <button
-            onClick={() => handleAction(false)}
-            disabled={isSubmitting}
-            className="px-4 py-1.5 bg-surface-200 hover:bg-surface-300 text-destructive-600 text-sm font-medium rounded-lg transition border border-default"
-          >
+          </Button>
+          <Button type="default" size="small" onClick={() => handleAction(false)} disabled={isSubmitting}>
             Deny
-          </button>
+          </Button>
         </div>
         <input
           type="text"

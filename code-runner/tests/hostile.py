@@ -69,6 +69,10 @@ check("a table is read, counted and turned into a spreadsheet",
 answer = py("import matplotlib.pyplot as plt\nplt.bar(['a', 'b'], [1, 2])\nplt.savefig('/output/chart.png')")
 check("a chart is drawn", answer["status"] == "ok"
       and base64.b64decode(answer["files"][0]["base64"])[:4] == b"\x89PNG", answer)
+answer = py("open('note.txt', 'w').write('made')\nopen('sales.csv', 'a').write('Lagos,5')",
+            files=[{"name": "sales.csv", "base64": table}])
+check("a file written without a folder comes back, and a given one does not",
+      [(f["name"], base64.b64decode(f["base64"])) for f in answer["files"]] == [("note.txt", b"made")], answer)
 answer = js("const rows = readFile('sales.csv').trim().split('\\n'); writeFile('n.txt', rows.length); console.log(rows.length)",
             files=[{"name": "sales.csv", "base64": table}])
 check("JavaScript reads a file and writes one",

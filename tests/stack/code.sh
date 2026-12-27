@@ -69,7 +69,10 @@ answer=$(studio GET /api/platform/projects/default/code-runner)
 body_of "$answer" | json "(d['available'], d['enabled'], d['state'], d['aiOutdated'])" | grep -qx "(True, False, 'off', False)" ||
   fail "unexpected at the start: $(body_of "$answer")"
 [ -z "$(docker ps -aq --filter "name=$runner")" ] || fail "its container is there before anyone asked for it"
-docker exec default-project-api test ! -e /run/code-runner/runner.sock || fail "there is a socket file"
+# A file from an earlier runner may still be there, but nothing answers behind it
+! docker exec default-project-api python -c "
+import socket
+socket.socket(socket.AF_UNIX).connect('/run/code-runner/runner.sock')" 2>/dev/null || fail "something answers on the socket file"
 echo "off, closed to a project's keys"
 
 step "Switch it on"

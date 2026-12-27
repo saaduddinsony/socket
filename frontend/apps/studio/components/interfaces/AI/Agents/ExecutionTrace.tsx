@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { hasAiAuth } from "@/lib/ai-api";
 import { storageApi } from "@/lib/ai-api/storage";
-import { CodeBlock } from "ui-patterns/CodeBlock";
 import { ProgramOutput, readProgramResult } from "./ProgramOutput";
 
 export interface TraceStep {
@@ -323,11 +322,6 @@ function TraceStepItem({
   );
 }
 
-function codeExecLang(lang?: string): "python" | "js" {
-  if (lang === "javascript") return "js";
-  return "python";
-}
-
 function ToolCallItem({
   step,
   indent,
@@ -393,14 +387,9 @@ function ToolCallItem({
             );
           })()}
           {inputExpanded && (
-            <div className="mt-1 rounded overflow-hidden max-h-[300px] overflow-y-auto text-[11px]">
-              <CodeBlock
-                language={codeExecLang(step.input.language as string)}
-                hideLineNumbers={false}
-                hideCopy={false}
-                value={step.input.code as string}
-              />
-            </div>
+            <pre className="mt-1 max-h-[300px] overflow-auto rounded border border-default bg-surface-200 p-2 font-mono text-[11px] text-foreground whitespace-pre">
+              {step.input.code as string}
+            </pre>
           )}
         </div>
       ) : inputStr ? (

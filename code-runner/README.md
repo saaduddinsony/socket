@@ -49,7 +49,7 @@ downloaded when the first project switches it on.
 - Python 3.14 with `numpy`, `pandas`, `matplotlib`, `pillow`, `openpyxl` and `xlrd`. There is no
   network, so nothing else can be installed.
 - Files it was given are in `/input`, which is also where it starts. What it writes to `/output`
-  comes back.
+  comes back, and so do new files that it writes without naming a folder.
 - JavaScript has `readFile(name)`, `listFiles()` and `writeFile(name, data)` for the same.
 
 ## Tests
