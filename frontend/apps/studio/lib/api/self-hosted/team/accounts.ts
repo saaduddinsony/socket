@@ -5,6 +5,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 
 import { ensureMetadataSchema, getSocketOrganizationBySlug, hashInvitationToken } from '../metadata'
+import {
+  blockCompanyEmail,
+  isCompanyEmailBlocked,
+  unblockCompanyEmail,
+} from '../dashboard-signin/store'
 import { openSecret, sealSecret } from '../project-settings'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
@@ -547,6 +552,8 @@ export async function removeMember(
     })
     retireRecords(deleted.map((row) => row.signature))
   }
+  // Keep them from returning on their own through a company sign-in domain rule.
+  blockCompanyEmail(member.primary_email)
   invalidateDirectory()
   return withoutSignature(member)
 }
@@ -815,6 +822,9 @@ export async function acceptInvitation(
       email: invitation.invited_email,
       role_id: invitation.role_id,
     })
+    // An explicit invitation is an owner choosing to let this address in, so it may sign in with
+    // the company provider again.
+    unblockCompanyEmail(invitation.invited_email)
   }
   invalidateDirectory()
   return { accountId, organizationSlug: invitation.organization_slug, created: isNew }
@@ -911,6 +921,11 @@ export async function ensureCompanyMember(
   role: Role
 ): Promise<string> {
   const address = normalizeEmail(email)
+  // An owner who removed this person meant it: a domain rule must not bring them back. Only an
+  // explicit invitation (which clears the block) lets the address in again.
+  if (isCompanyEmailBlocked(address)) {
+    throw new TeamError(403, 'This address was removed from the dashboard and must be invited again.')
+  }
   const existing = await getAccountByLogin(address)
   if (existing?.is_server_login) {
     throw new TeamError(409, 'That address is the server login and cannot be used for company sign-in.')

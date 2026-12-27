@@ -17,6 +17,13 @@ import { SettingsError } from '../project-settings'
 
 const env: NodeJS.ProcessEnv = process.env
 const FILE = '.socket-company-sign-in.json'
+/**
+ * The addresses of people an owner has removed. Company sign-in will not bring one back through
+ * a domain rule: an owner who removed someone meant it, so only an explicit invitation lets them
+ * in again (accepting one clears the address here). Kept in Studio's own volume, out of SQL, so
+ * nobody with database access on the first project can delete the block to slip a person back in.
+ */
+const REMOVED_FILE = '.socket-company-sign-in-removed.json'
 
 /** A provider that anyone can sign up at, where a domain rule also needs the organization. */
 export type OrgClaim = 'hd' | 'tid'
@@ -48,9 +55,82 @@ export type CompanySignIn = {
   domainRules: DomainRule[]
 }
 
+function secretsFolder(): string | null {
+  return env.SOCKET_INTEGRATION_SECRETS_DIR || env.SNIPPETS_MANAGEMENT_FOLDER || null
+}
+
 function file(): string | null {
-  const folder = env.SOCKET_INTEGRATION_SECRETS_DIR || env.SNIPPETS_MANAGEMENT_FOLDER
+  const folder = secretsFolder()
   return folder ? path.join(folder, FILE) : null
+}
+
+const normalizeEmail = (value: string) => value.trim().toLowerCase()
+
+function removedFile(): string | null {
+  const folder = secretsFolder()
+  return folder ? path.join(folder, REMOVED_FILE) : null
+}
+
+function readRemoved(): string[] {
+  const where = removedFile()
+  if (!where) return []
+  try {
+    const parsed = JSON.parse(fs.readFileSync(where, 'utf8'))
+    return Array.isArray(parsed?.emails) ? parsed.emails.filter((e: unknown) => typeof e === 'string') : []
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+function writeRemoved(emails: string[]) {
+  const where = removedFile()
+  if (!where) return
+  const draft = `${where}.${process.pid}.tmp`
+  fs.writeFileSync(draft, JSON.stringify({ emails }), { mode: 0o600 })
+  fs.renameSync(draft, where)
+}
+
+/** Whether company sign-in must refuse this address because an owner removed the person. */
+export function isCompanyEmailBlocked(email: string): boolean {
+  const address = normalizeEmail(email)
+  try {
+    return readRemoved().includes(address)
+  } catch {
+    // A block that cannot be read is treated as present, so a removed person is not let back in
+    // by a damaged file. The owner can still re-invite, which rewrites the file.
+    return true
+  }
+}
+
+/** Records that an owner removed this address, so company sign-in will not re-admit it. */
+export function blockCompanyEmail(email: string): void {
+  const where = removedFile()
+  if (!where) return // No volume means no company sign-in either, so nothing to block
+  const address = normalizeEmail(email)
+  try {
+    const emails = readRemoved()
+    if (emails.includes(address)) return
+    writeRemoved([...emails, address])
+  } catch (error) {
+    // Removal must not fail because of this; log and carry on. The gap is narrow and the owner
+    // can remove again. A missing folder is handled above, so this is a real write error.
+    console.error('Could not record a removed address for company sign-in:', error)
+  }
+}
+
+/** Clears the block for an address, so an explicit invitation can let the person back in. */
+export function unblockCompanyEmail(email: string): void {
+  const where = removedFile()
+  if (!where) return
+  const address = normalizeEmail(email)
+  try {
+    const emails = readRemoved()
+    if (!emails.includes(address)) return
+    writeRemoved(emails.filter((candidate) => candidate !== address))
+  } catch (error) {
+    console.error('Could not clear a removed address for company sign-in:', error)
+  }
 }
 
 export function readCompanySignIn(): CompanySignIn {
