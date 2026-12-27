@@ -17,6 +17,7 @@ import { getSupportLinkQueryParams } from '@/components/ui/HelpPanel/HelpPanel.u
 import { HelpSection } from '@/components/ui/HelpPanel/HelpSection'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { SOCKET_NEW_ISSUE_URL } from '@/lib/constants'
 import { useAiAssistantStateSnapshot } from '@/state/ai-assistant-state'
 import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
 
@@ -28,6 +29,14 @@ export const FeedbackDropdown = ({ className }: { className?: string }) => {
   const { openSidebar } = useSidebarManagerSnapshot()
   const [isOpen, setIsOpen] = useState(false)
   const [stage, setStage] = useState<'select' | 'issue-options' | 'widget'>('select')
+
+  // The feedback form posts to the hosted platform. A self-hosted server has nothing that
+  // receives it, so feedback is written as an issue on the project's repository instead.
+  const leaveFeedback = () => {
+    if (IS_PLATFORM) return setStage('widget')
+    window.open(SOCKET_NEW_ISSUE_URL, '_blank', 'noopener,noreferrer')
+    setIsOpen(false)
+  }
 
   const projectRef = project?.parent_project_ref ?? (router.query.ref as string | undefined)
   const supportLinkQueryParams = getSupportLinkQueryParams(
@@ -87,7 +96,7 @@ export const FeedbackDropdown = ({ className }: { className?: string }) => {
 
               <button
                 type="button"
-                onClick={() => setStage('widget')}
+                onClick={leaveFeedback}
                 className="group relative flex flex-col justify-between p-4 h-36 rounded-2xl border border-default bg-surface-100 hover:bg-surface-200/60 hover:border-foreground-muted hover:shadow-md active:scale-[0.98] transition-all duration-200 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-foreground-lighter"
               >
                 <div className="flex items-center justify-between w-full">
@@ -122,8 +131,8 @@ export const FeedbackDropdown = ({ className }: { className?: string }) => {
             </div>
             <PopoverSeparator_Shadcn_ />
             <div className="px-4 pt-4 pb-4">
-              <Button type="default" size="tiny" onClick={() => setStage('widget')}>
-                Leave feedback instead
+              <Button type="default" size="tiny" onClick={leaveFeedback}>
+                {IS_PLATFORM ? 'Leave feedback instead' : 'Open an issue on GitHub'}
               </Button>
             </div>
           </>

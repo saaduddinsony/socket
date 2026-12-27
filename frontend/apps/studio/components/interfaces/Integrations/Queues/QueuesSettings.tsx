@@ -224,7 +224,7 @@ export const QueuesSettings = () => {
                             </p>
                             {!IS_PLATFORM ? (
                               <div className="mt-6 max-w-2xl">
-                                When running Powabase locally with the CLI or self-hosting using
+                                When running Socket locally with the CLI or self-hosting using
                                 Docker Compose, you also need to update your configuration to expose
                                 the <code className="text-code-inline">{QUEUES_SCHEMA}</code>{' '}
                                 schema.

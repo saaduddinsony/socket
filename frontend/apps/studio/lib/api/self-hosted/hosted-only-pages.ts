@@ -19,6 +19,10 @@ const HOSTED_ONLY_PAGES: RegExp[] = [
   /^\/integrations\/vercel(\/|$)/,
   /^\/partners(\/|$)/,
   /^\/org\/[^/]+\/(billing|usage|credits)(\/|$)/,
+  // The hosted platform's operator console and its private apps list. Here the first
+  // asked for an operator allowlist that does not exist and the second loaded forever.
+  /^\/admin(\/|$)/,
+  /^\/org\/[^/]+\/private-apps(\/|$)/,
 ];
 
 export function isHostedOnlyPage(pathname: string): boolean {
