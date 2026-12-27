@@ -24,6 +24,7 @@ import { runWebhooksIfDue } from './platform-webhooks/deliver'
 import { syncPipelines } from './pipelines/manager'
 import { projectsWithSecrets } from './integrations/secrets'
 import { loadSignedOutSessions } from './signed-out-sessions'
+import { assignSavedQueries } from './saved-queries'
 import { syncSavedSettings } from './saved-settings'
 import { pruneAuditLog } from './team/audit'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -83,6 +84,13 @@ export function startScheduler() {
   // Right away too: pipelines go on where they were when Studio starts again
   runPipelines()
 
+  // Once: queries from before every project had a list of its own
+  const settleQueries = () =>
+    assignSavedQueries().catch((error) =>
+      console.error('Could not look at the older saved queries yet:', error)
+    )
+  settleQueries()
+
   let ticks = 0
   let databaseTicks = 0
   const prepareDatabases = () => {
@@ -107,6 +115,7 @@ export function startScheduler() {
     loadSignedOut()
     runPipelines()
     protectRecords()
+    settleQueries()
     // Once a day: audit entries older than a year go
     if (ticks % (24 * 60) === 1) {
       pruneAuditLog().catch((error) => console.error('Could not tidy the audit log:', error))

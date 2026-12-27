@@ -40,10 +40,16 @@ const ifUp = <T>(value: T): T => {
   if (database.down) throw new Error('fetch failed')
   return value
 }
-vi.mock('@/lib/api/self-hosted/team/accounts', () => ({
+const { DamagedServerLoginError } = vi.hoisted(() => ({
   DamagedServerLoginError: class extends Error {},
+}))
+vi.mock('@/lib/api/self-hosted/team/accounts', () => ({
+  DamagedServerLoginError,
   hasTwoStep: (account: FakeAccount) => !!account.totp_enabled_at && !!account.totp_secret,
-  getServerLoginAccount: async () => ifUp(accounts.get(SERVER_LOGIN) ?? null),
+  getServerLoginAccount: async () => {
+    if (serverLoginTwoStep.damaged) throw new DamagedServerLoginError('run this command')
+    return ifUp(accounts.get(SERVER_LOGIN) ?? null)
+  },
   getAccount: async (id: string) => ifUp(accounts.get(id) ?? null),
   getAccountByLogin: async (login: string) =>
     ifUp(
@@ -59,7 +65,7 @@ vi.mock('@/lib/api/self-hosted/team/accounts', () => ({
   checkSecondStep: async (_: FakeAccount, code: unknown) =>
     code === '123456' ? 'code' : code === 'abcd-efgh-jkmn' ? 'recovery' : null,
 }))
-const serverLoginTwoStep: { known: boolean | undefined } = { known: undefined }
+const serverLoginTwoStep: { known: boolean | undefined; damaged?: boolean } = { known: undefined }
 vi.mock('@/lib/api/self-hosted/team/directory', () => ({
   lastKnownServerLoginTwoStep: () => serverLoginTwoStep.known,
 }))
@@ -98,6 +104,7 @@ describe('/api/self-hosted/sign-in', () => {
     signedIn.length = 0
     database.down = false
     serverLoginTwoStep.known = undefined
+    serverLoginTwoStep.damaged = false
     const { hashPassword } = await import('@/lib/api/self-hosted/team/passwords')
     accounts.clear()
     accounts.set(SERVER_LOGIN, {
@@ -338,6 +345,15 @@ describe('/api/self-hosted/sign-in', () => {
     expect((await sessionOf(answer.cookie))?.userId).toBe(SERVER_LOGIN)
     // ...and a wrong password stays wrong
     expect((await post(signIn, { username: 'admin', password: 'x' })).status).not.toBe(200)
+  })
+
+  it('says what to do when the record of the server login is not believed', async () => {
+    serverLoginTwoStep.damaged = true
+    serverLoginTwoStep.known = false
+    // A session would open nothing, and send whoever gets it back to the sign-in page
+    const answer = await post(signIn, { username: 'admin', password: 'pass:word' })
+    expect(answer.status).toBe(403)
+    expect(answer.cookie).toBeUndefined()
   })
 
   it('cannot sign in when no dashboard login is configured', async () => {

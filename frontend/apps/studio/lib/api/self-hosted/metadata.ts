@@ -17,6 +17,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { deleteSnippetsOf } from '../snippets.utils'
 import { writeAuthAddress } from './custom-domains/auth-address'
 import { removeDomainOf } from './custom-domains/store'
 import { getIntegrationSecrets, setIntegrationSecrets } from './integrations/secrets'
@@ -1804,6 +1805,9 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   const authDir = projectAuthConfigDir(ref)
   if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
   await removeProjectBackups(ref).catch(() => {})
+  await deleteSnippetsOf(ref).catch((cause) =>
+    console.error('Could not delete the saved queries of project', ref, cause)
+  )
   await forgetIntegrations(ref).catch(() => {})
   await removeProjectEndpoints(ref)
   // Loaded here, because those files need this one
@@ -2674,25 +2678,30 @@ function branchIdentity(b: any) {
   }
 }
 
-export async function updateSocketBranchDomain(branchId: string, domain: string): Promise<boolean> {
+export async function updateSocketBranchDomain(
+  ref: string,
+  branchId: string,
+  domain: string
+): Promise<boolean> {
   await ensureMetadataSchema()
   const cleanDomain = domain
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
-  const { error } = await executeQuery({
+  const { data, error } = await executeQuery({
     query: `
       UPDATE _socket_metadata.branches
       SET custom_domain = $2,
           ssl_status = 'active',
           updated_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND project_ref = $3
+      RETURNING id
     `,
-    parameters: [branchId, cleanDomain],
+    parameters: [branchId, cleanDomain, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 export async function createSocketBranch({
@@ -3002,23 +3011,24 @@ export async function createSocketStorageGateway(
   return openStorageGateway(data[0])
 }
 
-export async function deleteSocketStorageGateway(id: number): Promise<boolean> {
+export async function deleteSocketStorageGateway(ref: string, id: number): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.remote_storage_gateways WHERE id = $1`,
-    parameters: [id],
+  const { data, error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.remote_storage_gateways WHERE id = $1 AND project_ref = $2 RETURNING id`,
+    parameters: [id, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 export async function updateSocketStorageGateway(
+  ref: string,
   id: number,
   updates: Partial<
     Pick<SocketStorageGateway, 'name' | 'endpoint_url' | 'region' | 'access_key' | 'secret_key'>
   >
 ): Promise<SocketStorageGateway> {
-  const current = await getSocketStorageGatewayById(id)
+  const current = await getSocketStorageGatewayById(ref, id)
   if (!current) throw new Error('Failed to update storage gateway')
   // Sealed again in any case: the secret belongs to the address it was saved with
   const secretKey = updates.secret_key || current.secret_key
@@ -3035,7 +3045,7 @@ export async function updateSocketStorageGateway(
         region = COALESCE($4, region),
         access_key = COALESCE($5, access_key),
         secret_key = COALESCE($6, secret_key)
-      WHERE id = $1
+      WHERE id = $1 AND project_ref = $7
       RETURNING *;
     `,
     parameters: [
@@ -3045,6 +3055,7 @@ export async function updateSocketStorageGateway(
       updates.region || null,
       updates.access_key || null,
       secretKey ? storeSecret(secretKey, purpose) : null,
+      ref,
     ],
   })
   if (error || !data || data.length === 0) {
@@ -3053,13 +3064,15 @@ export async function updateSocketStorageGateway(
   return openStorageGateway(data[0])
 }
 
+/** The gateway with this number, when it is one of the project. */
 export async function getSocketStorageGatewayById(
+  ref: string,
   id: number
 ): Promise<SocketStorageGateway | null> {
   await ensureMetadataSchema()
   const { data } = await executeQuery<SocketStorageGateway>({
-    query: `SELECT * FROM _socket_metadata.remote_storage_gateways WHERE id = $1`,
-    parameters: [id],
+    query: `SELECT * FROM _socket_metadata.remote_storage_gateways WHERE id = $1 AND project_ref = $2`,
+    parameters: [id, ref],
   })
   if (!data || data.length === 0) return null
   return openStorageGateway(data[0])
@@ -3135,8 +3148,8 @@ export function createSigV4PresignedUrl({
   return `${urlObj.origin}${path}?${canonicalQueryString}&X-Amz-Signature=${signature}`
 }
 
-export async function listRemoteGatewayBuckets(id: number): Promise<string[]> {
-  const gw = await getSocketStorageGatewayById(id)
+export async function listRemoteGatewayBuckets(ref: string, id: number): Promise<string[]> {
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3163,11 +3176,12 @@ export interface RemoteGatewayFile {
 }
 
 export async function listRemoteGatewayFiles(
+  ref: string,
   id: number,
   bucket: string,
   prefix?: string
 ): Promise<RemoteGatewayFile[]> {
-  const gw = await getSocketStorageGatewayById(id)
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3222,11 +3236,12 @@ export async function listRemoteGatewayFiles(
 }
 
 export async function deleteRemoteGatewayFile(
+  ref: string,
   id: number,
   bucket: string,
   key: string
 ): Promise<boolean> {
-  const gw = await getSocketStorageGatewayById(id)
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3345,34 +3360,41 @@ export async function registerSocketComputeNode(
   return { ...data[0], auth_token: token }
 }
 
-export async function deleteSocketComputeNode(id: number): Promise<boolean> {
+export async function deleteSocketComputeNode(ref: string, id: number): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.compute_nodes WHERE id = $1`,
-    parameters: [id],
+  const { data, error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.compute_nodes WHERE id = $1 AND project_ref = $2 RETURNING id`,
+    parameters: [id, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 /**
- * True when the token was issued by registering a compute node in Studio.
+ * The project a worker's token was made in, by registering a compute node in Studio. Null for
+ * a token that was not.
  */
-export async function isKnownComputeToken(authToken: string): Promise<boolean> {
+async function projectOfComputeToken(authToken: string): Promise<string | null> {
   await ensureMetadataSchema()
   const { data, error } = await executeQuery<{
     project_ref: string
     auth_token: string
     signature: string | null
   }>({
-    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes WHERE auth_token IN ($1, $2)`,
+    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes
+            WHERE auth_token IN ($1, $2) ORDER BY id`,
     parameters: [hashComputeToken(authToken), authToken],
   })
   if (error) throw new Error(error.message)
-  return !!data?.some((row) =>
+  // The first one is from the registration. A worker can have given itself more names since.
+  const genuine = data?.find((row) =>
     recordIsGenuine(row.signature, 'compute-node', [row.project_ref, row.auth_token])
   )
+  return genuine?.project_ref ?? null
 }
+
+export const isKnownComputeToken = async (authToken: string) =>
+  (await projectOfComputeToken(authToken)) !== null
 
 export async function recordSocketComputeHeartbeat(heartbeat: {
   node_id: string
@@ -3387,7 +3409,9 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
   role?: string
   ip_address?: string
 }): Promise<boolean> {
-  await ensureMetadataSchema()
+  // A worker that names itself anew stays in the project its token is from
+  const projectRef = await projectOfComputeToken(heartbeat.auth_token)
+  if (!projectRef) return false
   const { error } = await executeQuery({
     query: `
       INSERT INTO _socket_metadata.compute_nodes (
@@ -3395,7 +3419,7 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
         memory_total_mb, memory_used_mb, disk_free_gb, os_info, ip_address, status, last_heartbeat, signature
       )
       VALUES (
-        'default', $1, COALESCE($2, 'Worker Node'), $3, COALESCE($4, 'worker'),
+        $13, $1, COALESCE($2, 'Worker Node'), $3, COALESCE($4, 'worker'),
         COALESCE($5, 1), COALESCE($6::numeric, 0), COALESCE($7, 1024), COALESCE($8, 256),
         COALESCE($9::numeric, 10), $10, $11, 'online', NOW(), $12
       )
@@ -3426,9 +3450,10 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
       heartbeat.os_info || 'Linux',
       heartbeat.ip_address || '',
       signComputeNode({
-        project_ref: 'default',
+        project_ref: projectRef,
         auth_token: hashComputeToken(heartbeat.auth_token),
       }),
+      projectRef,
     ],
   })
   if (error) throw new Error(error.message)
@@ -3520,20 +3545,22 @@ export async function getSocketComputeTasks(projectRef: string): Promise<SocketC
 
 /**
  * Hands a worker its pending tasks. Tasks addressed to a node go only to the holder of
- * that node's token, so one worker cannot collect another worker's commands.
+ * that node's token, so one worker cannot collect another worker's commands. A worker works
+ * for the project it was registered in and for no other.
  */
 export async function pullPendingComputeTasks(
   nodeId: string,
   authToken: string
 ): Promise<SocketComputeTask[]> {
-  await ensureMetadataSchema()
+  const projectRef = await projectOfComputeToken(authToken)
+  if (!projectRef) return []
   const { data } = await executeQuery<SocketComputeTask & { signature: string | null }>({
     query: `
       UPDATE _socket_metadata.compute_tasks
       SET status = 'running', started_at = NOW(), node_id = $1
       WHERE id IN (
         SELECT id FROM _socket_metadata.compute_tasks
-        WHERE (node_id = $1 OR node_id = 'any') AND status = 'pending'
+        WHERE project_ref = $4 AND (node_id = $1 OR node_id = 'any') AND status = 'pending'
         ORDER BY id ASC
         LIMIT 5
       )
@@ -3543,7 +3570,7 @@ export async function pullPendingComputeTasks(
       )
       RETURNING *
     `,
-    parameters: [nodeId, hashComputeToken(authToken), authToken],
+    parameters: [nodeId, hashComputeToken(authToken), authToken, projectRef],
   })
   // A worker runs what it is given, so only what this dashboard sent is given to it
   return (data ?? []).flatMap(({ signature, ...task }) =>

@@ -117,6 +117,63 @@ expect "403 404" other GET "$members"
 expect 403 other POST /api/platform/profile/access-tokens '{"name":"x","access":"write"}'
 echo "an owner of another organization is a stranger here"
 
+step "What a project keeps stays with it"
+there=$(body_of "$(as other POST /api/platform/projects "{\"name\":\"There $mark\",\"organization_slug\":\"$other\"}")" | json "d['ref']")
+for attempt in $(seq 60); do
+  [ "$(body_of "$(as other GET "/api/platform/projects/$there/status")" | json "d.get('status')")" = ACTIVE_HEALTHY ] && break
+  [ "$attempt" -lt 60 ] || fail "the second project was not ready after 5 minutes"
+  sleep 5
+done
+query_named() { # name, SQL, ID
+  printf '{"id":"%s","type":"sql","name":"%s","visibility":"user","folder_id":null,"content":{"sql":"%s","content_id":"%s","schema_version":"1.0"}}' "$3" "$1" "$2" "$3"
+}
+any=11111111-1111-4111-8111-111111111111
+content=/api/platform/projects/$ref/content
+content_there=/api/platform/projects/$there/content
+saved=$(body_of "$(as developer PUT "$content" "$(query_named "Orders $mark" "select 'of $ref'" $any)")" | json "d['id']")
+expect 200 reader GET "$content/item/$saved"
+expect 403 reader PUT "$content" "$(query_named "Reader $mark" "select 1" $any)"
+expect 403 reader DELETE "$content?ids=$saved"
+! grep -q "Orders $mark" <<<"$(as other GET "$content_there")$(as other GET "$content_there/folders?name=Orders")" ||
+  fail "a saved query is listed in a project of another organization"
+expect 404 other GET "$content_there/item/$saved"
+as other PUT "$content_there" "$(query_named "Orders $mark" "select 'of $there'" "$saved")" >/dev/null
+as other DELETE "$content_there?ids=$saved" >/dev/null
+grep -q "of $ref" <<<"$(as developer GET "$content/item/$saved")" || fail "another organization changed a saved query"
+expect 403 other GET "$content_there/unassigned"
+expect 403 admin GET "$content/unassigned"
+expect 200 owner GET "$content/unassigned"
+gateway=$(body_of "$(as admin POST "/api/v1/projects/$ref/storage/gateways" "{\"name\":\"G $mark\",\"endpoint_url\":\"https://files.example.com\",\"access_key\":\"access\",\"secret_key\":\"secret-$mark\"}")" | json "d['id']")
+for try in "PATCH|$gateway|{\"name\":\"x\"}" "DELETE|$gateway|" "GET|$gateway/buckets|" "GET|$gateway/files?bucket=b|" \
+  "POST|$gateway/presign|{\"bucket\":\"b\",\"key\":\"k\"}"; do
+  IFS='|' read -r method what body <<<"$try"
+  answer=$(as other "$method" "/api/v1/projects/$there/storage/gateways/$what" "$body")
+  [[ "$(status_of "$answer")" != 2* ]] || fail "$method of a storage gateway worked through another project"
+  ! grep -q "secret-$mark" <<<"$answer" || fail "a storage gateway showed its key through another project"
+done
+grep -q "G $mark" <<<"$(as admin GET "/api/v1/projects/$ref/storage/gateways")" || fail "the storage gateway is gone"
+worker=$(body_of "$(as admin POST "/api/v1/projects/$ref/compute/nodes" "{\"name\":\"W $mark\"}")")
+worker_there=$(body_of "$(as other POST "/api/v1/projects/$there/compute/nodes" "{\"name\":\"T $mark\"}")")
+expect 404 other DELETE "/api/v1/projects/$there/compute/nodes/$(json "d['id']" <<<"$worker")"
+expect 201 admin POST "/api/v1/projects/$ref/compute/tasks" "{\"title\":\"task-$mark\",\"command\":\"true\"}"
+beat() { # worker, the name it gives itself
+  as nobody POST /api/v1/projects/default/compute/heartbeat \
+    "{\"node_id\":\"$2\",\"auth_token\":\"$(json "d['auth_token']" <<<"$1")\"}"
+}
+for name in "$(json "d['node_id']" <<<"$worker_there")" "another-$mark"; do
+  ! grep -q "task-$mark" <<<"$(beat "$worker_there" "$name")" || fail "a worker got a task of another project"
+done
+grep -q "task-$mark" <<<"$(beat "$worker" "$(json "d['node_id']" <<<"$worker")")" || fail "a worker did not get the task of its own project"
+chats=project-copilot/sessions
+chat=$(body_of "$(as admin GET "/api/platform/project-api/$ref/$chats")" | json "d['session']['id']")
+as admin POST "/api/platform/project-api/$ref/$chats/$chat/chat" "{\"message\":\"private $mark\"}" >/dev/null
+expect 404 other POST "/api/platform/project-api/$there/$chats/$chat/chat" '{"message":"hello"}'
+as other DELETE "/api/platform/project-api/$there/$chats/$chat" >/dev/null
+! grep -q "private $mark" <<<"$(as other GET "/api/platform/project-api/$there/$chats/$chat/messages")" || fail "a chat can be read through another project"
+grep -q "private $mark" <<<"$(as admin GET "/api/platform/project-api/$ref/$chats/$chat/messages")" || fail "a chat was changed through another project"
+expect 200 other DELETE "/api/platform/projects/$there"
+echo "saved queries, storage gateways, workers and chats answer in their own project only"
+
 step "Rows written into the database by hand give nobody anything"
 reader_id=$(body_of "$(as reader GET /api/self-hosted/me)" | json "d['id']")
 role_of_reader() { body_of "$(as reader GET /api/self-hosted/me)" | json "[o['role_id'] for o in d['organizations'] if o['slug'] != '$other']"; }

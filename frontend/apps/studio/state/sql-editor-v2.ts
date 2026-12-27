@@ -103,9 +103,10 @@ export const sqlEditorState = proxy({
    */
   diffContent: undefined as undefined | { sql: string; diffType: DiffType },
 
-  get allFolderNames() {
-    return Object.values(sqlEditorState.folders).map((x) => x.folder.name)
-  },
+  folderNamesOf: (projectRef: string | undefined) =>
+    Object.values(sqlEditorState.folders)
+      .filter((x) => x.projectRef === projectRef)
+      .map((x) => x.folder.name),
 
   // ========================================================================
   // ## Methods to interact the store with
@@ -118,7 +119,8 @@ export const sqlEditorState = proxy({
    * Load snippet into SQL Editor Valtio store
    */
   addSnippet: ({ projectRef, snippet }: { projectRef: string; snippet: SnippetWithContent }) => {
-    if (sqlEditorState.snippets[snippet.id]) return
+    // Queries with the same name have the same ID in every project of a self-hosted server
+    if (sqlEditorState.snippets[snippet.id]?.projectRef === projectRef) return
 
     sqlEditorState.snippets[snippet.id] = { projectRef, splitSizes: [50, 50], snippet }
     sqlEditorState.results[snippet.id] = []
@@ -154,7 +156,7 @@ export const sqlEditorState = proxy({
    */
   setSnippet: (projectRef: string, snippet: SnippetWithContent) => {
     let storedSnippet = sqlEditorState.snippets[snippet.id]
-    if (storedSnippet) {
+    if (storedSnippet?.projectRef === projectRef) {
       if (!storedSnippet.snippet.content) {
         storedSnippet.snippet.content = snippet.content
       }
@@ -224,7 +226,7 @@ export const sqlEditorState = proxy({
    * Load folder into SQL Editor Valtio store
    */
   addFolder: ({ projectRef, folder }: { projectRef: string; folder: SnippetFolder }) => {
-    if (sqlEditorState.folders[folder.id]) return
+    if (sqlEditorState.folders[folder.id]?.projectRef === projectRef) return
     sqlEditorState.folders[folder.id] = { projectRef, folder }
   },
 
@@ -258,11 +260,12 @@ export const sqlEditorState = proxy({
     let storeFolder = sqlEditorState.folders[id]
     const isNewFolder = id === 'new-folder'
     const hasChanges = storeFolder.folder.name !== name
+    const nameIsTaken = sqlEditorState.folderNamesOf(storeFolder.projectRef).includes(name)
 
-    if (isNewFolder && sqlEditorState.allFolderNames.includes(name)) {
+    if (isNewFolder && nameIsTaken) {
       sqlEditorState.removeFolder(id)
       return toast.error('Unable to create new folder: This folder name already exists')
-    } else if (hasChanges && sqlEditorState.allFolderNames.includes(name)) {
+    } else if (hasChanges && nameIsTaken) {
       storeFolder.status = 'idle'
       return toast.error('Unable to update folder: This folder name already exists')
     }
@@ -425,14 +428,14 @@ async function upsertSnippet(
   }
 }
 
-const memoizedUpsertSnippet = memoize((_id: string) => debounce(upsertSnippet, 1000))
+const memoizedUpsertSnippet = memoize((_key: string) => debounce(upsertSnippet, 1000))
 
 const debouncedUpdateSnippet = (
   id: string,
   projectRef: string,
   payload: UpsertContentPayload,
   shouldInvalidate = false
-) => memoizedUpsertSnippet(id)(id, projectRef, payload, shouldInvalidate)
+) => memoizedUpsertSnippet(`${projectRef}/${id}`)(id, projectRef, payload, shouldInvalidate)
 
 async function upsertFolder(id: string, projectRef: string, name: string) {
   try {

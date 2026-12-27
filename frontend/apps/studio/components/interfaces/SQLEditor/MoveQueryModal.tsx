@@ -89,7 +89,7 @@ export const MoveQueryModal = ({ visible, snippets = [], onClose }: MoveQueryMod
         .object({
           name: z.string().min(1, 'Please provide a name for the folder'),
         })
-        .refine((data) => !snapV2.allFolderNames.includes(data.name), {
+        .refine((data) => !snapV2.folderNamesOf(ref).includes(data.name), {
           message: 'This folder name already exists',
           path: ['name'],
         })

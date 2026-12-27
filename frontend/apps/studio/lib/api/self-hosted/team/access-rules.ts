@@ -152,6 +152,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/metrics', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics/[...]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/content', 'R', 'D'],
+  // Saved queries that no project is known for: they can be from any project of the server
+  ['server', '/api/platform/projects/[ref]/content/unassigned', 'O', 'O'],
   ['project', '/api/platform/projects/[ref]/content/[...]', 'R', 'D'],
   // Logs hold email addresses, IP addresses and pieces of data
   // Another major version of Postgres: the project is offline meanwhile

@@ -413,6 +413,11 @@ for which in project default; do
   [[ $(status_of "$answer") = 4?? ]] || { wait_done 17 failed; }
 done
 docker compose restart db provisioner >/dev/null 2>&1
+for attempt in $(seq 40); do
+  [ "$(docker inspect -f '{{.State.Health.Status}}' default-provisioner)" = healthy ] && break
+  [ "$attempt" -lt 40 ] || fail "the project helper does not answer after a restart"
+  sleep 3
+done
 use default
 for attempt in $(seq 40); do
   [ "$(query 'select count(*) from shop.orders' 2>/dev/null)" = 40002 ] && break
