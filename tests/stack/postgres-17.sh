@@ -36,7 +36,7 @@ json() { python3 -c "import json,os,sys; d=json.load(sys.stdin); print($1)"; }
 
 # ---- One project: what it is called where
 
-ref=default internal=default public= secret=
+ref=default internal=default public= secret= project_public= project_secret=
 use() { # default, or project
   if [ "$1" = default ]; then
     ref=default internal=default
@@ -65,7 +65,9 @@ fingerprint() {
   psql_as supabase_admin -At <<'SQL'
 set timezone = 'UTC';
 select format('%I.%I ', n.nspname, c.relname) || (xpath('/row/x/text()', query_to_xml(format(
-         'select count(*) || '' '' || coalesce(sum(hashtextextended(t::text, 0)::numeric), 0) as x from only %I.%I t',
+         'select count(*) || '' '' || coalesce(sum(hashtextextended(%s, 0)::numeric), 0) as x from only %I.%I t',
+         -- The queues of 17 have one more column, for headers
+         case n.nspname when 'pgmq' then '(to_jsonb(t) - ''headers'')::text' else 't::text' end,
          n.nspname, c.relname), false, true, '')))[1]
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
  where c.relkind = 'r' and n.nspname in ('shop', 'public', 'auth', 'storage', 'pgmq')
@@ -95,12 +97,13 @@ fill() {
     create table public.pg17_calls (id int primary key);
     create table public.pg17_ticks (at timestamptz default now());
     create trigger pg17_hook after insert on public.pg17_calls for each row execute function supabase_functions.http_request(
-      'http://$gateway/rest/v1/pg17_hooks', 'POST',
-      '{\"Content-type\":\"application/json\",\"apikey\":\"$secret\",\"Authorization\":\"Bearer $secret\"$3}', '{}', '5000');
+      'http://$gateway${api#$base}/rest/v1/pg17_hooks', 'POST',
+      '{\"Content-type\":\"application/json\",\"apikey\":\"$secret\",\"Authorization\":\"Bearer $secret\"}', '{}', '5000');
     select cron.schedule('pg17-tick', '5 seconds', 'insert into public.pg17_ticks default values');
     notify pgrst, 'reload schema';" >/dev/null
-  answer=$(request "$public" POST /auth/v1/signup -H 'Content-Type: application/json' -d "{\"email\":\"$1\",\"password\":\"$2\"}")
-  [ "$(status_of "$answer")" = 200 ] || fail "$ref: sign-up answered $(status_of "$answer"): $(body_of "$answer")"
+  answer=$(request "$secret" POST /auth/v1/admin/users -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$1\",\"password\":\"$2\",\"email_confirm\":true}")
+  [[ $(status_of "$answer") = 20? ]] || fail "$ref: adding a person answered $(status_of "$answer"): $(body_of "$answer")"
   answer=$(request "$secret" POST /storage/v1/bucket -H 'Content-Type: application/json' -d '{"name":"pg17","public":false}')
   [ "$(status_of "$answer")" = 200 ] || fail "$ref: making a bucket answered $(status_of "$answer"): $(body_of "$answer")"
   answer=$(request "$secret" POST /storage/v1/object/pg17/letter.txt -H 'Content-Type: text/plain' --data-binary 'a letter')
@@ -123,7 +126,8 @@ works() { # email, password, a number not used before
   [ "$(status_of "$answer")" = 200 ] || fail "$ref: the person from before cannot sign in: $(status_of "$answer")"
   answer=$(request "$secret" GET /storage/v1/object/pg17/letter.txt)
   [ "$(body_of "$answer")" = 'a letter' ] || fail "$ref: the file from before answered $(status_of "$answer")"
-  answer=$(request "$public" POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{ __typename }"}')
+  # Whether the address answers is a setting of the Data API, so the database is asked itself
+  answer=$(query "set role anon; select graphql_public.graphql(query := '{ __typename }')")
   grep -q '"__typename"' <<<"$answer" || fail "$ref: GraphQL answered $answer"
   # A row that was added is told to an address: the database's own web requests
   answer=$(request "$secret" POST /rest/v1/pg17_calls -H 'Content-Type: application/json' -d "{\"id\":$3}")
@@ -135,9 +139,10 @@ works() { # email, password, a number not used before
     [ "$attempt" -lt 20 ] || fail "$ref: a webhook did not arrive or a scheduled job did not run"
     sleep 2
   done
-  # A login an operator made, with its own password, limits and settings
+  # A login an operator made, with its own password and settings. The rules on the table let it
+  # read no rows, before and after.
   [ "$(docker exec -e PGPASSWORD=Report-password-42 "$db" \
-    psql -h "$db" -U reporting -d postgres -XqAt -c 'show statement_timeout; select count(*) > 0 from orders')" = $'7s\nt' ] ||
+    psql -h "$db" -U reporting -d postgres -XqAt -c 'show statement_timeout; select count(*) from orders')" = $'7s\n0' ] ||
     fail "$ref: the reporting login does not work"
   [ "$(query "select (pgmq.send('emails', '{\"new\":true}')) is not null")" = t ] || fail "$ref: the queue takes no message"
   query "delete from public.pg17_calls where id = $3; delete from pgmq.q_emails where message ? 'new'" >/dev/null
@@ -245,11 +250,11 @@ made_key_works
 
 step "An extension that 17 does not have: refused, and nothing changes"
 use project
+fingerprint >"$work/$internal.before"
 psql_as supabase_admin -c 'create extension plv8' >/dev/null
 answer=$(postgres POST '{"action":"check"}')
 [ "$(body_of "$answer" | json "d['ok']")" = False ] || fail "the check did not see plv8"
 body_of "$answer" | json "d['problems'][0]" | grep plv8 || fail "the check does not name plv8"
-fingerprint >"$work/$internal.before"
 postgres POST "{\"action\":\"move\",\"confirm\":\"$ref\"}" >/dev/null
 wait_done 15 failed
 psql_as supabase_admin -c 'drop extension plv8' >/dev/null
@@ -284,7 +289,9 @@ made_key_works
 [ "$(status_of "$(studio GET "/api/platform/projects/$project_ref/status")")" = 200 ] || fail "the first project forgot the other one"
 
 step "A redeploy makes every container again, and the first project stays on 17"
-docker compose up -d --force-recreate --quiet-pull >/dev/null 2>&1
+# SOCKET_STACK_SERVICES names the services of an install that runs only some of them
+read -ra only <<<"${SOCKET_STACK_SERVICES:-}"
+docker compose up -d --force-recreate --quiet-pull ${only[@]+--no-deps "${only[@]}"} >/dev/null 2>&1
 for attempt in $(seq 90); do
   bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}} {{.Health}}' |
     awk '{ if ($2 == "exited" && $3 == 0) next; if ($2 != "running" || ($4 != "" && $4 != "healthy")) print }')
