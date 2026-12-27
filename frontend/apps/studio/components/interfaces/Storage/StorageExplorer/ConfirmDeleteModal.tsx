@@ -2,14 +2,27 @@ import { useEffect, useState } from 'react'
 import ConfirmationModal from 'ui-patterns/Dialogs/ConfirmationModal'
 
 import { STORAGE_ROW_TYPES } from '../Storage.constants'
+import { useBucketVersionsQuery } from '@/data/storage/bucket-versions-query'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useStorageExplorerStateSnapshot } from '@/state/storage-explorer'
 
 export const ConfirmDeleteModal = () => {
   const [deleting, setDeleting] = useState(false)
-  const { selectedItemsToDelete, deleteFolder, deleteFiles, setSelectedItemsToDelete } =
-    useStorageExplorerStateSnapshot()
+  const {
+    projectRef,
+    selectedBucket,
+    selectedItemsToDelete,
+    deleteFolder,
+    deleteFiles,
+    setSelectedItemsToDelete,
+  } = useStorageExplorerStateSnapshot()
 
   const visible = selectedItemsToDelete.length > 0
+  const { data: versions } = useBucketVersionsQuery(
+    { projectRef, bucketId: selectedBucket.id },
+    { enabled: !IS_PLATFORM && visible }
+  )
+  const keepsVersions = versions?.status === 'ENABLED'
   const multipleFiles = selectedItemsToDelete.length > 1
 
   const title = multipleFiles
@@ -55,8 +68,10 @@ export const ConfirmDeleteModal = () => {
       onConfirm={onDeleteSelectedFiles}
       variant="destructive"
       alert={{
-        base: { variant: 'destructive' },
-        title: 'This action cannot be undone',
+        base: { variant: keepsVersions ? 'default' : 'destructive' },
+        title: keepsVersions
+          ? 'This bucket keeps old versions, so you can bring the files back later'
+          : 'This action cannot be undone',
         description,
       }}
     />

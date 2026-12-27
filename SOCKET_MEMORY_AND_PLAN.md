@@ -58,7 +58,7 @@
 
 ## 3. Stack Architecture
 
-### The 13 Docker Services (`docker-compose.yml`)
+### The 14 Docker Services (`docker-compose.yml`)
 
 | Service | Pinned Image | Role |
 | --- | --- | --- |
@@ -71,6 +71,7 @@
 | `auth` | `supabase/gotrue:v2.184.0` | GoTrue authentication, JWT, OAuth, MFA |
 | `rest` | `postgrest/postgrest:v14.1` | Auto-generated REST API directly over PostgreSQL |
 | `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs |
+| `storage-prepare` | same image as `db` | Runs once per start, before `storage`: gives Storage's database user the right to keep its background jobs in the schema `pgboss_v12` |
 | `imgproxy` | `darthsim/imgproxy:v3.30.1` | Dynamic image resizing and WebP conversion |
 | `meta` | `supabase/postgres-meta:v0.95.1` | Schema introspection and Table Editor backplane |
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
@@ -218,6 +219,18 @@ The rule: the database is the truth. A setting saved in the dashboard is a row i
 - **Projects with their own stack**: the same, with the project's own keys; a key of one project is refused on another. A project that shares the default project's API has no keys of its own and says so.
 - **Limits**: turning the first keys off is a gateway rule. Anyone who can reach a service directly inside the Docker network, or who has the JWT secret, is not stopped by it; that needs a new JWT secret (signing key rotation, not built yet). New keys are not accepted by the storage S3 protocol (it has its own access key).
 - Tests: `lib/api/self-hosted/api-keys.test.ts`, `provisioner/spec.test.mjs`, `tests/test_api_keys_gateway.py`; the conformance suite passes with a publishable and a secret key in place of the first two.
+
+### Old Versions of Files and Clean-up Rules
+- **Who does the work**: Storage v1.112.8 keeps versions and runs the rules itself, for the file backend too. Socket switches it on (`STORAGE_VERSIONING_ENABLED`, `PG_QUEUE_ENABLE`, with `WEBHOOKS_ENABLED` false so that an upload queues no job for a webhook nobody set), prepares the database, and adds the screens. A bucket starts without versions.
+- **The screens**: `components/interfaces/Storage/FileVersions/`. The bucket's panel (Edit bucket, Old versions and clean-up) has the switch, the rule with its preview and the deleted files; the preview of a file lists its old copies. Server side: `lib/api/self-hosted/storage-versions.ts` and `pages/api/platform/storage/[ref]/buckets/[id]/` (`versions`, `clean-up`, `clean-up/preview`, `objects/versions`, `objects/versions/restore`, `objects/versions/download`, `objects/deleted`). Everything that only reads is a `GET`.
+- **States**: `DISABLED`, `ENABLED`, `SUSPENDED`. A bucket never goes back to `DISABLED`. While suspended, a replaced or deleted file is gone for good, and so is a copy from before versions were turned on once its file is replaced: the pause dialog says so.
+- **Restoring** copies the old version on top (`/object/copy` with `sourceVersionId`), so the copy that was current becomes an old version and nothing is lost. That only holds while versions are on, so restoring is refused while they are paused. A deleted file is brought back the same way, from its newest copy.
+- **The rule** removes a version N whole days (UTC) after it was replaced, except the newest M. It never removes the current copy of a file. Storage starts it within a few minutes of saving and then once a day. `CLEAN_UP_PREVIEW_SQL` makes the same choice as Storage's own query; compare the two when the Storage version changes. Rules set with an S3 client are shown as such and not as "no rule".
+- **In `storage.objects`** the current copy has no `archived_at`; old versions have one; a deletion is a row with `is_delete_marker`. A query that counts files must leave both out. Emptying or deleting a bucket removes old versions too.
+- **Projects with their own stack** copy Storage's settings from the default stack. The database must be prepared first (`STORAGE_PREPARE_SQL`, `prepareForStorage`), or Storage stops again and again with "permission denied for database". Code that creates or replaces a project's Storage container calls it before that (`tests/test_storage_versions_wiring.py`).
+- **Backups** of the database hold the list of versions, not the files. A backup from before a clean-up lists versions whose files the rule has removed since.
+- **Cost** when nobody uses it, measured: about 5 more database connections per Storage container.
+- Tests: `storage-versions.test.ts`, `FileVersions.utils.test.ts`, `tests/test_storage_versions_wiring.py`, `conformance/tests/storage.test.mjs`, and a step in both stack scripts.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.

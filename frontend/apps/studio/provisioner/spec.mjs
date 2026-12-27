@@ -57,6 +57,19 @@ export function projectVolumes(ref) {
   return VOLUME_KEYS.map((key) => names[key])
 }
 
+/**
+ * What a database needs before Storage starts on it, run as supabase_admin. Every statement
+ * can run again. The service storage-prepare in docker-compose.yml runs the same statements
+ * for the default project.
+ *
+ * Storage's settings are copied from the default stack, with its background jobs on. On a
+ * database without the first statement such a container stops again and again, so whatever
+ * creates or replaces a project's Storage container runs prepareForStorage() before it.
+ */
+export const STORAGE_PREPARE_SQL = [
+  "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'",
+]
+
 function envToMap(env = []) {
   const map = new Map()
   for (const line of env) {

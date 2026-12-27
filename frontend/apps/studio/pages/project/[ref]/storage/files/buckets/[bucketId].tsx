@@ -1,5 +1,5 @@
 import { useParams } from 'common'
-import { ChevronDown, FolderOpen, Settings, Shield, Trash2 } from 'lucide-react'
+import { ChevronDown, FolderOpen, History, Settings, Shield, Trash2 } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { parseAsBoolean, useQueryState } from 'nuqs'
@@ -22,6 +22,7 @@ import { DeleteBucketModal } from '@/components/interfaces/Storage/DeleteBucketM
 import { EditBucketModal } from '@/components/interfaces/Storage/EditBucketModal'
 import { EmptyBucketModal } from '@/components/interfaces/Storage/EmptyBucketModal'
 import { useSelectedBucket } from '@/components/interfaces/Storage/FilesBuckets/useSelectedBucket'
+import { BucketVersionsSheet } from '@/components/interfaces/Storage/FileVersions/BucketVersionsSheet'
 import { PublicBucketWarning } from '@/components/interfaces/Storage/PublicBucketWarning'
 import { PUBLIC_BUCKET_TOOLTIP } from '@/components/interfaces/Storage/Storage.constants'
 import StorageBucketsError from '@/components/interfaces/Storage/StorageBucketsError'
@@ -30,6 +31,7 @@ import { useBucketPolicyCount } from '@/components/interfaces/Storage/useBucketP
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import { PageLayout } from '@/components/layouts/PageLayout/PageLayout'
 import StorageLayout from '@/components/layouts/StorageLayout/StorageLayout'
+import { IS_PLATFORM } from '@/lib/constants'
 import { StorageExplorerStateContextProvider } from '@/state/storage-explorer'
 import type { NextPageWithLayout } from '@/types'
 
@@ -48,6 +50,11 @@ const BucketPage: NextPageWithLayout = () => {
   )
   const [showDeleteModal, setShowDeleteModal] = useQueryState(
     'delete',
+    parseAsBoolean.withDefault(false).withOptions({ history: 'push', clearOnDefault: true })
+  )
+
+  const [showVersions, setShowVersions] = useQueryState(
+    'versions',
     parseAsBoolean.withDefault(false).withOptions({ history: 'push', clearOnDefault: true })
   )
 
@@ -123,7 +130,7 @@ const BucketPage: NextPageWithLayout = () => {
                   Edit bucket
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
+              <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuItem
                   className="flex items-center space-x-2"
                   onClick={() => setShowEditModal(true)}
@@ -131,6 +138,15 @@ const BucketPage: NextPageWithLayout = () => {
                   <Settings size={12} />
                   <p>Bucket settings</p>
                 </DropdownMenuItem>
+                {!IS_PLATFORM && (
+                  <DropdownMenuItem
+                    className="flex items-center space-x-2"
+                    onClick={() => setShowVersions(true)}
+                  >
+                    <History size={12} />
+                    <p>Old versions and clean-up</p>
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="flex items-center space-x-2"
@@ -166,6 +182,13 @@ const BucketPage: NextPageWithLayout = () => {
             bucket={bucket}
             onClose={() => setShowEditModal(false)}
           />
+          {!IS_PLATFORM && (
+            <BucketVersionsSheet
+              visible={showVersions}
+              bucket={bucket}
+              onClose={() => setShowVersions(false)}
+            />
+          )}
           <EmptyBucketModal
             visible={showEmptyModal}
             bucket={bucket}

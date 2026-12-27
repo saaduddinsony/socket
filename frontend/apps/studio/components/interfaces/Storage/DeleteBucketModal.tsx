@@ -89,7 +89,7 @@ export const DeleteBucketModal = ({ visible, bucket, onClose }: DeleteBucketModa
     >
       <p className="text-sm">
         Your bucket <span className="font-bold text-foreground">{bucket.id}</span> and all of its
-        contents will be permanently deleted.
+        contents, old versions of files included, will be permanently deleted.
       </p>
     </TextConfirmModal>
   )

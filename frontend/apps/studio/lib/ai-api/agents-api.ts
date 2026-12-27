@@ -206,6 +206,7 @@ const SYSTEM_SCHEMAS = new Set([
   'vault',
   'pgsodium',
   'pgsodium_masks',
+  'pgboss_v12',
   'supabase_functions',
   'supabase_migrations',
   'pg_catalog',
