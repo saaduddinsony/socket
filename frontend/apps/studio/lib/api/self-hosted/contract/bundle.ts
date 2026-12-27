@@ -706,6 +706,8 @@ export const RESERVED_SCHEMAS = new Set([
   'vault',
   'pgsodium',
   'pgsodium_masks',
+  // Background jobs of the Storage service
+  'pgboss_v12',
   'pgbouncer',
   'net',
   'cron',

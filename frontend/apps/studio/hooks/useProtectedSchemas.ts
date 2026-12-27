@@ -25,6 +25,7 @@ export const INTERNAL_SCHEMAS = [
   'net',
   'pgsodium',
   'pgsodium_masks',
+  'pgboss_v12',
   'pgbouncer',
   'pgtle',
   'pgmq',

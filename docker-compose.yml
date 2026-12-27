@@ -685,6 +685,31 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Prepares the database for Storage. Its background jobs (clean-up rules) are listed in
+  # a schema of its own, pgboss_v12, and Postgres lets Storage's database user look after
+  # that schema only with the right to create schemas. Safe to run again on every start. It
+  # always ends without an error, so a failed statement is in its log and nowhere else.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "15"
+    entrypoint: ["sh", "-c"]
+    # The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs)
+    command:
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -c "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'" || echo "storage-prepare: FAILED: background jobs"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
@@ -714,6 +739,8 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -731,6 +758,13 @@ services:
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
+      # Old versions of files and clean-up rules. This only makes them available: a
+      # bucket keeps old versions after someone switches that on for it. The rules run
+      # as background jobs, which Storage lists in the database (see storage-prepare).
+      # Socket sends no webhooks from Storage, so uploads must not queue a job for one.
+      STORAGE_VERSIONING_ENABLED: "true"
+      PG_QUEUE_ENABLE: "true"
+      WEBHOOKS_ENABLED: "false"
 
   imgproxy:
     container_name: default-imgproxy

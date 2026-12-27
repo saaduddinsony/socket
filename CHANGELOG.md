@@ -42,6 +42,23 @@ untested; the pins are validated together.
   creates the volume. A server that keeps an older compose file keeps the old token and
   the helper says so in its log.
 
+**Storage** · **[config]** **[image]**
+
+- **Added: old versions of files.** A bucket can keep the copy that was there when a file
+  is replaced or deleted. It is off until someone turns it on for a bucket: open the
+  bucket, then Edit bucket, Old versions and clean-up. Old copies are listed in the
+  preview of a file, deleted files in the same panel, and both can be brought back.
+  Old versions take room on the disk like any other file.
+- **Added: clean-up rules.** A bucket can remove old versions a number of days after they
+  were replaced, and always keep the newest few. There is no rule until someone saves
+  one, the dashboard shows first what it would remove, and the current copy of a file is
+  never removed.
+- Take the new `docker-compose.yml` together with the image. It adds the one-time service
+  `storage-prepare` and turns on Storage's background jobs, which it lists in the new
+  database schema `pgboss_v12`. Stored files are not touched. Projects that have a stack
+  of their own get this when they are created on this release or their containers are
+  replaced; until then the panel says that it is not available for them.
+
 **Studio** · **[image]**
 
 - **Changed: tables imported from a remote MySQL server belong to the service role only.**
