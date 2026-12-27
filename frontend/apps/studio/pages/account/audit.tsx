@@ -1,13 +1,44 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { PageContainer } from 'ui-patterns/PageContainer'
+import {
+  PageHeader,
+  PageHeaderDescription,
+  PageHeaderMeta,
+  PageHeaderSummary,
+  PageHeaderTitle,
+} from 'ui-patterns/PageHeader'
 
-// Socket does not record what is done in the dashboard yet, so there is no audit log to
-// show. The page used to list two made-up entries. Until a real log exists it leads to
-// the account preferences.
-export default function RedirectToAccountPreferences() {
-  const router = useRouter()
-  useEffect(() => {
-    router.replace('/account/me')
-  }, [router])
-  return null
+import { AuditLogs } from '@/components/interfaces/Account/AuditLogs'
+import AccountLayout from '@/components/layouts/AccountLayout/AccountLayout'
+import { AppLayout } from '@/components/layouts/AppLayout/AppLayout'
+import { DefaultLayout } from '@/components/layouts/DefaultLayout'
+import type { NextPageWithLayout } from '@/types'
+
+const Audit: NextPageWithLayout = () => {
+  return (
+    <>
+      <PageHeader size="small">
+        <PageHeaderMeta>
+          <PageHeaderSummary>
+            <PageHeaderTitle>Audit Logs</PageHeaderTitle>
+            <PageHeaderDescription>
+              View a detailed history of account activities and security events.
+            </PageHeaderDescription>
+          </PageHeaderSummary>
+        </PageHeaderMeta>
+      </PageHeader>
+      <PageContainer size="small" className="mt-8">
+        <AuditLogs />
+      </PageContainer>
+    </>
+  )
 }
+
+Audit.getLayout = (page) => (
+  <AppLayout>
+    <DefaultLayout headerTitle="Account">
+      <AccountLayout title="Audit Logs">{page}</AccountLayout>
+    </DefaultLayout>
+  </AppLayout>
+)
+
+export default Audit

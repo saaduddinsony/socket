@@ -58,6 +58,7 @@ import {
   fullCopyIsDue,
   ident,
   literal,
+  membersScript,
   numberSetting,
   offsiteFileKey,
   offsiteScope,
@@ -239,6 +240,18 @@ async function sql(query, { database, server } = {}) {
     .filter(Boolean)
     .map((line) => line.split('\t'))
 }
+
+/** What decides who can use the dashboard, apart from roles (see keepDashboardAccess). */
+const ACCESS_TABLES = [
+  'dashboard_signed_out',
+  'dashboard_users',
+  'dashboard_audit_log',
+  'personal_access_tokens',
+  'app_clients',
+  'app_connections',
+  'app_connection_codes',
+  'app_connection_tokens',
+]
 
 /** Runs a script on one connection. */
 async function sqlScript(script, { database } = {}) {
@@ -1323,7 +1336,20 @@ async function runRestore({
     }
     if (dropSchemas.length) await sqlScript(settleCopy(dropSchemas), { database: restoring })
     // A dashboard session that was signed out after the backup stays signed out
-    if (ref === 'default' && inPlace) await keepSignedOutSessions(restoring).catch(() => {})
+    if (ref === 'default' && inPlace) {
+      const ownBackup = !manifest?.serverId || manifest.serverId === (await serverId())
+      if (ownBackup) {
+        // People removed, passwords changed and tokens ended after the backup stay so. When this
+        // cannot be done the restore stops here, and nothing has changed yet.
+        await keepDashboardAccess(restoring).catch((error) => {
+          throw new Error(
+            `The logins of the dashboard could not be kept as they are today, so the backup was not restored: ${error.message}`
+          )
+        })
+      } else {
+        await copyMetadataTables(['dashboard_signed_out'], restoring).catch(() => {})
+      }
+    }
     await sqlScript('analyze;', { database: restoring }).catch(() => {})
     await status.done('database', { done: entries })
 
@@ -1469,17 +1495,24 @@ async function runRestore({
 }
 
 /**
- * Copies the list of ended dashboard sessions from the current database into the restored one,
- * table and rows, so that a session signed out after the backup stays signed out.
+ * Copies tables of Socket's own from the current database into the restored one, structure and
+ * rows, in place of what the backup held.
  */
-async function keepSignedOutSessions(restoring) {
-  const table = '_socket_metadata.dashboard_signed_out'
-  if ((await sql(`select to_regclass('${table}') is not null`))[0]?.[0] !== 't') return
+async function copyMetadataTables(names, restoring) {
+  const present = []
+  for (const name of names) {
+    const table = `_socket_metadata.${name}`
+    if ((await sql(`select to_regclass('${table}') is not null`))[0]?.[0] === 't') present.push(table)
+  }
+  if (!present.length) return
   const [[hasSchema]] = await sql(`select to_regnamespace('_socket_metadata') is not null`, {
     database: restoring,
   })
   if (hasSchema !== 't') return
-  const reader = pgTool('pg_dump', ['--table', table, '--no-comments'])
+  const reader = pgTool('pg_dump', [
+    ...present.flatMap((table) => ['--table', table]),
+    '--no-comments',
+  ])
   reader.child.stdin.end()
   const writer = pgTool(
     'psql',
@@ -1498,12 +1531,33 @@ async function keepSignedOutSessions(restoring) {
     { database: restoring }
   )
   writer.child.stdout.resume()
-  writer.child.stdin.write(`drop table if exists ${table};\n`)
+  writer.child.stdin.write(`drop table if exists ${present.join(', ')} cascade;\n`)
   await Promise.all([
     pipeline(reader.child.stdout, dropLines(UNKNOWN_TO_OLDER_SERVERS), writer.child.stdin),
     reader.done,
     writer.done,
   ])
+}
+
+/**
+ * Who may use the dashboard is a matter of today, not of the day of the backup: a restore must
+ * not let a person back in who was removed since, bring back an old password or switch two-step
+ * sign-in off, or revive a token that was deleted. So logins, roles, tokens, connected apps and
+ * the audit log stay as they are now. Links of invitations and password resets that the backup
+ * holds end, because nobody can tell which of them were withdrawn since.
+ */
+async function keepDashboardAccess(restoring) {
+  await copyMetadataTables(ACCESS_TABLES, restoring)
+  // Roles belong to organizations, and an organization made after the backup is not in it
+  if ((await sql(`select to_regclass('_socket_metadata.dashboard_users') is not null`))[0]?.[0] !== 't')
+    return
+  const [[members]] = await sql(
+    `select encode(convert_to(coalesce(json_agg(m), '[]'::json)::text, 'UTF8'), 'hex')
+       from _socket_metadata.organization_members m`
+  )
+  await sqlScript(membersScript(Buffer.from(members, 'hex').toString('utf8')), {
+    database: restoring,
+  })
 }
 
 async function runUndo({ ref }) {
@@ -1524,6 +1578,8 @@ async function runUndo({ ref }) {
       throw new Error('There is no restore to undo: the data from before it is no longer kept.')
     }
     await status.start('swap')
+    // Going back a step does not bring back a login that was removed since the restore either
+    if (ref === 'default') await keepDashboardAccess(record.before)
     const undone = sideDatabaseName(record.database, 'undone', new Date())
     await sqlScript(
       renameSql(record.database, undone) +

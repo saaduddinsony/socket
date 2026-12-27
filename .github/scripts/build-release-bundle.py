@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
-OPERATOR_SCRIPTS = ["restore-backup.sh", "repair-storage-files.sh"]
+OPERATOR_SCRIPTS = ["restore-backup.sh", "repair-storage-files.sh", "reset-dashboard-login.sh"]
 
 
 def bundle_files(root=ROOT):

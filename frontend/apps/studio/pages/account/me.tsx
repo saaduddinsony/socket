@@ -15,6 +15,7 @@ import { ThemeSettings } from '@/components/interfaces/Account/Preferences/Theme
 import AccountLayout from '@/components/layouts/AccountLayout/AccountLayout'
 import { AppLayout } from '@/components/layouts/AppLayout/AppLayout'
 import { DefaultLayout } from '@/components/layouts/DefaultLayout'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const User: NextPageWithLayout = () => {
@@ -32,7 +33,8 @@ const User: NextPageWithLayout = () => {
       </PageHeader>
       <PageContainer size="small" className="space-y-8">
         <ProfileInformation />
-        <AccountIdentities />
+        {/* Self-hosted: the password and two-step sign-in are under Security */}
+        {IS_PLATFORM && <AccountIdentities />}
         <ThemeSettings />
         <HotkeySettings />
         <DashboardSettings />

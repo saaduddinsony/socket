@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { cn } from 'ui'
 
 import { OrganizationInvite } from '@/components/interfaces/OrganizationInvite/OrganizationInvite'
-import { BASE_PATH } from '@/lib/constants'
+import { SelfHostedJoin } from '@/components/interfaces/OrganizationInvite/SelfHostedJoin'
+import { BASE_PATH, IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const JoinOrganizationPage: NextPageWithLayout = () => {
@@ -15,7 +16,9 @@ const JoinOrganizationPage: NextPageWithLayout = () => {
 
   const imgUrl = useMemo(
     () =>
-      isDarkMode ? `${BASE_PATH}/img/socket-light-logo.svg` : `${BASE_PATH}/img/socket-dark-logo.svg`,
+      isDarkMode
+        ? `${BASE_PATH}/img/socket-light-logo.svg`
+        : `${BASE_PATH}/img/socket-dark-logo.svg`,
     [isDarkMode]
   )
 
@@ -33,16 +36,20 @@ const JoinOrganizationPage: NextPageWithLayout = () => {
   )
 }
 
-JoinOrganizationPage.getLayout = (page) => (
-  <div
-    className={cn(
-      'flex h-full min-h-screen bg-studio',
-      'w-full flex-col place-items-center',
-      'items-center justify-center gap-8 px-5'
-    )}
-  >
-    {page}
-  </div>
-)
+JoinOrganizationPage.getLayout = (page) =>
+  // A self-hosted dashboard has its own invitations, which need no account beforehand
+  !IS_PLATFORM ? (
+    <SelfHostedJoin />
+  ) : (
+    <div
+      className={cn(
+        'flex h-full min-h-screen bg-studio',
+        'w-full flex-col place-items-center',
+        'items-center justify-center gap-8 px-5'
+      )}
+    >
+      {page}
+    </div>
+  )
 
 export default JoinOrganizationPage

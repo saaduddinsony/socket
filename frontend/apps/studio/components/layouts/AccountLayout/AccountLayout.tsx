@@ -68,8 +68,7 @@ const AccountLayout = ({ children, title }: PropsWithChildren<AccountLayoutProps
             key: 'access-tokens',
             label: 'Access Tokens',
             href: '/account/tokens',
-            isActive:
-              currentPath === '/account/tokens' || currentPath === '/account/tokens/scoped',
+            isActive: currentPath === '/account/tokens' || currentPath === '/account/tokens/scoped',
           },
           {
             key: 'security',
@@ -79,23 +78,18 @@ const AccountLayout = ({ children, title }: PropsWithChildren<AccountLayoutProps
           },
         ],
       },
-      // A self-hosted server keeps no audit log yet, so the menu does not offer one.
-      ...(IS_PLATFORM
-        ? [
-            {
-              key: 'logs',
-              heading: 'Logs',
-              links: [
-                {
-                  key: 'audit-logs',
-                  label: 'Audit Logs',
-                  href: '/account/audit',
-                  isActive: currentPath === '/account/audit',
-                },
-              ],
-            },
-          ]
-        : []),
+      {
+        key: 'logs',
+        heading: 'Logs',
+        links: [
+          {
+            key: 'audit-logs',
+            label: 'Audit Logs',
+            href: '/account/audit',
+            isActive: currentPath === '/account/audit',
+          },
+        ],
+      },
     ],
     [currentPath]
   )

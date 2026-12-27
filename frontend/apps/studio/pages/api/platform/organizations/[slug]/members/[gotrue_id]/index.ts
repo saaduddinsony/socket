@@ -1,70 +1,81 @@
 import { NextApiRequest, NextApiResponse } from 'next'
+
+import { toMember } from '../index'
 import apiWrapper from '@/lib/api/apiWrapper'
 import {
-  deleteSocketOrganizationMember,
-  updateSocketOrganizationMemberRole,
-} from '@/lib/api/self-hosted/metadata'
+  changeMemberRole,
+  createPasswordResetLink,
+  removeMember,
+  resetMemberTwoStep,
+} from '@/lib/api/self-hosted/team/accounts'
+import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
+import { roleName } from '@/lib/api/self-hosted/team/roles'
+import { TeamError } from '@/lib/api/self-hosted/team/team-error'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
+/**
+ *   PATCH  { role_id }                          changes the member's role
+ *   DELETE                                      removes the member
+ *   POST   { action: 'reset_two_step' }         turns off their second step (lost phone)
+ *   POST   { action: 'password_link' }          a link that lets them set a new password
+ */
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const { slug, gotrue_id } = req.query
-  if (!slug || typeof slug !== 'string') {
-    return res.status(400).json({ error: { message: 'Organization slug is required' } })
-  }
-  if (!gotrue_id || typeof gotrue_id !== 'string') {
-    return res.status(400).json({ error: { message: 'Member identifier is required' } })
-  }
+  const slug = String(req.query.slug)
+  const memberId = String(req.query.gotrue_id)
 
-  // DELETE: Delete member from organization
-  if (req.method === 'DELETE') {
-    try {
-      await deleteSocketOrganizationMember(slug, gotrue_id)
-      return res.status(200).json({ success: true })
-    } catch (error: any) {
-      console.error('Failed to delete member:', error)
-      return res.status(500).json({ error: { message: error.message || 'Failed to remove member' } })
-    }
-  }
+  try {
+    const caller = await requireCaller(req)
 
-  // PATCH: Update member's role or project-scoped roles
-  if (req.method === 'PATCH') {
-    try {
-      const { role_id, role_scoped_projects, projects } = req.body || {}
-      const targetRoleId = Number(role_id)
-      if (!targetRoleId || isNaN(targetRoleId)) {
-        return res.status(400).json({ error: { message: 'Valid role_id is required' } })
-      }
-
-      const projectList = Array.isArray(role_scoped_projects)
-        ? role_scoped_projects
-        : Array.isArray(projects)
-          ? projects
-          : undefined
-
-      const updated = await updateSocketOrganizationMemberRole(
-        slug,
-        gotrue_id,
-        targetRoleId,
-        projectList
-      )
-
-      return res.status(200).json({
-        id: updated.id,
-        is_owner: updated.role_id === 1,
-        primary_email: updated.primary_email,
-        username: updated.username || updated.primary_email.split('@')[0],
-        role_ids: [updated.role_id],
-        project_scoped_roles: updated.project_scoped_roles || [],
-        mfa_enabled: updated.mfa_enabled || false,
-        gotrue_id: updated.gotrue_id,
+    if (req.method === 'DELETE') {
+      const member = await removeMember(caller, slug, memberId)
+      audit(req, caller, {
+        action: member.gotrue_id === caller.id ? 'member.leave' : 'member.remove',
+        detail: { member: member.primary_email, role: roleName(member.role_id) },
       })
-    } catch (error: any) {
-      console.error('Failed to update member role:', error)
-      return res.status(500).json({ error: { message: error.message || 'Failed to update member role' } })
+      return res.status(200).json({ success: true })
     }
-  }
 
-  res.setHeader('Allow', ['GET', 'PATCH', 'DELETE'])
-  return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
+    if (req.method === 'PATCH') {
+      const role = Number(req.body?.role_id)
+      const member = await changeMemberRole(caller, slug, memberId, role)
+      audit(req, caller, {
+        action: 'member.role',
+        detail: { member: member.primary_email, role: roleName(role) },
+      })
+      return res.status(200).json(toMember(member))
+    }
+
+    if (req.method === 'POST') {
+      const action = req.body?.action
+      if (action === 'reset_two_step') {
+        const member = await resetMemberTwoStep(caller, slug, memberId)
+        audit(req, caller, {
+          action: 'member.reset_two_step',
+          detail: { member: member.primary_email },
+        })
+        return res.status(200).json({ success: true })
+      }
+      if (action === 'password_link') {
+        const link = await createPasswordResetLink(caller, slug, memberId)
+        audit(req, caller, {
+          action: 'member.password_link',
+          detail: { member: link.invited_email },
+        })
+        return res
+          .status(201)
+          .json({
+            token: link.token,
+            expires_at: link.expires_at,
+            invited_email: link.invited_email,
+          })
+      }
+      throw new TeamError(400, 'Unknown action')
+    }
+
+    res.setHeader('Allow', ['PATCH', 'POST', 'DELETE'])
+    return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
+  } catch (error) {
+    return sendError(res, error, req)
+  }
 }

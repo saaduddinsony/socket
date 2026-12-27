@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { organizationKeys } from './keys'
 import type { components } from '@/data/api'
 import { get, handleError } from '@/data/fetchers'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { ResponseError, UseCustomQueryOptions } from '@/types'
 
 export type OrganizationMembersVariables = {
@@ -24,10 +25,14 @@ export async function getOrganizationMembers(
 
   const [members, invites] = await Promise.all([
     get('/platform/organizations/{slug}/members', { params: { path: { slug } }, signal }),
-    get('/platform/organizations/{slug}/members/invitations', {
-      params: { path: { slug } },
-      signal,
-    }),
+    // Self-hosted: waiting links are for owners and administrators, and the Team page asks
+    // for them itself. Everyone else would only get a refusal here.
+    IS_PLATFORM
+      ? get('/platform/organizations/{slug}/members/invitations', {
+          params: { path: { slug } },
+          signal,
+        })
+      : { data: { invitations: [] }, error: undefined },
   ])
 
   const { data: orgMembers, error: orgMembersError } = members

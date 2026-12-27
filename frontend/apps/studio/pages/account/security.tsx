@@ -15,6 +15,7 @@ import {
   PageHeaderTitle,
 } from 'ui-patterns/PageHeader'
 
+import { SelfHostedSecurity } from '@/components/interfaces/Account/SelfHostedSecurity'
 import { TOTPFactors } from '@/components/interfaces/Account/TOTPFactors'
 import AccountLayout from '@/components/layouts/AccountLayout/AccountLayout'
 import { AppLayout } from '@/components/layouts/AppLayout/AppLayout'
@@ -22,6 +23,7 @@ import { DefaultLayout } from '@/components/layouts/DefaultLayout'
 import { UnknownInterface } from '@/components/ui/UnknownInterface'
 import { useMfaListFactorsQuery } from '@/data/profile/mfa-list-factors-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const collapsibleClasses = [
@@ -40,7 +42,29 @@ const collapsibleClasses = [
 const Security: NextPageWithLayout = () => {
   const showSecuritySettings = useIsFeatureEnabled('account:show_security_settings')
 
-  const { data } = useMfaListFactorsQuery({ enabled: showSecuritySettings })
+  const { data } = useMfaListFactorsQuery({ enabled: IS_PLATFORM && showSecuritySettings })
+
+  // A self-hosted dashboard keeps its logins itself. The form below talks to the hosted
+  // platform's account service, which a self-hosted server does not have.
+  if (!IS_PLATFORM) {
+    return (
+      <>
+        <PageHeader size="small">
+          <PageHeaderMeta>
+            <PageHeaderSummary>
+              <PageHeaderTitle>Security</PageHeaderTitle>
+              <PageHeaderDescription>
+                Two-step sign-in and the password of your own login.
+              </PageHeaderDescription>
+            </PageHeaderSummary>
+          </PageHeaderMeta>
+        </PageHeader>
+        <PageContainer size="small" className="mt-8">
+          <SelfHostedSecurity />
+        </PageContainer>
+      </>
+    )
+  }
 
   if (!showSecuritySettings) {
     return <UnknownInterface urlBack={`/account/me`} />
