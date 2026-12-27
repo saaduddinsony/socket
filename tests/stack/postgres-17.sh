@@ -115,12 +115,14 @@ fill() {
 
 # What people and apps do with the project
 works() { # email, password, a number not used before
-  local ticks
-  for attempt in $(seq 40); do
-    answer=$(request "$secret" GET "/rest/v1/pg17_calls?select=id" || true)
-    [ "$(status_of "$answer")" = 200 ] && break
-    [ "$attempt" -lt 40 ] || fail "$ref: the Data API answered $(status_of "$answer")"
-    sleep 3
+  local ticks path
+  for path in '/rest/v1/pg17_calls?select=id' /auth/v1/settings /storage/v1/bucket; do
+    for attempt in $(seq 40); do
+      answer=$(request "$secret" GET "$path" || true)
+      [ "$(status_of "$answer")" = 200 ] && break
+      [ "$attempt" -lt 40 ] || fail "$ref: $path answered $(status_of "$answer")"
+      sleep 3
+    done
   done
   answer=$(request "$public" POST '/auth/v1/token?grant_type=password' -H 'Content-Type: application/json' -d "{\"email\":\"$1\",\"password\":\"$2\"}")
   [ "$(status_of "$answer")" = 200 ] || fail "$ref: the person from before cannot sign in: $(status_of "$answer")"
@@ -301,6 +303,9 @@ for attempt in $(seq 90); do
 done
 use default
 [ "$(query "select current_setting('server_version_num')::int / 10000")" = 17 ] || fail "the redeploy went back to 15"
+# The database ran on while the gateway got a new address, which its web requests remember for
+# up to a minute
+sleep 60
 works default@example.com 'a long password 1' 4
 made_key_works
 docker rm -f default-db-17 >/dev/null
@@ -339,7 +344,7 @@ for which in project default; do
   same_as_before
   [ -z "$(query "select to_regclass('public.pg17_since')")" ] || fail "$ref: the old database has a table from after the move"
   saved=$(body_of "$(postgres)" | json "d['move']['backupAtUndo']")
-  docker exec default-studio pg_restore --list "$folder/$saved" | grep -q pg17_since || fail "$ref: the backup made before going back lacks the newer table"
+  docker exec default-studio pg_restore --list "$folder/$saved" | grep pg17_since >/dev/null || fail "$ref: the backup made before going back lacks the newer table"
   query 'select cron.alter_job(jobid, active := true) from cron.job where jobname = $$pg17-tick$$' >/dev/null
   works $which@example.com 'a long password 1' 7
 done
