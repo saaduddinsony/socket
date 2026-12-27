@@ -64,6 +64,12 @@ final class PostgresEngine implements Engine
     /** Tells this connection the key of the vault */
     private function unlock(): void
     {
+        if ($this->project->db->veiled) {
+            $this->project->db->raw("select set_config('socket.vault', '', false)");
+            $this->keyed = false;
+
+            return;
+        }
         if (! $this->keyed) {
             $this->project->db->raw("select set_config('socket.vault', ".Literal::text(self::vaultKey($this->project)).', false)');
             $this->keyed = true;
