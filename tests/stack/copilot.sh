@@ -119,6 +119,8 @@ step "It looks at the project itself"
 sql "create table public.$table (id int primary key, note text, api_token text);
      alter table public.$table enable row level security;
      create policy \"only mine\" on public.$table using (id = 1);
+     create trigger \"tells a partner\" after insert on public.$table for each row when (new.id > 1000000)
+       execute function supabase_functions.http_request('https://partner-$mark.example.com', 'POST', '{\"X-Partner\":\"header-$mark\"}', '{}', '1000');
      insert into public.$table values (1, 'first note $mark', 'token-$mark'), (2, 'second', null);" >/dev/null
 ask owner "use list_tables {\"schema\": \"public\"}"
 told | grep -q "$table" || fail "the tables did not reach the model"
@@ -126,6 +128,8 @@ told | grep -q "$table" || fail "the tables did not reach the model"
 ask owner "use describe_tables {\"tables\": [\"public.$table\"]}"
 told | grep -q 'only mine' || fail "the policy did not reach the model"
 told | grep -q 'anon: SELECT' || fail "what the API may do with the table did not reach the model"
+told | grep -q 'tells a partner' || fail "the trigger did not reach the model"
+! told | grep -qE "header-$mark|partner-$mark" || fail "what a trigger hands to its function went to the model"
 for tool in 'list_objects {"kind": "functions"}' 'list_objects {"kind": "extensions"}' 'list_objects {"kind": "enums"}' \
   'list_objects {"kind": "buckets"}' 'list_objects {"kind": "bucket_policies"}' 'read_logs {"service": "postgres"}' \
   'check_project {"kind": "security"}' 'check_project {"kind": "performance"}'; do

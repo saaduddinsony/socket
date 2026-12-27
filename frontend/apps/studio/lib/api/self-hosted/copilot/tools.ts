@@ -114,8 +114,11 @@ const DESCRIBE_TABLES = `
     (SELECT json_agg(json_build_object('name', p.policyname, 'for', p.cmd, 'to', p.roles,
               'permissive', p.permissive, 'using', p.qual, 'with_check', p.with_check))
      FROM pg_policies p WHERE p.schemaname = n.nspname AND p.tablename = c.relname) AS policies,
-    (SELECT json_agg(pg_get_triggerdef(t.oid)) FROM pg_trigger t
-     WHERE t.tgrelid = c.oid AND NOT t.tgisinternal) AS triggers,
+    -- What a trigger hands to its function stays out, since it can hold anything
+    (SELECT json_agg(CASE WHEN t.tgnargs = 0 THEN pg_get_triggerdef(t.oid) ELSE
+              regexp_replace(pg_get_triggerdef(t.oid), 'EXECUTE (FUNCTION|PROCEDURE) .*$', '')
+                || format('EXECUTE FUNCTION %s(%s values, left out)', t.tgfoid::regproc, t.tgnargs) END)
+     FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal) AS triggers,
     (SELECT json_agg(DISTINCT r.rolname || ': ' || g.privilege_type)
      FROM aclexplode(c.relacl) g JOIN pg_roles r ON r.oid = g.grantee
      WHERE r.rolname IN ('anon', 'authenticated')) AS api_rights

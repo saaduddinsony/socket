@@ -100,7 +100,8 @@ With the switch off, answers from a time when it was on are no longer sent along
 
 What Copilot does get is how the database is built, and that can hold texts you wrote there
 yourself: defaults, conditions of policies, names of enums, comments, and the first lines of
-functions. It also gets about how many rows a table has. What you type into the chat goes to the
+functions. Of a trigger it gets everything but the values handed to its function. It also gets
+about how many rows a table has. What you type into the chat goes to the
 provider as you typed it.
 
 Text in your tables and logs may come from strangers, and could try to give Copilot orders. It is
