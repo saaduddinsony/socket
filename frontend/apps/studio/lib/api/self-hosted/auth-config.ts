@@ -415,6 +415,7 @@ export function copyAuthConfig(from: ProjectStack, to: ProjectStack): boolean {
     if (!dir) return false
     mkdirSync(dir, { recursive: true })
     writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
+    rmSync(path.join(dir, OLD_SETTINGS_FILE), { force: true })
     writeAtomically(path.join(dir, ENV_FILE), toEnvFile(saved))
     return true
   })
