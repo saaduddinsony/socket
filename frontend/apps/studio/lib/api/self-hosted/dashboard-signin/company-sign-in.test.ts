@@ -66,6 +66,28 @@ describe('company sign-in configuration', () => {
     expect(vi.mocked(fetchPublicJson)).not.toHaveBeenCalled()
   })
 
+  it('refuses a provider on a private name unless the owner named that host', async () => {
+    await expect(
+      connectProvider({ issuer: 'https://keycloak.corp.internal', clientId: 'c', clientSecret: SECRET })
+    ).rejects.toThrow(/https/)
+    expect(vi.mocked(fetchPublicJson)).not.toHaveBeenCalled()
+  })
+
+  it("accepts a company's own provider on the one host the owner named in the environment", async () => {
+    vi.stubEnv('SOCKET_COMPANY_SIGN_IN_ALLOWED_HOST', 'keycloak.corp.internal')
+    vi.mocked(fetchPublicJson).mockResolvedValueOnce(wellKnown('https://keycloak.corp.internal'))
+    const status = await connectProvider({
+      issuer: 'https://keycloak.corp.internal',
+      clientId: 'client-123',
+      clientSecret: SECRET,
+    })
+    expect(status).toMatchObject({ configured: true, issuer: 'https://keycloak.corp.internal' })
+    // the owner's host is threaded to the guarded fetch so it may resolve to a private address
+    expect(vi.mocked(fetchPublicJson).mock.calls[0][1]).toMatchObject({
+      allowHost: 'keycloak.corp.internal',
+    })
+  })
+
   describe('domain rules', () => {
     const connect = (issuer: string) => {
       vi.mocked(fetchPublicJson).mockResolvedValueOnce(wellKnown(issuer))

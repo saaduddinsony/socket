@@ -132,8 +132,13 @@ const BLOCKED_SUFFIXES = [
 /**
  * Checks the shape of an address before anything is looked up. Returns the parsed address,
  * or throws UnsafeAddressError with a sentence that can be shown to the person signing in.
+ *
+ * `allowHost` is one exact host the server's owner named in an environment variable, for a
+ * company's own provider that runs on a private name (e.g. Keycloak inside the network). Only
+ * that host, matched exactly, skips the private-name check; the default still refuses private
+ * names, and nothing but the owner's env can set it.
  */
-export function checkPublicHttpsUrl(value: string): URL {
+export function checkPublicHttpsUrl(value: string, allowHost?: string): URL {
   let url: URL
   try {
     url = new URL(value)
@@ -149,6 +154,7 @@ export function checkPublicHttpsUrl(value: string): URL {
   if (net.isIP(host) || host.startsWith('[')) {
     throw new UnsafeAddressError('It must be a name, not a numeric address')
   }
+  if (allowHost !== undefined && host === allowHost.toLowerCase()) return url
   if (!host.includes('.') || host.endsWith('.')) {
     throw new UnsafeAddressError('It must be a full public name')
   }
@@ -175,7 +181,8 @@ const systemResolver: Resolver = (hostname) =>
  */
 export async function resolvePublic(
   hostname: string,
-  resolver: Resolver = systemResolver
+  resolver: Resolver = systemResolver,
+  allowPrivate = false
 ): Promise<LookupAddress[]> {
   let addresses: LookupAddress[]
   try {
@@ -184,7 +191,8 @@ export async function resolvePublic(
     throw new FetchFailedError('Its name could not be found')
   }
   if (addresses.length === 0) throw new FetchFailedError('Its name could not be found')
-  if (!addresses.every(({ address }) => isPublicAddress(address))) {
+  // `allowPrivate` is set only for the one host the server's owner named in its env (above).
+  if (!allowPrivate && !addresses.every(({ address }) => isPublicAddress(address))) {
     throw new UnsafeAddressError('It points at a private network')
   }
   return addresses
@@ -197,6 +205,11 @@ export type PublicJsonOptions = {
   resolver?: Resolver
   /** For tests: what makes the request. Receives the address that was checked. */
   transport?: typeof https.request
+  /**
+   * One exact host that may resolve to a private address, from the server owner's environment
+   * only (a company's own provider on a private name). Every other host stays public-only.
+   */
+  allowHost?: string
 }
 
 /**
@@ -210,10 +223,12 @@ export async function fetchPublicJson(
     maxBytes = 64 * 1024,
     resolver,
     transport = https.request,
+    allowHost,
   }: PublicJsonOptions = {}
 ): Promise<unknown> {
-  const url = checkPublicHttpsUrl(value)
-  const addresses = await resolvePublic(url.hostname, resolver)
+  const url = checkPublicHttpsUrl(value, allowHost)
+  const allowed = allowHost !== undefined && url.hostname.toLowerCase() === allowHost.toLowerCase()
+  const addresses = await resolvePublic(url.hostname, resolver, allowed)
   const pinned = addresses[0]
 
   return new Promise((resolve, reject) => {

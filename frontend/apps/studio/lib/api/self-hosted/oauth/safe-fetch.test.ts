@@ -173,3 +173,49 @@ describe('fetching a document from a public address', () => {
     ).rejects.toThrow('too long')
   })
 })
+
+describe('one host the server owner named may be private', () => {
+  it('still refuses a private name by default', () => {
+    expect(() => checkPublicHttpsUrl('https://keycloak.corp.internal/x')).toThrow(UnsafeAddressError)
+  })
+
+  it('accepts exactly that host, and only that host', () => {
+    const allow = 'keycloak.corp.internal'
+    expect(checkPublicHttpsUrl('https://keycloak.corp.internal/x', allow).hostname).toBe(
+      'keycloak.corp.internal'
+    )
+    // a different private host is still refused even when one host is allowed
+    expect(() => checkPublicHttpsUrl('https://other.corp.internal/x', allow)).toThrow(
+      UnsafeAddressError
+    )
+    // the match is exact: a subdomain of the allowed host is not the allowed host
+    expect(() => checkPublicHttpsUrl('https://sso.keycloak.corp.internal/x', allow)).toThrow(
+      UnsafeAddressError
+    )
+    // the allowance never drops https, a login or a numeric address
+    expect(() => checkPublicHttpsUrl('http://keycloak.corp.internal/x', allow)).toThrow(
+      UnsafeAddressError
+    )
+    expect(() => checkPublicHttpsUrl('https://10.0.0.5/x', '10.0.0.5')).toThrow(UnsafeAddressError)
+  })
+
+  it('lets that one host resolve to a private address, but no other', async () => {
+    const privateResolver = async () => [{ address: '10.10.0.9', family: 4 }]
+    const { transport } = fakeTransport({ body: '{"ok":true}' })
+    expect(
+      await fetchPublicJson('https://keycloak.corp.internal/.well-known/openid-configuration', {
+        resolver: privateResolver,
+        transport,
+        allowHost: 'keycloak.corp.internal',
+      })
+    ).toEqual({ ok: true })
+    // the same private address is refused for a host the owner did not name
+    await expect(
+      fetchPublicJson('https://keycloak.corp.internal/x', {
+        resolver: privateResolver,
+        transport,
+        allowHost: 'other.corp.internal',
+      })
+    ).rejects.toThrow(UnsafeAddressError)
+  })
+})

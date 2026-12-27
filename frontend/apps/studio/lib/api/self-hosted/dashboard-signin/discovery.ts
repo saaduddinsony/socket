@@ -18,6 +18,16 @@ export type Discovered = {
 const trimSlash = (value: string) => value.replace(/\/+$/, '')
 
 /**
+ * A company that runs its own provider (for example Keycloak) may put it on a private name
+ * inside the network. The server's owner names that one exact host in an environment variable;
+ * it is never a dashboard setting, and with it unset the guard refuses private names as before.
+ */
+export function allowedProviderHost(): string | undefined {
+  const host = process.env.SOCKET_COMPANY_SIGN_IN_ALLOWED_HOST?.trim().toLowerCase()
+  return host || undefined
+}
+
+/**
  * A provider anyone can sign up at: a domain rule for it must also name the organization, so
  * that "anyone at acme.com" cannot be claimed by a stranger who signed up at the same provider.
  * A provider with an org of its own in the issuer (an Okta org, an Auth0 tenant, one Microsoft
@@ -33,22 +43,24 @@ export function orgClaimFor(issuerUrl: URL): OrgClaim | undefined {
   return undefined
 }
 
-function endpoint(config: Record<string, unknown>, key: string): string {
+function endpoint(config: Record<string, unknown>, key: string, allowHost?: string): string {
   const value = config[key]
   if (typeof value !== 'string') {
     throw new SettingsError(`The provider's configuration has no ${key}.`)
   }
-  // Each endpoint must itself be a public https address
-  return checkPublicHttpsUrl(value).toString()
+  // Each endpoint must itself be a public https address (or the owner's one named host)
+  return checkPublicHttpsUrl(value, allowHost).toString()
 }
 
 export async function discover(
   issuer: string,
   options: PublicJsonOptions = {}
 ): Promise<Discovered> {
+  // The owner's one named host, applied to the issuer, the discovery document and every endpoint.
+  const allowHost = options.allowHost ?? allowedProviderHost()
   let issuerUrl: URL
   try {
-    issuerUrl = checkPublicHttpsUrl(issuer)
+    issuerUrl = checkPublicHttpsUrl(issuer, allowHost)
   } catch {
     throw new SettingsError('The issuer must be a full https address, like https://accounts.google.com.')
   }
@@ -57,10 +69,11 @@ export async function discover(
 
   let config: Record<string, unknown>
   try {
-    config = (await fetchPublicJson(wellKnown, { maxBytes: 128 * 1024, ...options })) as Record<
-      string,
-      unknown
-    >
+    config = (await fetchPublicJson(wellKnown, {
+      maxBytes: 128 * 1024,
+      ...options,
+      allowHost,
+    })) as Record<string, unknown>
   } catch {
     throw new SettingsError('The provider could not be reached at that issuer. Check the address.', 502)
   }
@@ -72,9 +85,9 @@ export async function discover(
 
   return {
     issuer: asked,
-    authorizationEndpoint: endpoint(config, 'authorization_endpoint'),
-    tokenEndpoint: endpoint(config, 'token_endpoint'),
-    jwksUri: endpoint(config, 'jwks_uri'),
+    authorizationEndpoint: endpoint(config, 'authorization_endpoint', allowHost),
+    tokenEndpoint: endpoint(config, 'token_endpoint', allowHost),
+    jwksUri: endpoint(config, 'jwks_uri', allowHost),
     orgClaim: orgClaimFor(issuerUrl),
   }
 }
