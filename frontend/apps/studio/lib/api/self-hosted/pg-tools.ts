@@ -149,17 +149,21 @@ export async function pipeTool(tool: RunningTool, destination: Writable) {
 export async function restoreSql(
   source: Readable,
   sourceDone: Promise<void> = Promise.resolve(),
-  { asOwner = false }: { asOwner?: boolean } = {}
+  { connectionString, asOwner = false }: ToolOptions = {}
 ) {
-  const psql = startPgTool('psql', [
-    '--no-psqlrc',
-    '--quiet',
-    '--single-transaction',
-    '--set=ON_ERROR_STOP=1',
-    '--output=/dev/null',
-    `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
-    '--file=-',
-  ], { asOwner })
+  const psql = startPgTool(
+    'psql',
+    [
+      '--no-psqlrc',
+      '--quiet',
+      '--single-transaction',
+      '--set=ON_ERROR_STOP=1',
+      '--output=/dev/null',
+      `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
+      '--file=-',
+    ],
+    { connectionString, asOwner }
+  )
   psql.process.stdout?.resume()
 
   const stdin = psql.process.stdin as Writable
@@ -168,7 +172,7 @@ export async function restoreSql(
   // psql commits when its input ends, so its input may only end after the source
   // succeeded. A source that dies half way must not leave half the data behind.
   const feed = (async () => {
-    await pipeline(source, new SqlRestoreFilter(), stdin, { end: false })
+    await pipeline(source, new SqlRestoreFilter(asOwner), stdin, { end: false })
     await sourceDone.catch((error) => {
       sourceError = error
       throw error
@@ -185,7 +189,7 @@ export async function restoreSql(
   const failure = results.find((result) => result.status === 'rejected')
   if (failure) throw (failure as PromiseRejectedResult).reason
   // The data is there. What cannot change hands now does so in the background.
-  if (!asOwner) {
+  if (!asOwner && !connectionString) {
     await handOverNow().catch((error) => console.error('Could not hand over the new tables yet:', error))
   }
 }
@@ -237,7 +241,11 @@ export async function runSqlScript(sql: string, { dryRun = false }: { dryRun?: b
   // psql sends the script as it reads it, so nothing of it is ever committed:
   // an error ends the session inside the transaction, and the end rolls it back.
   const feed = pipeline(
-    Readable.from([Buffer.from('BEGIN;\n'), Buffer.from(sql, 'utf8'), Buffer.from('\n;\nROLLBACK;\n')]),
+    Readable.from([
+      Buffer.from('BEGIN;\n'),
+      Buffer.from(sql, 'utf8'),
+      Buffer.from('\n;\nROLLBACK;\n'),
+    ]),
     new SqlRestoreFilter(),
     stdin
   )

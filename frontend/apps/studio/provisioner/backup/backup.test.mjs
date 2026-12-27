@@ -12,6 +12,8 @@ import {
 } from './crypto.mjs'
 import {
   advance,
+  ANALYTICS_FILES,
+  analyticsFolder,
   archiveScript,
   assertMoment,
   backupDirOf,
@@ -32,6 +34,7 @@ import {
   settingsTime,
   sideDatabaseName,
   storageRootOf,
+  storedFile,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   withOwners,
@@ -309,6 +312,39 @@ describe('backup names and folders', () => {
   })
 })
 
+describe('files in a backup', () => {
+  const table = '0b6f2c1e-0000-4000-8000-000000000001/0b6f2c1e-0000-4000-8000-000000000002'
+
+  it('finds uploads and the files of analytics tables, each in its own folder', () => {
+    expect(storedFile('/storage', 'stub/stub', 'photos/cat.png/v1')).toBe(
+      '/storage/stub/stub/photos/cat.png/v1'
+    )
+    expect(storedFile('/storage', 'stub/stub', `${ANALYTICS_FILES}/${table}/data/a.parquet`)).toBe(
+      `/storage/warehouse--table-s3/${table}/data/a.parquet`
+    )
+  })
+
+  it('never mistakes an upload for a file of a table: Storage takes no # in a bucket name', () => {
+    expect(ANALYTICS_FILES).toMatch(/^#/)
+    expect(storedFile('/s', 'stub/stub', `${ANALYTICS_FILES}s/a`)).toBe(
+      `/s/stub/stub/${ANALYTICS_FILES}s/a`
+    )
+  })
+
+  it('takes the folder of a table from its location, and nothing else', () => {
+    expect(analyticsFolder(`s3://warehouse--table-s3/${table}`)).toBe(`${ANALYTICS_FILES}/${table}`)
+    for (const other of [
+      `s3://other/${table}`,
+      's3://warehouse--table-s3/../../etc',
+      `s3://warehouse--table-s3/${table}/..`,
+      '',
+      null,
+    ]) {
+      expect(analyticsFolder(other)).toBeNull()
+    }
+  })
+})
+
 describe('reading a backup for a restore', () => {
   it('finds the uploaded files of a container that also has a volume with settings', () => {
     const Mounts = [
@@ -545,6 +581,25 @@ describe('the backup worker container', () => {
     expect(body.Env).toContain('SOCKET_VERSION=1.2.3')
     expect(body.Env.join('\n')).not.toContain('DASHBOARD_PASSWORD')
     expect(backupJobName('default-', 'default')).toBe('default-backup-job-default')
+  })
+
+  it('can see whether the files are in an S3 bucket, and cannot change that', () => {
+    const target = stack('default', 'pw')
+    target.storage.Mounts.unshift(volume('default-service-config', '/etc/socket-config'))
+    const body = buildBackupJob({
+      job: checkBackupJobRequest({
+        type: 'restore',
+        backup: 'socket-20261226T120000Z-manual.dump',
+      }),
+      prefix: 'default-',
+      self,
+      studio,
+      target,
+      source: null,
+      network: 'default-network',
+    })
+    expect(body.HostConfig.Binds).toContain('default-service-config:/service-config:ro')
+    expect(body.HostConfig.Binds).toContain('default-storage:/storage')
   })
 
   it('gives a restore Docker, where the helper has it, and the folders it writes', () => {

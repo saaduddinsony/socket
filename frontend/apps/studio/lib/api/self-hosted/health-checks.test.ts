@@ -51,7 +51,6 @@ describe('health checks', () => {
           },
           backups: {
             enabled: true,
-            running: false,
             intervalHours: 24,
             retentionDays: 7,
             lastError: null,

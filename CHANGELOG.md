@@ -47,6 +47,37 @@ untested; the pins are validated together.
 - Update the main server as usual. Joined servers follow by themselves, and a joined server
   on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
 
+**Services for every project** · **[image]**
+
+- **New: Realtime, image resizing and AI for each project with a stack of its own.** Each one
+  is a switch under Project Settings, General, Services. A new project starts with Realtime
+  and image resizing on. A project made before this release has them off until you switch
+  them on. AI takes about 1 GB of memory per project and is always off at first.
+- **New: a project can follow the server's versions.** After an update of Socket, a project
+  whose own services are older says so, and **Update services** moves them. It backs up the
+  project's database first, and a version that does not start is taken back.
+- **Kept apart:** image resizers are on a network of their own that no database is on, and
+  each project's AI queue asks for a password.
+**Storage in an S3 bucket** · **[config]** **[image]**
+
+- **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
+  MinIO and others) instead of on this server: Storage, Settings, "Where files are kept".
+  The dashboard tries the connection, copies every file and old version while Storage goes
+  on working, stops Storage for a moment to copy the rest and to check each file, and only
+  then switches. The files on this server stay until someone removes them, and the same page
+  moves everything back. Nothing changes until someone uses it.
+- **Backups made while the files are in a bucket hold the database only**, and say so on the
+  Backups page. The bucket has to be protected at the S3 service. Older backups keep the
+  files they hold: a restore puts them back, and into the bucket.
+- **After a lost server**, a new one can take over its bucket: restore the database first, then
+  turn on "Take over the files of a lost server" in the same form.
+- **Added: signed links can have a key of their own**, which can be changed (same page).
+  Changing it stops every link made with the key before it. Links from before the first key
+  are signed with the JWT secret and work until they expire.
+- **Changed: the gateway asks for a service's address again after one second**
+  (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
+  had been started again.
+
 **Project home** · **[image]**
 
 - **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
@@ -130,6 +161,46 @@ untested; the pins are validated together.
   `@supabase/supabase-js` 2.119.0 or newer. For now it covers the default project, as the
   other Realtime pages do.
 
+**AI service** · **[config]**
+
+- **Updated: the AI service from 0.4.0 to 0.15.0**, the last version under Apache 2.0.
+  On first start it updates its own tables in the `ai` schema (about 20 seconds on a small
+  install). Agents, tools, knowledge bases, sources, workflows, orchestrations, sessions
+  and stored provider keys are kept.
+- **New: the AI tables are saved before they change.** A new one-off service,
+  `ai-backup`, writes the `ai` schema into the backups volume (folder `ai`, newest 5 kept)
+  whenever a start is about to change these tables: an update from the dashboard, a
+  redeploy or a plain `docker compose up -d`. The AI service and its worker wait for it.
+  If the backup cannot be made they keep waiting and change nothing, and the rest of the
+  server runs; the reason is in `docker logs default-ai-backup`.
+  `SOCKET_AI_SKIP_BACKUP=yes` turns the wait off.
+- 0.15.0 takes the service key only on its routes, and the SQL tool of an agent no
+  longer reads outside the tables it was given.
+- The first document indexed after the update downloads a tokenizer file from
+  `openaipublic.blob.core.windows.net`. A server without outbound access needs that
+  address allowed.
+- The worker's health check has more time, for slow servers.
+- **Going back.** The dashboard's updater puts the `ai` schema back by itself when an
+  update fails. By hand, 0.4.0 does not start on the updated tables. Either undo the
+  table changes with the newer image, which keeps what was added since:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker compose run --rm --no-deps --entrypoint flask project-api db downgrade 0026
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
+  or put the saved tables back, which returns them to the moment before the update:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker exec default-studio sh -c 'ls /app/backups/ai'
+  docker exec default-studio node apps/studio/provisioner/restore-schemas.mjs /app/backups/ai/<file> ai
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to
@@ -141,6 +212,23 @@ untested; the pins are validated together.
   Take the new `docker-compose.yml` together with the image; `docker compose up -d`
   creates the volume. A server that keeps an older compose file keeps the old token and
   the helper says so in its log.
+
+**Storage** · **[config]** **[image]**
+
+- **Added: old versions of files.** A bucket can keep the copy that was there when a file
+  is replaced or deleted. It is off until someone turns it on for a bucket: open the
+  bucket, then Edit bucket, Old versions and clean-up. Old copies are listed in the
+  preview of a file, deleted files in the same panel, and both can be brought back.
+  Old versions take room on the disk like any other file.
+- **Added: clean-up rules.** A bucket can remove old versions a number of days after they
+  were replaced, and always keep the newest few. There is no rule until someone saves
+  one, the dashboard shows first what it would remove, and the current copy of a file is
+  never removed.
+- Take the new `docker-compose.yml` together with the image. It adds the one-time service
+  `storage-prepare` and turns on Storage's background jobs, which it lists in the new
+  database schema `pgboss_v12`. Stored files are not touched. Projects that have a stack
+  of their own get this when they are created on this release or their containers are
+  replaced; until then the panel says that it is not available for them.
 
 **Studio** · **[image]**
 

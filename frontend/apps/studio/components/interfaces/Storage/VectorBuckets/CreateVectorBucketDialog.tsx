@@ -17,21 +17,14 @@ import {
   FormField_Shadcn_,
   Input_Shadcn_,
 } from 'ui'
-import { Admonition } from 'ui-patterns/admonition'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import z from 'zod'
 
 import { validVectorBucketName } from './CreateVectorBucketDialog.utils'
-import { useS3VectorsWrapperExtension } from './useS3VectorsWrapper'
-import { InlineLink } from '@/components/ui/InlineLink'
-import { useDatabaseExtensionEnableMutation } from '@/data/database-extensions/database-extension-enable-mutation'
-import { useS3VectorsWrapperCreateMutation } from '@/data/storage/s3-vectors-wrapper-create-mutation'
 import { useVectorBucketCreateMutation } from '@/data/storage/vector-bucket-create-mutation'
 import { useVectorBucketsQuery } from '@/data/storage/vector-buckets-query'
 import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
-import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL } from '@/lib/constants'
 
 const FormSchema = z.object({
   name: z
@@ -90,7 +83,6 @@ export const CreateVectorBucketDialog = ({
 }) => {
   const { ref } = useParams()
   const { data: org } = useSelectedOrganizationQuery()
-  const { data: project } = useSelectedProjectQuery()
   const [isLoading, setIsLoading] = useState(false)
 
   const { data } = useVectorBucketsQuery({ projectRef: ref })
@@ -104,13 +96,6 @@ export const CreateVectorBucketDialog = ({
   const { mutateAsync: createVectorBucket } = useVectorBucketCreateMutation({
     onError: () => {},
   })
-
-  const { extension: wrappersExtension, state: wrappersExtensionState } =
-    useS3VectorsWrapperExtension()
-
-  const { mutateAsync: createS3VectorsWrapper } = useS3VectorsWrapperCreateMutation()
-
-  const { mutateAsync: enableExtension } = useDatabaseExtensionEnableMutation()
 
   const onSubmit: SubmitHandler<CreateBucketForm> = async (values) => {
     if (!ref) return console.error('Project ref is required')
@@ -129,25 +114,6 @@ export const CreateVectorBucketDialog = ({
       return
     }
 
-    try {
-      if (!wrappersExtension) throw new Error('Unable to find wrappers extension.')
-      if (wrappersExtensionState === 'not-installed') {
-        // when it's not installed, we need to enable the extension and create the wrapper
-        await enableExtension({
-          projectRef: project?.ref!,
-          connectionString: project?.connectionString,
-          name: wrappersExtension.name,
-          schema: wrappersExtension.schema ?? 'extensions',
-          version: wrappersExtension.default_version,
-        })
-      }
-
-      await createS3VectorsWrapper({ bucketName: values.name })
-    } catch (error: any) {
-      toast.warning(
-        `Failed to create vector bucket integration: ${error.message}. The bucket will be created but you will need to manually install the integration.`
-      )
-    }
     setIsLoading(false)
 
     sendEvent({
@@ -155,7 +121,7 @@ export const CreateVectorBucketDialog = ({
       properties: { bucketType: 'vector' },
       groups: { project: ref ?? 'Unknown', organization: org?.slug ?? 'Unknown' },
     })
-    toast.success(`Successfully created vector bucket ${values.name}`)
+    toast.success(`Created bucket “${values.name}”`)
     form.reset()
     setVisible(false)
   }
@@ -202,18 +168,6 @@ export const CreateVectorBucketDialog = ({
                   </FormItemLayout>
                 )}
               />
-
-              <Admonition type="default" className="border-x-0 border-b-0 rounded-none">
-                <p>
-                  Supabase will install the{' '}
-                  {wrappersExtensionState !== 'installed' ? 'Wrappers extension and ' : ''}
-                  S3 Vectors Wrapper integration on your behalf.{' '}
-                  <InlineLink href={`${DOCS_URL}/guides/database/extensions/wrappers/s3-vectors`}>
-                    Learn more
-                  </InlineLink>
-                  .
-                </p>
-              </Admonition>
             </DialogSection>
           </form>
         </Form_Shadcn_>
@@ -223,7 +177,7 @@ export const CreateVectorBucketDialog = ({
             Cancel
           </Button>
           <Button form={formId} htmlType="submit" loading={isLoading}>
-            Create
+            Create bucket
           </Button>
         </DialogFooter>
       </DialogContent>

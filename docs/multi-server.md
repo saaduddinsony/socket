@@ -72,8 +72,12 @@ What to know before you rely on it:
   work only for projects on the main server. Socket says so and changes nothing otherwise.
 - **The connection pooler** of such a project runs on the main server, so an app connects
   to it there and each query pays the delay to the joined server.
-- **Realtime, server functions, AI features and custom email templates** are available only
-  for projects on the main server for now.
+- **Realtime, image resizing, server functions, AI features, analytics buckets and custom
+  email templates** are available only for projects on the main server for now. Vector
+  buckets and old versions of files work.
+- **Its services keep the versions they were made with** when Socket is updated. "Update
+  services" is for projects on the main server for now.
+- **A branch** of such a project is made on the main server.
 - **Logs**: the Logs page of such a project has the API gateway's lines. What its database,
   Auth, Data API and Storage wrote stays on the joined server
   (`docker logs socket-<project>-<service>`). The page says so.

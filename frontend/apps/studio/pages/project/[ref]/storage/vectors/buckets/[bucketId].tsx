@@ -1,11 +1,31 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { useParams } from 'common'
 
-export default function RedirectToStorage() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}/storage/files`)
-  }, [ref, router])
-  return null
+import { VectorBucketDetails } from '@/components/interfaces/Storage/VectorBuckets/VectorBucketDetails'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import { PageLayout } from '@/components/layouts/PageLayout/PageLayout'
+import StorageLayout from '@/components/layouts/StorageLayout/StorageLayout'
+import type { NextPageWithLayout } from '@/types'
+
+const VectorBucketPage: NextPageWithLayout = () => {
+  const { ref, bucketId } = useParams()
+
+  return (
+    <PageLayout
+      title={bucketId}
+      breadcrumbs={[
+        { label: 'Vectors', href: `/project/${ref}/storage/vectors` },
+        { label: 'Buckets', href: `/project/${ref}/storage/vectors` },
+      ]}
+    >
+      <VectorBucketDetails />
+    </PageLayout>
+  )
 }
+
+VectorBucketPage.getLayout = (page) => (
+  <DefaultLayout>
+    <StorageLayout title="Buckets">{page}</StorageLayout>
+  </DefaultLayout>
+)
+
+export default VectorBucketPage

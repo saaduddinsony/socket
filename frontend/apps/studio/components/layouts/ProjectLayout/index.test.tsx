@@ -142,6 +142,9 @@ vi.mock('./UpgradingState', () => ({ UpgradingState: () => null }))
 vi.mock('@/components/interfaces/BranchManagement/CreateBranchModal', () => ({
   CreateBranchModal: () => null,
 }))
+vi.mock('@/components/interfaces/BranchManagement/SocketCreateBranchDialog', () => ({
+  SocketCreateBranchDialog: () => null,
+}))
 vi.mock('@/components/ui/ResourceExhaustionWarningBanner/ResourceExhaustionWarningBanner', () => ({
   ResourceExhaustionWarningBanner: () => null,
 }))

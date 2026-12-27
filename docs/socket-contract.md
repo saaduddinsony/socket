@@ -123,7 +123,7 @@ Notes:
   by letters, digits, `-` or `_`. The features are `functions.typescript`,
   `functions.secrets` and `functions.schedules`.
 - **Files** are copied bucket by bucket with the Storage API. The bundle carries the bucket
-  definitions and the policies on files.
+  definitions and the policies on files. Vector buckets and analytics buckets are not in it.
 
 ## The project bundle
 

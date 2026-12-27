@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 import { acceptPlan, PlanError } from '../cluster/projects.mjs'
 
-import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, readSignInGuard } from './kong.mjs'
+import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, readSignInGuard, service } from './kong.mjs'
 import {
   assertRestartableService,
   assertProjectRef,
@@ -14,6 +14,9 @@ import {
   projectNames,
   projectRefsFromContainerNames,
   projectVolumes,
+  STORAGE_INIT_FILE,
+  STORAGE_PREPARE_SQL,
+  storageInitScript,
 } from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
@@ -93,6 +96,9 @@ const base = {
     'DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres',
     'ENABLE_IMAGE_TRANSFORMATION=true',
     'FILE_STORAGE_BACKEND_PATH=/var/lib/storage',
+    'VECTOR_ENABLED=true',
+    'VECTOR_DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public',
+    'ICEBERG_ENABLED=true',
   ]),
 }
 
@@ -209,6 +215,48 @@ describe('buildProjectContainers', () => {
     expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
   })
 
+  it("keeps vector buckets in the project's own database", () => {
+    const storage = build()[3]
+    expect(env(storage).VECTOR_DATABASE_URL).toBe(
+      `postgres://supabase_storage_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public`
+    )
+    expect(JSON.stringify(storage.body)).not.toContain('default-password')
+  })
+
+  it('gives Storage the catalog of analytics buckets to read, and the start command that loads it', () => {
+    const cmd = ['node', '--import', 'data:text/javascript,1', 'dist/start/server.js']
+    const storage = build({
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Config: { ...base.storage.Config, Cmd: cmd },
+          Mounts: [
+            {
+              Type: 'volume',
+              Name: 'socket-storage',
+              Destination: '/var/lib/storage',
+            },
+            {
+              Type: 'volume',
+              Name: 'default_default_storage-catalog',
+              Destination: '/opt/socket',
+            },
+          ],
+        },
+      },
+    })[3]
+    expect(storage.body.HostConfig.Binds).toEqual([
+      'socket-acmeshop-storage-data:/var/lib/storage',
+      'default_default_storage-catalog:/opt/socket:ro',
+    ])
+    expect(storage.body.Cmd).toEqual(cmd)
+  })
+
+  it('prepares a database for Storage with statements that can run again', () => {
+    for (const sql of STORAGE_PREPARE_SQL) expect(sql).toMatch(/^CREATE \w+ IF NOT EXISTS |^GRANT |GRANT CREATE ON DATABASE %I/)
+  })
+
   it('refuses weak secrets and a database too small to start', () => {
     expect(() => build({ secrets: { ...secrets, dbPassword: 'short' } })).toThrow(/dbPassword/)
     expect(() =>
@@ -247,6 +295,22 @@ services:
           origins:
             - 'https://app.example.com'
 `
+
+describe('a route of a project', () => {
+  it('waits as long as Kong does unless it asks for longer', () => {
+    const plain = service('abcdefghijklmnopqrst', [], 'rest', 'http://x:3000', '/rest/v1', [])
+    expect(plain).not.toContain('read_timeout')
+    const slow = service('abcdefghijklmnopqrst', [], 'functions', 'http://x:9000', '/functions/v1/', [], {
+      readTimeoutSeconds: 160,
+    })
+    expect(slow).toContain('    url: http://x:9000\n    read_timeout: 160000\n    routes:')
+    for (const bad of [0, -5, 1.5, 'abc', 99999]) {
+      expect(
+        service('abcdefghijklmnopqrst', [], 'x', 'http://x', '/x', [], { readTimeoutSeconds: bad })
+      ).not.toContain('read_timeout')
+    }
+  })
+})
 
 describe('mergeKongConfig', () => {
   const project = {
@@ -551,6 +615,32 @@ describe('a plan for a joined server', () => {
       }
     }
     expect(JSON.stringify(containers)).not.toContain('/srv/socket')
+  })
+
+  it('runs Storage without the catalog of analytics buckets, which is on the main server', () => {
+    const storage = build({
+      remote: true,
+      network: 'unused',
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Mounts: [
+            ...(base.storage.Mounts ?? []),
+            { Type: 'volume', Name: 'default_storage-catalog', Destination: '/opt/socket' },
+          ],
+        },
+      },
+    }).find((item) => item.role === 'storage')
+    expect(storage.body.HostConfig.Binds.join()).not.toContain('/opt/socket')
+    expect(storage.body.Env).toContain('ICEBERG_ENABLED=false')
+  })
+
+  it('prepares the database for Storage with statements that cannot stop its start', () => {
+    const [first, ...rest] = storageInitScript().trim().split('\n')
+    expect(first).toBe('\\set ON_ERROR_STOP off')
+    expect(rest).toEqual(STORAGE_PREPARE_SQL.map((sql) => `${sql};`))
+    expect(STORAGE_INIT_FILE).toMatch(/^migrations\/[^/]+\.sql$/)
   })
 
   it('is refused when a host folder is added to it', () => {

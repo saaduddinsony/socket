@@ -1,9 +1,12 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { failAbandonedBranches } from './branching/branches'
+import { syncAllPullRequests } from './branching/pull-requests'
 import { syncCopies } from './copies'
 import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
+  listRunningStacks,
   prepareProjectDatabases,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
@@ -88,7 +91,10 @@ export function startScheduler() {
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
     )
-    recordSample().catch((error) => console.error('Could not record metrics:', error))
+    listRunningStacks()
+      .catch(() => [])
+      .then((stacks) => recordSample(stacks))
+      .catch((error) => console.error('Could not record metrics:', error))
     runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
@@ -99,6 +105,10 @@ export function startScheduler() {
     )
     runFunctionSchedulesIfDue().catch((error) =>
       console.error('Could not run the function schedules:', error)
+    )
+    failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
+    syncAllPullRequests().catch((error) =>
+      console.error('Could not check the pull requests:', error)
     )
   }, TICK)
   shared.__socketScheduler.unref()

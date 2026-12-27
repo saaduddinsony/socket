@@ -58,7 +58,8 @@ export function assertBackupName(value) {
  * has to put these schemas back from the backup made before the update.
  */
 export const MIGRATING_SERVICES = {
-  storage: ['storage'],
+  // Vector buckets and the catalog of analytics buckets have rows in two schemas each
+  storage: ['storage', 'storage_vectors', 'storage_catalog'],
   realtime: ['realtime', '_realtime'],
   // The AI service and its worker share one image and one schema. The older version
   // refuses to start on a schema a newer one has changed.

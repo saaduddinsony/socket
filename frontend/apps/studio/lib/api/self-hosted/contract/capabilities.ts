@@ -27,6 +27,8 @@ export type CapabilityFacts = {
   ref: string
   /** A project created after the first one: its own database, Auth, Data API and storage */
   ownStack: boolean
+  /** The optional services switched on for a project with its own stack */
+  services?: Record<string, boolean>
   databaseVersion: string
   extensions: string[]
   /** What the Auth service reports about itself, or null when it did not answer */
@@ -38,6 +40,9 @@ export type CapabilityFacts = {
   storageUp: boolean
   /** The project's functions service answers through the gateway */
   functionsUp: boolean
+  /** False for a project whose Storage was started by an older release */
+  vectorBuckets: boolean
+  analyticsBuckets: boolean
 }
 
 const yes = (note?: string): Feature => ({ status: 'native', ...(note ? { note } : {}) })
@@ -54,7 +59,12 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
   const oauth = Object.entries(external).some(
     ([provider, enabled]) => enabled && !['email', 'phone', 'anonymous_users'].includes(provider)
   )
-  const perProject = 'Not yet available for a project created after the first one'
+  // A project created after the first one has these only while their switch is on
+  const on = (service: string) => facts.services?.[service] === true
+  const switchedOff = (label: string) => `${label} is switched off for this project`
+  const realtime = facts.ownStack && !on('realtime') ? no(switchedOff('Realtime')) : yes()
+  const storageOlder =
+    'The storage service of this project is from an older release, or did not answer'
 
   return {
     contract: CONTRACT_VERSION,
@@ -90,14 +100,17 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       storage: when(facts.storageUp, 'The storage service did not answer'),
       'storage.signed_urls': when(facts.storageUp, 'The storage service did not answer'),
       'storage.policies': when(facts.storageUp, 'The storage service did not answer'),
-      'storage.image_transform': facts.ownStack
-        ? no(perProject)
-        : when(facts.storageUp, 'The storage service did not answer'),
+      'storage.image_transform':
+        facts.ownStack && !on('images')
+          ? no(switchedOff('Image resizing'))
+          : when(facts.storageUp, 'The storage service did not answer'),
       'storage.resumable_uploads': when(facts.storageUp, 'The storage service did not answer'),
-      'realtime.broadcast': facts.ownStack ? no(perProject) : yes(),
-      'realtime.presence': facts.ownStack ? no(perProject) : yes(),
-      'realtime.postgres_changes': facts.ownStack ? no(perProject) : yes(),
-      'realtime.replay': facts.ownStack ? no(perProject) : yes(),
+      'storage.vector_buckets': when(facts.vectorBuckets, storageOlder),
+      'storage.analytics_buckets': when(facts.analyticsBuckets, storageOlder),
+      'realtime.broadcast': realtime,
+      'realtime.presence': realtime,
+      'realtime.postgres_changes': realtime,
+      'realtime.replay': realtime,
       'database.sql': yes(),
       'database.sql_functions': yes(),
       'database.triggers': yes(),

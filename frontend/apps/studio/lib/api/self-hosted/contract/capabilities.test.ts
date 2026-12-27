@@ -11,6 +11,8 @@ const facts: CapabilityFacts = {
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
   functionsUp: true,
+  vectorBuckets: true,
+  analyticsBuckets: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>
@@ -86,18 +88,35 @@ describe('the capabilities document', () => {
     expect(status({ ...facts, extensions: ['pg_cron'] }, 'database.cron')).toBe('native')
   })
 
-  it('says what a project with its own stack does not have yet', () => {
+  it('offers Realtime and image resizing to a project with its own stack while their switch is on', () => {
     const own = { ...facts, ref: 'acmeshop', ownStack: true }
     expect(buildCapabilities(own).project.ref).toBe('acmeshop')
-    for (const id of [
+    const realtime = [
       'realtime.broadcast',
       'realtime.presence',
       'realtime.postgres_changes',
       'realtime.replay',
-    ]) {
+    ]
+    for (const id of [...realtime, 'storage.image_transform']) {
       expect(status(own, id), id).toBe('unavailable')
+      expect(status({ ...own, services: { realtime: false, images: false } }, id), id).toBe(
+        'unavailable'
+      )
     }
+    const on = { ...own, services: { realtime: true, images: true } }
+    for (const id of [...realtime, 'storage.image_transform']) {
+      expect(status(on, id), id).toBe('native')
+    }
+    // One switch does not open the other
+    expect(status({ ...own, services: { realtime: true } }, 'storage.image_transform')).toBe(
+      'unavailable'
+    )
     expect(status(own, 'rest')).toBe('native')
     expect(status(own, 'admin.export')).toBe('native')
+  })
+
+  it('does not ask the default project for switches', () => {
+    expect(status({ ...facts, services: {} }, 'realtime.broadcast')).toBe('native')
+    expect(status({ ...facts, services: {} }, 'storage.image_transform')).toBe('native')
   })
 })

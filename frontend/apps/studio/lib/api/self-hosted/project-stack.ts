@@ -33,6 +33,11 @@ export type ProjectStack = {
   jwtSecret: string
   /** The joined server this project's containers run on. Null: this server. */
   serverId: string | null
+  /**
+   * The optional services switched on for this project (Realtime, image resizing, AI).
+   * The default project has them from the server itself, so it lists none.
+   */
+  services: Record<string, boolean>
 }
 
 /** A project row that has a stack of its own */
@@ -45,6 +50,7 @@ export type StackProjectRow = {
   anon_key?: string | null
   service_role_key?: string | null
   server_id?: string | null
+  services?: Record<string, boolean> | null
 }
 
 /** The joined server a project runs on, or null when it runs on this one. */
@@ -70,6 +76,7 @@ export function defaultStack(): ProjectStack {
     serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
     jwtSecret: process.env.AUTH_JWT_SECRET || '',
     serverId: null,
+    services: {},
   }
 }
 
@@ -107,12 +114,19 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     jwtSecret: project.jwt_secret!,
     // The address stays the same: a relay on this server answers under the project's names
     serverId: remoteServerOf(project),
+    services: project.services ?? {},
   }
 }
 
 /** The stack of the project this request is about. Outside a request: the default stack. */
 export function currentStack(): ProjectStack {
   return storage.getStore() ?? defaultStack()
+}
+
+/** The ref of the project this request is about when it has its own stack, otherwise nothing. */
+export function ownStackRef(): string | undefined {
+  const stack = currentStack()
+  return stack.kind === 'stack' ? stack.ref : undefined
 }
 
 export function runWithProjectStack<T>(stack: ProjectStack, fn: () => T): T {

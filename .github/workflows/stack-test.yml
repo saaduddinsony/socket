@@ -61,7 +61,7 @@ jobs:
 
       - name: Pull every other image for this machine
         run: |
-          docker compose config --services | grep -vxE 'studio|provisioner|cluster' | xargs docker compose pull --quiet
+          docker compose config --services | grep -vxE 'studio|provisioner|cluster|storage-catalog' | xargs docker compose pull --quiet
 
       - name: Start the stack
         run: docker compose up -d --quiet-pull
@@ -86,6 +86,75 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/update.sh
+
+      # Against a throwaway S3 server, with the settings volume lost on the way
+      - name: Move the stored files to S3 and back
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/outside-s3.sh
+
+      - name: Show what the services logged
+        if: failure()
+        run: |
+          docker ps -a --format '{{.Names}}: {{.Status}}'
+          for container in $(docker ps -a --format '{{.Names}}'); do
+            echo "::group::$container"
+            docker logs --tail 60 "$container" 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/[key]/g'
+            echo "::endgroup::"
+          done
+
+  # What a server that is already running goes through: the newest published release with
+  # data in it, moved to this checkout
+  from-release:
+    name: Move the published release here (${{ matrix.way }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            way: button
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            way: redeploy
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get the published release
+        run: git fetch --depth 1 origin +refs/heads/stable:refs/remotes/origin/stable
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+
+      # The Studio of this commit, under the name docker-compose.yml asks for. Nothing
+      # is pushed.
+      - name: Build the Studio image for this machine
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/apps/studio/Dockerfile
+          target: production
+          load: true
+          tags: ghcr.io/saaduddinsony/powabase-studio:stack-test
+          build-args: |
+            NEXT_PUBLIC_IS_PLATFORM=false
+            NEXT_PUBLIC_SITE_URL=http://localhost:8000
+            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
+            SOCKET_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Move it and look whether everything is still there
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: |
+          python3 -m pip install --quiet pyjwt cryptography
+          tests/stack/from-release.sh ${{ matrix.way }}
 
       - name: Show what the services logged
         if: failure()

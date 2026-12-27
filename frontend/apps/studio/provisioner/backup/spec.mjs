@@ -143,6 +143,9 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   // A backup adds second names for files inside the storage volume, so it writes there too
   if (storage) binds.push(`${storage}:/storage`)
   if (sourceStorage) binds.push(`${sourceStorage}:/source-storage:ro`)
+  // Says whether the files are on this server at all (storage-move.mjs)
+  const place = volumeAt(target.storage, '/etc/socket-config')
+  if (place) binds.push(`${place}:/service-config:ro`)
   if (dbConfig) binds.push(`${dbConfig}:/db-config${writes ? '' : ':ro'}`)
   if (authConfig) binds.push(`${authConfig}:/auth-config${writes ? '' : ':ro'}`)
   if (job.usesDocker) {

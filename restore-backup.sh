@@ -14,8 +14,9 @@
 # Only that project is offline during its restore.
 #
 # The current database is not deleted. It is renamed, so a restore can be undone.
-# This script restores the database only and leaves uploaded files as they are. The
-# dashboard (Database > Backups) also puts back files, can undo a restore and can read
+# Uploaded files and analytics tables that were deleted since a backup on this server come
+# back too. Files are only ever added. With a downloaded backup the script restores the
+# database only. The dashboard (Database > Backups) can also undo a restore and read
 # backups from the off-server storage.
 set -euo pipefail
 
@@ -77,11 +78,13 @@ if [ -n "$project" ]; then
   DB=socket-$project-db
   BACKUP_DIR=/app/backups/projects/$project
   what="Project $project"
-  services_pattern="^socket-$project-(auth|rest|storage)\$"
   # A project placed on a joined server has only a stand-in container here
   if docker inspect "socket-$project-relay" >/dev/null 2>&1; then
     fail "Project $project runs on a joined server. This script restores only projects that run on this server. Nothing was changed."
   fi
+  # The AI service of a project, when it is switched on, works on the same database.
+  # Realtime is shared: its connections are closed below and it connects again by itself.
+  services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\$"
   docker inspect "$DB" >/dev/null 2>&1 ||
     fail "No project with a stack of its own has the ID $project on this server."
   [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||
@@ -106,6 +109,8 @@ else
   case $backup in */*) fail "File not found: $backup" ;; esac
   docker cp "$STUDIO:$BACKUP_DIR/$backup" "$work_dir/backup.dump" >/dev/null 2>&1 ||
     fail "No backup named $backup. Run $0 without arguments to list them."
+  # The files that belong to it. An older backup has no such list.
+  docker cp "$STUDIO:$BACKUP_DIR/${backup%.dump}.files" "$work_dir/backup.files" >/dev/null 2>&1 || true
 fi
 
 database=$(docker exec "$DB" printenv POSTGRES_DB)
@@ -246,7 +251,43 @@ for _ in $(seq 60); do
   if docker exec "$DB" pg_isready -q -h localhost; then break; fi
   sleep 1
 done
+# A backup from before vector and analytics buckets lacks what Storage needs for them.
+# The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs).
+for statement in \
+  'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' \
+  'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin'; do
+  docker exec "$DB" psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" \
+    -c "set client_min_messages = warning; $statement" </dev/null ||
+    echo "Storage may miss a kind of bucket: $statement failed." >&2
+done
 start_services
+
+# Every backup keeps second names for the files it lists, in the storage volume. One that is
+# missing where Storage looks for it gets its name back. '#analytics/' stands for the folder
+# of analytics tables (storedFile in frontend/apps/studio/provisioner/backup/lib.mjs).
+if [ -s "$work_dir/backup.files" ]; then
+  docker exec -i -u 0 "${DB%-db}-storage" node -e '
+    const fs = require("fs"), path = require("path"), env = process.env
+    const root = env.FILE_STORAGE_BACKEND_PATH || "/var/lib/storage"
+    const uploads = path.join(root, env.TENANT_ID || "stub", env.GLOBAL_S3_BUCKET || "stub")
+    let back = 0, lost = 0
+    for (const line of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+      const { p } = JSON.parse(line)
+      const target = p.startsWith("#analytics/")
+        ? path.join(root, "warehouse--table-s3", p.slice("#analytics/".length))
+        : path.join(uploads, p)
+      if (fs.existsSync(target)) continue
+      const kept = path.join(root, ".socket-backups/files", p)
+      if (!fs.existsSync(kept)) { lost++; continue }
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.linkSync(kept, target)
+      back++
+    }
+    console.log(`Files put back: ${back}.` + (lost ? ` Not kept any more: ${lost}.` : ""))
+  ' <"$work_dir/backup.files" || echo "Deleted files could not be put back. The database is restored." >&2
+fi
 # Socket seals its own records in this database again. It does that when it sees this file.
 if [ -z "$project" ]; then
   docker exec "$STUDIO" sh -c "date > $BACKUP_DIR/database-replaced" ||

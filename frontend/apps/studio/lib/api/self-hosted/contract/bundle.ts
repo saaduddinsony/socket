@@ -698,6 +698,8 @@ export function parseBundle(envelope: unknown): ParsedBundle {
 export const RESERVED_SCHEMAS = new Set([
   'auth',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'realtime',
   '_realtime',
   'extensions',
@@ -706,6 +708,8 @@ export const RESERVED_SCHEMAS = new Set([
   'vault',
   'pgsodium',
   'pgsodium_masks',
+  // Background jobs of the Storage service
+  'pgboss_v12',
   'pgbouncer',
   'net',
   'cron',

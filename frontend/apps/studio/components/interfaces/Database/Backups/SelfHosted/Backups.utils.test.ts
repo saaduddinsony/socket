@@ -79,6 +79,9 @@ describe('what the Backups page shows', () => {
     const backup = { name: 'x', sizeBytes: 2048, local: true, files: { count: 1, bytes: 15 } }
     expect(whatIsInside(backup as BackupFile)).toBe('Database, 2.0 KB · 1 file, 15 B')
     expect(whatIsInside({ ...backup, files: null } as BackupFile)).toBe('Database, 2.0 KB')
+    expect(whatIsInside({ ...backup, files: null, filesOutside: true } as BackupFile)).toBe(
+      'Database, 2.0 KB · without files, these are in S3'
+    )
     expect(whatIsInside({ ...backup, local: false } as BackupFile)).toBe('Database and files')
   })
 })

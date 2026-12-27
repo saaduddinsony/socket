@@ -49,6 +49,10 @@ describe('where a file goes', () => {
   })
 
   it('asks for a name with every special character escaped', () => {
+    // The current file would otherwise be saved in place of the old version
+    expect(objectUrl('http://s:5000', { bucket: 'files', name: 'a.txt', version: 'v 1', old: true })).toBe(
+      'http://s:5000/object/files/a.txt?versionId=v%201'
+    )
     expect(objectUrl('http://s:5000/', file('a b/ü?#.txt'))).toBe(
       'http://s:5000/object/files/a%20b/%C3%BC%3F%23.txt'
     )

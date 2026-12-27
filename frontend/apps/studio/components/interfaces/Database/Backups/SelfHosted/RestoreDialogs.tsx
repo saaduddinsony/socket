@@ -15,6 +15,7 @@ import {
   Label_Shadcn_,
 } from 'ui'
 
+import { useStorageLocationQuery } from '@/data/config/storage-location-query'
 import {
   useRestoreBackupMutation,
   useRestoreToNewProjectMutation,
@@ -33,6 +34,12 @@ type Props = {
   onClose: () => void
 }
 
+/** A backup says itself that it has no files. For a moment, where the files are now decides. */
+function useWithoutFiles(projectRef: string, backup: BackupFile | null, moment: string | null) {
+  const { data: place } = useStorageLocationQuery(projectRef, { enabled: !!moment })
+  return backup ? backup.filesOutside : !!moment && !!place?.available && place.s3 !== null
+}
+
 /** Replaces this project's data with a backup, after the person typed the project's name. */
 export const RestoreHereDialog = ({
   projectRef,
@@ -46,6 +53,7 @@ export const RestoreHereDialog = ({
 }: Props & { undoDays: number; isDefaultProject: boolean; hasSafetyCopy: boolean }) => {
   const [typed, setTyped] = useState('')
   const { mutate: restore, isPending } = useRestoreBackupMutation(projectRef)
+  const withoutFiles = useWithoutFiles(projectRef, backup, moment)
   const close = () => {
     setTyped('')
     onClose()
@@ -73,8 +81,9 @@ export const RestoreHereDialog = ({
               written after it are no longer in the project.
             </li>
             <li>
-              Uploaded files that were deleted since come back. Files uploaded since stay on the
-              server.
+              {withoutFiles
+                ? 'Uploaded files are not part of this. They stay in the S3 bucket as they are now, and files that were deleted since do not come back.'
+                : 'Uploaded files and analytics tables that were deleted since come back. Files uploaded since stay on the server.'}
             </li>
             <li>
               The data as it is now is kept for {undoDays} days. Until then{' '}
@@ -149,6 +158,7 @@ export const RestoreToNewProjectDialog = ({
 }: Props & { organizationSlug?: string }) => {
   const [name, setName] = useState('')
   const { mutate: restore, isPending } = useRestoreToNewProjectMutation(projectRef)
+  const withoutFiles = useWithoutFiles(projectRef, backup, moment)
   const close = () => {
     setName('')
     onClose()
@@ -178,6 +188,12 @@ export const RestoreToNewProjectDialog = ({
             keep their passwords. Apps reach it at its own address with its own keys, and it needs
             about 250 MB of memory.
           </p>
+          {withoutFiles && (
+            <p className="m-0">
+              Uploaded files are not part of this, because they are in an S3 bucket. The new project
+              lists them, but cannot open them.
+            </p>
+          )}
           <div className="flex flex-col gap-2">
             <Label_Shadcn_ htmlFor="restore-project-name">Name of the new project</Label_Shadcn_>
             <Input_Shadcn_
