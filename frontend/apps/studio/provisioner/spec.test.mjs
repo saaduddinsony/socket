@@ -260,6 +260,24 @@ describe('mergeKongConfig', () => {
     expect(merged.match(/Content-Security-Policy/g)).toHaveLength(1)
   })
 
+  it('opens the Auth addresses that providers and other apps call without a key', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    for (const [name, path] of [
+      ['callback', '/auth/v1/callback'],
+      ['sso-acs', '/auth/v1/sso/saml/acs'],
+      ['well-known-oauth', '/auth/v1/.well-known/oauth-authorization-server'],
+      ['oauth-token', '/auth/v1/oauth/token$'],
+    ]) {
+      const start = merged.indexOf(`- name: p-acmeshop-auth-${name}\n`)
+      expect(start, name).toBeGreaterThan(-1)
+      const route = merged.slice(start, merged.indexOf('\n  - name: p-acmeshop-', start + 1))
+      expect(route).toContain(`- /projects/acmeshop${path}\n`)
+      expect(route).not.toContain('key-auth')
+    }
+    // Consent is given by a signed-in user, so it stays behind the key
+    expect(merged).not.toContain('/oauth/authorizations')
+  })
+
   it('uses the cross-origin setting of the default routes', () => {
     expect(readCorsOrigin(KONG)).toBe('https://app.example.com')
     expect(mergeKongConfig(KONG, [project])).toContain(

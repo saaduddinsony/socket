@@ -99,6 +99,24 @@ function fileHeaders() {
               kong.response.set_header('X-Content-Type-Options', 'nosniff')`
 }
 
+/** Auth addresses that answer without an API key: [route name, path in Auth, path after /auth/v1]. */
+export const OPEN_AUTH_PATHS = [
+  ['jwks', '/.well-known/jwks.json', '/.well-known/jwks.json'],
+  [
+    'well-known-oauth',
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/oauth-authorization-server',
+  ],
+  ['well-known-openid', '/.well-known/openid-configuration', '/.well-known/openid-configuration'],
+  ['sso-acs', '/sso/saml/acs', '/sso/saml/acs'],
+  ['sso-metadata', '/sso/saml/metadata', '/sso/saml/metadata'],
+  // The consent addresses (/oauth/authorizations/...) stay behind the key
+  ['oauth-authorize', '/oauth/authorize', '/oauth/authorize$'],
+  ['oauth-token', '/oauth/token', '/oauth/token$'],
+  ['oauth-userinfo', '/oauth/userinfo', '/oauth/userinfo$'],
+  ['oauth-register', '/oauth/clients/register', '/oauth/clients/register$'],
+]
+
 function service(ref, name, url, path, plugins) {
   return `  - name: p-${ref}-${name}
     url: ${url}
@@ -159,6 +177,13 @@ export function mergeKongConfig(baseYaml, projects) {
       service(ref, 'auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [
         authCors,
       ]),
+      // Company SSO, public keys and the OAuth server are called by identity providers and
+      // other apps, which have no API key either. The same list as in volumes/api/kong.yml.
+      ...OPEN_AUTH_PATHS.map(([name, upstream, path]) =>
+        service(ref, `auth-${name}`, `http://${names.auth}:9999${upstream}`, `/auth/v1${path}`, [
+          authCors,
+        ])
+      ),
       service(ref, 'auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref)]),
       service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // Storage checks the token itself, as it does for the default project

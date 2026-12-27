@@ -67,7 +67,7 @@
 | `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | Background worker (ingestion, chunking, embeddings) |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
-| `auth` | `supabase/gotrue:v2.184.0` | GoTrue authentication, JWT, OAuth, MFA |
+| `auth` | `supabase/gotrue:v2.200.0` | GoTrue authentication, JWT, OAuth, MFA, passkeys, company SSO, OAuth server |
 | `rest` | `postgrest/postgrest:v14.1` | Auto-generated REST API directly over PostgreSQL |
 | `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs |
 | `imgproxy` | `darthsim/imgproxy:v3.30.1` | Dynamic image resizing and WebP conversion |
@@ -169,6 +169,20 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Release notes**: written by hand in `release-notes/<version>.md`, for people who run Socket. The Release workflow refuses to run without the file and puts the pull request list below it. The dashboard shows the first lines after an update.
 - **Update test**: `tests/stack/update.sh` installs the checkout as release 99.0.0 through the same API as the button. The stack test runs it on x86 and ARM after `check.sh`.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
+
+### Sign-in Options for the Users of an App (Auth v2.200.0)
+The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is set, and what the gateway does for it:
+- **Passkeys**: Authentication → Passkeys. Needs the app's domain, a name and the app's addresses. In an app: `createClient(url, key, { auth: { experimental: { passkey: true } } })`, then `auth.registerPasskey()` and `auth.signInWithPasskey()` (supabase-js 2.121 or newer).
+- **Company SSO (SAML 2.0)**: Authentication → Company SSO (`components/interfaces/Auth/CompanySso`, `lib/api/self-hosted/sso-providers.ts`, `pages/api/platform/auth/[ref]/sso-providers`). Studio makes the signing key when SSO is first turned on (`SAML_PRIVATE_KEY`, kept in the Auth settings volume, never sent to a browser, kept when SSO is turned off). In an app: `auth.signInWithSSO({ domain })`.
+- **Custom providers (OAuth2/OIDC)**: Sign In / Providers → Custom Providers. Any provider with an https issuer or endpoints. Auth refuses addresses on private networks.
+- **Auth hooks**: Authentication → Auth Hooks. A database function (`pg-functions://postgres/<schema>/<function>`) or an https address with a `v1,whsec_` secret. Saved through `pages/api/platform/auth/[ref]/config/hooks.ts`.
+- **OAuth server**: Authentication → OAuth Server and OAuth Apps. Other apps and AI tools sign people in with their account in the app. The app must have a consent page at the authorization path.
+- **CAPTCHA and the leaked password check**: Authentication → Attack Protection. The leaked password check asks `api.pwnedpasswords.com`, so the server needs outbound HTTPS.
+- **Settings**: all of the above are fields of `lib/api/self-hosted/auth-config.fields.ts`, written to the Auth settings volume and picked up without a restart. `validateCombination` refuses what Auth would not start with.
+- **Gateway**: `volumes/api/kong.yml` and `provisioner/kong.mjs` (`OPEN_AUTH_PATHS`) open the addresses that identity providers, browsers and other apps call without an API key: `/auth/v1/callback`, `/authorize`, `/sso/saml/acs`, `/sso/saml/metadata`, `/.well-known/*`, `/oauth/authorize|token|userinfo|clients/register`. Everything else under `/auth/v1` still needs a key, `/auth/v1/admin` the service key. Before this, `/auth/v1/callback` and `/authorize` answered 401 on the default project, so sign-in with Google, GitHub and the others could not finish there.
+- **Public addresses**: `GOTRUE_JWT_ISSUER`, `GOTRUE_SAML_EXTERNAL_URL` and `GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL` are `${API_EXTERNAL_URL}/auth/v1`. Tokens now carry `iss`; tokens made before stay valid.
+- **Update and going back**: v2.200.0 adds 13 database changes to the `auth` schema (new tables, one new enum value), all additive. v2.184.0 runs on the changed schema, so going back is the image switch the updater already does, with no restore of the `auth` schema and no lost sign-ups. Tested both ways on a database with users, sessions, refresh tokens, two-step factors, passkeys, custom providers and SSO providers.
+- **Limits**: a project with its own stack keeps the Auth version it was created with, so the new pages only work there for projects created after this update. SSO was tested up to the redirect to the identity provider and with a mock provider for OIDC, not with Okta or Entra. Third-party auth (below) is still not built.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
