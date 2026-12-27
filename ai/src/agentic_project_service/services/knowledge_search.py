@@ -6,6 +6,7 @@ Used by both the KB search API endpoint and the agent run endpoint.
 """
 
 import asyncio
+import contextlib
 import logging
 from typing import Any, NamedTuple
 
@@ -21,7 +22,7 @@ from agentic.knowledge.model_config import (
     RERANKER_CANDIDATE_COUNT,
 )
 
-from . import billing_port as billing
+from . import billing_port as billing, outbound
 from .ai_provider_keys_resolver import run_key_kwargs
 from .base_vector_store import BasePgVectorStore
 from .doc2json_store import Doc2JSONStore
@@ -345,11 +346,14 @@ def _apply_reranking(
             )
 
         documents = [_build_reranker_document(item) for item in results]
-        rerank_results = reranker.rerank(
-            query=query,
-            documents=documents,
-            top_n=final_top_k,
-        )
+        # Whoever sets up a knowledge base can type the reranker's address
+        own_address = reranker_config.get("api_base")
+        with outbound.guarded() if own_address else contextlib.nullcontext():
+            rerank_results = reranker.rerank(
+                query=query,
+                documents=documents,
+                top_n=final_top_k,
+            )
 
         # Map rerank results back to RetrievedItem objects
         _SCORE_KEY = {

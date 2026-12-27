@@ -92,6 +92,11 @@ def create_app(testing: bool = False):
 
     install_redaction()
 
+    # Socket: what agents and people make the service ask, see services/outbound.py
+    from .services import outbound
+
+    outbound.install()
+
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
     # For development, allow all origins

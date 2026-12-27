@@ -19,7 +19,7 @@ from sqlalchemy import text
 from psycopg.types.json import Json, Jsonb
 from sqlalchemy.exc import DBAPIError
 
-from ..services import agent_sql, code_runner
+from ..services import agent_sql, code_runner, outbound
 from ..services.agent_sql import AgentSqlRejected
 from ..services.external_api import parse_retry_after
 from ..services.llm_call import with_llm_key
@@ -697,12 +697,15 @@ def database_query_handler(arguments, context):
 def http_request_handler(arguments, context):
     """Call an external HTTP API."""
     try:
-        response = http_requests.request(
+        response = outbound.request(
             method=arguments.get("method", "GET"),
             url=arguments["url"],
             headers=arguments.get("headers"),
             json=arguments.get("body"),
             timeout=30,
+            max_seconds=120,
+            max_bytes=1024 * 1024,
+            cut=True,
         )
         return response.text[:10000]
     except Exception as e:
@@ -1270,6 +1273,8 @@ def _is_direct_image_url(url: str) -> bool:
 def _analyze_single_image(image_url, model, timeout):
     """Call vision LLM for a single image URL. Returns description or error placeholder."""
     try:
+        # Some providers get the picture from us, not the address of it
+        outbound.check_url(image_url)
         with with_llm_key(model) as api_key:
             response = litellm.completion(
                 model=model,
@@ -1345,7 +1350,8 @@ def web_scrape_handler(arguments, context):
         payload["mobile"] = True
 
     try:
-        resp = http_requests.post(
+        outbound.check_url(url)
+        resp = outbound.post_to_setting(
             f"{firecrawl_base}/scrape",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
@@ -1355,7 +1361,7 @@ def web_scrape_handler(arguments, context):
             delay = parse_retry_after(resp.headers.get("Retry-After"))
             if delay <= 15.0:
                 time.sleep(delay)
-                resp = http_requests.post(
+                resp = outbound.post_to_setting(
                     f"{firecrawl_base}/scrape",
                     headers={
                         "Authorization": f"Bearer {api_key}",

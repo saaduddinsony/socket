@@ -10,6 +10,17 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.4
+
+New:
+
+- `services/outbound.py` decides which addresses a request may go to when a person, an agent or a
+  model named them: the `http_request` tool, custom tools, MCP servers, webhooks of hooks, the API
+  block of a workflow, imports from web addresses with their pictures, sitemaps and redirects,
+  pictures for a model, a reranker's own address and a changed `FIRECRAWL_API_BASE`. Only `http`
+  and `https`, only public addresses, with a limit on size and time.
+- `SOCKET_AGENT_PRIVATE_ADDRESSES=on` adds the operator's private network.
+
 ## 0.15.0-socket.3
 
 Fixed:
