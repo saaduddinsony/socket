@@ -155,6 +155,33 @@ grep -qi '^content-type: text/event-stream' "$work/headers" || fail "it does not
 ! grep -qi '^content-encoding' "$work/headers" || fail "it compresses a run, so a question would not show"
 echo "not compressed, and not held back"
 
+step "Deleting an agent that may read tables takes the agent and its login, and nothing else"
+sql() { docker exec default-db psql -X -U postgres -qtAc "$1"; }
+login_of() { echo "powabase_agent_${1//-/}"; }
+has_login() { sql "select count(*) from pg_roles where rolname = '$(login_of "$1")'"; }
+reads() { sql "select has_table_privilege('$(login_of "$1")', 'public.stack_check_shelf', 'select')"; }
+sql "create table public.stack_check_shelf (id int); insert into public.stack_check_shelf values (1), (2), (3)"
+tables=$(sql "select string_agg(oid::text, ',' order by oid) from pg_class where relkind in ('r', 'p', 'v', 'S')")
+for who in reader stays; do
+  made=$(post /agents "{\"name\":\"Reads tables, $who\",\"model\":\"gpt-4o-mini\",\"system_prompt\":\"-\"}" | json 'd["id"]')
+  post "/agents/$made/tools" '{"tool_type":"builtin","tool_name":"database_query","config_override":{"schemas":{"public":["stack_check_shelf"]}}}' >/dev/null
+  [ "$(has_login "$made") $(reads "$made")" = "1 t" ] || fail "the agent has no login for its tables"
+  printf -v "$who" %s "$made"
+done
+# A conversation that somebody had with it
+sql "insert into ai.agent_sessions (id, session_id, agent_id) values (gen_random_uuid(), 'sess_shelf', '$reader');
+  insert into ai.agent_runs (id, run_id, session_id) select gen_random_uuid(), 'run_shelf', id from ai.agent_sessions where session_id = 'sess_shelf'"
+answer=$(ai DELETE "/agents/$reader")
+[ "$(has_login "$reader") $(sql "select count(*) from ai.agents where id = '$reader'")" = "0 0" ] || fail "the agent or its login is still there: $answer"
+[ "$(sql "select count(*) from public.stack_check_shelf")" = 3 ] || fail "rows of its table are gone"
+[ "$(sql "select string_agg(oid::text, ',' order by oid) from pg_class where relkind in ('r', 'p', 'v', 'S')")" = "$tables" ] || fail "a table is gone or new"
+[ "$(has_login "$stays") $(reads "$stays")" = "1 t" ] || fail "another agent can no longer read the table"
+[ "$(sql "select count(*) from ai.agent_runs where run_id = 'run_shelf'")" = 1 ] || fail "its saved run is gone"
+ai DELETE "/agents/$stays" >/dev/null
+[ "$(has_login "$stays")" = 0 ] || fail "the login of the second agent is still there"
+sql "delete from ai.agent_sessions where session_id = 'sess_shelf'; drop table public.stack_check_shelf"
+echo "gone, with its login. The table, the other agent and the saved run are as they were"
+
 step "Clean up"
 ai DELETE "/orchestrations/$orchestration" >/dev/null
 ai DELETE "/agents/$agent" >/dev/null

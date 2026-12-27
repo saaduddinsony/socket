@@ -11,6 +11,7 @@ import { executeQuery } from './query'
 import { requireCaller, roleForProject, sendError } from './team/request'
 import { atLeast, ROLE } from './team/roles'
 import { TeamError } from './team/team-error'
+import { seesData } from './team/withheld'
 
 const shared = globalThis as unknown as { __socketQueriesAssigned?: Promise<void> }
 
@@ -49,34 +50,50 @@ export function assignSavedQueries(): Promise<void> {
  * The project whose saved queries a request is about. A branch works with the queries of the
  * project it was made from, for people who may use those there too.
  */
-export async function savedQueriesOf(req: NextApiRequest): Promise<string> {
+export async function savedQueriesOf(
+  req: NextApiRequest
+): Promise<{ queriesOf: string; seesSql: boolean }> {
   const { ref } = req.query
   if (typeof ref !== 'string' || !ref) throw new TeamError(400, 'A project is needed')
   await assignSavedQueries()
-  if (ref === 'default') return ref
+  if (ref === 'default') return { queriesOf: ref, seesSql: seesData(req) }
   const project = await runWithDefaultStack(() => getSocketProjectByRef(ref))
-  if (!project?.branch_of) return ref
+  if (!project?.branch_of) return { queriesOf: ref, seesSql: seesData(req) }
   const caller = await requireCaller(req)
   const needed = req.method === 'GET' ? ROLE.READ_ONLY : ROLE.DEVELOPER
-  if (!atLeast(await roleForProject(caller.id, project.branch_of), needed)) {
+  const role = await roleForProject(caller.id, project.branch_of)
+  if (!atLeast(role, needed)) {
     throw new TeamError(
       403,
       'The saved queries of a branch belong to the project it was made from, and your role there does not allow this.'
     )
   }
-  return project.branch_of
+  return {
+    queriesOf: project.branch_of,
+    seesSql: seesData(req) && atLeast(role, ROLE.DEVELOPER),
+  }
 }
 
-/** A route about saved queries: `queriesOf` is the project they belong to. */
+/**
+ * A route about saved queries: `queriesOf` is the project they belong to, and `seesSql` says
+ * whether whoever asks may read them or only their names.
+ */
 export const savedQueriesRoute =
-  (handler: (req: NextApiRequest, res: NextApiResponse, queriesOf: string) => Promise<any>) =>
+  (
+    handler: (
+      req: NextApiRequest,
+      res: NextApiResponse,
+      queriesOf: string,
+      seesSql: boolean
+    ) => Promise<any>
+  ) =>
   (req: NextApiRequest, res: NextApiResponse) =>
     apiWrapper(req, res, async () => {
-      let queriesOf: string
+      let found: Awaited<ReturnType<typeof savedQueriesOf>>
       try {
-        queriesOf = await savedQueriesOf(req)
+        found = await savedQueriesOf(req)
       } catch (error) {
         return sendError(res, error)
       }
-      return handler(req, res, queriesOf)
+      return handler(req, res, found.queriesOf, found.seesSql)
     })

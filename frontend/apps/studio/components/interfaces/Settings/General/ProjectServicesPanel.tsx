@@ -12,6 +12,7 @@ import {
   PageSectionTitle,
 } from 'ui-patterns/PageSection'
 
+import { CodeRunnerCard } from './CodeRunnerCard'
 import AlertError from '@/components/ui/AlertError'
 import {
   isServicesWorking,
@@ -226,6 +227,9 @@ export const ProjectServicesPanel = () => {
               )
             })}
           </Card>
+        )}
+        {data && data.services.length > 0 && !data.onJoinedServer && (
+          <CodeRunnerCard projectRef={ref} />
         )}
         {data?.job?.state === 'running' && (
           <p className="mt-3 text-sm text-foreground-light">{data.job.step}…</p>

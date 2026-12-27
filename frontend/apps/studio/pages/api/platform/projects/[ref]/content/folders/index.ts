@@ -2,16 +2,22 @@ import { paths } from 'api-types'
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import { savedQueriesRoute } from '@/lib/api/self-hosted/saved-queries'
+import { withoutSql } from '@/lib/api/self-hosted/team/withheld'
 import { createFolder, deleteFolder, getFolders, getSnippets } from '@/lib/api/snippets.utils'
 
 export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse, queriesOf: string) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res, queriesOf)
+      return handleGetAll(req, res, queriesOf, seesSql)
     case 'POST':
       return handlePost(req, res, queriesOf)
     case 'DELETE':
@@ -30,7 +36,8 @@ type GetResponseData =
 const handleGetAll = async (
   req: NextApiRequest,
   res: NextApiResponse<GetResponseData>,
-  queriesOf: string
+  queriesOf: string,
+  seesSql: boolean
 ) => {
   const params = req.query as GetRequestData
 
@@ -43,7 +50,9 @@ const handleGetAll = async (
     sortOrder: params?.sort_order,
   })
 
-  res.status(200).json({ data: { folders, contents: snippets }, cursor })
+  res
+    .status(200)
+    .json({ data: { folders, contents: seesSql ? snippets : withoutSql(snippets) }, cursor })
 }
 
 type PostResponseData =
@@ -63,11 +72,7 @@ const handlePost = async (
   return res.status(201).json(folder)
 }
 
-const handleDelete = async (
-  req: NextApiRequest,
-  res: NextApiResponse,
-  queriesOf: string
-) => {
+const handleDelete = async (req: NextApiRequest, res: NextApiResponse, queriesOf: string) => {
   const { ids } = req.query
 
   if (!ids || typeof ids !== 'string') {

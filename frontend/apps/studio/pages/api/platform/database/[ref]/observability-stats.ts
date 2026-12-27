@@ -3,6 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { executeQuery } from '@/lib/api/self-hosted/query'
 import { getSessions } from '@/lib/api/self-hosted/sessions'
+import { seesData, WITHHELD } from '@/lib/api/self-hosted/team/withheld'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -37,6 +38,17 @@ async function getSize() {
   }
 }
 
+/** The sessions, with the text of their queries for people who may run SQL */
+async function getSessionsFor(req: NextApiRequest) {
+  const answer = await getSessions()
+  if (seesData(req)) return answer
+  const sessions = answer.sessions.map((session) => ({
+    ...session,
+    query: session.query && WITHHELD,
+  }))
+  return { ...answer, sessions }
+}
+
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET'])
@@ -44,7 +56,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    const result = req.query.section === 'connections' ? await getSessions() : await getSize()
+    const result = req.query.section === 'connections' ? await getSessionsFor(req) : await getSize()
     return res.status(200).json(result)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error'

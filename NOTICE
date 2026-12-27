@@ -36,6 +36,10 @@ container images. Each belongs to its own authors and carries its own licence.
 Socket's own image also carries unmodified copies of WAL-G (Apache License 2.0) and
 of the libraries it needs: GNU C Library (LGPL 2.1), Brotli (MIT) and libsodium (ISC).
 
+The image of the code runner (code-runner/) carries unmodified copies of Deno (MIT),
+Pyodide (MPL 2.0) with Python (PSF) and Python packages under BSD, MIT and similar
+licences. code-runner/LICENSES.md lists them and where their sources are.
+
 Socket is an independent project. It is not affiliated with, sponsored by or
 endorsed by Supabase, Inc. or Powabase AI. "Supabase" and "Powabase" are names
 of their owners and are used here only to say where the code comes from.

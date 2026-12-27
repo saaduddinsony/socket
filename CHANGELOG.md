@@ -48,6 +48,34 @@ untested; the pins are validated together.
 - **Changed: a chat belongs to one person in one project**, and is stored encrypted. Chats from
   before stay with the login from `.env`.
 - [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.
+- The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+
+**AI, deleting an agent** · **[config]** · **[image]**
+
+- **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The
+  agent could not be deleted".
+- The AI service is `0.15.0-socket.3`. A project of its own gets it with **Update services**.
+
+**Agents that run programs** · **[config]** · **[image]**
+
+- **New: an agent can write and run a short Python or JavaScript program**: count the rows of a
+  table, draw a chart, turn one file into another. Python has `numpy`, `pandas`, `matplotlib`,
+  `pillow` and `openpyxl`.
+- **It is off.** Switch on the **Code runner** in Project Settings, General, Services, then give an
+  agent the `code_execute` tool. A server where nobody does this downloads and runs nothing new.
+- **An agent asks a person before every program**, and shows all of it, with its length, the
+  number of every line, and every invisible or direction-changing character as its code. This can be switched off
+  for one agent, on its Tools tab.
+- **Programs are closed in.** They have no network, no keys and no access to the database, and
+  every one runs in a new process that ends with it. Every project has a runner of its own. A
+  program gets 30 seconds and 640 MB of memory; `SOCKET_CODE_*` in `.env` changes that.
+- **No sandbox is perfect.** `code-runner/README.md` says what holds a program in and what does
+  not. Leave it off on a server that holds projects of people who don't know each other.
+- Files that programs make, up to 20 MB in a run, are kept in a private bucket, `agent-files`,
+  until you delete them. If you have a public bucket with that name, it stays as it is and the
+  files go to `agent-files-private`.
+- A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
+- The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
 
 **Data pipelines** · **[image]**
 
@@ -92,6 +120,14 @@ untested; the pins are validated together.
 - **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
   made in. A worker takes the tasks of its own project. One that did the tasks of several
   projects has to be connected in each of them.
+
+**What the Read-only role shows** · **[image]**
+
+- **Changed: Read-only members see saved queries by name.** Opening one needs Developer.
+- **Changed: running queries and triggers are listed without their text** for them: Database
+  connections leaves out the SQL, and database webhooks the address and the headers. Searching
+  the logs chart needs Developer, as reading the logs does.
+- The same goes for Developers on the first project, where they read along like Read-only.
 
 **Signing in to the dashboard after a restore** · **[image]**
 

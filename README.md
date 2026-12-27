@@ -218,7 +218,7 @@ The login in your `.env` (`DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`) is the **s
 | Owner | Everything in the organization, including its name, its deletion and other owners |
 | Administrator | Invite and remove members up to their own role, change project settings and keys, read the audit log |
 | Developer | Work in projects: tables, SQL, storage, auth users, AI. See the API keys. No project settings, no members |
-| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords |
+| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords. Saved queries by name, running queries and database webhooks without their text, address and headers |
 
 The server checks the role on every request. Things to know before you hand out roles:
 

@@ -118,6 +118,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/pause', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/restore', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/services', 'R', 'A'],
+  // Whether agents may run programs on this server
+  ['project', '/api/platform/projects/[ref]/code-runner', 'R', 'A'],
   // The routes also check the organization the copy or the project goes to
   ['project', '/api/platform/projects/[ref]/copy', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/transfer', 'O', 'O'],

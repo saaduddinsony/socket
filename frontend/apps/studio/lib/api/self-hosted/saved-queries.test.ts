@@ -12,7 +12,13 @@ const state = vi.hoisted(() => {
   const nodeFs = require('node:fs')
   const nodePath = require('node:path')
   const folder: string = nodeFs.mkdtempSync(nodePath.join(require('node:os').tmpdir(), 'queries-'))
-  return { folder, others: true, branchOf: null as string | null, role: 3 as number | null }
+  return {
+    folder,
+    others: true,
+    branchOf: null as string | null,
+    role: 3 as number | null,
+    here: 3,
+  }
 })
 
 vi.mock('../snippets.constants', () => ({ SNIPPETS_DIR: state.folder }))
@@ -39,6 +45,7 @@ vi.mock('./saved-content', () => ({
 vi.mock('./team/request', () => ({
   requireCaller: vi.fn(async () => ({ id: 'person' })),
   roleForProject: vi.fn(async () => state.role),
+  requestRole: () => state.here,
   sendError: (res: any, error: any) =>
     res.status(error.status ?? 500).json({ error: { message: error.message } }),
 }))
@@ -80,7 +87,7 @@ const write = (file: string, text: string) => {
 }
 
 beforeEach(() => {
-  Object.assign(state, { others: true, branchOf: null, role: 3 })
+  Object.assign(state, { others: true, branchOf: null, role: 3, here: 3 })
   delete (globalThis as any).__socketQueriesAssigned
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -126,6 +133,24 @@ describe('a project and the queries of another one', () => {
       expect((await call('item', 'GET', { ref: 'clinic', id })).status).toBe(404)
       expect((await call('item', 'GET', { ref: 'shop', id })).status).toBe(200)
     }
+  })
+
+  it('shows only the names to people who may not run SQL', async () => {
+    const { folder, root } = await shopHasQueries()
+    const answers = async () => [
+      await call('list', 'GET', { ref: 'shop' }),
+      await call('list', 'GET', { ref: 'shop', name: 'income' }),
+      await call('folders', 'GET', { ref: 'shop' }),
+      await call('folder', 'GET', { ref: 'shop', id: folder.id }),
+    ]
+    expect(JSON.stringify(await answers()).match(/select/g)).toHaveLength(4)
+    state.here = 4
+    const seen = JSON.stringify(await answers())
+    expect(seen).toMatch(/Orders.*Income/)
+    expect(seen).not.toMatch(/select|"sql":|content_id/)
+    const opened = await call('item', 'GET', { ref: 'shop', id: root.id })
+    expect(opened.status).toBe(403)
+    expect(opened.body.message).toMatch(/Developer/)
   })
 
   it('does not change or delete them', async () => {

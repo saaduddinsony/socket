@@ -61,7 +61,11 @@ def test_whole_stack_is_tried_on_x86_and_arm():
     assert "'ubuntu-24.04-arm' || 'ubuntu-latest'" in workflow
     assert "tests/stack/check.sh" in workflow
     # A server set up today, and one from before Postgres 17 that moves its data
-    assert '["new", "moved"]' in workflow and "tests/stack/postgres-17.sh" in workflow
+    # Only the short run, which has to be asked for, leaves the second one out
+    assert """inputs.short && '["new"]' || '["new", "moved"]'""" in workflow
+    short = yaml.safe_load(workflow)[True]["workflow_dispatch"]["inputs"]["short"]
+    assert short["default"] is False
+    assert "tests/stack/postgres-17.sh" in workflow
     check = (COMPOSE.parent / "tests/stack/check.sh").read_text()
     # It creates and restores a project, so it must refuse to run unless told the install is a throwaway
     assert check.index("SOCKET_STACK_CHECK") < check.index("docker compose")
