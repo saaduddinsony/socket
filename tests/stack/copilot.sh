@@ -413,7 +413,6 @@ for person in developer reader; do # Both only read on the first project
   press 403 "$person" "$change" run
 done
 expect 403 developer PATCH "$other/settings" '{"read_rows":true}'
-expect 200 developer GET "$other/columns"
 expect 403 developer POST "$other/columns" "$(of_column a b)"
 expect 403 developer DELETE "$other/columns" "$(of_column a b)"
 expect 403 reader GET "$other/columns"
@@ -430,6 +429,7 @@ for attempt in $(seq 80); do
   [ "$attempt" -lt 80 ] || fail "the project is not ready"
   sleep 4
 done
+expect 200 developer GET "$other/columns" # Which columns are kept has nothing to do with it
 expect 503 developer POST "$other/sessions/$(session_of developer "$other")/chat" "$(message 'list my tables')"
 [ "$(json 'd["code"]' <<<"$body")" = no_ai_service ] || fail "it answered $body"
 echo "refused, with the reason"
