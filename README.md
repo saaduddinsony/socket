@@ -433,6 +433,7 @@ docker compose up -d
 | --- | --- |
 | Redeploy, also many times, also a deployment that fails | Kept. Database, users, uploaded files and backups are in Docker volumes, outside the code folder. |
 | Change `.env` values and redeploy | Kept. (A changed `POSTGRES_PASSWORD` or `JWT_SECRET` does not change the database: the services then cannot sign in to it until you put the old value back.) |
+| Replace a project's signing secret (Settings, JWT Keys), then update or redeploy | Kept. The new keys are not in `.env`; they are sealed next to the backups and win over it ([docs/signing-secret.md](docs/signing-secret.md)). |
 | Delete the app and set it up again, under any name, **without** deleting its volumes | Kept. Uploaded files are in a volume with a fixed name. The database volumes carry the app's name, so before the database starts the `install-guard` service looks for the older app's database and copies it into the new app, with its settings, backups and encryption key. The old volumes are only read, and stay on the server as a second copy until you remove them. Use the same `POSTGRES_PASSWORD`, `JWT_SECRET` and other secrets as before. |
 | Delete the app **with** "also delete volumes", "Deploy with fresh volumes", `docker compose down -v`, `docker volume rm` or `docker system prune --volumes` | **Deleted for good.** These tell Docker to delete the data, and nothing inside Socket can stop Docker. Only a backup kept somewhere else helps. |
 

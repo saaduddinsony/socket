@@ -1,11 +1,36 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import {
+  PageHeader,
+  PageHeaderDescription,
+  PageHeaderMeta,
+  PageHeaderSummary,
+  PageHeaderTitle,
+} from 'ui-patterns/PageHeader'
 
-export default function RedirectToGeneralSettings() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}/settings/general`)
-  }, [ref, router])
-  return null
-}
+import { SigningKeys } from '@/components/interfaces/SigningKeys/SigningKeys'
+import { DefaultLayout } from '@/components/layouts/DefaultLayout'
+import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
+import type { NextPageWithLayout } from '@/types'
+
+const JwtKeysPage: NextPageWithLayout = () => (
+  <>
+    <PageHeader size="small">
+      <PageHeaderMeta>
+        <PageHeaderSummary>
+          <PageHeaderTitle>JWT Keys</PageHeaderTitle>
+          <PageHeaderDescription>
+            The secret that signs the tokens of your users and the anon and service_role keys
+          </PageHeaderDescription>
+        </PageHeaderSummary>
+      </PageHeaderMeta>
+    </PageHeader>
+    <SigningKeys />
+  </>
+)
+
+JwtKeysPage.getLayout = (page) => (
+  <DefaultLayout>
+    <SettingsLayout title="JWT Keys">{page}</SettingsLayout>
+  </DefaultLayout>
+)
+
+export default JwtKeysPage

@@ -14,10 +14,11 @@ import {
   createLogShipper,
   isSafeFilePath,
   json,
+  keysFrom,
   routeOf,
   shortHash,
   TokenError,
-  verifyToken,
+  verifyWithAny,
   versionFolder,
   workerEnv,
 } from './lib.js'
@@ -37,10 +38,27 @@ const settings = {
   // The project's gateway address as this container reaches it
   apiUrl: need('SOCKET_API_URL').replace(/\/+$/, ''),
   publicUrl: (Deno.env.get('SOCKET_PUBLIC_URL') || '').replace(/\/+$/, ''),
+}
+const ownKeys = {
   anonKey: need('SOCKET_ANON_KEY'),
   serviceKey: need('SOCKET_SERVICE_KEY'),
   jwtSecret: need('SOCKET_JWT_SECRET'),
+  otherSecrets: Deno.env.get('SOCKET_OTHER_JWT_SECRETS'),
 }
+const KEYS_FILE = Deno.env.get('SOCKET_KEYS_FILE')
+/** The file is there once the first project's signing secret was replaced. */
+async function readKeys() {
+  let file = null
+  if (KEYS_FILE) {
+    try {
+      file = await Deno.readTextFile(KEYS_FILE)
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error
+    }
+  }
+  return keysFrom(ownKeys, file)
+}
+let keys = await readKeys()
 const ROOT = Deno.env.get('SOCKET_FUNCTIONS_DIR') || '/work'
 const MEMORY_MB = number('SOCKET_FUNCTIONS_MEMORY_MB', 256)
 const TIMEOUT_MS = number('SOCKET_FUNCTIONS_TIMEOUT_SECONDS', 150) * 1000
@@ -50,8 +68,8 @@ const studio = (path, init = {}) =>
   fetch(`${settings.apiUrl}/socket/v1/admin/functions/${path}`, {
     ...init,
     headers: {
-      apikey: settings.serviceKey,
-      Authorization: `Bearer ${settings.serviceKey}`,
+      apikey: keys.serviceKey,
+      Authorization: `Bearer ${keys.serviceKey}`,
       'Content-Type': 'application/json',
       ...init.headers,
     },
@@ -110,8 +128,9 @@ async function removeOldVersions(functions) {
 }
 
 async function load() {
+  keys = await readKeys()
   const response = await studio('runtime', {
-    headers: state ? { 'If-None-Match': state.etag } : {},
+    headers: state?.keyInUse === keys.serviceKey ? { 'If-None-Match': state.etag } : {},
   })
   if (response.status === 304) {
     await response.body?.cancel()
@@ -123,7 +142,9 @@ async function load() {
   }
   const document = await response.json()
   // A change of a secret must reach running functions, so it also means a new folder
-  const secretsStamp = await shortHash(JSON.stringify(document.secrets ?? {}))
+  const secretsStamp = await shortHash(
+    JSON.stringify([document.secrets ?? {}, keys.anonKey, keys.serviceKey])
+  )
   const functions = new Map()
   for (const fn of document.functions ?? []) {
     if (!routeOf(`/${fn.slug}`)) continue
@@ -136,7 +157,7 @@ async function load() {
       folder,
     })
   }
-  state = { etag: document.etag, secrets: document.secrets ?? {}, functions }
+  state = { etag: document.etag, keyInUse: keys.serviceKey, secrets: document.secrets ?? {}, functions }
   removeOldVersions(functions)
 }
 
@@ -188,7 +209,7 @@ async function handle(request) {
     try {
       const token = bearerOf(request.headers)
       if (!token) throw new TokenError('Send a token: Authorization: Bearer <key or user token>')
-      await verifyToken(token, settings.jwtSecret)
+      await verifyWithAny(token, keys.jwtSecrets)
     } catch (error) {
       const message = error instanceof TokenError ? error.message : 'The token could not be checked'
       return json(401, { code: 'UNAUTHORIZED', message }, CORS)
@@ -202,7 +223,7 @@ async function handle(request) {
     workerTimeoutMs: TIMEOUT_MS,
     noModuleCache: false,
     forceCreate: false,
-    envVars: workerEnv(settings, state.secrets),
+    envVars: workerEnv({ ...settings, ...keys }, state.secrets),
   })
   return shielded(await worker.fetch(request))
 }

@@ -3,8 +3,8 @@
  *
  * - `third_party_issuers`: the providers whose sign-in tokens the project accepts, with
  *   their public keys.
- * - `apply()`: gives the data API the project's own secret plus those public keys, or its
- *   plain start-up settings again when no provider is left. The secret comes as a
+ * - `apply_keys()`: gives the data API the project's own keys plus those public keys, or its
+ *   plain start-up settings again when no provider is left. The keys come as a
  *   parameter, so it is in no statement that the database writes down. The data API reads
  *   it from its role's settings, which every login can read: read-only SQL is off for a
  *   project with providers, see read-only-access.ts.
@@ -66,7 +66,7 @@ $fn$;
 revoke all on function _socket_auth.check_request() from public;
 grant execute on function _socket_auth.check_request() to anon, authenticated, service_role;
 
-create or replace function _socket_auth.apply(secret text) returns boolean
+create or replace function _socket_auth.apply_keys(own_keys jsonb) returns boolean
 language plpgsql
 security definer
 set search_path = ''
@@ -99,20 +99,11 @@ begin
     return true;
   end if;
 
-  if secret is null or secret = '' then
+  if own_keys is null or jsonb_array_length(own_keys) = 0 then
     raise exception 'The project''s own sign-in secret is missing, so provider keys cannot be added next to it';
   end if;
 
-  wanted := jsonb_build_object(
-    'keys',
-    jsonb_build_array(
-      jsonb_build_object(
-        'kty', 'oct',
-        'alg', 'HS256',
-        'k', rtrim(translate(replace(encode(convert_to(secret, 'utf8'), 'base64'), E'\\n', ''), '+/', '-_'), '=')
-      )
-    ) || provider_keys
-  )::text;
+  wanted := jsonb_build_object('keys', own_keys || provider_keys)::text;
 
   if current_keys is not distinct from wanted
     and current_check is not distinct from '_socket_auth.check_request' then
@@ -123,6 +114,24 @@ begin
   notify pgrst, 'reload config';
   return true;
 end
+$fn$;
+
+revoke all on function _socket_auth.apply_keys(jsonb) from public, anon, authenticated, service_role;
+
+create or replace function _socket_auth.apply(secret text) returns boolean
+language sql
+security definer
+set search_path = ''
+as $fn$
+  select _socket_auth.apply_keys(
+    case when secret <> '' then jsonb_build_array(
+      jsonb_build_object(
+        'kty', 'oct',
+        'alg', 'HS256',
+        'k', rtrim(translate(replace(encode(convert_to(secret, 'utf8'), 'base64'), E'\\n', ''), '+/', '-_'), '=')
+      )
+    ) end
+  )
 $fn$;
 
 revoke all on function _socket_auth.apply(text) from public, anon, authenticated, service_role;

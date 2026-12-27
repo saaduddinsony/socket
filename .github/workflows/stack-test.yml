@@ -145,6 +145,13 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/outside-s3.sh
 
+      # The last one: it leaves the first project with other keys than .env has
+      - name: Replace the signing secrets while people are signed in
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/signing-secret.sh
+
       - name: Show what the services logged
         if: failure()
         run: |

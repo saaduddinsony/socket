@@ -1675,6 +1675,7 @@ services:
 #   - A new key (sb_publishable_..., sb_secret_...) is swapped for the matching signed
 #     token before the request goes on, so the services behind need no change.
 #   - A first key that was turned off is refused, as apikey and as bearer token.
+#   - While a project's signing secret is being replaced it notes when the old one was last used.
 # The helper service writes the lines between the two markers when it loads keys and
 # project routes into the gateway; as written here the block only knows the default
 # project's first two keys. Requests on port 8002 come from Socket's own services (the
@@ -1706,8 +1707,44 @@ plugins:
           local function refuse(message)
             return kong.response.exit(401, { message = message })
           end
+          -- While the signing secret of a project is being replaced: when something last came
+          -- with a key or a token of the older one. Only the time is noted, and only Socket's
+          -- own services can ask for it.
+          if p.newest then
+            local seen = ngx.shared.kong_rate_limiting_counters
+            local function note(kind)
+              seen:set('socket-old-key:' .. p.id .. ':' .. kind, ngx.time())
+            end
+            if kong.request.get_port() == 8002 then
+              if string.find(kong.request.get_path(), '/socket/old-keys-seen', 1, true) then
+                return kong.response.exit(200, {
+                  anon = seen:get('socket-old-key:' .. p.id .. ':anon') or 0,
+                  service = seen:get('socket-old-key:' .. p.id .. ':service') or 0,
+                  user = seen:get('socket-old-key:' .. p.id .. ':user') or 0,
+                })
+              end
+            else
+              local function named(token)
+                local head = token and string.match(token, '^([%w_-]+)%.[%w_-]+%.[%w_-]+')
+                head = head and ngx.decode_base64((string.gsub(string.gsub(head, '-', '+'), '_', '/')) .. string.rep('=', (4 - #head % 4) % 4))
+                return not head or not string.find(head, 'HS256', 1, true) or string.find(head, p.newest, 1, true)
+              end
+              for _, value in ipairs({ key or false, bearer or false }) do
+                if value and not named(value) then
+                  if value == p.anon or value == p.other_anon then
+                    note('anon')
+                  elseif value == p.service or value == p.other_service then
+                    note('service')
+                  elseif value == bearer then
+                    note('user')
+                  end
+                end
+              end
+            end
+          end
           if not p.legacy and kong.request.get_port() ~= 8002 then
-            if key == p.anon or key == p.service or bearer == p.anon or bearer == p.service then
+            if key == p.anon or key == p.service or bearer == p.anon or bearer == p.service
+              or (p.other_anon and (key == p.other_anon or key == p.other_service or bearer == p.other_anon or bearer == p.other_service)) then
               return refuse('This API key was turned off for this project. Use one of its current keys.')
             end
           end

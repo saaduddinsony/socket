@@ -51,6 +51,23 @@ const STORAGE_EXPOSED = [
 const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
 const list = (indent, values) => values.map((value) => `${indent}- ${quote(value)}`).join('\n')
 
+/**
+ * While a project's first keys are being replaced, the ones it does not work with itself are
+ * accepted too, with the same rights. See lib/api/self-hosted/signing.
+ * @param {{kid: string, anon: string, service: string} | null | undefined} other
+ */
+function assertOther(other) {
+  if (!other) return null
+  if (typeof other.kid !== 'string' || !/^[a-z0-9-]{8,64}$/.test(other.kid)) {
+    throw new Error('The name of a signing key is not valid')
+  }
+  return {
+    kid: other.kid,
+    anon: assertKey('anonKey', other.anon),
+    service: assertKey('serviceKey', other.service),
+  }
+}
+
 function assertKey(name, value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{16,}$/.test(value)) {
     throw new Error(`${name} is not a valid API key`)
@@ -70,6 +87,13 @@ function assertDashboardKey(entry) {
   return { key, role: entry.role }
 }
 
+const newestName = ({ newest }) => {
+  if (typeof newest !== 'string' || !/^[a-z0-9-]{8,64}$/.test(newest)) {
+    throw new Error('The name of a signing key is not valid')
+  }
+  return newest
+}
+
 function credentials(keys) {
   return keys.map((key) => `      - key: ${key}`).join('\n')
 }
@@ -79,13 +103,17 @@ const KEYS_END = '-- socket-keys-end'
 
 /**
  * The table the gateway's last plugin works from (volumes/api/kong.yml): per project the
- * two signed tokens, whether they are still accepted as keys, and the dashboard keys.
+ * two signed tokens, whether they are still accepted as keys, and the dashboard keys. While
+ * its signing secret is being replaced also the other two tokens, and the name of the newer
+ * secret: whatever does not carry that name still works with the old one.
  * Every value was checked to hold no quote, so it is safe inside a Lua string.
  */
 function keyTable(indent, entries) {
-  const lines = entries.map(({ ref, aliases, anon, service, legacy, keys }) => {
+  const lines = entries.map(({ ref, aliases, anon, service, legacy, keys, other, newest }) => {
     const known = keys.map(({ key, role }) => `['${key}'] = '${role}'`).join(', ')
-    const own = `${indent}P['${ref}'] = { anon = '${anon}', service = '${service}', legacy = ${legacy ? 'true' : 'false'}, keys = { ${known} } }`
+    const pair = other ? `, other_anon = '${other.anon}', other_service = '${other.service}'` : ''
+    const name = newest ? `, id = '${ref}', newest = '${newest}'` : ''
+    const own = `${indent}P['${ref}'] = { anon = '${anon}', service = '${service}', legacy = ${legacy ? 'true' : 'false'}, keys = { ${known} }${pair}${name} }`
     // The IDs people gave the project are other addresses of the same project
     return [own, ...(aliases ?? []).map((alias) => `${indent}P['${alias}'] = P['${ref}']`)].join('\n')
   })
@@ -242,14 +270,18 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[], services?: Record<string, boolean>}[]} projects
- * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
+ * @param {{ref: string, anonKey: string, serviceKey: string, other?: object, newest?: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[], services?: Record<string, boolean>}[]} projects
+ * @param {{legacy?: boolean, keys?: {key: string, role: string}[], signing?: {anonKey: string, serviceKey: string}, other?: object, newest?: string}} [defaults]
+ *   the default project's dashboard keys, and its first keys once those were replaced
  * @param {{ref: string, of: string}[]} [copies]  read copies and the project each is a copy of
  */
 export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
   const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
   const defaultLegacy = defaults.legacy !== false
-  if (!projects.length && !copies.length && !defaultKeys.length && defaultLegacy) return baseYaml
+  const defaultOther = assertOther(defaults.other)
+  if (!projects.length && !copies.length && !defaultKeys.length && defaultLegacy && !defaults.signing) {
+    return baseYaml
+  }
   const origin = readCorsOrigin(baseYaml)
   const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
@@ -257,11 +289,13 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
   const services = []
   const seen = new Set()
   const table = []
+  const replaced = []
 
   // The default project's dashboard keys join the groups of its first two keys, so every
   // route's own key check and access list keep deciding who gets in.
   for (const role of ['anon', 'service']) {
     const keys = defaultKeys.filter((entry) => entry.role === role).map((entry) => entry.key)
+    if (defaultOther) keys.push(defaultOther[role])
     if (!keys.length) continue
     consumers.push(`  - username: socket_keys_${role}\n    keyauth_credentials:\n${credentials(keys)}`)
     acls.push(`  - consumer: socket_keys_${role}\n    group: ${role === 'service' ? 'admin' : 'anon'}`)
@@ -280,7 +314,11 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
     const anon = assertKey('anonKey', project.anonKey)
     const serviceKey = assertKey('serviceKey', project.serviceKey)
     const keys = (project.keys ?? []).map(assertDashboardKey)
-    const keysOf = (role) => keys.filter((entry) => entry.role === role).map((entry) => entry.key)
+    const other = assertOther(project.other)
+    const keysOf = (role) => [
+      ...keys.filter((entry) => entry.role === role).map((entry) => entry.key),
+      ...(other ? [other[role]] : []),
+    ]
     consumers.push(
       `  - username: p_${ref}_anon\n    keyauth_credentials:\n${credentials([anon, ...keysOf('anon')])}`,
       `  - username: p_${ref}_service\n    keyauth_credentials:\n${credentials([serviceKey, ...keysOf('service')])}`
@@ -292,6 +330,8 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
       service: serviceKey,
       legacy: project.legacy !== false,
       keys,
+      other,
+      newest: other ? newestName(project) : null,
     })
     acls.push(
       `  - consumer: p_${ref}_anon\n    group: p_${ref}_anon`,
@@ -414,19 +454,41 @@ ${groups.map((kind) => `            - ${group(kind)}`).join('\n')}`,
     const indent = merged.slice(lineStart, begin)
     const current = merged.slice(begin, end)
     const read = (name) => new RegExp(`${name} = '([A-Za-z0-9._-]*)'`).exec(current)?.[1] ?? ''
+    let [defaultAnon, defaultService] = [read('anon'), read('service')]
+    if (defaults.signing) {
+      // The gateway may have started with keys that were replaced since. They end here.
+      const anon = assertKey('anonKey', defaults.signing.anonKey)
+      const serviceKey = assertKey('serviceKey', defaults.signing.serviceKey)
+      for (const [from, to] of [[defaultAnon, anon], [defaultService, serviceKey]]) {
+        if (!from || !merged.includes(`- key: ${from}\n`)) {
+          throw new Error('The first two keys were not found in the gateway configuration')
+        }
+        replaced.push([`- key: ${from}\n`, `- key: ${to}\n`])
+      }
+      defaultAnon = anon
+      defaultService = serviceKey
+    }
     const entries = [
       {
         ref: 'default',
-        anon: read('anon'),
-        service: read('service'),
+        anon: defaultAnon,
+        service: defaultService,
         legacy: defaultLegacy,
         keys: defaultKeys,
+        other: defaultOther,
+        newest: defaultOther ? newestName(defaults) : null,
         aliases: copiesOf('default'),
       },
       ...table.map((entry) => ({ ...entry, aliases: [...entry.aliases, ...copiesOf(entry.ref)] })),
     ]
     merged = `${merged.slice(0, begin)}${KEYS_BEGIN}\n${keyTable(indent, entries)}\n${indent}${merged.slice(end)}`
-  } else if (defaultKeys.length || !defaultLegacy || table.some((entry) => entry.keys.length || !entry.legacy)) {
+    for (const [from, to] of replaced) merged = merged.replace(from, () => to)
+  } else if (
+    defaultKeys.length ||
+    !defaultLegacy ||
+    defaults.signing ||
+    table.some((entry) => entry.keys.length || !entry.legacy)
+  ) {
     throw new Error(
       'The gateway configuration is from before API keys could be made in the dashboard. Update volumes/api/kong.yml to the current release.'
     )

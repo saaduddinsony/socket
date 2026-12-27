@@ -7,9 +7,13 @@
 // So the saved values are kept in _socket_metadata.project_settings and put back by Studio's
 // scheduler within a minute.
 
+import { isDeepStrictEqual } from 'node:util'
+
 import { currentStack, defaultStack, runWithDefaultStack } from './project-stack'
 import { getProjectSetting, setProjectSetting, SettingsError } from './project-settings'
 import { executeQuery } from './query'
+import { keyList, plainSecret, type Signing, signToken } from './signing/state'
+import { readSigning } from './signing/store'
 
 /** The tenant of the current project. Realtime itself names the default project's. */
 const tenantName = () => {
@@ -130,7 +134,47 @@ export function validateRealtimeSettings(
   return pickValid(input)
 }
 
-async function sendToRealtime(settings: Partial<RealtimeSettings>) {
+/**
+ * Realtime's management takes one secret, the one it was started with. While the default
+ * project's secret is being replaced that is not yet the one its service key is signed with.
+ */
+function managementToken() {
+  const signing = readSigning('default')
+  const now = Math.floor(Date.now() / 1000)
+  return signToken(
+    { role: 'service_role', iss: 'socket-studio', iat: now, exp: now + 300 },
+    signing ? plainSecret(signing) : defaultStack().jwtSecret
+  )
+}
+
+/** The signing keys as Realtime takes them for a project. */
+export const realtimeKeys = (signing: Signing) => ({
+  jwt_secret: plainSecret(signing),
+  jwt_jwks: { keys: keyList(signing) },
+})
+
+/**
+ * Makes sure Realtime checks the current project's tokens with the keys in use. It writes the
+ * default project's settings again at every start, and does not know the list of keys then.
+ * @returns whether anything was put back
+ */
+export async function restoreRealtimeKeys(signing: Signing): Promise<boolean> {
+  const tenant = tenantName()
+  const { data, error } = await runWithDefaultStack(() =>
+    executeQuery<{ keys: unknown }>({
+      query: `SELECT jwt_jwks AS keys FROM _realtime.tenants WHERE external_id = $1`,
+      parameters: [tenant],
+    })
+  )
+  if (error) throw error
+  const wanted = realtimeKeys(signing)
+  if (!data?.length) return false
+  if (isDeepStrictEqual(data[0].keys, wanted.jwt_jwks)) return false
+  await sendToRealtime(wanted)
+  return true
+}
+
+async function sendToRealtime(settings: Partial<RealtimeSettings> | ReturnType<typeof realtimeKeys>) {
   const stack = defaultStack()
   let response: Response
   try {
@@ -138,7 +182,7 @@ async function sendToRealtime(settings: Partial<RealtimeSettings>) {
       method: 'PUT',
       headers: {
         apikey: stack.serviceKey,
-        Authorization: `Bearer ${stack.serviceKey}`,
+        Authorization: `Bearer ${managementToken()}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ tenant: settings }),

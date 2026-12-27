@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs'
 
 import { constructHeaders } from '../apiHelpers'
 import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } from './constants'
+import type { Signing } from './signing/state'
+import { readSigning } from './signing/store'
 
 export type ProjectStackKind = 'default' | 'stack'
 
@@ -31,6 +33,11 @@ export type ProjectStack = {
   anonKey: string
   serviceKey: string
   jwtSecret: string
+  /**
+   * The other pair of first keys that is accepted while the project's signing secret is
+   * being replaced, see signing/state.ts. Whoever checks a caller's key accepts these too.
+   */
+  otherKeys?: { anonKey: string; serviceKey: string }
   /**
    * The optional services switched on for this project (Realtime, image resizing, AI).
    * The default project has them from the server itself, so it lists none.
@@ -62,6 +69,8 @@ const storage = new AsyncLocalStorage<ProjectStack>()
 const trimSlash = (value: string) => value.replace(/\/+$/, '')
 
 export function defaultStack(): ProjectStack {
+  // The keys from .env stay there for good. Once they were replaced, the ones in use are here.
+  const signing = readSigning('default')
   return {
     ref: 'default',
     publicId: 'default',
@@ -72,12 +81,36 @@ export function defaultStack(): ProjectStack {
     postgresDatabase: POSTGRES_DATABASE,
     apiUrl: trimSlash(process.env.SUPABASE_URL || ''),
     publicUrl: trimSlash(process.env.SUPABASE_PUBLIC_URL || ''),
-    anonKey: process.env.SUPABASE_ANON_KEY || '',
-    serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
-    jwtSecret: process.env.AUTH_JWT_SECRET || '',
+    anonKey: signing?.current.anonKey || process.env.SUPABASE_ANON_KEY || '',
+    serviceKey: signing?.current.serviceKey || process.env.SUPABASE_SERVICE_KEY || '',
+    jwtSecret: signing?.current.secret || process.env.AUTH_JWT_SECRET || '',
+    ...otherKeysOf(signing),
     services: {},
     serverId: null,
   }
+}
+
+const otherKeysOf = (signing: Signing | undefined): Pick<ProjectStack, 'otherKeys'> =>
+  signing?.other
+    ? { otherKeys: { anonKey: signing.other.anonKey, serviceKey: signing.other.serviceKey } }
+    : {}
+
+/** Whether a key someone sent is one of this project's first keys, and which one. */
+export function firstKeyRole(
+  stack: Pick<ProjectStack, 'anonKey' | 'serviceKey' | 'otherKeys'>,
+  sent: (string | null | undefined)[]
+): 'service' | 'anon' | null {
+  const keys = sent.filter((key): key is string => typeof key === 'string' && key.length > 0)
+  const isOneOf = (known: (string | undefined)[]) =>
+    known.some((own) => !!own && keys.some((key) => sameText(key, own)))
+  if (isOneOf([stack.serviceKey, stack.otherKeys?.serviceKey])) return 'service'
+  return isOneOf([stack.anonKey, stack.otherKeys?.anonKey]) ? 'anon' : null
+}
+
+/** Without telling through the time it takes how much of a key was right */
+function sameText(a: string, b: string) {
+  const digest = (text: string) => crypto.createHash('sha256').update(text).digest()
+  return crypto.timingSafeEqual(digest(a), digest(b))
 }
 
 export const projectContainerHost = (ref: string, role: 'db' | 'auth' | 'rest' | 'storage') =>
@@ -112,6 +145,7 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
+    ...otherKeysOf(readSigning(project.ref)),
     services: project.services ?? {},
     // The address stays the same: a relay on this server answers under the project's names
     serverId: remoteServerOf(project),

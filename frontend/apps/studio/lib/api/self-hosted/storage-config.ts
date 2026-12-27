@@ -16,6 +16,9 @@ import {
   setProjectSetting,
   SettingsError,
 } from './project-settings'
+import { storageKeysEnv } from './signing/files'
+import { keyList, type Signing } from './signing/state'
+import { readSigning } from './signing/store'
 import { applyStorageEnv, assertStorageSettingsAvailable } from './storage-settings-files'
 
 // Deployment settings, read when used so that tests can set them
@@ -100,7 +103,8 @@ export function validateStorageSettings(
 export function storageServiceEnv(
   saved: Partial<StorageSettings> | undefined,
   s3Key: { accessKey: string; secretKey: string } | undefined,
-  linkKey?: { id: string; secret: string }
+  linkKey?: { id: string; secret: string },
+  signing?: Signing
 ): Record<string, string | number | boolean> {
   const env: Record<string, string | number | boolean> = {}
   const settings = pickValid(saved ?? {})
@@ -118,12 +122,15 @@ export function storageServiceEnv(
     env.S3_PROTOCOL_ACCESS_KEY_ID = s3Key.accessKey
     env.S3_PROTOCOL_ACCESS_KEY_SECRET = s3Key.secretKey
   }
-  if (linkKey) {
-    // Storage signs new links with this key and names it in them. A link without a name is
+  if (signing) Object.assign(env, storageKeysEnv(signing))
+  if (linkKey || signing) {
+    // Storage signs new links with the link key and names it in them. A link without a name is
     // from before, and Storage goes on checking those with the project's JWT secret.
     env.JWT_JWKS = JSON.stringify({
-      keys: [],
-      urlSigningKey: { kty: 'oct', alg: 'HS512', kid: linkKey.id, k: linkKey.secret },
+      keys: signing ? keyList(signing) : [],
+      ...(linkKey
+        ? { urlSigningKey: { kty: 'oct', alg: 'HS512', kid: linkKey.id, k: linkKey.secret } }
+        : {}),
     })
   }
   return env
@@ -153,7 +160,8 @@ export async function syncStorageService(): Promise<boolean> {
     storageServiceEnv(
       await readSavedSettings(),
       key && secret ? { accessKey: key.access_key, secretKey: secret } : undefined,
-      linkKey && linkSecret ? { id: linkKey.id, secret: linkSecret } : undefined
+      linkKey && linkSecret ? { id: linkKey.id, secret: linkSecret } : undefined,
+      readSigning(ref)
     )
   )
 }
@@ -180,6 +188,20 @@ export async function getLinkKey(): Promise<LinkKey> {
 }
 
 export async function changeLinkKey(): Promise<LinkKey> {
+  await newLinkKey()
+  await syncStorageService()
+  return getLinkKey()
+}
+
+/**
+ * Gives links a key of their own when they have none, so that they outlive the project's
+ * signing secret. The caller brings Storage in line.
+ */
+export async function ensureLinkKey(): Promise<void> {
+  if (!(await readLinkKey())) await newLinkKey()
+}
+
+async function newLinkKey() {
   assertStorageSettingsAvailable()
   const saved: SavedLinkKey = {
     id: `url-signing-key-${crypto.randomUUID()}`,
@@ -187,8 +209,6 @@ export async function changeLinkKey(): Promise<LinkKey> {
     secret: sealSecret(crypto.randomBytes(64).toString('base64url'), linkKeyPurpose(currentStack().ref)),
   }
   await setProjectSetting(currentStack().ref, 'storage_link_key', saved)
-  await syncStorageService()
-  return getLinkKey()
 }
 
 export async function updateStorageSettings(input: {

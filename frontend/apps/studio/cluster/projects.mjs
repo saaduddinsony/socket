@@ -10,7 +10,8 @@ import net from 'node:net'
 import path from 'node:path'
 
 import { demux } from '../provisioner/docker.mjs'
-import { SETTINGS_FOLDER } from '../provisioner/spec.mjs'
+import { checkSigning, dataApiEnv } from '../provisioner/signing.mjs'
+import { containerWithEnv, envDifference, SETTINGS_FOLDER } from '../provisioner/spec.mjs'
 import { checkSettingsFiles, textInTar } from '../provisioner/storage-settings.mjs'
 import { FEED_HOST } from './feeds.mjs'
 import { TUNNEL_ROLES, tunnelTarget } from './roles.mjs'
@@ -107,6 +108,58 @@ function onlyKeys(value, allowed, what) {
   }
 }
 
+/** One container of a plan, as this server creates it. */
+function acceptContainer(container, { ref, copyOf, allowedImages }) {
+  const role = container?.role
+  if (!ROLES.includes(role)) throw new PlanError('Unknown or repeated service')
+  if (copyOf && !COPY_ROLES.includes(role)) throw new PlanError('A read copy has no such service')
+  const body = container.body || {}
+  // A field this server does not know is refused, not passed over: it may be one that
+  // matters (a device, a capability, the host's network) in a plan from a newer version.
+  onlyKeys(container, ['role', 'name', 'body'], 'A container')
+  onlyKeys(body, BODY_KEYS, 'A container')
+  onlyKeys(body.HostConfig || {}, HOST_KEYS, 'HostConfig')
+  if (container.name !== undefined && container.name !== containerName(ref, role))
+    throw new PlanError('A container has a name that is not its project and service')
+  const memory = body.HostConfig?.Memory
+  if (memory !== undefined && (!Number.isSafeInteger(memory) || memory < 0))
+    throw new PlanError('Memory is not a number')
+  const binds = (strings(body.HostConfig?.Binds, 'Binds') ?? []).map((bind) => assertBind(bind, ref))
+  const name = containerName(ref, role)
+  return {
+    role,
+    name,
+    volumes: binds.map((bind) => bind.split(':')[0]),
+    body: {
+      Image: assertImage(body.Image, allowedImages),
+      Env: strings(body.Env, 'Env') ?? [],
+      Cmd: strings(body.Cmd, 'Cmd'),
+      Entrypoint: strings(body.Entrypoint, 'Entrypoint'),
+      Healthcheck: assertHealthcheck(body.Healthcheck),
+      Labels: {
+        'socket.project': ref,
+        'socket.role': role,
+        ...(copyOf ? { [COPY_LABEL]: copyOf } : {}),
+      },
+      HostConfig: {
+        RestartPolicy: { Name: 'unless-stopped' },
+        NetworkMode: PROJECT_NETWORK,
+        Binds: binds,
+        // A plan that names no limit still gets one: without it a container may use
+        // all the memory of this server
+        Memory: memory || DEFAULT_MEMORY[role],
+        PidsLimit: 2048,
+        // Only what these services need to start: change owners of their files and
+        // step down to their own user. No raw sockets, no mounts, no device access.
+        CapDrop: ['ALL'],
+        CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'],
+        SecurityOpt: ['no-new-privileges:true'],
+      },
+      NetworkingConfig: { EndpointsConfig: { [PROJECT_NETWORK]: { Aliases: [name] } } },
+    },
+  }
+}
+
 /**
  * Turns the main server's plan into the requests this server sends to Docker.
  * Everything not copied here is dropped.
@@ -120,55 +173,9 @@ export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
     throw new PlanError('The plan has no containers')
   const seen = new Set()
   const containers = plan.containers.map((container) => {
-    const role = container?.role
-    if (!ROLES.includes(role) || seen.has(role)) throw new PlanError('Unknown or repeated service')
-    if (copyOf && !COPY_ROLES.includes(role)) throw new PlanError('A read copy has no such service')
-    seen.add(role)
-    const body = container.body || {}
-    // A field this server does not know is refused, not passed over: it may be one that
-    // matters (a device, a capability, the host's network) in a plan from a newer version.
-    onlyKeys(container, ['role', 'name', 'body'], 'A container')
-    onlyKeys(body, BODY_KEYS, 'A container')
-    onlyKeys(body.HostConfig || {}, HOST_KEYS, 'HostConfig')
-    if (container.name !== undefined && container.name !== containerName(ref, role))
-      throw new PlanError('A container has a name that is not its project and service')
-    const memory = body.HostConfig?.Memory
-    if (memory !== undefined && (!Number.isSafeInteger(memory) || memory < 0))
-      throw new PlanError('Memory is not a number')
-    const binds = (strings(body.HostConfig?.Binds, 'Binds') ?? []).map((bind) => assertBind(bind, ref))
-    const name = containerName(ref, role)
-    return {
-      role,
-      name,
-      volumes: binds.map((bind) => bind.split(':')[0]),
-      body: {
-        Image: assertImage(body.Image, allowedImages),
-        Env: strings(body.Env, 'Env') ?? [],
-        Cmd: strings(body.Cmd, 'Cmd'),
-        Entrypoint: strings(body.Entrypoint, 'Entrypoint'),
-        Healthcheck: assertHealthcheck(body.Healthcheck),
-        Labels: {
-          'socket.project': ref,
-          'socket.role': role,
-          ...(copyOf ? { [COPY_LABEL]: copyOf } : {}),
-        },
-        HostConfig: {
-          RestartPolicy: { Name: 'unless-stopped' },
-          NetworkMode: PROJECT_NETWORK,
-          Binds: binds,
-          // A plan that names no limit still gets one: without it a container may use
-          // all the memory of this server
-          Memory: memory || DEFAULT_MEMORY[role],
-          PidsLimit: 2048,
-          // Only what these services need to start: change owners of their files and
-          // step down to their own user. No raw sockets, no mounts, no device access.
-          CapDrop: ['ALL'],
-          CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'],
-          SecurityOpt: ['no-new-privileges:true'],
-        },
-        NetworkingConfig: { EndpointsConfig: { [PROJECT_NETWORK]: { Aliases: [name] } } },
-      },
-    }
+    if (seen.has(container?.role)) throw new PlanError('Unknown or repeated service')
+    seen.add(container?.role)
+    return acceptContainer(container, { ref, copyOf, allowedImages })
   })
   if (!seen.has('db')) throw new PlanError('The plan has no database')
   containers.sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role))
@@ -512,6 +519,38 @@ export function createProjects({
     return { ref, changed: true }
   }
 
+  /**
+   * The keys the Data API checks tokens with. It has no file to read them from, so its container
+   * is made again with everything else as it was, and with the keys from before if that fails.
+   */
+  async function saveSigningKeys(ref, body) {
+    const info = await inspectContainer(containerName(ref, 'rest'))
+    if (!info) throw new PlanError(`Project ${ref} has no rest container`, 404)
+    const secret = String(body?.jwtSecret ?? '')
+    if (!body?.signing && secret.length < 16) throw new PlanError('The signing secret is missing')
+    const patch = envDifference(info, dataApiEnv(checkSigning(body?.signing), secret))
+    if (!Object.keys(patch).length) return { ref, changed: false }
+    const name = containerName(ref, 'rest')
+    const copyOf = info.Config?.Labels?.[COPY_LABEL]
+    const replace = async (values) => {
+      // Through the same check as a plan, so that nothing gets in here that could not there
+      const body = containerWithEnv(info, values, PROJECT_NETWORK)
+      const accepted = acceptContainer({ role: 'rest', body }, { ref, copyOf, allowedImages: images })
+      await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+      await docker('POST', `/containers/create?name=${name}`, accepted.body)
+      if (!info.State.Running) return
+      await docker('POST', `/containers/${name}/start`)
+      if (!copyOf) await waitHealthy(name, 90)
+    }
+    try {
+      await replace(patch)
+    } catch (error) {
+      await replace({}).catch(() => {})
+      throw new PlanError(`The Data API did not start with the new keys and has the ones from before. ${error.message}`, 502)
+    }
+    return { ref, changed: true }
+  }
+
   /** `handle` answers [status, body] for the main server's project requests. */
   async function handle(method, path, body) {
     const url = new URL(path, 'http://agent')
@@ -568,6 +607,9 @@ export function createProjects({
         tarOf(AUTH_ENV_FILE, body.content)
       )
       return [200, { ref, saved: true }]
+    }
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'signing') {
+      return [200, await saveSigningKeys(ref, body)]
     }
     if (parts.length === 3 && method === 'POST' && parts[2] === 'storage-settings') {
       return [200, await saveStorageSettings(ref, body?.content)]

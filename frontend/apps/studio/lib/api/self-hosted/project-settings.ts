@@ -33,6 +33,8 @@ export type ProjectSettingKey =
   | 'storage_link_key'
   | 'realtime'
   | 'api_keys_legacy'
+  | 'signing'
+  | 'signing_use'
 
 /** A problem with the request that its sender can solve. The message is shown as is. */
 export class SettingsError extends Error {

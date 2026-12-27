@@ -20,6 +20,7 @@ from ._pg_search_extension import ensure_pg_search_extension, quiet_pg_search_pl
 from .celery import init_celery
 from .db import db, engine_options, get_database_url, limit_connection_reuse
 from .migrate import migrate
+from .project_keys import service_role_key
 from .routes.sources import sources_bp
 from .routes.knowledge_bases import knowledge_bases_bp
 from .routes.agents import agents_bp
@@ -534,7 +535,7 @@ def create_app(testing: bool = False):
     with app.app_context():
         set_up_agent_tool_logins()
 
-    if not os.getenv("SERVICE_ROLE_KEY"):
+    if not service_role_key():
         logger.warning(
             "SERVICE_ROLE_KEY is not set: no request can authenticate as the service role, "
             "so every management route is unreachable"

@@ -41,10 +41,14 @@ function serviceEnv(ctx, source) {
   const key = encryptionKey(ctx)
   const env = envToMap(source.Config.Env)
   const queue = `redis://:${queuePassword(ctx)}@${ctx.resource('ai-redis')}:6379/0`
+  // The first project's keys can be in a file that only its own service has
+  env.delete('SOCKET_KEYS_FILE')
   // The owner of the project, as for the first project: no superuser
   env.set('DATABASE_URL', ctx.dbUrl('postgres'))
-  env.set('JWT_SECRET', ctx.secrets.jwtSecret)
-  env.set('SERVICE_ROLE_KEY', ctx.secrets.serviceKey)
+  env.set('JWT_SECRET', ctx.keys.jwtSecret)
+  env.set('SERVICE_ROLE_KEY', ctx.keys.serviceKey)
+  if (ctx.keys.otherSecrets) env.set('OTHER_JWT_SECRETS', ctx.keys.otherSecrets)
+  if (ctx.keys.otherServiceKeys) env.set('OTHER_SERVICE_ROLE_KEYS', ctx.keys.otherServiceKeys)
   // Files go through the gateway with this project's key, so they land in its storage
   env.set('SUPABASE_URL', ctx.gatewayUrl)
   if (env.get('STORAGE_PUBLIC_URL')) env.set('STORAGE_PUBLIC_URL', ctx.publicUrl)

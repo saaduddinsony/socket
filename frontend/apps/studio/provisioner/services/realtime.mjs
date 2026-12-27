@@ -66,7 +66,9 @@ export function tenantBody(ctx, template = null) {
     tenant: {
       name: ctx.ref,
       external_id: ctx.ref,
-      jwt_secret: ctx.secrets.jwtSecret,
+      // Tokens that name no key are checked with the first, the others with the list
+      jwt_secret: ctx.signing?.plainSecret ?? ctx.secrets.jwtSecret,
+      ...(ctx.signing ? { jwt_jwks: { keys: ctx.signing.keys } } : {}),
       ...limits,
       extensions: [
         {
@@ -122,7 +124,7 @@ export default {
 
   hooks: {
     async after(ctx, tools) {
-      const token = tools.defaultToken()
+      const token = await tools.defaultToken()
       const headers = { Authorization: `Bearer ${token}` }
       const template = await tools
         .fetchJson('GET', `${admin(ctx, tools)}/${DEFAULT_TENANT}`, undefined, headers)
@@ -141,7 +143,7 @@ export default {
 
     async disable(ctx, tools) {
       const result = await tools.fetchJson('DELETE', `${admin(ctx, tools)}/${ctx.ref}`, undefined, {
-        Authorization: `Bearer ${tools.defaultToken()}`,
+        Authorization: `Bearer ${await tools.defaultToken()}`,
       })
       if (result.status >= 300 && result.status !== 404) {
         throw new Error(`Realtime did not let the project go (answer ${result.status})`)
@@ -151,7 +153,7 @@ export default {
     /** @returns {Promise<{state: string}>} */
     async status(ctx, tools) {
       const result = await tools.fetchJson('GET', `${admin(ctx, tools)}/${ctx.ref}`, undefined, {
-        Authorization: `Bearer ${tools.defaultToken()}`,
+        Authorization: `Bearer ${await tools.defaultToken()}`,
       })
       return { state: result.status === 200 ? 'running' : 'off' }
     },
