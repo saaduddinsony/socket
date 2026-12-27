@@ -131,8 +131,7 @@ final class Runner
         if (count($out) > 1) {
             return array_column($out, 'type', 'name');
         }
-        $type = $function['returns'];
-        $table = $type === null ? null : $this->rows->project->catalog()->find(str_contains($type, '.') ? explode('.', $type)[0] : null, str_contains($type, '.') ? explode('.', $type)[1] : $type);
+        $table = $this->rows->project->catalog()->rowOf($function['returns']);
 
         return $table === null ? null : array_map(fn ($column) => $column['type'], $table['columns']);
     }
@@ -173,7 +172,7 @@ final class Runner
         }
         $signal = $this->block($block);
         if ($function['setof']) {
-            return ['value' => null, 'type' => $function['returns'], 'rows' => $this->returned, 'types' => $row ?? [$function['name'] => $function['returns']]];
+            return ['value' => null, 'type' => $function['returns'], 'rows' => $row !== null ? $this->returned : array_map(fn ($item) => [$function['name'] => reset($item)], $this->returned), 'types' => $row ?? [$function['name'] => $function['returns']]];
         }
         $out = array_values(array_filter($function['args'], fn ($arg) => in_array($arg['mode'], ['out', 'inout'], true)));
         if ($out !== []) {
@@ -483,7 +482,7 @@ final class Runner
         if ($type === 'record') {
             return ['type' => 'record', 'record' => null, 'types' => [], 'open' => true];
         }
-        $table = $catalog->find(null, $type);
+        $table = $catalog->rowOf($type);
         if ($table !== null) {
             return ['type' => 'record', 'record' => null, 'types' => array_map(fn ($column) => $column['type'], $table['columns']), 'open' => false];
         }

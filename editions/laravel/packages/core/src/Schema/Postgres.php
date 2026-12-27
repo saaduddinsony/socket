@@ -78,9 +78,13 @@ final class Postgres
         }
         $types = $this->db->all("select n.nspname, o.typname, o.typtype::text as kind, format_type(o.typbasetype, o.typtypmod) as base, o.typnotnull, o.typdefault,
             (select string_agg('constraint ' || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), ' ' order by c.oid) from pg_constraint as c where c.contypid = o.oid and c.contype = 'c') as checks,
+            (select json_object_agg(a.attname, format_type(a.atttypid, null) order by a.attnum) from pg_attribute as a where a.attrelid = o.typrelid and a.attnum > 0 and not a.attisdropped)::text as parts,
             (select string_agg(quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) from pg_attribute as a where a.attrelid = o.typrelid and a.attnum > 0 and not a.attisdropped) as fields
             from pg_type as o join pg_namespace as n on n.oid = o.typnamespace left join pg_class as r on r.oid = o.typrelid where (o.typtype = 'd' or (o.typtype = 'c' and r.relkind = 'c')) and ".self::NOT_OURS.' and '.self::NO_EXTENSION.' order by o.oid');
         foreach ($types as $row) {
+            if ($row['kind'] === 'c') {
+                $catalog->composites["{$row['nspname']}.{$row['typname']}"] = json_decode($row['parts'] ?? '{}', true);
+            }
             $catalog->types["{$row['nspname']}.{$row['typname']}"] = ($row['kind'] === 'd' ? 'create domain ' : 'create type ').Dump::name($row['nspname'], $row['typname']).' as '.($row['kind'] === 'd'
                 ? $row['base'].($row['typdefault'] === null ? '' : " default {$row['typdefault']}").($row['typnotnull'] ? ' not null' : '').($row['checks'] === null ? '' : " {$row['checks']}") : "({$row['fields']})");
         }
@@ -266,7 +270,7 @@ final class Postgres
                 }
             }
         }
-        $own = implode(', ', array_map(fn ($name) => "'{$name}'", [...self::KEPT, 'extensions', 'graphql', 'graphql_public', 'pgmq']));
+        $own = implode(', ', array_map(fn ($name) => "'{$name}'", [...self::KEPT, 'extensions', 'graphql', 'graphql_public']));
         $rows = $this->db->all('select o.oid::bigint as oid, n.nspname, o.proname, l.lanname, o.prosrc, o.prosecdef, o.provolatile::text as volatile, o.proisstrict, o.proretset, '.self::typeSql('o.prorettype').' as returns, pg_get_functiondef(o.oid) as sql, to_json(o.proconfig)::text as config,
             (select json_agg(json_build_array(o.proargnames[k], '.self::typeSql('coalesce(o.proallargtypes[k], o.proargtypes[k - 1])').", coalesce(o.proargmodes[k]::text, 'i'), pg_get_function_arg_default(o.oid, k::int)) order by k)
                 from generate_series(1, coalesce(array_length(o.proallargtypes, 1), o.pronargs)) as k)::text as args

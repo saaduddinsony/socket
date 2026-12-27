@@ -328,6 +328,7 @@ final class ProjectApi
     private function extensions(): array
     {
         $list = array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], Catalog::STAND_INS);
+        $list['pgmq']['version'] = '1.5.1';
         if ($this->project->db->mysql) {
             $list += array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], ['pgcrypto' => 'Cryptographic functions', 'citext' => 'Text that does not tell big letters from small ones']);
         } else {

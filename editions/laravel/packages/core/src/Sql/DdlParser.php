@@ -188,7 +188,15 @@ final class DdlParser extends Parser
 
                 return ['k' => 'create_enum', 'name' => $name, 'values' => $values];
             }
-            throw SqlError::unsupported('A composite type');
+            $this->expectOp('(');
+            $fields = [];
+            do {
+                $field = $this->parseName();
+                $fields[$field] = $this->parseType();
+            } while ($this->takeOp(','));
+            $this->expectOp(')');
+
+            return ['k' => 'create_composite', 'name' => $name, 'fields' => $fields];
         }
         if ($this->isWord('function') || $this->isWord('procedure')) {
             return $this->parseCreateFunction($start, $replace);

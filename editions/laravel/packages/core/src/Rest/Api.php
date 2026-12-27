@@ -647,8 +647,7 @@ final class Api
         if (count($out) > 1) {
             return ['columns' => array_combine(array_column($out, 'name'), array_map(fn ($item) => $column($item['name'], $item['type']), $out))];
         }
-        $name = explode('.', (string) $function['returns'], 2);
-        $table = count($name) === 2 ? $this->project->catalog()->find($name[0], $name[1]) : $this->project->catalog()->find(null, $name[0]);
+        $table = $this->project->catalog()->rowOf($function['returns']);
 
         return $table === null ? null : ['name' => $table['name'], 'schema' => $table['schema'], 'columns' => $table['columns'], 'fks' => $table['fks'], 'pk' => $table['pk'], 'unique' => $table['unique']];
     }

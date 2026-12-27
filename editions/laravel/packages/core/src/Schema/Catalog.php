@@ -58,6 +58,9 @@ final class Catalog
     /** @var array<string,list<array>> */
     public array $triggers = [];
 
+    /** @var array<string,array<string,string>> the fields of composite types */
+    public array $composites = [];
+
     /** @var list<string> tables that announce their changes */
     public array $publication = [];
 
@@ -73,7 +76,7 @@ final class Catalog
     /** What Postgres::print() said when the catalog was read, to see whether it still holds */
     public string $print = '';
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'types', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
+    private const PARTS = ['schemas', 'tables', 'enums', 'types', 'composites', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
 
     public static function fromArray(array $data, int $version = 0): self
     {
@@ -101,8 +104,14 @@ final class Catalog
     /** Extensions of a Supabase project whose work Socket does itself */
     public const STAND_INS = [
         'pg_cron' => 'Job scheduler for Postgres, done by Socket', 'pg_net' => 'Async HTTP requests, done by Socket', 'supabase_vault' => 'Secrets for functions and jobs, done by Socket',
-        'uuid-ossp' => 'Generate universally unique identifiers', 'moddatetime' => 'Functions for tracking the last change of a row',
+        'pgmq' => 'Message queues, done by Socket', 'uuid-ossp' => 'Generate universally unique identifiers', 'moddatetime' => 'Functions for tracking the last change of a row',
     ];
+
+    /** Whether a script stays out of a schema. The queues are Socket's, but an app sets their rights and policies itself. */
+    public static function isClosed(string $schema): bool
+    {
+        return $schema !== 'pgmq' && self::isReserved($schema);
+    }
 
     public static function isReserved(string $schema): bool
     {
@@ -135,6 +144,25 @@ final class Catalog
         $type = Types::element($type) ?? $type;
 
         return $this->enums[str_contains($type, '.') ? $type : "public.{$type}"] ?? null;
+    }
+
+    /** What a row of this type holds, written the way a table is: the type is a table's name or a composite type */
+    public function rowOf(?string $type): ?array
+    {
+        if ($type === null) {
+            return null;
+        }
+        [$schema, $name] = str_contains($type, '.') ? explode('.', $type, 2) : ['public', $type];
+        $fields = $this->composites["{$schema}.{$name}"] ?? null;
+        if ($fields === null) {
+            return $this->find($schema, $name);
+        }
+        $columns = [];
+        foreach ($fields as $field => $of) {
+            $columns[$field] = ['name' => $field, 'type' => $of, 'nullable' => true, 'default' => null, 'identity' => null, 'generated' => null];
+        }
+
+        return ['name' => $name, 'schema' => $schema, 'columns' => $columns, 'pk' => [], 'fks' => [], 'unique' => []];
     }
 
     public static function kindOf(array $column): string
