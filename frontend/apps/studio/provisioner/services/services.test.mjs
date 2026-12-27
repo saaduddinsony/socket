@@ -180,7 +180,7 @@ describe('AI', () => {
     const [, api, worker] = containers()
     for (const item of [api, worker]) {
       const values = env(item)
-      expect(values.DATABASE_URL).toBe(`postgres://supabase_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`)
+      expect(values.DATABASE_URL).toBe(`postgres://postgres:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`)
       expect(values.JWT_SECRET).toBe(secrets.jwtSecret)
       expect(values.SERVICE_ROLE_KEY).toBe(secrets.serviceKey)
       expect(values.SUPABASE_URL).toBe('http://kong:8000/projects/acmeshop')
