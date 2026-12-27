@@ -29,31 +29,93 @@ globalThis.addEventListener('unhandledrejection', (event) => {
   console.error(event.reason)
 })
 
-// The first line says what the request is. All after it is the body.
+// The first line says what the request is. After it comes the body, and then what Socket answers to the function's own asks.
 const input = Deno.stdin.readable.getReader()
 let head = new Uint8Array(0)
 let end = -1
+const joined = (one, two) => {
+  const both = new Uint8Array(one.length + two.length)
+  both.set(one)
+  both.set(two, one.length)
+  return both
+}
 while (end < 0) {
   const { value, done } = await input.read()
   if (done) Deno.exit(1)
-  const joined = new Uint8Array(head.length + value.length)
-  joined.set(head)
-  joined.set(value, head.length)
-  head = joined
+  head = joined(head, value)
   end = head.indexOf(10)
 }
 const about = JSON.parse(new TextDecoder().decode(head.subarray(0, end)))
-const rest = head.subarray(end + 1)
-const body = about.hasBody
-  ? new ReadableStream({
-      start: (controller) => void (rest.length > 0 && controller.enqueue(rest)),
-      async pull(controller) {
-        const { value, done } = await input.read()
-        if (done) controller.close()
-        else controller.enqueue(value)
-      },
-    })
-  : null
+let left = about.length
+const asks = new Map()
+let line = new Uint8Array(0)
+let feed = null
+const body = about.hasBody ? new ReadableStream({ start: (controller) => void (feed = controller) }) : null
+if (left === 0) feed?.close()
+const take = (bytes) => {
+  if (left > 0) {
+    const part = bytes.subarray(0, left)
+    left -= part.length
+    feed?.enqueue(part.slice())
+    if (left === 0) feed?.close()
+    bytes = bytes.subarray(part.length)
+  }
+  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10)) {
+    const said = JSON.parse(new TextDecoder().decode(joined(line, bytes.subarray(0, at))))
+    line = new Uint8Array(0)
+    bytes = bytes.subarray(at + 1)
+    asks.get(said.ask)?.(said)
+    asks.delete(said.ask)
+  }
+  if (bytes.length > 0) line = joined(line, bytes)
+}
+take(head.subarray(end + 1))
+if (left > 0 || about.home)
+  (async () => {
+    for (;;) {
+      const { value, done } = await input.read()
+      if (done) break
+      take(value)
+    }
+    if (left > 0) feed?.error(new Error('The request did not arrive whole'))
+  })()
+
+// The project may be at an address inside, where a function cannot go. Socket makes such a call for it.
+if (about.home) {
+  const own = new URL(about.home).origin
+  const outside = globalThis.fetch
+  let count = 0
+  const base64 = (bytes) => {
+    let made = ''
+    for (let at = 0; at < bytes.length; at += 32768) made += String.fromCharCode(...bytes.subarray(at, at + 32768))
+    return btoa(made)
+  }
+  const ask = async (request, hops) => {
+    if (new URL(request.url).origin !== own) return outside(request)
+    request.signal?.throwIfAborted()
+    const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : null
+    const id = ++count
+    const { promise, resolve, reject } = Promise.withResolvers()
+    asks.set(id, resolve)
+    request.signal?.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+    const bytes = text.encode(`\x1e${JSON.stringify({ ask: id, url: request.url, method: request.method, headers: Object.fromEntries(request.headers), ...(sent ? { body: base64(sent) } : {}) })}\n`)
+    for (let at = 0; at < bytes.length; ) at += Deno.stderr.writeSync(bytes.subarray(at))
+    const said = await promise
+    if (said.error) throw new TypeError(`fetch failed: ${said.error}`)
+    if ([301, 302, 303, 307, 308].includes(said.status) && said.headers.location && request.redirect !== 'manual') {
+      if (request.redirect === 'error' || hops >= 20) throw new TypeError('fetch failed: redirected')
+      const to = new URL(said.headers.location, request.url)
+      const again = said.status === 303 || (said.status < 303 && request.method === 'POST')
+      const headers = new Headers(request.headers)
+      if (to.origin !== own) for (const name of ['authorization', 'cookie', 'apikey']) headers.delete(name)
+      return ask(new Request(to, { method: again && request.method !== 'HEAD' ? 'GET' : request.method, headers, ...(sent && !again ? { body: sent } : {}), signal: request.signal }), hops + 1)
+    }
+    const answer = new Response([101, 204, 205, 304].includes(said.status) || request.method === 'HEAD' ? null : Uint8Array.from(atob(said.body), (letter) => letter.charCodeAt(0)), { status: said.status, headers: said.headers })
+    Object.defineProperty(answer, 'url', { value: request.url })
+    return answer
+  }
+  globalThis.fetch = async (input, init) => ask(new Request(input, init), 0)
+}
 
 let answer
 try {

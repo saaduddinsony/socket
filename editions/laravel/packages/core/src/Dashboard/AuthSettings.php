@@ -11,7 +11,7 @@ use Socket\Core\Support\Outside;
 final class AuthSettings
 {
     /** What can be set in the other edition, and does nothing here yet. It cannot be switched on, so that nobody relies on it. */
-    private const NOT_YET = '/^(EXTERNAL_PHONE|EXTERNAL_WEB3_.+|SAML|PASSKEY|OAUTH_SERVER|MFA_PHONE_.+|HOOK_(MFA_VERIFICATION_ATTEMPT|PASSWORD_VERIFICATION_ATTEMPT|SEND_SMS|SEND_EMAIL|AFTER_USER_CREATED)|MAILER_NOTIFICATIONS_.+)_ENABLED$/';
+    private const NOT_YET = '/^(EXTERNAL_PHONE|EXTERNAL_WEB3_.+|SAML|OAUTH_SERVER|MFA_PHONE_.+|HOOK_(MFA_VERIFICATION_ATTEMPT|PASSWORD_VERIFICATION_ATTEMPT|SEND_SMS|SEND_EMAIL|AFTER_USER_CREATED)|MAILER_NOTIFICATIONS_.+)_ENABLED$/';
 
     public function __construct(private Project $project) {}
 
@@ -70,6 +70,7 @@ final class AuthSettings
         if (($save['SECURITY_CAPTCHA_ENABLED'] ?? false) === true && ($save['SECURITY_CAPTCHA_SECRET'] ?? '') === '' && (string) (new Settings($this->project))->get('SECURITY_CAPTCHA_SECRET') === '') {
             throw new Fail(400, 'invalid_setting', 'Captcha protection needs the secret key of hCaptcha or Turnstile. Nothing was saved.');
         }
+        $this->passkeys($save);
         foreach (['CUSTOM_ACCESS_TOKEN', 'BEFORE_USER_CREATED'] as $hook) {
             $uri = $save["HOOK_{$hook}_URI"] ?? '';
             if ($uri !== '' && ! preg_match('#^(https?|pg-functions)://#', $uri)) {
@@ -85,6 +86,33 @@ final class AuthSettings
         }
 
         return $save;
+    }
+
+    /** A wrong name or origin would only show once somebody cannot sign in */
+    private function passkeys(array $save): void
+    {
+        $settings = new Settings($this->project);
+        $now = fn (string $name) => trim((string) ($save[$name] ?? $settings->get($name)));
+        if (! filter_var($save['PASSKEY_ENABLED'] ?? $settings->get('PASSKEY_ENABLED'), FILTER_VALIDATE_BOOL) || array_intersect_key($save, ['PASSKEY_ENABLED' => 1, 'WEBAUTHN_RP_ID' => 1, 'WEBAUTHN_RP_ORIGINS' => 1]) === []) {
+            return;
+        }
+        $wrong = fn (string $why) => new Fail(400, 'invalid_setting', "{$why}. Nothing was saved.");
+        $site = strtolower($now('WEBAUTHN_RP_ID'));
+        if (! preg_match('/^[a-z0-9-]+(\.[a-z0-9-]+)*$/D', $site)) {
+            throw $wrong('Passkeys need the domain of your app as Relying Party ID, such as example.com');
+        }
+        $origins = preg_split('/[\s,]+/', $now('WEBAUTHN_RP_ORIGINS'), -1, PREG_SPLIT_NO_EMPTY);
+        if ($origins === []) {
+            throw $wrong('Passkeys need the address of your app among the origins, such as https://example.com');
+        }
+        foreach ($origins as $origin) {
+            $at = parse_url($origin);
+            $host = strtolower($at['host'] ?? '');
+            $local = $host === 'localhost' || str_ends_with($host, '.localhost');
+            if (array_diff(array_keys($at ?: ['?' => 1]), ['scheme', 'host', 'port']) !== [] || ! (($at['scheme'] ?? '') === 'https' || (($at['scheme'] ?? '') === 'http' && $local)) || ($host !== $site && ! str_ends_with($host, ".{$site}"))) {
+                throw $wrong("\"{$origin}\" is not an https address of {$site}");
+            }
+        }
     }
 
     private function value(string $name, array $field, mixed $value): mixed

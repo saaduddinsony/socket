@@ -46,11 +46,14 @@ jobs:
             esac
             sleep 2
           done
-          # An ordinary user, as a shared host gives one
-          case '${{ matrix.image }}' in postgres*) docker exec db psql -U postgres -c "create role app login password 'app'" -c 'create database socket_test owner app' ;; esac
+          # An ordinary user, as a shared host gives one. It may make databases, which a second project needs.
+          case '${{ matrix.image }}' in postgres*) docker exec db psql -U postgres -c "create role app login createdb password 'app'" -c 'create database socket_test owner app' ;; esac
 
       - name: Install the PHP packages
         run: composer install --no-interaction --no-progress --working-dir=editions/laravel
+
+      - name: Install Deno, for functions in TypeScript
+        run: npm install --global deno@2.9.10
 
       - name: Attack an install
         env:

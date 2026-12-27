@@ -4,6 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Dashboard\AccountApi;
 use App\Dashboard\Accounts;
+use App\Dashboard\Branches;
+use App\Dashboard\Management;
+use App\Dashboard\Mcp;
+use App\Dashboard\Tokens;
 use App\Dashboard\Rules;
 use App\Socket\Address;
 use App\Socket\Answer;
@@ -11,11 +15,14 @@ use App\Socket\Install;
 use App\Socket\Projects;
 use App\Socket\Sessions;
 use Illuminate\Support\Facades\Log;
+use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Who;
+use Socket\Core\Db\DbError;
 use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Jobs\Runner;
+use Socket\Core\Sql\SqlError;
 use Symfony\Component\HttpFoundation\Response;
 
 /** Everything the dashboard's pages ask for, at /api. */
@@ -23,6 +30,16 @@ final class DashboardController
 {
     /** What answers before anybody signed in, and asks for its own proof */
     private const OPEN = '#^/(self-hosted/(sign-in|sign-out|gateway-check)|platform/organizations/[^/]+/members/invitations/[a-f0-9]{48})$#D';
+
+    private ?Who $who = null;
+
+    private Management|Mcp|null $tool = null;
+
+    /** @var array<string,mixed> */
+    private array $body = [];
+
+    /** @var array<string,string> who was in the team before this request */
+    private array $names = [];
 
     public function __invoke(Install $install, Projects $projects, Accounts $accounts, Sessions $sessions, AccountApi $account): Response
     {
@@ -36,10 +53,14 @@ final class DashboardController
             $reply = $this->route($method, $path, $install, $projects, $accounts, $sessions, $account);
         } catch (Fail $fail) {
             $reply = ProjectApi::failed($fail->getMessage(), $fail->status, $fail->errorCode);
+            $reply->headers = $fail->headers + $reply->headers;
+        } catch (SqlError|DbError $error) {
+            $reply = ProjectApi::failed($error->getMessage(), 400, $error->sqlstate);
         } catch (\Throwable $error) {
             Log::error($error);
             $reply = ProjectApi::failed('Something went wrong in Socket. The log says what: '.Install::shown($install->data).'/laravel/logs', 500, 'internal');
         }
+        $this->record($projects, $accounts, $account, $method, $path, $reply);
         $response = Answer::of($reply);
         foreach ($account->cookies as $cookie) {
             $response->headers->setCookie($cookie);
@@ -47,6 +68,44 @@ final class DashboardController
         $response->headers->set('X-Frame-Options', 'DENY');
 
         return $response;
+    }
+
+    /** Writes down who did what. The answer never waits for it, and never fails because of it. */
+    private function record(Projects $projects, Accounts $accounts, AccountApi $account, string $method, string $path, Reply $reply): void
+    {
+        try {
+            if ($this->tool !== null) {
+                $this->recordTool($projects, $method, $path, $reply);
+
+                return;
+            }
+            $named = Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
+            if ($named === null) {
+                return;
+            }
+            [$action, $detail] = $named;
+            $who = $account->signedIn !== null ? $accounts->find($account->signedIn) : $this->who;
+            if ($who === null && $action !== 'sign_in.failed') {
+                return; // nobody was signed in, so nothing was done
+            }
+            if (isset($detail['id'])) {
+                $detail['member'] = $this->names[$detail['id']] ?? null;
+                unset($detail['id']);
+            }
+            $ref = preg_match('#^/(?:platform/(?:projects|pg-meta|auth|storage|functions|database|project-api|props/project)|v1/projects)/([a-z0-9-]+)#', $path, $m) ? $m[1] : null;
+            (new Audit($projects->find('default')))->add($who === null ? null : ['id' => $who->id, 'email' => $who->email ?: $who->username, 'role' => $who->role], $action, array_filter($detail, fn ($value) => $value !== null), $method, $path, $reply->status, $ref, Address::ip());
+        } catch (\Throwable $error) {
+            Log::error($error);
+        }
+    }
+
+    private function recordTool(Projects $projects, string $method, string $path, Reply $reply): void
+    {
+        $who = $this->tool->who;
+        $named = $who === null ? null : ($this->tool->named ?? Audit::name($method, $path, [], $reply->status));
+        if ($named !== null && $named !== []) {
+            (new Audit($projects->find('default')))->add(['id' => $who->id, 'email' => $who->username, 'role' => $who->role], $named[0], $named[1], $method, $path, $reply->status, $this->tool->ref, Address::ip());
+        }
     }
 
     /** The browser sends the session along with requests that other sites make. Only the dashboard's own pages may change something with it. */
@@ -64,12 +123,27 @@ final class DashboardController
         return $origin !== '' && strcasecmp((string) parse_url($origin, PHP_URL_HOST), (string) parse_url(Address::seen(), PHP_URL_HOST)) !== 0;
     }
 
+    /** Tools show a token. It is no session, so no other website can make a browser send it along. */
+    private static function isTool(string $path, ?string $user): bool
+    {
+        if ($path === '/mcp' || preg_match('#^/projects/[a-z0-9-]+/mcp$#D', $path)) {
+            return true;
+        }
+
+        return str_starts_with($path, '/v1/') && ($user === null || str_starts_with(Tokens::sent(Address::headers()), 'sbp_'));
+    }
+
     private function route(string $method, string $path, Install $install, Projects $projects, Accounts $accounts, Sessions $sessions, AccountApi $account): Reply
     {
+        if (self::isTool($path, $sessions->user())) {
+            $tool = $this->tool = app($path === '/mcp' || str_ends_with($path, '/mcp') ? Mcp::class : Management::class);
+
+            return $tool->answer(str_starts_with($path, '/v1/') ? substr($path, 3) : $path);
+        }
         if (self::foreign($method)) {
             return ProjectApi::failed('This request came from another website', 403, 'foreign');
         }
-        $who = $accounts->find($sessions->user());
+        $who = $this->who = $accounts->find($sessions->user());
         if ($who === null && isset($_SERVER['HTTP_APIKEY']) && ! preg_match('#^/(platform|v1|self-hosted)/#', $path)) {
             // An app's key means that it looks for a service of the full edition, such as the AI service
             return ProjectApi::failed('This edition does not have this service yet', 404, 'not_found');
@@ -77,7 +151,8 @@ final class DashboardController
         $body = [];
         if ($method !== 'GET' && ! preg_match('#^/platform/database/[^/]+/import$#', $path)) {
             $body = json_decode((string) file_get_contents('php://input'), true);
-            $body = is_array($body) ? $body : [];
+            $body = $this->body = is_array($body) ? $body : [];
+            $this->names = str_contains($path, '/members/') ? array_map(fn ($person) => ($person['email'] ?? '') ?: $person['username'], $accounts->all()) : [];
         }
         if ($who !== null && ! preg_match(self::OPEN, $path)) {
             $needs = Rules::role($method, "/api{$path}");
@@ -96,7 +171,12 @@ final class DashboardController
         } elseif (preg_match('#^/v1/projects/([a-z0-9-]+)(/.*)?$#', $path, $m)) {
             [$area, $ref, $rest] = ['v1', $m[1], $m[2] ?? ''];
         }
-        if ($area !== null) {
+        if (preg_match('#^/(?:(?:platform|v1)/projects/([a-z0-9-]+)|v1)/branches(/.*)?$#D', $path, $m)) {
+            if ($who === null) {
+                return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
+            }
+            $reply = app(Branches::class)->answer($method, $m[1], $m[2] ?? '', $body);
+        } elseif ($area !== null) {
             if ($who === null) {
                 return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
             }

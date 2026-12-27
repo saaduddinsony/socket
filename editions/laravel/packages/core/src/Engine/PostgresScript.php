@@ -209,7 +209,7 @@ final class PostgresScript
     private function closedAnyway(string $sql): void
     {
         $rest = preg_replace('/,?\s*\b(?:no\s+)?(?:enable|disable|force)\s+row\s+level\s+security\b\s*,?/i', '', $sql);
-        if (! preg_match('/^alter\s+table\s+(if\s+exists\s+)?(only\s+)?(?:"[^"]+"|[\w$]+)(\s*\.\s*(?:"[^"]+"|[\w$]+))?\s*$/i', $rest)) {
+        if (! preg_match('/^alter\s+table\s+(if\s+exists\s+)?(only\s+)?(?:"(?:[^"]|"")+"|[\w$]+)(\s*\.\s*(?:"(?:[^"]|"")+"|[\w$]+))?\s*$/i', $rest)) {
             $this->plain($rest);
 
             return;
@@ -436,7 +436,7 @@ final class PostgresScript
 
     private function policyTable(array $name): string
     {
-        if (! $this->system && Catalog::isReserved($name[0] ?? 'public') && ! in_array($this->key($name), Applier::POLICY_TABLES, true)) {
+        if (! $this->system && Catalog::isClosed($name[0] ?? 'public') && ! in_array($this->key($name), Applier::POLICY_TABLES, true)) {
             throw new SqlError("The schema \"{$name[0]}\" belongs to Socket", '42501');
         }
 
@@ -447,7 +447,7 @@ final class PostgresScript
 
     /** Extensions of Supabase that Socket does itself, and the functions some of them need */
     private const STAND_INS = [
-        'pg_cron' => '', 'pg_net' => '', 'supabase_vault' => '', 'pg_stat_statements' => '', 'pg_graphql' => '', 'http' => null, 'pgjwt' => null,
+        'pg_cron' => '', 'pg_net' => '', 'supabase_vault' => '', 'pg_stat_statements' => '', 'pg_graphql' => '', 'pgmq' => null, 'http' => null, 'pgjwt' => null,
         'uuid-ossp' => "create or replace function extensions.uuid_generate_v4() returns uuid language sql volatile as 'select pg_catalog.gen_random_uuid()'",
         'moddatetime' => 'create or replace function extensions.moddatetime() returns trigger language plpgsql as $$ begin return jsonb_populate_record(new, jsonb_build_object(tg_argv[0], now())); end $$',
     ];
@@ -472,6 +472,17 @@ final class PostgresScript
                 $this->db->raw('create extension if not exists '.Db::quote($name).' with schema '.Db::quote($schema));
             });
         } catch (DbError $error) {
+            if ($name === 'pgmq') {
+                $was = $this->system;
+                $this->system = true;
+                foreach (Lexer::statements(Applier::queues()) as $statement) {
+                    $this->statement($statement);
+                }
+                $this->system = $was;
+                $done();
+
+                return;
+            }
             if (isset(self::STAND_INS[$name])) {
                 $this->db->raw(self::STAND_INS[$name]);
                 $done();
@@ -490,6 +501,9 @@ final class PostgresScript
             unset($this->catalog->extensions[$name]);
             $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => $item['kind'] !== 'extension' || $item['name'] !== $name));
             $this->changed = true;
+            if ($standsIn && $name === 'pgmq') {
+                $this->plain('drop schema if exists pgmq cascade');
+            }
             if (! $standsIn) {
                 $this->plain('drop extension '.($node['if'] ? 'if exists ' : '').Db::quote($name).($node['cascade'] ? ' cascade' : ''));
             }

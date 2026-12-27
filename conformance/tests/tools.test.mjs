@@ -11,8 +11,8 @@ import { anonKey, serviceKey, url } from '../src/env.mjs'
 // Set SOCKET_ACCESS_TOKEN to a read-only token for all projects to also check what a
 // token gets. Without it those checks are reported as not offered.
 
-const origin = new URL(url).origin
-const projectPath = new URL(url).pathname.replace(/\/+$/, '')
+// Where Socket lies, which on shared hosting may be a folder of a website, and the project after it
+const [, origin, projectPath] = /^(.*?)(\/projects\/[^/]+)?$/.exec(url.replace(/\/+$/, ''))
 const projectRef = projectPath ? projectPath.split('/').pop() : 'default'
 const mcpUrl = projectPath ? `${url}/mcp` : `${origin}/mcp`
 const accessToken = process.env.SOCKET_ACCESS_TOKEN || ''
@@ -168,7 +168,7 @@ describe('tools: the management API takes access tokens only', () => {
   test('what the API does not offer says so instead of pretending', async (context) => {
     await requires(context, 'tools.supabase_cli')
     if (!accessToken) context.skip('not offered: SOCKET_ACCESS_TOKEN is not set')
-    const answer = await management(`/projects/${projectRef}/functions`, { token: accessToken })
+    const answer = await management(`/projects/${projectRef}/actions`, { token: accessToken })
     expect(answer.status).toBe(501)
     expect(answer.json.message).toBeTruthy()
   })

@@ -52,6 +52,7 @@ import {
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import type { BackupFile } from '@/lib/api/self-hosted/backups'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import type { NextPageWithLayout } from '@/types'
 
 const formatTime = (value: string) => dayjs(value).format('D MMM YYYY, HH:mm')
@@ -113,7 +114,7 @@ const BackupsPage: NextPageWithLayout = () => {
           <div className="max-w-2xl">
             <h1 className="heading-title m-0">Backups</h1>
             <p className="text-sm text-foreground-light mt-1 m-0">
-              {hasOwnStack
+              {hasOwnStack || IS_PHP_EDITION
                 ? 'Copies of this project: its database with tables, users and sign-in settings, and its uploaded files. Other projects are backed up on their own pages.'
                 : 'Copies of the default project: its database with tables, users, sign-in settings and Socket\u2019s own tables, and its uploaded files. A project with a stack of its own is backed up on its own Backups page.'}
             </p>
@@ -349,7 +350,7 @@ const BackupsPage: NextPageWithLayout = () => {
                                 <DropdownMenuItem asChild>
                                   <a href={`${getBackupsUrl(ref!)}/${backup.name}`} download>
                                     <Download className="mr-2 h-4 w-4" />
-                                    Download the database
+                                    {IS_PHP_EDITION ? 'Download as a zip' : 'Download the database'}
                                   </a>
                                 </DropdownMenuItem>
                               )}
@@ -371,7 +372,7 @@ const BackupsPage: NextPageWithLayout = () => {
               </Table>
             </Card>
 
-            {data.onJoinedServer ? (
+            {IS_PHP_EDITION ? null : data.onJoinedServer ? (
               <Admonition
                 type="default"
                 title="This project runs on a joined server"
@@ -387,9 +388,9 @@ const BackupsPage: NextPageWithLayout = () => {
               />
             )}
 
-            <OffsiteStorage projectRef={ref!} offsite={data.offsite} />
+            {!IS_PHP_EDITION && <OffsiteStorage projectRef={ref!} offsite={data.offsite} />}
 
-            {!data.onJoinedServer && (
+            {!data.onJoinedServer && !IS_PHP_EDITION && (
               <div className="text-sm text-foreground-light">
                 <h2 className="text-base text-foreground">When the dashboard is not reachable</h2>
                 <p className="mt-1">
@@ -412,7 +413,7 @@ const BackupsPage: NextPageWithLayout = () => {
         backup={restoreHere}
         moment={momentHere}
         undoDays={data?.undoDays ?? 3}
-        isDefaultProject={!hasOwnStack}
+        isDefaultProject={!hasOwnStack && !IS_PHP_EDITION}
         hasSafetyCopy={!!restore?.canUndo}
         onClose={() => {
           setRestoreHere(null)

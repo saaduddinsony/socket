@@ -21,8 +21,8 @@ final class Guard
         [$setting, $seconds] = match (true) {
             $anonymous => ['RATE_LIMIT_ANONYMOUS_USERS', 3600],
             in_array($route, ['POST /otp', 'POST /magiclink', 'POST /recover', 'POST /resend'], true) => ['RATE_LIMIT_OTP', 300],
-            $route === 'POST /verify', $route === 'GET /verify' => ['RATE_LIMIT_VERIFY', 300],
-            $refreshes => ['RATE_LIMIT_TOKEN_REFRESH', 300],
+            $route === 'POST /verify', $route === 'GET /verify', $route === 'POST /passkeys/authentication/verify' => ['RATE_LIMIT_VERIFY', 300],
+            $refreshes, $route === 'POST /passkeys/authentication/options' => ['RATE_LIMIT_TOKEN_REFRESH', 300],
             default => [null, 0],
         };
         $most = $setting === null ? 0 : $this->settings->number($setting);
@@ -31,7 +31,7 @@ final class Guard
             $limits->check($setting, $request->ip, $most);
             $limits->hit($setting, $request->ip, $seconds);
         }
-        $asks = in_array($route, ['POST /signup', 'POST /otp', 'POST /magiclink', 'POST /recover', 'POST /resend'], true) || ($route === 'POST /token' && ! $refreshes);
+        $asks = in_array($route, ['POST /signup', 'POST /otp', 'POST /magiclink', 'POST /recover', 'POST /resend', 'POST /passkeys/authentication/options'], true) || ($route === 'POST /token' && ! $refreshes);
         if ($asks && $this->settings->on('SECURITY_CAPTCHA_ENABLED')) {
             $this->captcha($request, ((array) Users::plain($body['gotrue_meta_security'] ?? []))['captcha_token'] ?? null);
         }

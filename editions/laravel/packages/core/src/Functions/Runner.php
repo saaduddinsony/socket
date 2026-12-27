@@ -7,6 +7,7 @@ use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Http\Request;
 use Socket\Core\Project;
+use Socket\Core\Support\Net;
 
 /**
  * Runs a server function. TypeScript runs in Deno, where the server has it and lets PHP start
@@ -122,8 +123,8 @@ final class Runner
         @mkdir($cache, 0700, true);
         $environment = $store->environment();
         $wrapper = \Socket\Core\Support\Resource::file($this->project, 'functions.js');
-        // A rented server hands out its own keys at these addresses. A function of an app has no business there.
-        $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', '--deny-net=169.254.169.254,169.254.170.2,[fd00:ec2::254]', '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
+        [$closed, $relay] = Walls::around($this->project, $deno);
+        $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', "--deny-net={$closed}", '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
         $command[] = is_file("{$folder}/deno.json") ? "--config={$folder}/deno.json" : '--no-config';
         if (is_file("{$folder}/import_map.json")) {
             $command[] = "--import-map={$folder}/import_map.json";
@@ -140,8 +141,8 @@ final class Runner
         }
         $headers = array_diff_key($request->headers, array_flip(['host', 'connection', 'content-length', 'transfer-encoding']));
         $body = $request->body();
-        $send = json_encode(['method' => $request->method, 'url' => $url, 'headers' => (object) $headers, 'hasBody' => $body !== '' || ! in_array($request->method, ['GET', 'HEAD'], true)], JSON_INVALID_UTF8_SUBSTITUTE)."\n".$body;
-        $run = new class($process, $pipes, $send, microtime(true) + $limit, $log)
+        $send = json_encode(['method' => $request->method, 'url' => $url, 'headers' => (object) $headers, 'hasBody' => $body !== '' || ! in_array($request->method, ['GET', 'HEAD'], true), 'length' => strlen($body), 'home' => $relay ? $this->project->url() : null], JSON_INVALID_UTF8_SUBSTITUTE)."\n".$body;
+        $run = new class($process, $pipes, $send, microtime(true) + $limit, $log, $relay ? $this->project->url() : null)
         {
             public string $out = '';
 
@@ -149,7 +150,7 @@ final class Runner
 
             public bool $over = false;
 
-            public function __construct(private $process, private array $pipes, private string $send, private float $until, private \Closure $log) {}
+            public function __construct(private $process, private array $pipes, private string $send, private float $until, private \Closure $log, private ?string $home) {}
 
             /** Moves bytes along. @return bool whether more may come */
             public function step(): bool
@@ -183,7 +184,7 @@ final class Runner
                         }
                     }
                 }
-                if ($this->send === '' && is_resource($this->pipes[0])) {
+                if ($this->send === '' && $this->home === null && is_resource($this->pipes[0])) {
                     fclose($this->pipes[0]);
                 }
 
@@ -196,15 +197,29 @@ final class Runner
                     $line = $at === false ? $this->errors : substr($this->errors, 0, $at);
                     $this->errors = $at === false ? '' : substr($this->errors, $at + 1);
                     $note = str_starts_with($line, "\x1e") ? json_decode(substr($line, 1), true) : null;
-                    if ($note !== null) {
+                    if (isset($note['ask'])) {
+                        $all || $this->send .= json_encode(['ask' => $note['ask']] + $this->home($note), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)."\n";
+                    } elseif ($note !== null) {
                         ($this->log)($note['level'], $note['message']);
                     } elseif (trim($line) !== '') {
                         ($this->log)('error', $line);
                     }
                 }
-                if (strlen($this->errors) > 1_000_000) {
+                if (strlen($this->errors) > ($this->home === null ? 1_000_000 : 80_000_000)) {
                     $this->errors = '';
                 }
+            }
+
+            /** Calls the project itself for a function that may not go inside, where the project is */
+            private function home(array $note): array
+            {
+                if ($this->home === null || ! is_string($note['url'] ?? null) || preg_match('#^https?://[^/?\#]+#i', $note['url'], $to) !== 1 || preg_match('#^https?://[^/?\#]+#i', $this->home, $own) !== 1 || strtolower($to[0]) !== strtolower($own[0])) {
+                    return ['error' => 'This address is not open to functions'];
+                }
+                $headers = array_diff_key(array_filter(is_array($note['headers'] ?? null) ? $note['headers'] : [], 'is_string'), array_flip(['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'expect']));
+                $answer = Net::request((string) ($note['method'] ?? 'GET'), $note['url'], $headers, isset($note['body']) ? (string) base64_decode((string) $note['body']) : null, max(1, (int) (($this->until - microtime(true)) * 1000)), 40_000_000);
+
+                return $answer['status'] === 0 ? ['error' => $answer['error']] : ['status' => $answer['status'], 'headers' => (object) array_diff_key($answer['headers'], array_flip(['content-length', 'transfer-encoding', 'connection'])), 'body' => base64_encode($answer['body'])];
             }
 
             public function end(): void

@@ -27,7 +27,7 @@ final class CronController
         foreach ($projects->all() as $entry) {
             app()->instance('socket.ref', $entry['ref']);
             $project = $projects->find($entry['ref']);
-            $ran += (new Runner($project))->run() ? 1 : 0;
+            $ran += (new Runner($project, true))->run() ? 1 : 0;
             @touch($project->path('jobs.cron'));
         }
 

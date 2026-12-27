@@ -99,6 +99,26 @@ describe('SQL of somebody who may only look', () => {
     assert.equal((await socket.send('POST', '/auth/v1/token?grant_type=password', { headers: { apikey: socket.project.anon_key }, body: { email: 'anna@example.com', password: 'a-long-password' } })).status, 200)
   })
 
+  test('a token that only reads stands before the same wall', async () => {
+    const token = (await boss.as('POST', '/api/platform/profile/access-tokens', { body: { name: 'looks', access: 'read' } })).json.token
+    const headers = { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' }
+    const doors = {
+      api: (sql) => socket.send('POST', '/v1/projects/default/database/query', { headers, body: { query: sql } }),
+      only: (sql) => socket.send('POST', '/v1/projects/default/database/query/read-only', { headers, body: { query: sql } }),
+      tools: (sql) => socket.send('POST', '/mcp', { headers, body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'execute_sql', arguments: { query: sql } } } }),
+      asking: (sql) => socket.send('POST', '/mcp?read_only=false', { headers, body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'execute_sql', arguments: { query: sql } } } }),
+    }
+    const was = await state()
+    for (const [name, ask] of Object.entries(doors)) {
+      for (const sql of ['select * from auth.users', 'select encrypted_password from auth.users', 'select secret from auth.mfa_factors', 'select decrypted_secret from vault.decrypted_secrets', 'insert into public.t values (1)', 'commit; insert into public.t values (1)']) {
+        const { text } = await ask(sql)
+        assert.doesNotMatch(text, /\$2[aby]?\$|SEEDSEED|HASHOF|vault-word/, `${name}: ${sql}`)
+      }
+      if (name !== 'asking') assert.match((await ask('select email from auth.users')).text, /anna@example.com/, name)
+    }
+    assert.deepEqual(await state(), was)
+  })
+
   test('many at once leave the rights as they were', async () => {
     const answers = await Promise.all(Array.from({ length: 24 }, (_, n) => (n % 3 ? query(reader, 'select email from auth.users') : query(boss, 'select encrypted_password from auth.users'))))
     assert.deepEqual(answers.map(({ status }) => status), Array(24).fill(200))
@@ -113,7 +133,7 @@ describe('a member who may only look', () => {
     for (const [method, path, body] of [
       ['POST', '/api/platform/pg-meta/default/query', { query: 'select 1 as a' }], ['GET', '/api/platform/auth/default/users'], ['GET', '/api/platform/auth/default/config'], ['GET', '/api/platform/projects/default/logs'], ['GET', '/api/platform/projects/default/logs/chart?search=key'],
       ['GET', '/api/platform/functions/default/items'], ['GET', '/api/platform/functions/default/secrets'], ['GET', '/api/v1/projects/default/api-keys'], ['GET', '/api/platform/projects/default/config/storage-link-key'], ['POST', '/api/platform/projects/default/api-keys/temporary', {}],
-      ['POST', '/api/platform/storage/default/buckets/b/objects/download', { path: 'a' }], ['POST', '/api/platform/storage/default/buckets/b/objects/sign', { path: 'a' }], ['GET', '/api/platform/database/default/export'], ['GET', `${org}/invitations`],
+      ['POST', '/api/platform/storage/default/buckets/b/objects/download', { path: 'a' }], ['POST', '/api/platform/storage/default/buckets/b/objects/sign', { path: 'a' }], ['GET', '/api/platform/database/default/export'], ['POST', '/api/platform/database/default/backups', {}], ['GET', '/api/platform/database/default/backups/a-name'], ['POST', '/api/platform/database/default/backups/restore', {}], ['GET', '/api/platform/profile/access-tokens'], ['GET', '/api/platform/organizations/default/audit'], ['GET', `${org}/invitations`],
       // Other spellings of an address that is closed
       ['GET', '/api/platform/auth/default/%75sers'], ['GET', '/api/platform//auth/default/users'], ['GET', '/api/platform/auth/default/./users'], ['GET', '/api/platform/auth/default/users/'], ['GET', '/api/v1/projects/default/api%2Dkeys'], ['GET', '/v1/projects/default/api-keys'], ['GET', '/api/platform/nothing/like/this'],
     ]) {

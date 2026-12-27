@@ -89,23 +89,34 @@ export const mailbox = async () => {
   }
 }
 
-export const start = async ({ install = true } = {}) => {
+export const start = async ({ install = true, inside = 'localhost' } = {}) => {
   const data = mkdtempSync(join(tmpdir(), 'socket-live-'))
-  const port = await freePort()
-  const url = `http://127.0.0.1:${port}`
   const settings = [mysql ? 'mysql' : 'pgsql', db.hostname, db.port || (mysql ? '3306' : '5432'), db.pathname.slice(1), decodeURIComponent(db.username), decodeURIComponent(db.password)]
   if (install) {
     const emptied = spawnSync('php', [join(here, 'empty.php'), ...settings], { encoding: 'utf8' })
     if (emptied.status !== 0) throw new Error(emptied.stderr || emptied.stdout)
   }
-  const server = spawn('php', ['-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'memory_limit=128M', '-S', `127.0.0.1:${port}`, '-t', join(root, 'public'), join(here, 'router.php')], {
-    env: { ...process.env, SOCKET_DATA: data, SOCKET_ALLOW_LOCAL_REQUESTS: 'localhost', PHP_CLI_SERVER_WORKERS: '4' },
-    stdio: 'ignore',
-    detached: true,
-  })
-  for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
-    if (await fetch(`${url}/install`).then(() => true, () => false)) break
+  let port, url, server
+  // Whoever took the port in between answers in its place: then the server ended, and another port is due
+  const serve = async () => {
+    for (let tries = 0; tries < 5; tries++) {
+      port ??= await freePort()
+      url = `http://127.0.0.1:${port}`
+      server = spawn('php', ['-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'memory_limit=128M', '-S', `127.0.0.1:${port}`, '-t', join(root, 'public'), join(here, 'router.php')], {
+        env: { ...process.env, SOCKET_DATA: data, SOCKET_ALLOW_LOCAL_REQUESTS: inside, PHP_CLI_SERVER_WORKERS: '4' },
+        stdio: process.env.SHOW ? 'inherit' : 'ignore',
+        detached: true,
+      })
+      const ended = () => server.exitCode !== null || server.signalCode !== null
+      for (const until = Date.now() + 10_000; Date.now() < until && !ended(); await new Promise((r) => setTimeout(r, 50))) {
+        if ((await fetch(`${url}/install`).then(() => true, () => false)) && !(await new Promise((r) => setTimeout(() => r(ended()), 20)))) return
+      }
+      if (!ended()) return
+      port = undefined
+    }
+    throw new Error('The test server does not start')
   }
+  await serve()
 
   const send = async (method, path, { body, headers = {}, raw = false } = {}) => {
     const text = body !== undefined && !raw && !(body instanceof FormData)
@@ -140,7 +151,7 @@ export const start = async ({ install = true } = {}) => {
     config,
     /** The code that only somebody with access to the files can read */
     code: () => {
-      for (const folder of [root, join(root, 'public'), data]) {
+      for (const folder of [data, root, join(root, 'public')]) {
         const name = readdirSync(folder).find((name) => name === 'socket-setup-code.php')
         if (name) return readFileSync(join(folder, name), 'utf8').match(/Setup code: (\S+)/)[1]
       }
@@ -163,7 +174,10 @@ export const start = async ({ install = true } = {}) => {
   if (install) {
     await send('GET', '/install')
     const done = await send('POST', '/install/run', { body: form(socket.code()) })
-    if (!done.json?.done) throw new Error(`Socket could not be installed: ${done.text}`)
+    if (!done.json?.done) {
+      socket.stop()
+      throw new Error(`Socket could not be installed: ${done.text}`)
+    }
     const project = config().projects.default
     const with_ = (key, jwt = key) => ({ apikey: key, authorization: `Bearer ${jwt}` })
     Object.assign(socket, {

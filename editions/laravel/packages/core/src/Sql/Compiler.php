@@ -1349,6 +1349,15 @@ final class Compiler
             }
             $outer = $scope;
         }
+        if ($query['k'] === 'select' && $query['from'] === [] && count($query['items']) === 1 && ($query['items'][0]['e']['k'] ?? '') === 'func') {
+            // `select f()` of a function that gives a set of values is the same as `select * from f()`
+            $call = $query['items'][0]['e'];
+            $function = $this->catalog->functions[($call['schema'] ?? 'public').'.'.$call['name']][0] ?? null;
+            if (($function['setof'] ?? false) && $function['table'] === null && $this->catalog->rowOf($function['returns']) === null) {
+                $query['from'] = [['k' => 'fromfunc', 'f' => $call, 'as' => $query['items'][0]['as'] ?? $call['name']]];
+                $query['items'] = [['e' => ['k' => 'star'], 'as' => null]];
+            }
+        }
         $result = match ($query['k']) {
             'select' => $this->simple($query, $outer),
             'set' => $this->setOperation($query, $outer),
@@ -1741,7 +1750,7 @@ final class Compiler
                     'ts', 'tstz' => "cast({$sql} as datetime(6))",
                     'date' => "cast({$sql} as date)",
                     'json', 'array' => $value === null ? 'null' : $this->jsonValue($sql),
-                    'text', 'uuid', 'other' => $value === null ? $sql : "cast({$sql} as char)",
+                    'text', 'uuid', 'other' => "cast({$sql} as char character set utf8mb4)",
                     default => $sql,
                 }).' as '.Db::quote($name);
             }, $names));

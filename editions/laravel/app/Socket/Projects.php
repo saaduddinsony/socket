@@ -25,6 +25,30 @@ final class Projects
         return array_values($this->install->get('projects', []));
     }
 
+    /** @return list<array> those that are no branch of another */
+    public function mains(): array
+    {
+        return array_values(array_filter($this->all(), fn ($entry) => ! isset($entry['branch'])));
+    }
+
+    /** @return array<string,array> the branches of a project, by their refs */
+    public function branches(string $of): array
+    {
+        return array_filter($this->install->get('projects', []), fn ($entry) => ($entry['branch']['of'] ?? null) === $of);
+    }
+
+    /** Changes what is noted about a branch, unless it is gone */
+    public function noteBranch(string $ref, array $about): void
+    {
+        $this->install->change(function (array $config) use ($ref, $about) {
+            if (isset($config['projects'][$ref]['branch'])) {
+                $config['projects'][$ref]['branch'] = ['updated_at' => gmdate('Y-m-d\TH:i:s\Z')] + $about + $config['projects'][$ref]['branch'];
+            }
+
+            return $config;
+        });
+    }
+
     public function has(string $ref): bool
     {
         return isset($this->install->get('projects', [])[$ref]);
@@ -55,7 +79,7 @@ final class Projects
         $base = $this->install->get('url');
         $project = new Project($this->db($entry), [
             'ref' => $ref, 'name' => $entry['name'], 'prefix' => $entry['prefix'], 'jwt_secret' => $entry['jwt_secret'], 'anon_key' => $entry['anon_key'], 'service_key' => $entry['service_key'],
-            'seal_key' => $this->install->get('app_key'), 'url' => $ref === 'default' ? $base : "{$base}/projects/{$ref}", 'data_dir' => $folder, 'id' => crc32($ref), 'created_at' => $entry['created_at'],
+            'seal_key' => $this->install->get('app_key'), 'url' => $ref === 'default' ? $base : "{$base}/projects/{$ref}", 'data_dir' => $folder, 'id' => crc32($ref), 'created_at' => $entry['created_at'], 'branch_of' => $entry['branch']['of'] ?? null,
         ], Install::read("{$folder}/settings.php") ?? [], new Host($this->install));
         if (($entry['step'] ?? 0) < self::latest() || (! $project->db->mysql && ($entry['helpers'] ?? '') !== self::helpers())) {
             // The first request after a new version was uploaded brings the tables up to date
@@ -86,8 +110,8 @@ final class Projects
         return $helpers ??= substr(hash('sha256', \Socket\Core\Support\Resource::text('postgres.sql')), 0, 12);
     }
 
-    /** @param ?array $db a database of its own @return string its ref */
-    public function create(string $name, ?string $ref = null, ?array $db = null): string
+    /** @param ?array $db a database of its own @param ?array $branch what makes it a branch of another project @return string its ref */
+    public function create(string $name, ?string $ref = null, ?array $db = null, ?array $branch = null): string
     {
         $ref ??= $this->freeRef();
         $db ??= $this->ownDatabase($ref);
@@ -97,7 +121,7 @@ final class Projects
         do {
             $prefix = 's'.substr(str_shuffle('abcdefghijkmnpqrstuvwxyz'), 0, 3).'_';
         } while (in_array($prefix, $taken, true));
-        $entry = ['ref' => $ref, 'name' => $name, 'prefix' => $prefix, 'jwt_secret' => $secret, 'anon_key' => $key('anon'), 'service_key' => $key('service_role'), 'created_at' => gmdate('c'), 'step' => 0] + ($db === null ? [] : ['db' => $db]);
+        $entry = ['ref' => $ref, 'name' => $name, 'prefix' => $prefix, 'jwt_secret' => $secret, 'anon_key' => $key('anon'), 'service_key' => $key('service_role'), 'created_at' => gmdate('c'), 'step' => 0] + ($db === null ? [] : ['db' => $db]) + ($branch === null ? [] : ['branch' => $branch]);
         @mkdir($this->install->path("projects/{$ref}"), 0700, true);
         $config = fn () => $this->install->change(function (array $config) use ($ref, $entry) {
             $config['projects'][$ref] = $entry;
@@ -138,7 +162,23 @@ final class Projects
         }
         $db->raw('create database '.Db::quote($name));
 
-        return ['database' => $name] + $main;
+        return ['database' => $name, 'made' => true] + $main;
+    }
+
+    /** A database that Socket made for one project goes with that project */
+    private function dropDatabase(array $entry): void
+    {
+        $config = $entry['db'] ?? [];
+        if (empty($config['made']) || array_filter($this->all(), fn ($other) => $other['ref'] !== $entry['ref'] && ($other['db']['database'] ?? null) === $config['database']) !== []) {
+            return;
+        }
+        unset($this->connections[json_encode($config)]);
+        try {
+            Db::connect($this->install->get('db'))->raw('drop database if exists '.Db::quote($config['database']).' with (force)');
+        } catch (\Throwable $error) {
+            // It is empty by now, so it does no harm where it stays
+            \Illuminate\Support\Facades\Log::error($error->getMessage());
+        }
     }
 
     private function freeRef(): string
@@ -157,15 +197,27 @@ final class Projects
     public function remove(string $ref): void
     {
         $project = $this->find($ref) ?? throw new \Socket\Core\Fail(404, 'not_found', 'Project not found');
+        foreach (array_keys($this->branches($ref)) as $branch) {
+            $this->remove($branch);
+        }
         \Socket\Core\Schema\Setup::remove($project);
+        $entry = $this->install->get('projects')[$ref];
         $this->install->change(function (array $config) use ($ref) {
             unset($config['projects'][$ref]);
 
             return $config;
         });
+        $this->forget($ref);
+        unset($project);
+        $this->dropDatabase($entry);
         // The files are set aside, not wiped: a mistake can be put right by hand
         @rename($this->install->path("projects/{$ref}"), $this->install->path('projects/removed-'.$ref.'-'.gmdate('Ymd-His')));
         $this->forget($ref);
+    }
+
+    public function forgetAll(): void
+    {
+        $this->made = [];
     }
 
     public function forget(string $ref): void

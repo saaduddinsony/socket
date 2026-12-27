@@ -141,7 +141,7 @@ test('with a captcha nobody gets by without solving it', async () => {
 })
 
 test('what does nothing here yet cannot be switched on', async () => {
-  for (const name of ['EXTERNAL_PHONE_ENABLED', 'SAML_ENABLED', 'PASSKEY_ENABLED', 'OAUTH_SERVER_ENABLED', 'MFA_PHONE_ENROLL_ENABLED', 'HOOK_SEND_EMAIL_ENABLED', 'MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED']) {
+  for (const name of ['EXTERNAL_PHONE_ENABLED', 'SAML_ENABLED', 'OAUTH_SERVER_ENABLED', 'MFA_PHONE_ENROLL_ENABLED', 'HOOK_SEND_EMAIL_ENABLED', 'MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED']) {
     const { status, text } = await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { [name]: true } })
     assert.equal(status, 400, name)
     assert.match(text, /not in this edition yet/i)

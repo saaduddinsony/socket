@@ -68,6 +68,18 @@ final class Admin
         if (preg_match('#^/admin/users/([^/]+)/factors$#', $path, $m)) {
             return Reply::json(array_map(Mfa::show(...), $this->users->factors($this->must($m[1])['id'])));
         }
+        if (preg_match('#^/admin/users/([^/]+)/passkeys(?:/([^/]+))?$#', $path, $m)) {
+            $keys = new Passkeys($this->project, $this->settings, $this->users);
+            $user = $this->must($m[1]);
+            if ($method === 'GET' && ! isset($m[2])) {
+                return Reply::json(array_map(Passkeys::show(...), $keys->all($user['id'])));
+            }
+            if ($method === 'DELETE' && isset($m[2])) {
+                $keys->remove($user['id'], $m[2]);
+
+                return Reply::none(204);
+            }
+        }
         if (preg_match('#^/admin/users/([^/]+)/factors/([^/]+)$#', $path, $m) && $method === 'DELETE') {
             return Reply::json((new Mfa($this->project, $this->settings, $this->users))->remove($this->must($m[1])['id'], $m[2]));
         }

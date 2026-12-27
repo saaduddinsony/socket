@@ -16,6 +16,7 @@ import {
 
 import { useBranchCreateMutation } from '@/data/branches/branch-create-mutation'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import { useAppStateSnapshot } from '@/state/app-state'
 
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/
@@ -108,8 +109,9 @@ export const SocketCreateBranchDialog = () => {
             </label>
 
             <p className="text-xs text-foreground-lighter">
-              A running branch uses about 250 MB of memory and counts toward the number of projects
-              this server may hold.
+              {IS_PHP_EDITION
+                ? 'Scheduled jobs and secrets stay behind, so that nothing runs or is sent twice.'
+                : 'A running branch uses about 250 MB of memory and counts toward the number of projects this server may hold.'}
             </p>
           </DialogSection>
           <DialogFooter padding="small">

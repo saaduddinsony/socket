@@ -46,9 +46,15 @@ final class Outside
         if (strtolower($home['host'] ?? '') === $host && ($home['port'] ?? (($home['scheme'] ?? '') === 'https' ? 443 : 80)) === $port) {
             return true;
         }
-        $given = preg_split('/[\s,]+/', strtolower((string) getenv('SOCKET_ALLOW_LOCAL_REQUESTS')), -1, PREG_SPLIT_NO_EMPTY);
 
-        return array_intersect(['1', $host, "{$host}:{$port}", "[{$host}]:{$port}"], $given) !== [] || array_intersect([$host, "{$host}:{$port}", "[{$host}]:{$port}"], self::$allowed) !== [];
+        return array_intersect(['1', $host, "{$host}:{$port}", "[{$host}]:{$port}"], self::places()) !== [];
+    }
+
+    /** @return list<string> the places inside that are open, or "1" among them for all */
+    public static function places(): array
+    {
+        // The switch for all stands in the server's environment alone
+        return [...preg_split('/[\s,]+/', strtolower((string) getenv('SOCKET_ALLOW_LOCAL_REQUESTS')), -1, PREG_SPLIT_NO_EMPTY), ...array_diff(self::$allowed, ['1'])];
     }
 
     /** @return array{0:string,1:string} the host and the address to connect to; the address is empty when any will do */

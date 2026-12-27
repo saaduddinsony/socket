@@ -13,6 +13,9 @@ if ($driver === 'mysql') {
         $db->exec("drop table `{$table}`");
     }
 } else {
+    foreach ($db->query('select quote_ident(datname) from pg_database where starts_with(datname, '.$db->quote("{$name}_").') and pg_has_role(datdba, \'usage\')')->fetchAll(PDO::FETCH_COLUMN) as $other) {
+        $db->exec("drop database {$other} with (force)");
+    }
     $db->exec('drop publication if exists supabase_realtime');
     foreach ($db->query("select quote_ident(nspname) from pg_namespace where nspname !~ '^(pg_|information_schema$|public$)'")->fetchAll(PDO::FETCH_COLUMN) as $schema) {
         $db->exec("drop schema {$schema} cascade");
@@ -20,10 +23,13 @@ if ($driver === 'mysql') {
     foreach ($db->query("select quote_ident(tablename) from pg_tables where schemaname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $table) {
         $db->exec("drop table if exists public.{$table} cascade");
     }
+    foreach ($db->query("select quote_ident(sequencename) from pg_sequences where schemaname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $sequence) {
+        $db->exec("drop sequence if exists public.{$sequence} cascade");
+    }
     foreach ($db->query("select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $function) {
         $db->exec("drop routine if exists {$function} cascade");
     }
-    foreach ($db->query("select quote_ident(typname) from pg_type where typnamespace = 'public'::regnamespace and typtype in ('e', 'd', 'c')")->fetchAll(PDO::FETCH_COLUMN) as $type) {
-        $db->exec("drop type if exists public.{$type} cascade");
+    foreach ($db->query("select t.oid::regtype from pg_type t join pg_namespace n on n.oid = t.typnamespace left join pg_class c on c.oid = t.typrelid where n.nspname = 'public' and (t.typtype in ('e', 'd') or c.relkind = 'c')")->fetchAll(PDO::FETCH_COLUMN) as $type) {
+        $db->exec("drop type if exists {$type} cascade");
     }
 }

@@ -252,6 +252,7 @@ final class Applier
             'alter_table' => $this->alterTable($node),
             'create_index' => $this->createIndex($node),
             'create_enum' => $this->createEnum($node),
+            'create_composite' => $this->createComposite($node),
             'enum_add' => $this->enumAdd($node),
             'enum_rename' => $this->enumRename($node),
             'enum_rename_value' => $this->enumRenameValue($node),
@@ -297,7 +298,7 @@ final class Applier
 
     private function ownSchema(string $schema): void
     {
-        if (! $this->system && Catalog::isReserved($schema)) {
+        if (! $this->system && Catalog::isClosed($schema)) {
             throw new SqlError("The schema \"{$schema}\" belongs to Socket", '42501');
         }
     }
@@ -506,12 +507,12 @@ final class Applier
     {
         $name = $node['name'];
         if (in_array($name, $this->catalog->schemas, true)) {
-            if ($node['if'] || Catalog::isReserved($name)) {
+            if ($node['if'] || Catalog::isClosed($name)) {
                 return;
             }
             throw new SqlError("schema \"{$name}\" already exists", '42P06');
         }
-        if (Catalog::isReserved($name) && ! $this->system) {
+        if (Catalog::isClosed($name) && ! $this->system) {
             // Scripts from Supabase make these if they are not there. They are.
             return;
         }
@@ -539,6 +540,18 @@ final class Applier
             throw new SqlError("type \"{$node['name'][1]}\" already exists", '42710');
         }
         $this->catalog->enums[$key] = $node['values'];
+    }
+
+    /** A composite type is what functions return and what their variables hold. A column cannot have it here. */
+    private function createComposite(array $node): void
+    {
+        $key = $this->key($node['name']);
+        $this->schemaMustExist($node['name'][0] ?? 'public');
+        if (isset($this->catalog->enums[$key]) || isset($this->catalog->types[$key]) || isset($this->catalog->tables[$key])) {
+            throw new SqlError("type \"{$node['name'][1]}\" already exists", '42710');
+        }
+        $this->catalog->composites[$key] = $node['fields'];
+        $this->catalog->types[$key] = 'create type '.Dump::name(...explode('.', $key, 2)).' as ('.implode(', ', array_map(fn ($name, $type) => Dump::id($name).' '.$type, array_keys($node['fields']), $node['fields'])).')';
     }
 
     private function enumMust(array $name): string
@@ -969,7 +982,7 @@ final class Applier
         $table = $this->must($node['name'], false);
         foreach ($node['do'] as $change) {
             if ($change['a'] === 'rls' || $change['a'] === 'nothing' || $change['a'] === 'trigger') {
-                if (Catalog::isReserved($table['schema']) && $change['a'] !== 'nothing' && ! $this->system) {
+                if (Catalog::isClosed($table['schema']) && $change['a'] !== 'nothing' && ! $this->system) {
                     continue;
                 }
             } else {
@@ -2097,9 +2110,25 @@ final class Applier
 
     private const EXTENSIONS = ['pgcrypto', 'uuid-ossp', 'pg_cron', 'pg_net', 'moddatetime', 'citext', 'pgjwt', 'plpgsql', 'supabase_vault', 'pg_stat_statements', 'pg_graphql', 'vector', 'pgmq', 'http'];
 
+    public static function queues(): string
+    {
+        return preg_replace('/^--.*$/m', '', (string) file_get_contents(dirname(__DIR__, 2).'/resources/pgmq.sql'));
+    }
+
     private function createExtension(array $node): void
     {
         $this->catalog->extensions[$node['name']] = ['schema' => $node['schema']];
+        if ($node['name'] === 'pgmq' && ! isset($this->catalog->functions['pgmq.create'])) {
+            $was = $this->system;
+            $this->system = true;
+            try {
+                foreach (Lexer::statements(self::queues()) as $statement) {
+                    $this->step(Parser::statement($statement));
+                }
+            } finally {
+                $this->system = $was;
+            }
+        }
         if (! in_array($node['name'], self::EXTENSIONS, true)) {
             $this->keep('extension', $node['name'], '', 'This extension needs Postgres');
         }
@@ -2162,6 +2191,10 @@ final class Applier
                     $this->dropSchema($name[1], $node);
                     break;
                 case 'type':
+                    if (isset($this->catalog->composites[$key])) {
+                        unset($this->catalog->composites[$key], $this->catalog->types[$key]);
+                        break;
+                    }
                     if (! isset($this->catalog->enums[$key])) {
                         $gone('type');
                         break;
@@ -2233,6 +2266,9 @@ final class Applier
                     $found || $gone('index');
                     break;
                 case 'extension':
+                    if ($name[1] === 'pgmq' && isset($this->catalog->extensions['pgmq'])) {
+                        $this->step(Parser::statement('drop schema pgmq cascade'));
+                    }
                     unset($this->catalog->extensions[$name[1]]);
                     break;
                 case 'sequence':
@@ -2308,7 +2344,7 @@ final class Applier
         foreach ($functions as $key) {
             unset($this->catalog->functions[$key]);
         }
-        foreach (['enums', 'sequences'] as $part) {
+        foreach (['enums', 'types', 'composites', 'sequences'] as $part) {
             $this->catalog->{$part} = array_filter($this->catalog->{$part}, fn ($key) => ! str_starts_with($key, "{$name}."), ARRAY_FILTER_USE_KEY);
         }
         if ($name !== 'public') {

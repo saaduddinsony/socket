@@ -7,8 +7,8 @@ import { anonKey, serviceKey, url } from '../src/env.mjs'
 // the service key only: a visitor's key or a signed-in user's token is refused.
 // An edition without the AI service answers 404, which is a refusal too.
 
-const origin = new URL(url).origin
-const projectPath = new URL(url).pathname.replace(/\/+$/, '')
+// Where Socket lies, which on shared hosting may be a folder of a website, and the project after it
+const [, origin, projectPath] = /^(.*?)(\/projects\/[^/]+)?$/.exec(url.replace(/\/+$/, ''))
 
 const ROUTES = [
   '/api/sources',

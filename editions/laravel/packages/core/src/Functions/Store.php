@@ -139,10 +139,24 @@ final class Store
         return trim($name);
     }
 
-    public function create(array $input): array
+    /**
+     * PHP may read all that this installation holds. So only an owner writes it, signed in to the dashboard:
+     * no other person, no token and no key of a project.
+     */
+    private static function guard(bool $owner, string ...$entries): void
+    {
+        foreach ($entries as $entry) {
+            if (! $owner && Runner::isPhp(['entrypoint' => $entry])) {
+                throw new Fail(403, 'owner_only', 'Only an owner writes or changes functions in PHP, signed in to the dashboard, because such a function can read everything that this installation holds. Everybody else writes functions in TypeScript.');
+            }
+        }
+    }
+
+    public function create(array $input, bool $owner = false): array
     {
         $slug = self::slug($input['slug'] ?? null);
         $entry = self::entrypoint($input['entrypoint'] ?? null);
+        self::guard($owner, $entry);
         $files = self::files($input['files'] ?? null, $entry);
         if ($this->row($slug) !== null) {
             throw self::wrong("There is already a function \"{$slug}\"");
@@ -152,13 +166,14 @@ final class Store
         return $this->get($slug);
     }
 
-    public function update(string $slug, array $input): ?array
+    public function update(string $slug, array $input, bool $owner = false): ?array
     {
         $row = $this->row($slug);
         if ($row === null) {
             return null;
         }
         $entry = array_key_exists('entrypoint', $input) ? self::entrypoint($input['entrypoint']) : $row['entrypoint'];
+        self::guard($owner, $entry, (string) $row['entrypoint']);
         $old = Json::arrays($row['files']);
         $files = array_key_exists('files', $input) || $entry !== $row['entrypoint'] ? self::files($input['files'] ?? $old, $entry) : $old;
         $changed = $files !== $old || $entry !== $row['entrypoint'];
@@ -374,7 +389,7 @@ final class Store
     {
         // The table can be written by whoever may write SQL. Nothing it says leads out of the folder.
         self::files(Json::arrays($row['files']), self::entrypoint($row['entrypoint']));
-        $folder = $this->project->path('functions/'.$row['slug'].'-'.(int) $row['version'].'-'.substr(hash('sha256', $row['id'].$row['files']), 0, 16));
+        $folder = $this->project->path('functions/'.$row['slug'].'-'.(int) $row['version'].'-'.self::fingerprint($row));
         if (is_dir($folder)) {
             return $folder;
         }
@@ -390,7 +405,7 @@ final class Store
             self::wipe($temporary);
         }
         foreach (glob($this->project->path("functions/{$row['slug']}-*"), GLOB_ONLYDIR) ?: [] as $other) {
-            if ($other !== $folder && preg_match('/^'.preg_quote($row['slug'], '/').'-\d+-[0-9a-f]{16}$/', basename($other)) && filemtime($other) < time() - 600) {
+            if ($other !== $folder && preg_match('/^'.preg_quote($row['slug'], '/').'-\d+-[0-9a-f]{16,64}$/', basename($other)) && filemtime($other) < time() - 600) {
                 self::wipe($other);
             }
         }

@@ -72,6 +72,23 @@ final class Host implements Contract
         }
     }
 
+    public function usePrefix(Project $project, string $prefix): void
+    {
+        $this->install->change(function (array $config) use ($project, $prefix) {
+            $config['projects'][$project->ref()]['prefix'] = $prefix;
+
+            return $config;
+        });
+        app(Projects::class)->forget($project->ref());
+    }
+
+    public function newProject(string $name): Project
+    {
+        $projects = app(Projects::class);
+
+        return $projects->find($projects->create($name));
+    }
+
     public function saveSettings(Project $project, array $settings): void
     {
         $path = $this->install->path('projects/'.$project->ref().'/settings.php');

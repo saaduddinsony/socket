@@ -143,6 +143,12 @@ final class Db
         }
     }
 
+    /** The number that MySQL gave the row that was just added */
+    public function lastId(): int
+    {
+        return (int) $this->pdo->lastInsertId();
+    }
+
     /** Runs one statement as it is written, on Postgres, where "?" is an operator too */
     public function raw(string $sql): PDOStatement
     {

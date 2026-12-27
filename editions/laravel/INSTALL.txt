@@ -11,3 +11,12 @@ the folder "socket".
 
 A newer version: upload its zip to the same place and extract it over the old one. Your database,
 files, settings and keys stay as they are.
+
+Functions in TypeScript run only on a server that has Deno. They reach the internet and their own
+project. Deno cannot be kept out of ranges of IPv6 addresses yet, so they stay off on a server with
+an address in an inner network of IPv6. This turns them on there, and lets them reach that network:
+
+  php /path/to/socket/system/artisan.php socket:allow ipv6
+
+Functions in TypeScript do not belong on a server that shares its local network with machines you do
+not trust, because over IPv6 they can reach its neighbours there.

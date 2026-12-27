@@ -21,6 +21,7 @@ import {
   useRestoreToNewProjectMutation,
 } from '@/data/database/self-hosted-backups-query'
 import type { BackupFile } from '@/lib/api/self-hosted/backups'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const when = (backup: BackupFile) => dayjs(backup.createdAt).format('D MMM YYYY, HH:mm')
 const whenMoment = (moment: string) => dayjs(moment).format('D MMM YYYY, HH:mm:ss')
@@ -92,8 +93,9 @@ export const RestoreHereDialog = ({
                 ' The data kept from the restore before this one is removed to make room.'}
             </li>
             <li>
-              The project answers during the restore. At the end its services restart, which takes
-              about a minute.
+              {IS_PHP_EDITION
+                ? 'The project answers during the restore. Anything written while it runs is replaced, so choose a quiet moment. Undo restore brings back the data from just before.'
+                : 'The project answers during the restore. At the end its services restart, which takes about a minute.'}
             </li>
             {isDefaultProject && (
               <li>

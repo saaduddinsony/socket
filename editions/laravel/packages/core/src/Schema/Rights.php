@@ -55,7 +55,7 @@ trait Rights
                 throw new SqlError('relation "'.$key.'" does not exist', '42P01');
             }
             $schema = $this->catalog->tables[$key]['schema'];
-            if (Catalog::isReserved($schema) && ! $this->system) {
+            if (Catalog::isClosed($schema) && ! $this->system) {
                 continue;
             }
             foreach (array_diff($roles, ['public']) as $role) {
@@ -111,7 +111,7 @@ trait Rights
             }
         }
         foreach ($node['names'] as $name) {
-            if (! isset($this->catalog->functions[$this->key($name)]) && ! Catalog::isReserved($name[0] ?? 'public')) {
+            if (! isset($this->catalog->functions[$this->key($name)]) && ! Catalog::isClosed($name[0] ?? 'public')) {
                 throw new SqlError("function {$name[1]} does not exist", '42883');
             }
         }

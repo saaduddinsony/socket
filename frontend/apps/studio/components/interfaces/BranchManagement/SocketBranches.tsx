@@ -12,6 +12,7 @@ import { useBranchDeleteMutation } from '@/data/branches/branch-delete-mutation'
 import { useBranchesQuery } from '@/data/branches/branches-query'
 import { isBranchBeingMade, type SocketBranch } from '@/data/branches/socket-branching'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import { useAppStateSnapshot } from '@/state/app-state'
 
 const formatDate = (value: string | null | undefined) =>
@@ -225,7 +226,9 @@ export const SocketBranches = () => {
           title: `Delete the branch "${toDelete?.name}"`,
           description:
             toDelete?.kind === 'stack'
-              ? 'Its services stop now. Its database and files are kept on the server for 7 days and then removed. Production is not touched.'
+              ? IS_PHP_EDITION
+                ? 'Its tables and every row in them are removed now. This cannot be undone. Production is not touched.'
+                : 'Its services stop now. Its database and files are kept on the server for 7 days and then removed. Production is not touched.'
               : 'Its schema and every row in it are removed now. This cannot be undone. Production is not touched.',
         }}
       />
