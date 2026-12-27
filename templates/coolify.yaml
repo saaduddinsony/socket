@@ -5,7 +5,7 @@ version: '3.8'
 
 services:
   socket:
-    image: ghcr.io/saaduddinsony/powabase-studio:0.9.2
+    image: ghcr.io/saaduddinsony/powabase-studio:0.10.0
     environment:
       - SERVICE_NAME=socket-baas
       - REPO_URL=https://github.com/saaduddinsony/socket

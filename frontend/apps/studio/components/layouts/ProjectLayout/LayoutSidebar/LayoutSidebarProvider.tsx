@@ -63,7 +63,10 @@ export const LayoutSidebarProvider = ({ children }: PropsWithChildren) => {
   // First-entry onboarding: show the welcome modal once per project, then dock
   // the copilot into the side panel.
   const [welcomeSeen, setWelcomeSeen, { isSuccess: isLoadedWelcomeSeen }] = useLocalStorageQuery(
-    LOCAL_STORAGE_KEYS.COPILOT_WELCOME_SEEN(project?.ref ?? ''),
+    // Keyed by the ID that never changes, so a project given a new ID does not greet again
+    LOCAL_STORAGE_KEYS.COPILOT_WELCOME_SEEN(
+      (project as { internal_ref?: string } | undefined)?.internal_ref ?? project?.ref ?? ''
+    ),
     false
   )
   const [showWelcome, setShowWelcome] = useState(false)

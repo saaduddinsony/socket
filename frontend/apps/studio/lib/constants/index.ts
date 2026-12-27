@@ -102,9 +102,11 @@ export const USAGE_APPROACHING_THRESHOLD = 0.75
 
 export const DOCS_URL = process.env.NEXT_PUBLIC_DOCS_URL || 'https://github.com/saaduddinsony/socket'
 
-// Where feedback goes on a self-hosted server: nothing here receives it, so it is
-// written as an issue on the project's repository.
-export const SOCKET_NEW_ISSUE_URL = 'https://github.com/saaduddinsony/socket/issues/new/choose'
+// Where "Feedback" in the header sends people on a self-hosted server. It stays empty, and
+// the Feedback button stays hidden, until Issues is switched on for the repository:
+// before that the address below has no page behind it.
+//   https://github.com/saaduddinsony/socket/issues/new/choose
+export const SOCKET_NEW_ISSUE_URL: string | null = null
 
 export const OPT_IN_TAGS = {
   AI_SQL: 'AI_SQL_GENERATOR_OPT_IN',

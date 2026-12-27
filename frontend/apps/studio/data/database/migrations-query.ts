@@ -18,9 +18,6 @@ export type MigrationsVariables = {
   connectionString?: string | null
 }
 
-export const MIGRATIONS_TABLE_EXISTS_SQL =
-  "select to_regclass('supabase_migrations.schema_migrations') is not null as present"
-
 export async function getMigrations(
   { projectRef, connectionString }: MigrationsVariables,
   signal?: AbortSignal
@@ -28,13 +25,18 @@ export async function getMigrations(
   const sql = getMigrationsSql()
 
   try {
-    // A project that never ran a migration has no such table. Asking for it anyway worked,
-    // but logged a failed request on every visit to the project home.
-    const { result: check } = await executeSql<{ present: boolean }[]>(
-      { projectRef, connectionString, sql: MIGRATIONS_TABLE_EXISTS_SQL, queryKey: ['migrations-table'] },
+    // A project that has never run a migration has no migrations table. Asking first
+    // keeps a failed request out of the browser console on every visit to the home page.
+    const { result: check } = await executeSql(
+      {
+        projectRef,
+        connectionString,
+        sql: `select to_regclass('supabase_migrations.schema_migrations') is not null as "exists"`,
+        queryKey: ['migrations-table'],
+      },
       signal
     )
-    if (check?.[0]?.present === false) return []
+    if ((check as { exists: boolean }[])?.[0]?.exists === false) return []
 
     const { result } = await executeSql(
       { projectRef, connectionString, sql, queryKey: ['migrations'] },

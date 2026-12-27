@@ -34,7 +34,7 @@ export const FeedbackDropdown = ({ className }: { className?: string }) => {
   // receives it, so feedback is written as an issue on the project's repository instead.
   const leaveFeedback = () => {
     if (IS_PLATFORM) return setStage('widget')
-    window.open(SOCKET_NEW_ISSUE_URL, '_blank', 'noopener,noreferrer')
+    if (SOCKET_NEW_ISSUE_URL) window.open(SOCKET_NEW_ISSUE_URL, '_blank', 'noopener,noreferrer')
     setIsOpen(false)
   }
 
@@ -44,6 +44,9 @@ export const FeedbackDropdown = ({ className }: { className?: string }) => {
     org,
     router.query.ref as string | undefined
   )
+
+  // With nowhere to send feedback, the button would be a dead end.
+  if (!IS_PLATFORM && !SOCKET_NEW_ISSUE_URL) return null
 
   return (
     <Popover_Shadcn_

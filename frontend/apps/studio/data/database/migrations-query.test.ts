@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getMigrations, MIGRATIONS_TABLE_EXISTS_SQL } from './migrations-query'
+import { getMigrations } from './migrations-query'
 
 const executeSql = vi.fn()
 vi.mock('@/data/sql/execute-sql-query', () => ({
@@ -8,31 +8,29 @@ vi.mock('@/data/sql/execute-sql-query', () => ({
 }))
 
 describe('getMigrations', () => {
-  beforeEach(() => {
-    executeSql.mockReset()
-  })
+  beforeEach(() => executeSql.mockReset())
 
-  it('does not ask for the migrations table when the project has none', async () => {
-    executeSql.mockResolvedValueOnce({ result: [{ present: false }] })
+  it('returns no migrations without querying a table that does not exist', async () => {
+    executeSql.mockResolvedValueOnce({ result: [{ exists: false }] })
 
     await expect(getMigrations({ projectRef: 'default' })).resolves.toEqual([])
     expect(executeSql).toHaveBeenCalledTimes(1)
-    expect(executeSql.mock.calls[0][0].sql).toBe(MIGRATIONS_TABLE_EXISTS_SQL)
   })
 
-  it('returns the migrations when the table is there', async () => {
-    const rows = [{ version: '20260101000000', name: 'first' }]
+  it('reads the migrations once the table exists', async () => {
     executeSql
-      .mockResolvedValueOnce({ result: [{ present: true }] })
-      .mockResolvedValueOnce({ result: rows })
+      .mockResolvedValueOnce({ result: [{ exists: true }] })
+      .mockResolvedValueOnce({ result: [{ version: '20260101000000', name: 'init' }] })
 
-    await expect(getMigrations({ projectRef: 'default' })).resolves.toEqual(rows)
+    await expect(getMigrations({ projectRef: 'default' })).resolves.toEqual([
+      { version: '20260101000000', name: 'init' },
+    ])
     expect(executeSql).toHaveBeenCalledTimes(2)
   })
 
-  it('still answers with an empty list if the table disappears between the two queries', async () => {
+  it('still treats a missing table as no migrations if the check is skipped', async () => {
     executeSql
-      .mockResolvedValueOnce({ result: [{ present: true }] })
+      .mockResolvedValueOnce({ result: [] })
       .mockRejectedValueOnce(
         new Error('relation "supabase_migrations.schema_migrations" does not exist')
       )

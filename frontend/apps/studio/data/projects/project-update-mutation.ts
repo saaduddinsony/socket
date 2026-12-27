@@ -9,6 +9,8 @@ import type { ResponseError, UseCustomMutationOptions } from '@/types'
 export type ProjectUpdateVariables = {
   ref: string
   name: string
+  /** Self-hosted: the project ID to change to. The ID it has now keeps working. */
+  newRef?: string
 }
 
 export type ProjectUpdateResponse = {
@@ -17,10 +19,11 @@ export type ProjectUpdateResponse = {
   name: string
 }
 
-export async function updateProject({ ref, name }: ProjectUpdateVariables) {
+export async function updateProject({ ref, name, newRef }: ProjectUpdateVariables) {
   const { data, error } = await patch('/platform/projects/{ref}', {
     params: { path: { ref } },
-    body: { name },
+    // `ref` in the body is Socket's own addition to this route
+    body: (newRef ? { name, ref: newRef } : { name }) as { name: string },
   })
   if (error) handleError(error)
   return data
