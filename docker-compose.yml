@@ -399,6 +399,7 @@ services:
       SOCKET_PITR_MAX_GB: ${SOCKET_PITR_MAX_GB:-10}
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
+      SOCKET_GITHUB_API_URL: ${SOCKET_GITHUB_API_URL:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
       # The address at which the database answers from outside, for `supabase db push`.

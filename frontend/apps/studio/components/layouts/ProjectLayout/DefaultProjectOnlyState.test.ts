@@ -56,8 +56,8 @@ describe('heldBackPage', () => {
     // Reports are measured for every project
     expect(heldBackPage('/project/[ref]/observability/database', all)).toBeUndefined()
     expect(heldBackPage('/project/[ref]/observability/database', {})).toBeUndefined()
-    expect(heldBackPage('/project/[ref]/branches', all)).toEqual({ feature: 'Branches' })
-    expect(pageService('/project/[ref]/branches')).toBeUndefined()
+    expect(heldBackPage('/project/[ref]/branches', all)).toBeUndefined()
+    expect(pageService('/project/[ref]/compute')).toBeUndefined()
   })
 
   it('leaves every other page alone', () => {

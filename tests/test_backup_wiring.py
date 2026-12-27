@@ -52,7 +52,7 @@ def test_the_helper_checks_the_caller_before_a_backup_job():
 
 def test_restore_asks_for_the_project_id_and_undo_exists():
     route = (STUDIO / "pages/api/platform/database/[ref]/backups/restore.ts").read_text()
-    assert route.count("body.confirm !== ref") == 2  # restore in place, remove the kept data
+    assert route.count("await confirms(body.confirm, ref)") == 2  # restore in place, remove the kept data
     assert "undoRestore" in route
 
 

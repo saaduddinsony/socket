@@ -1,4 +1,6 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { failAbandonedBranches } from './branching/branches'
+import { syncAllPullRequests } from './branching/pull-requests'
 import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
@@ -73,6 +75,10 @@ export function startScheduler() {
     )
     runFunctionSchedulesIfDue().catch((error) =>
       console.error('Could not run the function schedules:', error)
+    )
+    failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
+    syncAllPullRequests().catch((error) =>
+      console.error('Could not check the pull requests:', error)
     )
   }, TICK)
   shared.__socketScheduler.unref()

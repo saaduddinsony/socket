@@ -134,16 +134,24 @@ export async function pipeTool(tool: RunningTool, destination: Writable) {
  * changes nothing. psql runs in restricted mode, which refuses backslash
  * commands such as `\!`: an uploaded file can run SQL but not shell commands.
  */
-export async function restoreSql(source: Readable, sourceDone: Promise<void> = Promise.resolve()) {
-  const psql = startPgTool('psql', [
-    '--no-psqlrc',
-    '--quiet',
-    '--single-transaction',
-    '--set=ON_ERROR_STOP=1',
-    '--output=/dev/null',
-    `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
-    '--file=-',
-  ])
+export async function restoreSql(
+  source: Readable,
+  sourceDone: Promise<void> = Promise.resolve(),
+  { connectionString }: { connectionString?: string } = {}
+) {
+  const psql = startPgTool(
+    'psql',
+    [
+      '--no-psqlrc',
+      '--quiet',
+      '--single-transaction',
+      '--set=ON_ERROR_STOP=1',
+      '--output=/dev/null',
+      `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
+      '--file=-',
+    ],
+    { connectionString }
+  )
   psql.process.stdout?.resume()
 
   const stdin = psql.process.stdin as Writable
@@ -214,7 +222,11 @@ export async function runSqlScript(sql: string, { dryRun = false }: { dryRun?: b
   // psql sends the script as it reads it, so nothing of it is ever committed:
   // an error ends the session inside the transaction, and the end rolls it back.
   const feed = pipeline(
-    Readable.from([Buffer.from('BEGIN;\n'), Buffer.from(sql, 'utf8'), Buffer.from('\n;\nROLLBACK;\n')]),
+    Readable.from([
+      Buffer.from('BEGIN;\n'),
+      Buffer.from(sql, 'utf8'),
+      Buffer.from('\n;\nROLLBACK;\n'),
+    ]),
     new SqlRestoreFilter(),
     stdin
   )
