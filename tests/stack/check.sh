@@ -442,10 +442,44 @@ listening=$(docker exec "socket-$internal-storage" node -e "
 [ "$listening" = 5000 ] || [ "$listening" = "5000 5001" ] || fail "Storage listens to others on: $listening"
 echo "vectors found by distance, an analytics table made, both kept in the project"
 
+step "GraphQL"
+graphql_answers() {
+  local attempt
+  # The Data API reads the restored database again on its own, which takes a moment
+  for attempt in $(seq 20); do
+    answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+    [ "$(body_of "$answer" | json "d['data']['__typename']" 2>/dev/null)" = Query ] && return 0
+    sleep 2
+  done
+  fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
+echo "GraphQL answers an app"
+
+step "SQL runs as the owner of the project, not as a superuser"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh "$ref" "socket-$internal-db"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh default default-db
+
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
+
+step "Socket's own key comes back when its row in the database is lost"
+records() { docker exec default-db psql -X -U supabase_admin -d postgres -qtAc "$1"; }
+keys=$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")
+[ -n "$keys" ] || fail "there is no key in the database"
+records "delete from _socket_metadata.server_keys"
+docker restart default-studio >/dev/null
+for attempt in $(seq 60); do
+  [ "$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")" = "$keys" ] && break
+  [ "$attempt" -lt 60 ] || fail "the key was not written again"
+  sleep 2
+done
+# The project's keys are sealed with it
+opened=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+[ "$opened" = "$key" ] || fail "the project's key could not be opened with it"
+echo "the key is back, and the project's own keys open with it"
 
 step "Back up the project"
 # A project runs one backup job at a time, and its first scheduled backup may be under way
@@ -476,9 +510,10 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
 storage_json POST /vector/DeleteVectors '{"vectorBucketName":"embeddings","indexName":"docs","keys":["near"]}' >/dev/null
 [ "$(nearest_vectors)" = far ] || fail "a deleted vector is still found"
+
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
@@ -493,6 +528,10 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 [ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
 [ "$(analytics_table)" = id ] || fail "the analytics table is gone after the restore"
+
+graphql_answers "after the restore"
+tests_kept() { SOCKET_JAR=$jar tests/stack/owner-sql.sh "$@" kept; }
+tests_kept "$ref" "socket-$internal-db"
 echo "row, table list, user and vectors are as they were at the backup; the stored files are still there"
 
 step "Restore the same backup from the dashboard, then undo it"
@@ -517,7 +556,7 @@ notes_body() {
   fail "Data API answered $(status_of "$answer")"
 }
 answer=$(sql "update public.notes set body = 'after the backup'")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 # Storage was restarted by the restore above and may need a moment
 for attempt in $(seq 20); do
   answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
@@ -535,6 +574,8 @@ wait_for_job restore
 [ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+graphql_answers "after the restore from the dashboard"
+tests_kept "$ref" "socket-$internal-db"
 answer=$(studio GET "/api/platform/database/$ref/backups")
 [ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
 answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
@@ -593,6 +634,7 @@ for attempt in $(seq 12); do # the schema service starts a little after the Data
 done
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 function_answers
+tests_kept default default-db
 echo "default project restored; the new project is still listed and the server function still answers"
 
 step "Restore the default project from the dashboard, then undo it"

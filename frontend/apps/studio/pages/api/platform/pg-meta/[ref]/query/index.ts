@@ -2,7 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import { pgMetaHeaders } from '@/lib/api/self-hosted/util'
 import apiWrapper from '@/lib/api/apiWrapper'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 import { PgMetaDatabaseError } from '@/lib/api/self-hosted/types'
 
 export default (req: NextApiRequest, res: NextApiResponse) =>
@@ -23,7 +23,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 const handlePost = async (req: NextApiRequest, res: NextApiResponse) => {
   const { query } = req.body
   const headers = pgMetaHeaders(req.headers)
-  const { data, error } = await executeQuery({ query, headers })
+  const { data, error } = await executeProjectSql({ query, headers })
 
   if (error) {
     if (error instanceof PgMetaDatabaseError) {

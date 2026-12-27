@@ -10,6 +10,9 @@ Keys keep working exactly as before. An access token or the service role key in 
 
 ## What you need
 
+- **Socket 0.12.3 or newer.** Older versions gave a connected app more rights in the database
+  than this page says. Update before you connect an app or hand out a token. The version is
+  under Settings, Updates.
 - A dashboard login (`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`), which every install has.
 - **HTTPS.** Your Socket address must start with `https://`, and `API_EXTERNAL_URL` in
   `.env` must say so. Sign-in hands out tokens, so Socket does not offer it over plain
@@ -43,7 +46,9 @@ On the page that opens, check three things before you press Allow:
   including the accounts of your app's users. It cannot change anything.
 - **Writing needs two things:** the address you gave the tool ends in `?read_only=false`,
   and you choose "Read and write" on the consent page. "Read only" is selected unless you
-  change it. With writing, the app can change and delete data and tables and run any SQL.
+  change it. With writing, the app can change and delete data and tables. Its
+  SQL runs as `postgres`, the owner of the project's database, which is not a superuser: it cannot
+  reach the server, Socket's own records or another project.
 - **One project.** A connection is for the project in the address. Its token is refused at
   every other project and at the management API (`/v1`).
 - **It never sees a key.** The app gets a token that works for one hour and a second one to

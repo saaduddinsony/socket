@@ -19,7 +19,7 @@ import {
 } from '@/lib/ai/prompts'
 import { getTools } from '@/lib/ai/tools'
 import apiWrapper from '@/lib/api/apiWrapper'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 
 export const maxDuration = 60
 
@@ -94,7 +94,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
               'Content-Type': 'application/json',
               ...(authorization && { Authorization: authorization }),
             },
-            IS_PLATFORM ? undefined : executeQuery
+            IS_PLATFORM ? undefined : executeProjectSql
           )
         : { result: [] }
 
