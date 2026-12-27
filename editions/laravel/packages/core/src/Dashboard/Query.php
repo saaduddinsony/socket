@@ -8,6 +8,7 @@ use Socket\Core\Project;
 use Socket\Core\Schema\Values;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Sql\Types;
+use Socket\Core\Support\Outside;
 
 /** SQL from the dashboard: the editor's, and what the pages send to show and change things. */
 final class Query
@@ -20,6 +21,14 @@ final class Query
         if (($looks || $this->project->db->mysql) && str_contains($sql, 'pg_temp.count_estimate(') && preg_match('/else \(((?:select count).*)\)\s+end as count/is', $sql, $m)) {
             // The pages ask Postgres for an estimate of a large table. Here the rows are counted.
             $sql = "select ({$m[1]}) as count, false as is_estimate";
+        }
+        // The form for a webhook sends one of these. Told here, its maker need not look for a reason later.
+        if (preg_match_all('/supabase_functions["\']?\s*\.\s*["\']?http_request["\']?\s*\(\s*\'((?:[^\']|\'\')*)\'/i', $sql, $found)) {
+            foreach ($found[1] as $url) {
+                if (($why = Outside::wrong(str_replace("''", "'", $url), $this->project->url())) !== null) {
+                    return Reply::json(['message' => $why, 'code' => '22023', 'formattedError' => "ERROR:  22023: {$why}", 'error' => "ERROR:  22023: {$why}"], 400);
+                }
+            }
         }
         try {
             $engine = $this->project->engine();

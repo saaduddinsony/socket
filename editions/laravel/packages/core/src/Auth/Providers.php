@@ -3,7 +3,7 @@
 namespace Socket\Core\Auth;
 
 use Socket\Core\Fail;
-use Socket\Core\Support\Net;
+use Socket\Core\Support\Outside;
 use Socket\Core\Support\Oidc;
 
 /** Sign-in with an account somewhere else: Google, GitHub and the others, and providers of the owner's own. */
@@ -53,7 +53,7 @@ final class Providers
                 }
                 $found = [];
                 if (($own['provider_type'] ?? '') === 'oidc') {
-                    $found = Net::json('GET', ($own['discovery_url'] ?? '') ?: rtrim((string) $own['issuer'], '/').'/.well-known/openid-configuration') ?? throw new Fail(502, 'unexpected_failure', 'The sign-in provider could not be reached');
+                    $found = Outside::json('GET', ($own['discovery_url'] ?? '') ?: rtrim((string) $own['issuer'], '/').'/.well-known/openid-configuration') ?? throw new Fail(502, 'unexpected_failure', 'The sign-in provider could not be reached');
                     if (rtrim((string) ($found['issuer'] ?? ''), '/') !== rtrim((string) $own['issuer'], '/')) {
                         throw new Fail(500, 'unexpected_failure', 'The sign-in provider names another issuer than its settings do');
                     }
@@ -114,7 +114,7 @@ final class Providers
         if (in_array($name, ['notion', 'x', 'figma', 'zoom', 'bitbucket'], true)) {
             $headers['authorization'] = 'Basic '.base64_encode(rawurlencode($provider['client_id']).':'.rawurlencode($provider['secret']));
         }
-        $tokens = Net::json('POST', $provider['token'], $headers, http_build_query($form));
+        $tokens = Outside::json('POST', $provider['token'], $headers, http_build_query($form));
         if (! is_string($tokens['access_token'] ?? null)) {
             throw $failed('Unable to exchange external code');
         }
@@ -126,14 +126,14 @@ final class Providers
                 $claims['name'] = trim(($user['name']['firstName'] ?? '').' '.($user['name']['lastName'] ?? ''));
             }
         } else {
-            $claims = Net::json('GET', $provider['user'], ['authorization' => "Bearer {$tokens['access_token']}"] + ($name === 'twitch' ? ['client-id' => $provider['client_id']] : []) + ($name === 'notion' ? ['notion-version' => '2022-06-28'] : []));
+            $claims = Outside::json('GET', $provider['user'], ['authorization' => "Bearer {$tokens['access_token']}"] + ($name === 'twitch' ? ['client-id' => $provider['client_id']] : []) + ($name === 'notion' ? ['notion-version' => '2022-06-28'] : []));
         }
         if ($claims === null) {
             throw $failed('Error getting user profile from external provider');
         }
         if ($name === 'github' || $name === 'bitbucket') {
             $address = $name === 'github' ? 'https://api.github.com/user/emails' : 'https://api.bitbucket.org/2.0/user/emails';
-            $mails = Net::json('GET', $address, ['authorization' => "Bearer {$tokens['access_token']}"]) ?? [];
+            $mails = Outside::json('GET', $address, ['authorization' => "Bearer {$tokens['access_token']}"]) ?? [];
             // Only an address the provider has checked says who somebody is
             unset($claims['email']);
             foreach ($mails['values'] ?? $mails as $mail) {
@@ -154,7 +154,7 @@ final class Providers
         if ($provider['jwks'] === null) {
             return null;
         }
-        $keys = Net::json('GET', $provider['jwks'])['keys'] ?? [];
+        $keys = Outside::json('GET', $provider['jwks'])['keys'] ?? [];
         $claims = Oidc::verify($token, $keys);
         if ($claims === null) {
             return null;

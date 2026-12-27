@@ -6,6 +6,7 @@ use Socket\Core\Db\Db;
 use Socket\Core\Project;
 use Socket\Core\Schema\Setup;
 use Socket\Core\Support\Jwt;
+use Socket\Core\Support\Outside;
 
 /** The projects of this install. They share one database, each with names of its own, or have one each. */
 final class Projects
@@ -50,6 +51,7 @@ final class Projects
     {
         $ref = $entry['ref'];
         $folder = $this->install->path("projects/{$ref}");
+        Outside::$allowed = $this->install->get('allowed_inside', []);
         $base = $this->install->get('url');
         $project = new Project($this->db($entry), [
             'ref' => $ref, 'name' => $entry['name'], 'prefix' => $entry['prefix'], 'jwt_secret' => $entry['jwt_secret'], 'anon_key' => $entry['anon_key'], 'service_key' => $entry['service_key'],

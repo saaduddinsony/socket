@@ -26,7 +26,7 @@ before(async () => {
     return say(answer ?? {}, answer === null ? 500 : 200)
   })
   await new Promise((done) => there.listen(0, '127.0.0.1', done))
-  base = `http://127.0.0.1:${there.address().port}`
+  base = `http://localhost:${there.address().port}`
   await settings({ DISABLE_SIGNUP: false, SITE_URL: 'https://app.example.com', URI_ALLOW_LIST: 'https://app.example.com/**', EXTERNAL_KEYCLOAK_ENABLED: true, EXTERNAL_KEYCLOAK_CLIENT_ID: 'this-app', EXTERNAL_KEYCLOAK_SECRET: 'between-us', EXTERNAL_KEYCLOAK_URL: base })
 })
 after(() => {

@@ -8,7 +8,7 @@ use Socket\Core\Engine\Literal;
 use Socket\Core\Fail;
 use Socket\Core\Project;
 use Socket\Core\Support\Json;
-use Socket\Core\Support\Net;
+use Socket\Core\Support\Outside;
 use Socket\Core\Support\Uuid;
 
 /** Asks a function of the app's own before sign-in goes on: one in the database, or an address. */
@@ -32,7 +32,7 @@ final class Hook
                     $signatures[] = 'v1,'.base64_encode(hash_hmac('sha256', "{$id}.{$time}.{$body}", base64_decode($m[1]), true));
                 }
             }
-            $result = Net::request('POST', $uri, ['content-type' => 'application/json', 'webhook-id' => $id, 'webhook-timestamp' => $time, 'webhook-signature' => implode(' ', $signatures)], $body, 5000);
+            $result = Outside::request('POST', $uri, ['content-type' => 'application/json', 'webhook-id' => $id, 'webhook-timestamp' => $time, 'webhook-signature' => implode(' ', $signatures)], $body, 5000, 5_000_000, $this->project->url());
             $answer = $result['status'] >= 200 && $result['status'] < 300 ? (json_decode($result['body'], true) ?? []) : null;
         } else {
             $answer = null;

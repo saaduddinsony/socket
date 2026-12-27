@@ -9,6 +9,7 @@ use Socket\Core\Http\Reply;
 use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Support\Json;
+use Socket\Core\Support\Outside;
 use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
 
@@ -382,6 +383,9 @@ final class Admin
         foreach (['issuer', 'discovery_url', 'authorization_url', 'token_url', 'userinfo_url', 'jwks_uri'] as $field) {
             if (($provider[$field] ?? '') !== '' && ! preg_match('#^https://#', $provider[$field])) {
                 throw new Fail(400, 'validation_failed', "{$field} must be an https address");
+            }
+            if (($provider[$field] ?? '') !== '' && $provider[$field] !== ($all[$at ?? -1][$field] ?? null) && ($why = Outside::wrong($provider[$field], $this->project->url())) !== null) {
+                throw new Fail(400, 'validation_failed', "{$field}: {$why}");
             }
         }
         $now = Time::zulu(Time::now());

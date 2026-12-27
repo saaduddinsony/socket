@@ -10,7 +10,7 @@ use Socket\Core\Project;
 use Socket\Core\Realtime\Feed;
 use Socket\Core\Sql\Lexer;
 use Socket\Core\Storage\Lifecycle;
-use Socket\Core\Support\Net;
+use Socket\Core\Support\Outside;
 use Socket\Core\Support\Time;
 
 /**
@@ -162,8 +162,8 @@ final class Runner
             foreach ((array) json_decode($row['headers'] ?? '{}', true) as $name => $value) {
                 $headers[(string) $name] = is_scalar($value) ? (string) $value : (string) json_encode($value);
             }
-            $answer = Net::request($row['method'], $row['url'], $headers, $row['body'], min(30_000, max(500, (int) $row['timeout_milliseconds'])));
-            if ($answer['status'] === 0 && (int) $row['tries'] + 1 < self::TRIES) {
+            $answer = Outside::request($row['method'], $row['url'], $headers, $row['body'], min(30_000, max(500, (int) $row['timeout_milliseconds'])), 5_000_000, $this->project->url());
+            if ($answer['status'] === 0 && ! isset($answer['refused']) && (int) $row['tries'] + 1 < self::TRIES) {
                 // It stays in the queue, and is taken again in two minutes
                 continue;
             }

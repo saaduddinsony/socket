@@ -145,7 +145,9 @@ describe('a web server that ignores .htaccess', () => {
   })
 
   test('the command for the cron entry works in the package', () => {
-    const run = (...given) => spawnSync('php', [join(host.top, 'system', 'artisan.php'), ...given], { encoding: 'utf8' })
+    // As a host's cron starts it: PHP by its full path, from another folder, with next to no environment and no terminal
+    const php = spawnSync('php', ['-r', 'echo PHP_BINARY;'], { encoding: 'utf8' }).stdout
+    const run = (...given) => spawnSync(php, [join(host.top, 'system', 'artisan.php'), ...given], { encoding: 'utf8', cwd: '/', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'] })
     const [data] = host.data()
     rmSync(join(data, 'projects/default/jobs.cron'), { force: true })
     const { status, stdout, stderr } = run('socket:cron')

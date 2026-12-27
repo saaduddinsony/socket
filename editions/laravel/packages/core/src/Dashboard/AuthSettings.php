@@ -5,6 +5,7 @@ namespace Socket\Core\Dashboard;
 use Socket\Core\Auth\Settings;
 use Socket\Core\Fail;
 use Socket\Core\Project;
+use Socket\Core\Support\Outside;
 
 /** The sign-in settings as the dashboard's forms read and write them. */
 final class AuthSettings
@@ -73,6 +74,13 @@ final class AuthSettings
             $uri = $save["HOOK_{$hook}_URI"] ?? '';
             if ($uri !== '' && ! preg_match('#^(https?|pg-functions)://#', $uri)) {
                 throw new Fail(400, 'invalid_setting', 'A hook is an address that starts with https:// or pg-functions://');
+            }
+        }
+
+        foreach ($save as $name => $value) {
+            // What was there before stays as it is, and is asked about when it is called
+            if (is_string($value) && preg_match('#^HOOK_.+_URI$|^EXTERNAL_.+_URL$#', $name) && preg_match('#^https?:#i', $value) && $value !== ($now[$name] ?? null) && ($why = Outside::wrong($value, $this->project->url())) !== null) {
+                throw new Fail(400, 'invalid_setting', "{$name}: {$why}");
             }
         }
 

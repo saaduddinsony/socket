@@ -58,6 +58,20 @@ Limits on tries of a password or a code count by the visitor's address. Behind C
 takes the address that Cloudflare names. For a proxy of your own, set `SOCKET_PROXY` in the
 environment to its address or range, since a header alone could be sent by anybody.
 
+### Your own network
+
+Webhooks, requests from SQL, sign-in hooks and sign-in providers reach the internet only, and the
+project itself. A shared host's inner network belongs to its other customers too. On a server of
+your own, name the places inside that Socket may reach, such as a Keycloak next to it:
+
+```
+php /path/to/socket/system/artisan.php socket:allow keycloak:8080
+```
+
+`--remove` takes a place off the list, and the command alone shows it. `SOCKET_ALLOW_LOCAL_REQUESTS`
+in the environment holds such places too. A mail server may be anywhere, since most hosts have
+theirs inside.
+
 ## How it works
 
 Everything of a project goes through Socket: the Data API, sign-in, files, live updates and the SQL

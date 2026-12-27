@@ -99,7 +99,7 @@ export const start = async ({ install = true } = {}) => {
     if (emptied.status !== 0) throw new Error(emptied.stderr || emptied.stdout)
   }
   const server = spawn('php', ['-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'memory_limit=128M', '-S', `127.0.0.1:${port}`, '-t', join(root, 'public'), join(here, 'router.php')], {
-    env: { ...process.env, SOCKET_DATA: data, PHP_CLI_SERVER_WORKERS: '4' },
+    env: { ...process.env, SOCKET_DATA: data, SOCKET_ALLOW_LOCAL_REQUESTS: 'localhost', PHP_CLI_SERVER_WORKERS: '4' },
     stdio: 'ignore',
     detached: true,
   })
