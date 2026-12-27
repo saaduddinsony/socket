@@ -100,6 +100,10 @@ and functions in PHP can be switched on. A function in PHP may do all that your 
 in every project. So only an owner switches them on, and a version that somebody else saved, or that
 came with the service key, waits until an owner opens and saves it.
 
+Functions of both kinds are programs, so they open connections by themselves: the rule on your own
+network above does not hold for them. Let only people write functions who may reach what the server
+can reach.
+
 ## What is different
 
 - Whoever has the password of the MySQL database can read past the access rules, because MySQL does
