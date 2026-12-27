@@ -118,7 +118,9 @@ describe('tools: the management API takes access tokens only', () => {
     expect(answer.status).toBe(200)
     expect(answer.json.length).toBeGreaterThan(0)
     for (const project of answer.json) expect(project.ref).toMatch(/^[a-z]{20}$/)
-    expect(answer.json.map((project) => project.socket_ref)).toContain(projectRef)
+    // The list names a project by the ID that never changes, not by the one in its address
+    const own = await management(`/projects/${projectRef}`, { token: accessToken })
+    expect(answer.json.map((project) => project.socket_ref)).toContain(own.json.socket_ref)
   })
 
   test('a read-only token reads, and is refused what changes the database', async (context) => {

@@ -44,15 +44,20 @@ step "Get what the tests need"
 (cd "$here/conformance" && npx -y pnpm@10.24.0 install --frozen-lockfile --silent)
 token=$(studio POST /api/platform/profile/access-tokens '{"name":"contract tests"}' | json "d['token']")
 
-contract() { # name, address, public key, service key
+person=$(env_value DASHBOARD_USERNAME)
+password=$(env_value DASHBOARD_PASSWORD)
+
+contract() { # name, address, public key, service key, more for the test runner
   step "$1"
   (cd "$here/conformance" && SOCKET_URL=$2 SOCKET_ANON_KEY=$3 SOCKET_SERVICE_KEY=$4 \
-    SOCKET_ACCESS_TOKEN=$token SOCKET_DASHBOARD_USERNAME=$(env_value DASHBOARD_USERNAME) \
-    SOCKET_DASHBOARD_PASSWORD=$(env_value DASHBOARD_PASSWORD) npx -y pnpm@10.24.0 test) ||
+    SOCKET_ACCESS_TOKEN=$token SOCKET_DASHBOARD_USERNAME=$person SOCKET_DASHBOARD_PASSWORD=$password \
+    npx -y pnpm@10.24.0 test ${5:+"$5"}) ||
     fail "$1: an app that keeps to the contract would notice a difference"
 }
 contract "The first project keeps to the contract" "$base" "$(env_value ANON_KEY)" "$(env_value SERVICE_ROLE_KEY)"
 keys=$(studio GET "/api/platform/projects/$ref/connection")
+# Sign in with Socket belongs to the server, and it answers only so many apps in an hour
 contract "So does a project of its own" "$base/projects/$ref" \
-  "$(json "d.get('anon_key') or d['anonKey']" <<<"$keys")" "$(json "d['service_role_key']" <<<"$keys")"
+  "$(json "d.get('anon_key') or d['anonKey']" <<<"$keys")" "$(json "d['service_role_key']" <<<"$keys")" \
+  '--exclude=tests/sign-in.test.mjs'
 studio DELETE "/api/platform/projects/$ref" >/dev/null
