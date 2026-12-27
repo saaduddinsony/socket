@@ -91,9 +91,7 @@ export async function readAuthorizeRequest(
 
   const redirectUri = one(query.redirect_uri)
   if (!redirectUri || !redirectMatches(client.redirectUris, redirectUri)) {
-    throw new AuthorizeError(
-      `${client.name} asked to be sent to an address it has not declared.`
-    )
+    throw new AuthorizeError(`${client.name} asked to be sent to an address it has not declared.`)
   }
   if (one(query.response_type) !== 'code') {
     throw new AuthorizeError('The app asked for a kind of sign-in Socket does not offer.')

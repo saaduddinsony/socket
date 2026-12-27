@@ -95,7 +95,12 @@ function isPublicIpv6(ip: string): boolean {
       return embedded(groups[6], groups[7])
     }
   }
-  if (groups[0] === 0x64 && groups[1] === 0xff9b) return embedded(groups[6], groups[7])
+  // NAT64 is only 64:ff9b::/96. The rest of 64:ff9b::/16, the local-use 64:ff9b:1::/48
+  // included, is not public whatever its last 32 bits say
+  if (groups[0] === 0x64 && groups[1] === 0xff9b) {
+    if (!groups.slice(2, 6).every((group) => group === 0)) return false
+    return embedded(groups[6], groups[7])
+  }
   // 6to4 carries an IPv4 address in groups 1 and 2
   if (groups[0] === 0x2002) return embedded(groups[1], groups[2])
   // Only global unicast (2000::/3) is public. That leaves out unique local (fc00::/7),

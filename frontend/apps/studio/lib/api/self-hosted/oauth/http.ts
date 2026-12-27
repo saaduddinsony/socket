@@ -34,9 +34,18 @@ export function neverStored(res: NextApiResponse) {
   res.setHeader('Pragma', 'no-cache')
 }
 
-/** Who is calling, for counting. The address the gateway saw, not one the caller made up. */
-export const callerKey = (req: NextApiRequest) =>
-  callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress).peer
+/**
+ * Who is calling, for counting registrations. Both the address the caller claims and the one
+ * the gateway saw: behind a second proxy every caller shares the address the gateway saw, and
+ * counting by that alone would let one stranger use up the allowance of everybody.
+ */
+export const callerKey = (req: NextApiRequest) => {
+  const { claimed, peer } = callerAddresses(
+    req.headers['x-forwarded-for'],
+    req.socket?.remoteAddress
+  )
+  return `${claimed.slice(0, 64)}|${peer.slice(0, 64)}`
+}
 
 export const notOffered = (res: NextApiResponse) =>
   res.status(404).json({ error: 'not_found', error_description: 'Sign-in is not offered here' })

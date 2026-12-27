@@ -12,8 +12,7 @@ const HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$|^\[[0-9a-f:]+\](
 const isLoopbackName = (hostname: string) =>
   hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
 
-function configuredOrigin(): URL | null {
-  const value = process.env.SUPABASE_PUBLIC_URL
+function originOf(value: string | undefined): URL | null {
   if (!value) return null
   try {
     const url = new URL(value)
@@ -29,11 +28,15 @@ function configuredOrigin(): URL | null {
  * The configured public address (API_EXTERNAL_URL) is used whenever the request came in under
  * its name, because a gateway in front may not pass on whether the outside connection was
  * HTTPS. A request under another name (a domain pointed at the dashboard) is described by
- * what the proxy in front said about it.
+ * what the proxy in front said about it. Setting SOCKET_SIGN_IN_URL fixes the address.
  */
 export function publicOrigin(headers: RequestHeaders): string | null {
+  // A server behind a cache or a proxy that passes on host headers it did not check can fix
+  // its address: then nothing a caller sends decides where sign-in points
+  const fixed = originOf(process.env.SOCKET_SIGN_IN_URL)
+  if (fixed) return fixed.origin
   const host = (first(headers['x-forwarded-host']) ?? first(headers.host))?.toLowerCase()
-  const configured = configuredOrigin()
+  const configured = originOf(process.env.SUPABASE_PUBLIC_URL)
   if (configured && (!host || hostnameOf(host) === configured.hostname)) return configured.origin
   if (!host || !HOST.test(host)) return configured?.origin ?? null
   const proto = first(headers['x-forwarded-proto'])?.toLowerCase() === 'https' ? 'https' : 'http'

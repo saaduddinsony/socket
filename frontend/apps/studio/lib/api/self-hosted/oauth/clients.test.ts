@@ -72,7 +72,7 @@ describe('an app that names itself by an address', () => {
       client_name: 'Claude',
       redirect_uris: ['https://claude.ai/cb'],
     }
-    expect(clientFromMetadata(CLAUDE, doc, 'metadata')).toMatchObject({
+    expect(clientFromMetadata(CLAUDE, doc, 'known')).toMatchObject({
       id: CLAUDE,
       name: 'Claude',
       host: 'claude.ai',
@@ -184,5 +184,43 @@ describe('an app that registers itself', () => {
     [null],
   ])('refuses %j', (body) => {
     expect(() => normalizeRegistration(body)).toThrow(InvalidClientError)
+  })
+})
+
+describe('names of apps Socket cannot recognise', () => {
+  const doc = (name: string) => ({
+    client_id: 'https://apps.example.com/app.json',
+    client_name: name,
+    redirect_uris: ['https://apps.example.com/callback'],
+  })
+
+  it.each(['Claude', 'claude code', 'CLAUDE  Desktop', 'Ｃｌａｕｄｅ', 'Claude-Code (official)'])(
+    'does not show %s for an app that is not the recognised one',
+    (name) => {
+      expect(
+        clientFromMetadata('https://apps.example.com/app.json', doc(name), 'metadata').name
+      ).toBe('apps.example.com')
+      expect(
+        normalizeRegistration({ client_name: name, redirect_uris: ['http://localhost/callback'] })
+          .name
+      ).toBe('An app')
+    }
+  )
+
+  it('keeps other names, and the name of the recognised app itself', () => {
+    expect(
+      clientFromMetadata('https://apps.example.com/app.json', doc('Cursor'), 'metadata').name
+    ).toBe('Cursor')
+    expect(
+      normalizeRegistration({ client_name: 'My tool', redirect_uris: ['http://localhost/cb'] }).name
+    ).toBe('My tool')
+    const claude = 'https://claude.ai/oauth/mcp-oauth-client-metadata'
+    expect(
+      clientFromMetadata(
+        claude,
+        { client_id: claude, client_name: 'Claude', redirect_uris: ['https://claude.ai/cb'] },
+        'known'
+      ).name
+    ).toBe('Claude')
   })
 })

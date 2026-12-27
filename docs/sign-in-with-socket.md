@@ -93,8 +93,22 @@ descriptions ships with Socket, so a server without internet access can still si
 in.
 
 An app can register itself without a login. That gives it an ID and nothing else: a person
-still has to approve it. Registrations are limited to 10 an hour per caller, 500 in all,
-and one that was never approved is removed after a day.
+still has to approve it. Registrations are limited to 10 an hour per caller. Socket keeps
+500 of them: one that was never approved is removed after a day, or sooner when room is
+needed. An app that Socket does not recognise cannot show the name of one it does, such as
+Claude: the consent page then shows the app's address, or "An app".
+
+Besides the tables, a connection can read the project's logs, its address and its public
+key. The consent page says so.
+
+Socket ties a connection to the dashboard login that approved it. It does this with a
+random number kept in a small file in Studio's own storage, not in the database, so
+neither the database nor a backup of it holds anything the dashboard password could be
+worked out from.
+
+If a cache or a proxy you do not control sits in front of the server, set
+`SOCKET_SIGN_IN_URL` in `.env` to the server's public address. Sign-in then uses only that
+address, whatever a request says.
 
 ## Listing in Claude's directory
 

@@ -106,6 +106,24 @@ export function cleanClientName(value: unknown, fallback: string): string {
   return name || fallback
 }
 
+const plainName = (name: string) =>
+  name
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '')
+
+/**
+ * True when an app that Socket cannot recognise calls itself like one it can ("Claude",
+ * "claude code", "Claude Desktop"). Such a name is not shown: the consent page would read as
+ * if the real app were asking.
+ */
+export function usesKnownName(name: string): boolean {
+  const plain = plainName(name)
+  return Object.values(KNOWN_CLIENTS).some(({ client_name }) =>
+    plain.startsWith(plainName(client_name))
+  )
+}
+
 /** Checks a Client ID Metadata Document that was read from `url`. */
 export function clientFromMetadata(url: string, document: unknown, kind: ClientKind): OAuthClient {
   if (typeof document !== 'object' || document === null || Array.isArray(document)) {
@@ -129,7 +147,9 @@ export function clientFromMetadata(url: string, document: unknown, kind: ClientK
     throw new InvalidClientError('The app description lists a return address that is not allowed')
   }
   const host = new URL(url).hostname
-  return { id: url, name: cleanClientName(doc.client_name, host), kind, redirectUris: uris, host }
+  const claimed = cleanClientName(doc.client_name, host)
+  const name = kind !== 'known' && usesKnownName(claimed) ? host : claimed
+  return { id: url, name, kind, redirectUris: uris, host }
 }
 
 /**
@@ -250,5 +270,9 @@ export function normalizeRegistration(body: unknown): { name: string; redirectUr
   ) {
     throw new InvalidClientError('Only authorization_code and refresh_token are offered')
   }
-  return { name: cleanClientName(input.client_name, 'An app'), redirectUris: [...new Set(uris)] }
+  // A registered app is never a recognised one, so it cannot carry the name of one. It is
+  // not refused, because older versions of real apps register themselves under their name.
+  const claimed = cleanClientName(input.client_name, 'An app')
+  const name = usesKnownName(claimed) ? 'An app' : claimed
+  return { name, redirectUris: [...new Set(uris)] }
 }

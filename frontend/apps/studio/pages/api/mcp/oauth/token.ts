@@ -1,19 +1,18 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 import {
-  callerKey,
   neverStored,
   notOffered,
   openToBrowsers,
   signInOrigin,
 } from '@/lib/api/self-hosted/oauth/http'
-import { allowCall } from '@/lib/api/self-hosted/oauth/rate-limit'
 import { exchangeToken, TokenError } from '@/lib/api/self-hosted/oauth/server'
 
 /**
  * The token address. An app trades the one-time code from a sign-in, or a refresh token, for
  * a new pair of tokens. It needs no login: the code, the PKCE verifier and the refresh token
- * are the proof.
+ * are the proof. Calls are not counted: the secrets are too long to guess, and a count could
+ * be used by a stranger to lock real apps out.
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   openToBrowsers(res)
@@ -26,13 +25,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const origin = signInOrigin(req)
   if (!origin) return notOffered(res)
-
-  if (!allowCall('token', callerKey(req))) {
-    res.setHeader('Retry-After', '60')
-    return res
-      .status(429)
-      .json({ error: 'slow_down', error_description: 'Too many requests. Try again in a minute.' })
-  }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {}
   try {

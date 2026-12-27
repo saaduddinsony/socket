@@ -12,7 +12,7 @@ import {
   openToBrowsers,
   signInOrigin,
 } from '@/lib/api/self-hosted/oauth/http'
-import { allowCall } from '@/lib/api/self-hosted/oauth/rate-limit'
+import { allowRegistration } from '@/lib/api/self-hosted/oauth/rate-limit'
 import { saveRegisteredClient } from '@/lib/api/self-hosted/oauth/store'
 
 /**
@@ -30,7 +30,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
   if (!signInOrigin(req)) return notOffered(res)
 
-  if (!allowCall('register', callerKey(req))) {
+  if (!allowRegistration(callerKey(req))) {
     res.setHeader('Retry-After', '3600')
     return res.status(429).json({
       error: 'slow_down',
@@ -45,7 +45,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(503).json({
         error: 'temporarily_unavailable',
         error_description:
-          'This server has registered as many apps as it keeps. Try again tomorrow.',
+          'This server has as many registered apps in use as it keeps. Disconnect one first.',
       })
     }
     return res.status(201).json({

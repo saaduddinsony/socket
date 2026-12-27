@@ -35,6 +35,8 @@ describe('which addresses count as the public internet', () => {
     '::ffff:10.1.2.3',
     '::ffff:a9fe:a9fe', // 169.254.169.254 written in hex
     '64:ff9b::a00:1', // NAT64 of 10.0.0.1
+    '64:ff9b:1::808:808', // local-use NAT64, whatever the last 32 bits are
+    '64:ff9b:0:1::808:808',
     '2002:7f00:1::', // 6to4 of 127.0.0.1
     '2001:db8::1',
     '2001::1', // Teredo

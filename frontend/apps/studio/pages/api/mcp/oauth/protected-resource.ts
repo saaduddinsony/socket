@@ -1,6 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
-import { notOffered, openToBrowsers, signInOrigin } from '@/lib/api/self-hosted/oauth/http'
+import {
+  neverStored,
+  notOffered,
+  openToBrowsers,
+  signInOrigin,
+} from '@/lib/api/self-hosted/oauth/http'
 import { projectOfMcpPath, protectedResourceMetadata } from '@/lib/api/self-hosted/oauth/urls'
 
 /**
@@ -20,6 +25,8 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
   const ref = path === '' ? 'default' : projectOfMcpPath(`/${path}`)
   if (!ref) return notOffered(res)
 
-  res.setHeader('Cache-Control', 'public, max-age=300')
+  // Built from the address of the request, so a cache in front must never hand one caller's
+  // answer to another
+  neverStored(res)
   return res.status(200).json(protectedResourceMetadata(origin, ref))
 }

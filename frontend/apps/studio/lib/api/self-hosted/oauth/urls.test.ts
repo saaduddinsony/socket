@@ -22,6 +22,15 @@ describe('the address this server is reached at', () => {
     expect(publicOrigin({})).toBe('https://socket.example.com')
   })
 
+  it('uses the fixed address, whatever the request says, when one is set', () => {
+    vi.stubEnv('SOCKET_SIGN_IN_URL', 'https://socket.example.com/')
+    expect(publicOrigin({ 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https' })).toBe(
+      'https://socket.example.com'
+    )
+    expect(publicOrigin({ host: 'evil.example' })).toBe('https://socket.example.com')
+    vi.unstubAllEnvs()
+  })
+
   it('follows the request for another domain pointed at the dashboard', () => {
     vi.stubEnv('SUPABASE_PUBLIC_URL', 'https://api.example.com')
     expect(

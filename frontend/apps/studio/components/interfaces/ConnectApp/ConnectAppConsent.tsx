@@ -37,9 +37,14 @@ function sentRequest(): Record<string, string> {
 const whoMadeIt = (app: ConsentDetails['app']) => {
   if (app.kind === 'known') return `Recognised: this is ${app.name}, described at ${app.host}.`
   if (app.kind === 'metadata') {
-    return `That is what it calls itself, in a description at ${app.host}. Socket cannot confirm who made it.`
+    // Shown by its address when it gave no name, or one that belongs to a recognised app
+    return app.name === app.host
+      ? `Its description is at ${app.host}. Socket cannot confirm who made it.`
+      : `That is what it calls itself, in a description at ${app.host}. Socket cannot confirm who made it.`
   }
-  return 'That is what it calls itself. It registered itself with this server, and Socket cannot confirm who made it.'
+  return app.name === 'An app'
+    ? 'It registered itself with this server, and Socket cannot confirm who made it.'
+    : 'That is what it calls itself. It registered itself with this server, and Socket cannot confirm who made it.'
 }
 
 /**
@@ -199,7 +204,7 @@ const Choice = ({
 )
 
 const READS =
-  'It can read every table of this project and all the data in them, including the accounts of your users. It cannot change anything.'
+  "It can read every table of this project and all the data in them, including the accounts of your users, and also the project's logs, its address and its public key. It cannot change anything."
 
 const Consent = ({
   details,

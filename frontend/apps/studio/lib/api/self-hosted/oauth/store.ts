@@ -352,21 +352,33 @@ export async function saveRegisteredClient(client: {
   redirectUris: string[]
 }): Promise<boolean> {
   await ensureOAuthSchema()
-  // Registering needs no login, so the table has a ceiling, and registrations that never
-  // led to a connection are dropped after a day
+  // Registering needs no login, so the table has a ceiling. Registrations that never led to
+  // a connection are dropped after a day, and at the ceiling the oldest of them makes room
+  // at once, so that a flood of made-up registrations cannot keep real apps out.
   const { data, error } = await executeQuery<{ client_id: string }>({
     query: `
-      WITH swept AS (
+      WITH unused AS (
+        SELECT r.client_id, r.created_at,
+               row_number() OVER (ORDER BY r.created_at DESC, r.client_id) AS position
+        FROM _socket_metadata.app_clients r
+        WHERE NOT EXISTS (
+          SELECT 1 FROM _socket_metadata.app_connections c
+          WHERE c.client_id = r.client_id AND c.revoked_at IS NULL
+        )
+      ),
+      in_use AS (
+        SELECT count(*) AS n FROM _socket_metadata.app_clients r
+        WHERE r.client_id NOT IN (SELECT client_id FROM unused)
+      ),
+      swept AS (
         DELETE FROM _socket_metadata.app_clients r
-        WHERE r.created_at < NOW() - INTERVAL '1 day'
-          AND NOT EXISTS (
-            SELECT 1 FROM _socket_metadata.app_connections c
-            WHERE c.client_id = r.client_id AND c.revoked_at IS NULL
-          )
+        USING unused u, in_use
+        WHERE r.client_id = u.client_id
+          AND (u.created_at < NOW() - INTERVAL '1 day' OR (in_use.n < $4 AND in_use.n + u.position >= $4))
       )
       INSERT INTO _socket_metadata.app_clients (client_id, client_name, redirect_uris)
       SELECT $1, $2, $3::text[]
-      WHERE (SELECT count(*) FROM _socket_metadata.app_clients) < $4
+      FROM in_use WHERE in_use.n < $4
       RETURNING client_id
     `,
     parameters: [client.id, client.name, client.redirectUris, MAX_REGISTERED_CLIENTS],

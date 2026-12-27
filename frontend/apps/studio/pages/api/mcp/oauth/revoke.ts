@@ -1,13 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 import {
-  callerKey,
   neverStored,
   notOffered,
   openToBrowsers,
   signInOrigin,
 } from '@/lib/api/self-hosted/oauth/http'
-import { allowCall } from '@/lib/api/self-hosted/oauth/rate-limit'
 import { revokeConnectionOfToken } from '@/lib/api/self-hosted/oauth/store'
 
 /**
@@ -23,10 +21,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: 'invalid_request', error_description: 'Use POST' })
   }
   if (!signInOrigin(req)) return notOffered(res)
-  if (!allowCall('token', callerKey(req))) {
-    res.setHeader('Retry-After', '60')
-    return res.status(429).json({ error: 'slow_down' })
-  }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {}
   const token = Array.isArray(body.token) ? body.token[0] : body.token
