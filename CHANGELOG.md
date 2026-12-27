@@ -49,6 +49,11 @@ the Studio image and run `docker compose up -d`. The update button does both.
   API address answers in Prometheus format: processor, memory, disk, database size and
   connections, and requests, errors and response time per service. It takes the service
   key only, as `Authorization: Bearer <service key>`.
+- **New: send logs on to other tools.** Observability > Logs > "Send to other tools" takes
+  an address, a format (a JSON list over HTTP, or Grafana Loki) and the headers or user
+  name and password the tool wants. New lines follow every few seconds, without keys in
+  them; a tool that was down gets what it missed, up to a day back. Each destination can
+  be tested, paused and removed. Up to 10 per project.
 - The MCP `get_logs` tool now answers from the same logs. `SOCKET_LOGS=off` turns
   collecting off.
 

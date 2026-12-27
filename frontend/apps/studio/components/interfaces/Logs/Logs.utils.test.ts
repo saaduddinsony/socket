@@ -57,3 +57,14 @@ describe('Logs.utils', () => {
     ).toBe('t1 db ERROR boom')
   })
 })
+
+describe('destinationState', () => {
+  it('says the most important thing about a destination', async () => {
+    const { destinationState } = await import('./Logs.utils')
+    const base = { enabled: true, lastError: null, linesSent: 0 }
+    expect(destinationState(base).tone).toBe('waiting')
+    expect(destinationState({ ...base, linesSent: 5 }).label).toBe('Sending')
+    expect(destinationState({ ...base, lastError: 'answered 401' }).tone).toBe('failing')
+    expect(destinationState({ ...base, enabled: false, lastError: 'x' }).label).toBe('Paused')
+  })
+})

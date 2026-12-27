@@ -90,3 +90,22 @@ def test_metrics_address_takes_the_service_key_only():
     route = (OSS / "frontend/apps/studio/pages/api/socket/v1/metrics.ts").read_text()
     assert "needs: 'service'" in route
     assert "currentStack().ref !== 'default'" in route
+
+
+def test_destinations_keep_their_keys_on_the_server():
+    """A destination's headers are keys of other services. The dashboard gets their names
+    only, app users cannot read the table, and a destination cannot pass them on by
+    answering with a redirect."""
+    drains = (OSS / "frontend/apps/studio/lib/api/self-hosted/log-drains.ts").read_text()
+    assert "REVOKE ALL ON _socket_metadata.log_drains FROM PUBLIC, anon, authenticated" in drains
+    assert "headerNames: Object.keys(row.headers" in drains
+    assert "redirect: 'manual'" in drains
+    assert "own log store" in drains
+
+
+def test_destination_routes_ask_for_the_dashboard_login():
+    routes = OSS / "frontend/apps/studio/pages/api/platform/projects/[ref]/logs/destinations"
+    files = sorted(routes.rglob("*.ts"))
+    assert len(files) == 3
+    for file in files:
+        assert "apiWrapper(req, res, handler)" in file.read_text(), file

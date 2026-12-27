@@ -138,6 +138,11 @@ describe('buildRecord', () => {
     expect(record(line('/api/platform/projects/default/logs/chart'))).toBeNull()
     expect(record(line('/_next/static/chunks/main.js'))).toBeNull()
     // Failures and everything else stay
+    expect(
+      record(
+        '10.0.0.1 - - [x] "POST /api/platform/projects/default/logs/destinations HTTP/1.1" 201 5 "-" "-"'
+      )
+    ).not.toBeNull()
     expect(record(line('/api/platform/projects/default/logs', 500))).not.toBeNull()
     expect(record(line('/api/platform/projects/default/settings'))).not.toBeNull()
     expect(record(line('/rest/v1/logs'))).not.toBeNull()

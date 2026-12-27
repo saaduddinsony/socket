@@ -99,3 +99,53 @@ export function linesAsText(lines: LogLine[]) {
     .map((line) => `${line.time} ${line.service} ${line.level.toUpperCase()} ${line.message}`)
     .join('\n')
 }
+
+// ---------------------------------------------------------------------------
+// Destinations: other tools the logs are sent on to
+// ---------------------------------------------------------------------------
+
+export type { LogDrain, LogDrainKind } from '@/lib/api/self-hosted/log-drains'
+
+export const DESTINATION_KINDS = {
+  http: {
+    label: 'JSON over HTTP',
+    hint: 'A JSON list of lines is posted to the address. Datadog, Better Stack, Axiom, Vector and most other log tools take this.',
+    placeholder: 'https://logs.example.com/ingest',
+  },
+  loki: {
+    label: 'Grafana Loki',
+    hint: "Lines are posted in Loki's push format. The address ends in /loki/api/v1/push.",
+    placeholder: 'https://loki.example.com/loki/api/v1/push',
+  },
+} as const
+
+export const destinationsUrl = (ref: string, rest = '') =>
+  `/api/platform/projects/${encodeURIComponent(ref)}/logs/destinations${rest}`
+
+/** For the calls that change something. */
+export async function sendJson<T>(url: string, method: string, body: unknown = {}): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const answer = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new Error(
+      answer?.error?.message ?? answer?.message ?? `The server answered ${response.status}`
+    )
+  }
+  return answer as T
+}
+
+/** What the list says about a destination, in the order that matters to the reader. */
+export function destinationState(destination: {
+  enabled: boolean
+  lastError: string | null
+  linesSent: number
+}): { label: string; tone: 'ok' | 'paused' | 'failing' | 'waiting' } {
+  if (!destination.enabled) return { label: 'Paused', tone: 'paused' }
+  if (destination.lastError) return { label: 'Not getting through', tone: 'failing' }
+  if (destination.linesSent === 0) return { label: 'Waiting for the first lines', tone: 'waiting' }
+  return { label: 'Sending', tone: 'ok' }
+}

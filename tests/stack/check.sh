@@ -107,6 +107,46 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/socket/v1/metrics")
 [ "$code" = 401 ] || fail "no key got $code from the metrics address"
 echo "$(grep -c '^socket_' <<<"$metrics") measurements, closed to everything but the service key"
 
+step "Logs are sent on to another tool, and only signed in"
+# The Data API of this stack plays the other tool: Loki's format is one JSON object, which fits a table
+sql() { studio POST /api/platform/pg-meta/default/query "$(python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1]}))' "$1")"; }
+answer=$(sql "create table if not exists public.stackcheck_log_lines (streams jsonb); notify pgrst, 'reload schema';")
+[ "$(status_of "$answer")" = 200 ] || fail "could not make the table that receives lines: $(body_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/platform/projects/default/logs/destinations")
+[ "$code" = 401 ] || fail "adding a destination answered $code without the dashboard login"
+answer=$(studio POST /api/platform/projects/default/logs/destinations \
+  '{"name":"check","kind":"http","url":"http://logs:9428/insert/jsonline"}')
+[ "$(status_of "$answer")" = 400 ] || fail "the log store itself was taken as a destination: $(status_of "$answer")"
+answer=$(studio POST /api/platform/projects/default/logs/destinations "$(python3 -c '
+import json, sys
+print(json.dumps({"name": "Stack check", "kind": "loki", "url": "http://kong:8000/rest/v1/stackcheck_log_lines",
+                  "headers": {"apikey": sys.argv[1], "Authorization": "Bearer " + sys.argv[1]}}))' "$service")")
+[ "$(status_of "$answer")" = 201 ] || fail "adding a destination answered $(status_of "$answer"): $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the destination's key came back to the dashboard"
+drain=$(body_of "$answer" | json "d['id']")
+for attempt in $(seq 10); do # the Data API needs a moment to see the new table
+  answer=$(studio POST "/api/platform/projects/default/logs/destinations/$drain/test" '{}')
+  [ "$(body_of "$answer" | json "d['delivered']")" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the test line did not get through: $(body_of "$answer")"
+  sleep 2
+done
+marker=stackcheck$RANDOM$RANDOM
+curl -sS -o /dev/null "$base/rest/v1/?apikey=$anon&$marker=1"
+for attempt in $(seq 30); do
+  received=$(curl -sS -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/stackcheck_log_lines?select=streams")
+  grep -q "$marker" <<<"$received" && break
+  [ "$attempt" -lt 30 ] || fail "the line never reached the other tool: $(body_of "$(studio GET /api/platform/projects/default/logs/destinations)")"
+  sleep 3
+done
+! grep -qF "$anon" <<<"$received" || fail "a key was sent on to the other tool"
+answer=$(studio GET /api/platform/projects/default/logs/destinations)
+[ "$(body_of "$answer" | json "d['destinations'][0]['linesSent'] > 0")" = True ] || fail "the sent lines were not counted: $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the destination's key is readable in the list"
+answer=$(studio DELETE "/api/platform/projects/default/logs/destinations/$drain")
+[ "$(status_of "$answer")" = 200 ] || fail "removing the destination answered $(status_of "$answer")"
+sql "drop table if exists public.stackcheck_log_lines; notify pgrst, 'reload schema';" >/dev/null
+echo "the line arrived in Loki's format, without keys, and the destination's own key stays on the server"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac

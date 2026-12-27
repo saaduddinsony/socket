@@ -147,9 +147,9 @@ function levelFromText(text) {
 const DASHBOARD_NOISE =
   /^\/(api\/platform\/projects\/[^/]+\/logs(\/|$)|_next\/(static|image)\/|monaco-editor\/|favicon\/|img\/)/
 
-/** A gateway line that is not worth keeping. Failed requests are always kept. */
-export function isDashboardNoise(path, status) {
-  return status < 400 && DASHBOARD_NOISE.test(path)
+/** A gateway line that is not worth keeping. Failed requests and changes are always kept. */
+export function isDashboardNoise(method, path, status) {
+  return method === 'GET' && status < 400 && DASHBOARD_NOISE.test(path)
 }
 
 /** The project a gateway request belongs to, read from its address. */
@@ -250,7 +250,7 @@ export function buildRecord({ line, service, project, time, stream, previousLeve
     if (access) {
       const [, client, method, address, status, bytes, agent] = access
       const path = pathOnly(address)
-      if (service === 'kong' && isDashboardNoise(path, Number(status))) return null
+      if (service === 'kong' && isDashboardNoise(method, path, Number(status))) return null
       fields = { client, method, path, status }
       if (bytes !== '-') fields.bytes = bytes
       if (agent && agent !== '-') fields.user_agent = agent

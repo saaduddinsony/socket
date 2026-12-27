@@ -52,6 +52,7 @@ export const LOGS_NOT_ANSWERING =
   'The log service is not answering. Check that the `logs` container is running: docker compose ps logs'
 
 const SERVICE_NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/
+const NANO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/
 const HIDDEN_FIELDS = new Set([
   '_stream',
   '_stream_id',
@@ -94,7 +95,7 @@ export function buildLogFilter({ projectRef, services, levels, search, before }:
   if (!/^[a-z0-9-]{1,40}$/.test(projectRef)) throw new Error('That is not a project ID')
   const parts = [`project:=${quote(projectRef)}`]
   if (before) {
-    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/.test(before)) {
+    if (!NANO_TIME.test(before)) {
       throw new Error('before is not a time')
     }
     parts.push(`_time:<${before}`)
@@ -168,6 +169,36 @@ export async function queryLogs(filter: LogFilter, limit = 100): Promise<LogLine
     query: `${buildLogFilter(filter)} | sort by (_time desc) | limit ${count}`,
     start: from.toISOString(),
     end: to.toISOString(),
+  })
+  const lines: LogLine[] = []
+  for (const row of text.split('\n')) {
+    if (!row.trim()) continue
+    try {
+      lines.push(toLine(JSON.parse(row)))
+    } catch {
+      // not a row
+    }
+  }
+  return lines
+}
+
+/** The oldest lines after a point in time, oldest first. For sending lines on, in order. */
+export async function queryLogsAfter(
+  {
+    projectRef,
+    services,
+    after,
+    until,
+  }: { projectRef: string; services?: string[]; after: string; until: string },
+  limit = 1000
+): Promise<LogLine[]> {
+  assertSelfHosted()
+  if (!NANO_TIME.test(after)) throw new Error('after is not a time')
+  const filter = buildLogFilter({ projectRef, services, from: after, to: until })
+  const text = await ask('/select/logsql/query', {
+    query: `${filter} _time:>${after} | sort by (_time) | limit ${Math.min(Math.max(limit, 1), 5000)}`,
+    start: new Date(Date.parse(after.replace(/\.\d+Z$/, 'Z'))).toISOString(),
+    end: assertTime(until, 'until').toISOString(),
   })
   const lines: LogLine[] = []
   for (const row of text.split('\n')) {

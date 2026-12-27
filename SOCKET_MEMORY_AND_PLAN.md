@@ -96,6 +96,7 @@
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
+18. `log_drains` (where a project's logs are sent on to, with the headers each tool wants; created by `log-drains.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -164,6 +165,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Secrets are removed before a line is kept** (`redact` in `log-lines.mjs`): signed tokens, bearer and basic headers, passwords in addresses and SQL, `token=`, `apikey=`, `code=` and similar in addresses, known key formats, and every value of a container setting whose name says it is a secret. Headers and bodies of JSON log lines are never kept. Email addresses and IP addresses are kept, because they are what an operator searches for; `SOCKET_LOG_HIDE_PERSONAL_DATA=true` hides them too.
 - **Reading** (`lib/api/self-hosted/log-store.ts`): `/api/platform/projects/[ref]/logs` and `/logs/chart`, behind the dashboard login. The project comes from the address of the route and is the first filter of every query; what the user types is quoted. The MCP `get_logs` tool reads the same store.
 - **Metrics for Grafana**: `GET /socket/v1/metrics` (`pages/api/socket/v1/metrics.ts`, `lib/api/self-hosted/prometheus.ts`) serves the server's measurements in Prometheus format: processor, memory, disk, the default database and the gateway's request counters per service. It takes the default project's service key only, as a bearer token.
+- **Sending logs to other tools** (`lib/api/self-hosted/log-drains.ts`, page `pages/project/[ref]/logs/destinations.tsx`, routes `/api/platform/projects/[ref]/logs/destinations`): a destination belongs to a project and takes either a JSON list over HTTP or Grafana Loki's push format. Studio's scheduler reads the project's new lines from the store every 15 seconds, where secrets are already removed, and posts them. Each destination remembers the time of the last line it took, so a tool that was down gets what it missed, up to a day back. Redirects are not followed and the log store itself is refused as an address. The headers of a destination (keys of the other tool) are kept in `_socket_metadata.log_drains` without encryption, like the storage gateway keys; the dashboard only gets their names. Lines written in the same nanosecond as the last line of a full batch of 1000 can be missed.
 - **Not covered**: a statement Postgres writes with an error can contain row data; lines written while the log service or the helper is down for more than an hour are not fetched afterwards; logs are not in backups.
 
 ### Updates from the Dashboard

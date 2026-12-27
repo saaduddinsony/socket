@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useParams } from 'common'
 import dayjs from 'dayjs'
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react'
+import Link from 'next/link'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -148,12 +150,19 @@ export const LogsExplorer = () => {
 
   return (
     <div className="flex flex-col gap-5 px-5 py-6 mx-auto w-full max-w-7xl">
-      <div>
-        <h1 className="text-2xl">Logs</h1>
-        <p className="text-sm text-foreground-light mt-1">
-          What every service of this project wrote, newest first. Keys, tokens and passwords are
-          removed before a line is kept.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl">Logs</h1>
+          <p className="text-sm text-foreground-light mt-1">
+            What every service of this project wrote, newest first. Keys, tokens and passwords are
+            removed before a line is kept.
+          </p>
+        </div>
+        {ref && available && !chart.isPending && (
+          <Button asChild type="default" iconRight={<ArrowUpRight />}>
+            <Link href={`/project/${ref}/logs/destinations`}>Send to other tools</Link>
+          </Button>
+        )}
       </div>
 
       {chart.isError ? (
