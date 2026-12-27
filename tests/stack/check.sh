@@ -73,6 +73,27 @@ for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do
   echo "$path 200"
 done
 
+function_answers() { # waits until the function "stack-check" answers
+  local body
+  for attempt in $(seq 40); do
+    body=$(curl -sS -H "Authorization: Bearer $anon" "$base/functions/v1/stack-check" || true)
+    [[ $body == *'"stack":"ok"'* ]] && return 0
+    sleep 3
+  done
+  fail "the server function did not answer: $body"
+}
+
+step "A server function is deployed and answers"
+service=$(env_value SERVICE_ROLE_KEY)
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "apikey: $service" -H 'Content-Type: application/json' \
+  -d '{"files":{"index.ts":"Deno.serve(() => Response.json({ stack: \"ok\" }))"}}' \
+  "$base/socket/v1/admin/functions/stack-check")
+[ "$code" = 201 ] || [ "$code" = 200 ] || fail "deploying a function answered $code"
+function_answers
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/functions/v1/stack-check")
+[ "$code" = 401 ] || fail "a function answered $code to a call without a key"
+echo "deployed, answers with a key, refuses without one"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -185,7 +206,8 @@ for attempt in $(seq 60); do
 done
 answer=$(studio GET "/api/platform/projects/$ref/status")
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
-echo "default project restored; the new project is still listed"
+function_answers
+echo "default project restored; the new project is still listed and the server function still answers"
 
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"

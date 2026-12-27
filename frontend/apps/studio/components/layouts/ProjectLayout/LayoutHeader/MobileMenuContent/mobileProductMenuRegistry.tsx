@@ -37,6 +37,11 @@ export const MOBILE_PRODUCT_MENU_REGISTRY: Record<string, ComponentType | null> 
       default: m.RealtimeProductMenu,
     }))
   ),
+  functions: React.lazy(() =>
+    import('@/components/layouts/FunctionsLayout/FunctionsLayout').then((m) => ({
+      default: m.FunctionsProductMenu,
+    }))
+  ),
   // 'observability' has no entry (like the sibling AI-section keys — agents,
   // orchestrations, knowledge-bases, runs, workflows): it renders under AILayout,
   // which doesn't use this per-product submenu. The old entry pointed at

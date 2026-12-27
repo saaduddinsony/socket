@@ -139,6 +139,20 @@ services:
           allow:
             - admin
 
+  # Server functions. No key is asked for here, as on Supabase: a function that wants a
+  # token has it checked by the functions service, and one that does not is a public
+  # address (a webhook). No cors plugin either: a function answers a browser's preflight
+  # itself, with the headers it accepts.
+  - name: functions-v1
+    url: http://functions:9000/
+    read_timeout: 160000
+    write_timeout: 160000
+    routes:
+      - name: functions-v1-route
+        strip_path: true
+        paths:
+          - /functions/v1/
+
   # REST (PostgREST) service routes
   - name: rest-v1
     url: http://rest:3000

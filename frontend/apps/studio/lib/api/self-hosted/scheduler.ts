@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
@@ -27,6 +28,9 @@ export function startScheduler() {
     recordSample().catch((error) => console.error('Could not record metrics:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
+    )
+    runFunctionSchedulesIfDue().catch((error) =>
+      console.error('Could not run the function schedules:', error)
     )
   }, TICK)
   shared.__socketScheduler.unref()

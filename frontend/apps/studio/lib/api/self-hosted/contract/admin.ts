@@ -1,6 +1,7 @@
 // What the admin API does. The routes in pages/api/socket/v1 check the key and
 // the method, and call in here.
 
+import { functionsStatus } from '../functions/runner'
 import { runSqlScript } from '../pg-tools'
 import { currentStack } from '../project-stack'
 import { executeQuery } from '../query'
@@ -56,10 +57,11 @@ async function readDatabase() {
 
 export async function readCapabilities() {
   const stack = currentStack()
-  const [database, auth, buckets] = await Promise.all([
+  const [database, auth, buckets, functions] = await Promise.all([
     readDatabase(),
     readAuthSettings(),
     fetchJson(`${stack.apiUrl}/storage/v1/bucket`, stack.serviceKey),
+    functionsStatus(stack),
   ])
   const facts: CapabilityFacts = {
     ref: stack.ref,
@@ -68,6 +70,7 @@ export async function readCapabilities() {
     extensions: database.extensions,
     auth,
     storageUp: Array.isArray(buckets),
+    functionsUp: functions.running,
   }
   return buildCapabilities(facts)
 }

@@ -35,6 +35,8 @@ export type CapabilityFacts = {
     external?: Record<string, boolean>
   } | null
   storageUp: boolean
+  /** The project's functions service answers through the gateway */
+  functionsUp: boolean
 }
 
 const yes = (note?: string): Feature => ({ status: 'native', ...(note ? { note } : {}) })
@@ -45,6 +47,9 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
   const has = (extension: string) => facts.extensions.includes(extension)
   const external = facts.auth?.external ?? {}
   const authDown = 'The Auth service did not answer'
+  const functionsOff = facts.ownStack
+    ? 'Functions are not switched on for this project'
+    : 'The functions service did not answer'
   const oauth = Object.entries(external).some(
     ([provider, enabled]) => enabled && !['email', 'phone', 'anonymous_users'].includes(provider)
   )
@@ -65,10 +70,12 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       writes: BUNDLE_FORMAT,
     },
     features: {
-      'rest': yes(),
+      rest: yes(),
       'rest.rpc': yes(),
       'rest.embedding': yes(),
-      'auth.password': facts.auth ? when(external.email !== false, 'Email sign-in is turned off') : no(authDown),
+      'auth.password': facts.auth
+        ? when(external.email !== false, 'Email sign-in is turned off')
+        : no(authDown),
       'auth.admin': facts.auth ? yes() : no(authDown),
       'auth.signup': facts.auth
         ? when(facts.auth.disable_signup === false, 'Public signup is turned off')
@@ -79,7 +86,7 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'auth.magic_link': facts.auth ? yes() : no(authDown),
       'auth.oauth': facts.auth ? when(oauth, 'No sign-in provider is set up') : no(authDown),
       'auth.mfa': facts.auth ? yes() : no(authDown),
-      'storage': when(facts.storageUp, 'The storage service did not answer'),
+      storage: when(facts.storageUp, 'The storage service did not answer'),
       'storage.signed_urls': when(facts.storageUp, 'The storage service did not answer'),
       'storage.policies': when(facts.storageUp, 'The storage service did not answer'),
       'storage.image_transform': facts.ownStack
@@ -96,7 +103,9 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'database.sql_policies': yes(),
       'database.vector': when(has('vector'), 'The vector extension is not installed'),
       'database.cron': when(has('pg_cron'), 'The pg_cron extension is not installed'),
-      'functions.typescript': no('Server functions are not part of this release'),
+      'functions.typescript': when(facts.functionsUp, functionsOff),
+      'functions.secrets': when(facts.functionsUp, functionsOff),
+      'functions.schedules': when(facts.functionsUp, functionsOff),
       'functions.php': no('PHP functions run on the PHP edition'),
       'admin.settings': yes(),
       'admin.schema_apply': yes(),

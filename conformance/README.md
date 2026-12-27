@@ -28,7 +28,8 @@ project's keys.
 
 **Run it against a test project, never against one with real data.** The suite creates
 tables, functions and policies named `conf_*` in the `public` schema, a schema named
-`conf_bundle`, buckets named `conf-*`, and users at `@conformance.test`. It drops and
+`conf_bundle`, buckets and server functions named `conf-*`, and users at
+`@conformance.test`. It drops and
 creates them again on every run.
 
 An install from before the admin API has no way to load the test project over HTTP. For
@@ -54,6 +55,7 @@ tests/storage.test.mjs        Storage: buckets, files, policies, signed addresse
 tests/realtime.test.mjs       Realtime: broadcast, presence, table changes
 tests/socket.test.mjs         capabilities, admin API, project bundle
 tests/ai.test.mjs             AI routes: only the service key is let through
+tests/functions.test.mjs      Server functions: calling, tokens, secrets, deploying again, what a function cannot see
 src/                          clients, capabilities and set-up shared by the tests
 bundle.mjs                    moves a project bundle between an install and a folder
 ```
