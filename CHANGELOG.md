@@ -30,6 +30,18 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI, addresses that agents ask** · **[config]** · **[image]**
+
+- **Changed: agents and workflows ask public addresses only.** This covers the web request tool,
+  MCP servers, webhooks of hooks, the API block of a workflow, imports from web addresses, and
+  addresses you type for a reranker or for Firecrawl. A request also ends when its answer gets very
+  large or takes very long. If one of them has to reach a service inside your own private network,
+  set `SOCKET_AGENT_PRIVATE_ADDRESSES=on`. [`docs/ai-addresses.md`](docs/ai-addresses.md) says what
+  that opens.
+- **Fixed: a rule can be added to an agent's hooks in the dashboard.** The service refused the form
+  that the page sent. The timeout of a webhook hook now counts too.
+- The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+
 **AI, deleting an agent** · **[config]** · **[image]**
 
 - **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The

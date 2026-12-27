@@ -13,6 +13,8 @@ per-project settings. These tests pin that contract end-to-end:
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from agentic_project_service.services.tool_caller import ToolCaller
 from agentic_project_service.tools.builtin import (
@@ -20,6 +22,15 @@ from agentic_project_service.tools.builtin import (
     web_scrape_handler,
     web_search_handler,
 )
+
+
+@pytest.fixture(autouse=True)
+def example_com_is_public(monkeypatch):
+    """The page to read is looked up before Firecrawl gets its address."""
+    monkeypatch.setattr(
+        "agentic_project_service.services.outbound._getaddrinfo",
+        lambda host, port, *_: [(2, 1, 6, "", ("93.184.215.14", port))],
+    )
 
 
 class TestSettingsRegistryDoesNotExposePlatformKeys:

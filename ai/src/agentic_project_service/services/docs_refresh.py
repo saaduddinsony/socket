@@ -28,12 +28,13 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
+import requests
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..db import AI_SCHEMA, db
 from ..strategies.registry import get_strategy
+from . import outbound
 from .storage import SOURCES_BUCKET, StorageError, get_derivative_storage_path, get_storage
 
 logger = logging.getLogger(__name__)
@@ -184,12 +185,12 @@ def bootstrap_docs_kb(session: Session) -> str:
 def fetch_llms_full(url: str = LLMS_FULL_URL) -> DocRecord | None:
     """Fetch llms-full.txt as a single doc; returns None on failure."""
     try:
-        resp = httpx.get(url, timeout=30, follow_redirects=True)
+        resp = outbound.get(url, max_bytes=50 * 1024 * 1024)
         resp.raise_for_status()
-    except httpx.HTTPError as e:
+    except (requests.RequestException, OSError, ValueError) as e:
         logger.warning("Failed to fetch %s: %s", url, e)
         return None
-    content = resp.text
+    content = resp.content.decode("utf-8", "replace")
     if not content.strip():
         return None
     return DocRecord(

@@ -123,8 +123,13 @@ jobs:
 
       # A stand-in answers for the model provider, so no key is needed
       # Also after a failure above, which says nothing about the AI service
+      - name: Let agents ask addresses on the internet
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: tests/stack/web-addresses.sh
+
       - name: Ask about a PDF and check the page the answer names
-        if: ${{ !cancelled() && !inputs.short }}
+        if: ${{ !cancelled() }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/ai.sh

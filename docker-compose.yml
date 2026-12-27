@@ -12,7 +12,7 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.3
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.4
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -75,6 +75,8 @@ services:
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       # For links to files that people open, such as a chart an agent made
       SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      # Whether agents may ask addresses inside the operator's own private network
+      SOCKET_AGENT_PRIVATE_ADDRESSES: ${SOCKET_AGENT_PRIVATE_ADDRESSES:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -124,7 +126,7 @@ services:
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.3
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.4
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -186,6 +188,8 @@ services:
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       # For links to files that people open, such as a chart an agent made
       SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      # Whether agents may ask addresses inside the operator's own private network
+      SOCKET_AGENT_PRIVATE_ADDRESSES: ${SOCKET_AGENT_PRIVATE_ADDRESSES:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -242,7 +246,7 @@ services:
   ai-backup:
     container_name: default-ai-backup
     # For its Postgres 17 tools, which read a database of 15 and of 17
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -398,7 +402,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -518,7 +522,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -618,7 +622,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
@@ -763,7 +767,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -854,7 +858,7 @@ services:
   cluster:
     container_name: default-cluster
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     command: ["node", "apps/studio/cluster/hub.mjs"]
     healthcheck:
@@ -1180,7 +1184,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.28.2}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1297,7 +1301,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.28.1}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.28.2}
     networks:
       - default
       - internal
