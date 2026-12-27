@@ -12,8 +12,8 @@ import {
   sealSigning,
   storedSigning,
 } from './store'
-import { getProjectStack } from '../metadata'
-import { defaultStack, runWithDefaultStack } from '../project-stack'
+import { getProjectStack, getSocketProjectByRef } from '../metadata'
+import { defaultStack, runWithDefaultStack, runWithProjectStack } from '../project-stack'
 
 const services = vi.hoisted(() => ({
   applyKeys: vi.fn(),
@@ -262,5 +262,36 @@ describe('the check every minute', () => {
     expect(readSigning('default')).not.toHaveProperty('retired')
     expect(database.get('signing')).toMatchObject({ sealed: storedSigning('default')!.sealed })
     expect(services.applyKeys).not.toHaveBeenCalled()
+  })
+})
+
+describe('a project on a joined server', () => {
+  const joinedStack = () => ({
+    ...defaultStack(),
+    ref: 'farproj',
+    publicId: 'farproj',
+    kind: 'stack' as const,
+    serverId: 'srv_a468a664d365',
+  })
+  const farProject = {
+    ref: 'farproj',
+    slug: 'farproj',
+    stack_kind: 'stack',
+    db_password: 'db-password',
+    jwt_secret: FIRST,
+    anon_key: signToken({ role: 'anon' }, FIRST),
+    service_role_key: service,
+    services: {},
+    server_id: 'srv_a468a664d365',
+  }
+
+  it('does not let its signing keys be changed yet, and says why', async () => {
+    vi.mocked(getSocketProjectByRef).mockResolvedValue(farProject as never)
+    const seen = await runWithProjectStack(joinedStack(), () => getSigningView())
+    expect(seen.available).toBe(false)
+    expect(seen.reason).toMatch(/joined server/)
+    await expect(
+      runWithProjectStack(joinedStack(), () => startSigningStep('prepare'))
+    ).rejects.toThrow(/joined server/)
   })
 })

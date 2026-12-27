@@ -14,7 +14,13 @@ import {
   ProjectRemovedError,
   refreshSocketProjectStatus,
 } from '../metadata'
-import { currentStack, defaultStack, hasOwnStack, runWithProjectStack } from '../project-stack'
+import {
+  currentStack,
+  defaultStack,
+  hasOwnStack,
+  remoteServerOf,
+  runWithProjectStack,
+} from '../project-stack'
 import { ensureServerKeys, recordsAreProtected } from '../server-keys'
 import { serviceConfigAvailable } from '../service-config'
 import { ensureLinkKey, getLinkKey } from '../storage-config'
@@ -123,6 +129,12 @@ async function obstacle(): Promise<string | null> {
   const project = kind === 'stack' ? await getSocketProjectByRef(ref) : null
   if (!project || !hasOwnStack(project)) {
     return 'This project is of the older kind that works with the keys of the first project. Replace the secret there.'
+  }
+  // A rotation that stopped halfway on a joined server would lock that project's
+  // users out until the server was reached again, so hold it off until it has run
+  // on two real servers. Projects on the main server are unaffected.
+  if (remoteServerOf(project)) {
+    return 'Signing keys cannot be changed yet for a project on a joined server. This is coming in a later release.'
   }
   const status = await refreshSocketProjectStatus(ref)
   if (status?.status !== 'ACTIVE_HEALTHY') {
