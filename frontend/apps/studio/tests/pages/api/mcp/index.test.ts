@@ -103,6 +103,29 @@ describe('/api/mcp', () => {
       expect(res._getStatusCode()).not.toBe(405)
     })
 
+    // The transport closes the connection shortly after its answer, so the gateway must
+    // not reuse it: a call on a closing connection fails with a 502
+    it('tells the gateway not to reuse the connection of an MCP answer', async () => {
+      const { req, res } = createMocks({ method: 'POST', headers, query: {}, body: {} })
+
+      await handler(req, res)
+
+      expect(res._getHeaders().connection).toBe('close')
+    })
+
+    it('introduces itself as Socket', async () => {
+      const server = {
+        connect: vi.fn().mockResolvedValue(undefined),
+        _serverInfo: { name: 'supabase', title: 'Supabase', version: '1' },
+      }
+      createSupabaseMcpServer.mockReturnValueOnce(server)
+      const { req, res } = createMocks({ method: 'POST', headers, query: {}, body: {} })
+
+      await handler(req, res)
+
+      expect(server._serverInfo).toEqual({ name: 'socket', title: 'Socket', version: '1' })
+    })
+
     it('should return 405 for non-POST methods', async () => {
       const { req, res } = createMocks({
         method: 'GET',

@@ -85,12 +85,22 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
         readOnly: access.readOnly,
       })
 
+      // The library introduces itself as "Supabase". Tools show that name to the person
+      // who connects, and this server is Socket. The library has no option for it.
+      const named = server as unknown as { _serverInfo?: { name: string; title?: string } }
+      named._serverInfo = { ...named._serverInfo, name: 'socket', title: 'Socket' }
+
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined, // Stateless, don't use session management
         enableJsonResponse: true, // Stateless, discourage SSE streams
       })
 
       await server.connect(transport)
+      // Next.js has read the request body by now, and the transport then closes the
+      // connection half a second after its answer. The gateway keeps connections to Studio
+      // open and reuses them, so about one call in six landed on a closing one and failed
+      // with a 502. Saying so up front makes the gateway open a new connection instead.
+      res.setHeader('Connection', 'close')
       await transport.handleRequest(req, res, req.body)
     } catch (error) {
       // Errors at this point will be due MCP setup issues

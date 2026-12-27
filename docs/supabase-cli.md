@@ -146,15 +146,19 @@ what actually limits the damage.
 
 ## Agent skill
 
-`skills/socket/SKILL.md` in this repository teaches a coding agent how to work on a
-Socket project: connect read only, change the schema through migrations, write row
-level security policies, and keep the service role key out of client code. Install it
-by copying the `skills/socket` folder into your agent's skills folder, or with a tool
-that installs skills from a repository, for example:
+The `socket` skill in the [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin) repository
+(`plugin/skills/socket/SKILL.md`) teaches a coding agent how to
+work on a Socket project: connect read only, change the schema through migrations, write
+row level security policies, and keep the service role key out of client code. Two more
+skills sit next to it: a row level security review and connection setup.
 
-```bash
-npx skills add saaduddinsony/socket
+In Claude Code, install them together with the connection as a plugin:
+
+```text
+/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin
 ```
+
+For another agent, copy the folders under `plugin/skills/` of that repository into its skills folder.
 
 
 
