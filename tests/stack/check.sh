@@ -1453,17 +1453,21 @@ grep -q "^API_EXTERNAL_URL=.*/projects/$internal\"$" <<<"$given" ||
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
 
-step "Its signing secret is replaced over the link, also for its read copy"
-SOCKET_URL=$base "$(dirname "$0")/signing-secret.sh" "$ref" "$internal" joined
-old_key=$key
-key=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
-on_copy() { curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$base/projects/$(cat "$work/copy-left")/rest/v1/notes?select=body" || true; }
-for attempt in $(seq 20); do
-  answers="$(on_copy "$key") $(on_copy "$old_key")"
-  [ "$answers" = "200 401" ] && break
-  [ "$attempt" -lt 20 ] || fail "the read copy answers the new and the old key with $answers"
-  sleep 3
-done
+step "Its signing secret stays as it is: replacing one is not there yet for a joined server"
+answer=$(studio GET "/api/platform/projects/$ref/signing-keys")
+[ "$(status_of "$answer")" = 200 ] || fail "the signing keys answered $(status_of "$answer")"
+body_of "$answer" | python3 -c '
+import json, sys
+seen = json.load(sys.stdin)
+sys.exit(not (seen["available"] is False and "joined server" in seen["reason"] and seen["step"] == "first"))' ||
+  fail "the page of the signing keys does not say that a joined server has to wait"
+answer=$(studio POST "/api/platform/projects/$ref/signing-keys" '{"action":"prepare"}')
+[ "$(status_of "$answer")" = 409 ] || fail "replacing the secret answered $(status_of "$answer")"
+[ "$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")" = "$key" ] ||
+  fail "the project has another key after a refused replacement"
+answer=$(project GET '/rest/v1/notes?select=body')
+[ "$(status_of "$answer")" = 200 ] || fail "the Data API answered $(status_of "$answer") after a refused replacement"
+echo "it says why, and the project keeps its keys"
 
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")

@@ -4,7 +4,8 @@ Every project has a secret that signs the tokens of its users and its first two 
 and `service_role`. Whoever has it, or the `service_role` key, can read and change everything in
 the project. Replace it when it may have been seen by someone who should not have it.
 
-**Settings > JWT Keys**, for owners and administrators.
+**Settings > JWT Keys**, for owners and administrators. It is not there yet for a project on a
+joined server: the page says so, and its keys stay as they are.
 
 Users, sessions, files and passwords stay. Keys that start with `sb_` go on working, because they
 are not made with the secret.

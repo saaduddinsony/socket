@@ -123,7 +123,7 @@ untested; the pins are validated together.
 **Replace a project's signing secret** · **[config]** · **[image]**
 
 - **New: Settings, JWT Keys** replaces the secret that signs a project's tokens and its anon and
-  service_role keys, for every project. In three steps, so that nobody is locked out: the new keys
+  service_role keys, for every project on the main server. In three steps, so that nobody is locked out: the new keys
   first work next to the old ones, then they sign, and at last the old ones end. Until then every
   step can be undone, and for 7 days after it too. When a secret got out, one button does all
   three at once. See [docs/signing-secret.md](docs/signing-secret.md).
