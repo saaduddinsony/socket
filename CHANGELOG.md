@@ -30,6 +30,15 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI, approving an agent's tool** · **[image]**
+
+- **Fixed: a run that waits for an approval now shows its question** on the Runs page, and the
+  answer reaches the run. Before, the page showed nothing until the wait was over, and the
+  tool was then refused. Approving through the API was not affected.
+- **Fixed: the Runs page shows an answer while it is being written**, instead of all at once at
+  the end.
+- **Fixed: a second question in the same run** stayed hidden after the first was answered.
+
 **Postgres 17** · **[config]** · **[image]**
 
 - **New: new servers and new projects start with Postgres 17.** The version of a new project can

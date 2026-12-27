@@ -139,6 +139,22 @@ grep -q 'warranty of 60 months' "$work/dump" || fail "the database does not hold
 ! grep -qF "$run_key" "$work/dump" || fail "the key of the run is in the database"
 echo "the key of the run was used, and is in no answer, log or table"
 
+step "The dashboard passes a run on as it happens"
+# A browser asks for compressed answers. A compressed stream reaches it only when the run is
+# over, so a run that waits for an approval would never show its question. The run itself
+# fails, because the key is made up, but what counts here is how its answer is sent.
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+base=${SOCKET_URL:-http://localhost:8000}
+login=$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
+  "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")
+curl -sSf -o /dev/null -c "$work/cookies" -H 'Content-Type: application/json' -d "$login" "$base/api/self-hosted/sign-in" || fail "sign-in"
+curl -sS -N -m 20 -o /dev/null -D "$work/headers" -b "$work/cookies" -H "Origin: $base" -H 'Accept-Encoding: gzip, br' \
+  -H 'Content-Type: application/json' -d '{"message":"hello","provider_keys":{"openai":"made-up"}}' \
+  "$base/api/platform/project-api/default/agents/$agent/run/stream" || true
+grep -qi '^content-type: text/event-stream' "$work/headers" || fail "it does not stream a run: $(cat "$work/headers")"
+! grep -qi '^content-encoding' "$work/headers" || fail "it compresses a run, so a question would not show"
+echo "not compressed, and not held back"
+
 step "Clean up"
 ai DELETE "/orchestrations/$orchestration" >/dev/null
 ai DELETE "/agents/$agent" >/dev/null
