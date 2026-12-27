@@ -100,6 +100,8 @@
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
+`pipelines` (data pipelines per project, passwords encrypted) is one more, created by `pipelines/store.ts` when the first pipeline is made.
+
 ### Deployment Tooling & Templates
 - **1-Line Installer**: `install.sh` (verifies Docker, generates keys, starts the 12-service stack)
 - **Key Generator**: `gen-keys.py`
@@ -165,6 +167,16 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Conformance suite** (`conformance/`): about 160 checks with `@supabase/supabase-js` over HTTP against any install: Data API, row security, Auth, Storage, Realtime, then capabilities, admin API and bundle. `pnpm report` writes the pass list per edition. `conformance/bundle.mjs` moves a bundle between an install and a folder.
 - **Known failures on the pinned images** (found by the suite with supabase-js 2.121): Realtime `v2.65.3` drops broadcasts sent with protocol 2.0.0, which supabase-js now uses by default, and Storage `v1.33.0` answers a missing file with HTTP 400, which makes `exists()` throw.
 - **Not in the contract yet**: server functions, applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
+
+### Data Pipelines
+- **What it is**: changes in chosen tables, sent to another Postgres, ClickHouse or a web address (`pages/project/[ref]/database/pipelines.tsx`, `components/interfaces/Database/Pipelines/`). User guide: `docs/pipelines.md`.
+- **Where it runs**: inside Studio (`lib/api/self-hosted/pipelines/`), with nothing extra to start. `scheduler.ts` calls `syncPipelines()` at start and every minute, and so does every change in the dashboard; it starts and stops one `PipelineRunner` per pipeline and costs one small query when there are none.
+- **How a change travels** (`runner.ts`, `source.ts`): a publication and a logical replication slot, both named `socket_<id>`. Changes are read with `pg_logical_slot_peek_binary_changes`, written to the destination, and only then let go of with `pg_replication_slot_advance`. A stop at any moment sends some changes twice and never leaves one out, so every destination must take the same change twice (Postgres: upsert by key; ClickHouse: newest version wins; HTTP: the receiver gets an `id`).
+- **The disk is guarded twice**: `guardDisk` in `manager.ts` drops the slot of a pipeline over its own limit (at most 3 GB, or sooner when the disk is almost full), and Postgres itself stops at `max_slot_wal_keep_size` (4 GB). Slots named `socket_...` that belong to no pipeline are dropped too, for example after the default project was restored from an older backup.
+- **Restoring a backup ends the pipelines of that project**: the restored database has no slot. They say so and wait for "Start over".
+- **Never write to a table the pipeline did not make**: a table at the destination carries the mark `socket pipeline <id>` in its comment, and a table without it is refused.
+- **Addresses** (`addresses.ts`): Studio stands next to services that ask for no key, so loopback and link-local addresses are always refused, private ones need `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`, and web requests never go to the networks Studio itself is on. The checked address is the one connected to.
+- **Limits**: `max_replication_slots` is 5 in the database image and Realtime uses up to two of them, so a database has room for about three pipelines.
 
 ### Updates from the Dashboard
 - **What the user sees**: Settings → Updates (`pages/org/[slug]/updates.tsx`, `components/interfaces/Organization/Updates/`) and "Check for updates" in the account menu. API: `pages/api/self-hosted/updates.ts`, logic in `lib/api/self-hosted/updates.ts`.

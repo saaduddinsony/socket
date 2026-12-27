@@ -390,6 +390,9 @@ importers:
       path-to-regexp:
         specifier: ^8.0.0
         version: 8.4.2
+      pg:
+        specifier: ^8.20.0
+        version: 8.20.0
       pg-minify:
         specifier: ^1.6.3
         version: 1.8.0
@@ -577,6 +580,9 @@ importers:
       '@types/papaparse':
         specifier: ^5.3.1
         version: 5.5.2
+      '@types/pg':
+        specifier: 8.15.6
+        version: 8.15.6
       '@types/randombytes':
         specifier: ^2.0.3
         version: 2.0.3

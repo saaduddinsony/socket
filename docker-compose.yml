@@ -245,6 +245,9 @@ services:
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # "on" lets data pipelines send to addresses inside a private network. Off, because
+      # Studio stands next to services that ask for no key.
+      SOCKET_PIPELINES_PRIVATE_ADDRESSES: ${SOCKET_PIPELINES_PRIVATE_ADDRESSES:-}
       AUTH_CONFIG_DIR: /app/auth-config
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://default-kong:8100/metrics

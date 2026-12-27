@@ -1,6 +1,7 @@
 import { runBackupIfDue } from './backups'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
+import { syncPipelines } from './pipelines/manager'
 import { loadSignedOutSessions } from './signed-out-sessions'
 
 const TICK = 60 * 1000
@@ -18,8 +19,14 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
+  const runPipelines = () =>
+    syncPipelines().catch((error) => console.error('Could not look after the pipelines:', error))
+  // Right away too: pipelines go on where they were when Studio starts again
+  runPipelines()
+
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
+    runPipelines()
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)

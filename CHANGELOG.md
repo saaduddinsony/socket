@@ -44,6 +44,12 @@ untested; the pins are validated together.
 
 **Studio** · **[image]**
 
+- **Added: data pipelines** (Database, Pipelines). A pipeline copies tables to another
+  Postgres, to ClickHouse or to a web address, and then sends every change moments after
+  it happens. It goes on by itself after a restart or a lost connection. Changes that wait
+  for a destination stay on the disk of your database, up to a limit you pick per pipeline.
+  To send to a place inside a private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`
+  and take the new `docker-compose.yml` **[config]**. See `docs/pipelines.md`.
 - **Changed: tables imported from a remote MySQL server belong to the service role only.**
   Importing used to give `anon` and `authenticated` full rights on the imported tables,
   which have no row security. New imports no longer do, and the next sync of an existing

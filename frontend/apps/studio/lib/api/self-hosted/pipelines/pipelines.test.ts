@@ -1,0 +1,144 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { connectPostgres } from './destinations/postgres'
+import { parseConfig, splitConfig, testConfig, toPublic, updatePipeline } from './pipelines'
+import { pipelineProblem } from './problems'
+import { openSecrets, sealSecrets } from './secrets'
+import { getRow, updateRow, type PipelineRow } from './store'
+
+vi.mock('./manager', () => ({
+  runnerOf: () => undefined,
+  waitingBytesOf: () => 5,
+  syncPipelines: vi.fn(async () => {}),
+  withStoppedPipeline: (_: string, change: () => unknown) => change(),
+}))
+vi.mock('../metadata', () => ({ ensureMetadataSchema: vi.fn(), getSocketProjectByRef: vi.fn() }))
+vi.mock('./store', async (original) => ({
+  ...(await original<typeof import('./store')>()),
+  getRow: vi.fn(),
+  updateRow: vi.fn(),
+}))
+vi.mock('./destinations/postgres', () => ({
+  connectPostgres: vi.fn(async () => ({
+    query: async () => ({ rows: [{ allowed: true }] }),
+    end: async () => {},
+  })),
+}))
+
+const place = { host: 'db.example.com', port: 5432, database: 'd', user: 'u', schema: 's' }
+const ID = '11111111-1111-4111-8111-111111111111'
+const row = {
+  id: ID,
+  project_ref: 'default',
+  name: 'Reports',
+  kind: 'postgres',
+  config: { ...place, ssl: 'require' },
+  secrets: sealSecrets({ password: 'hunter2' }),
+  tables: [{ schema: 'public', name: 'orders' }],
+  copy_existing: true,
+  max_wal_mb: 1024,
+  enabled: true,
+  phase: 'active',
+  message: null,
+  copied: { '["public","orders"]': { rows: 3, done: true } },
+  changes_sent: 0,
+} as unknown as PipelineRow
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(getRow).mockResolvedValue(row)
+})
+
+describe('secrets', () => {
+  it('open with the same key only', () => {
+    const sealed = sealSecrets({ password: 'x' }, 'one')
+    expect(sealed).not.toContain('x"')
+    expect(openSecrets(sealed, 'one')).toEqual({ password: 'x' })
+    expect(openSecrets(sealed, 'two')).toBeNull()
+    expect(openSecrets('nonsense')).toBeNull()
+  })
+
+  it('never leave the server', () => {
+    const shown = toPublic(row)
+    expect(JSON.stringify(shown)).not.toContain('hunter2')
+    expect(shown.secrets).toEqual(['password'])
+    expect(shown.tables).toEqual([
+      { schema: 'public', name: 'orders', copied: true, copied_rows: 3 },
+    ])
+  })
+
+  it('are kept apart from what may be shown', () => {
+    const config = parseConfig('http', {
+      url: 'https://example.com',
+      headers: 'Authorization: Bearer x',
+    })
+    expect(splitConfig(config)).toEqual({
+      open: { url: 'https://example.com/' },
+      secrets: { headers: 'Authorization: Bearer x' },
+    })
+  })
+})
+
+describe('changing a destination', () => {
+  it('uses the saved password while the place is the same', async () => {
+    await testConfig('default', { id: ID, config: { ...place, ssl: 'require' } })
+    expect(vi.mocked(connectPostgres).mock.calls[0][0].password).toBe('hunter2')
+  })
+
+  it.each([
+    { host: 'evil.example.com' },
+    { port: 6000 },
+    { user: 'other' },
+    // Would send the password in the open
+    { ssl: 'disable' },
+  ])('never sends the saved password to %o', async (change) => {
+    await testConfig('default', { id: ID, config: { ...place, ssl: 'require', ...change } })
+    expect(vi.mocked(connectPostgres).mock.calls[0][0].password).toBeUndefined()
+  })
+
+  it('refuses another place for a pipeline that sent rows already', async () => {
+    const config = { ...place, ssl: 'require', database: 'other' }
+    await expect(updatePipeline('default', ID, { config })).rejects.toThrow('make a new pipeline')
+    expect(updateRow).not.toHaveBeenCalled()
+  })
+
+  it('pauses without touching the rest', async () => {
+    await updatePipeline('default', ID, { enabled: false })
+    expect(connectPostgres).not.toHaveBeenCalled()
+    expect(updateRow).toHaveBeenCalledWith(
+      ID,
+      expect.objectContaining({ enabled: false, name: 'Reports', copied: row.copied })
+    )
+  })
+
+  it('finds a pipeline only in its own project', async () => {
+    vi.mocked(getRow).mockResolvedValue(null)
+    await expect(updatePipeline('other', ID, {})).rejects.toMatchObject({ status: 404 })
+    expect(getRow).toHaveBeenCalledWith(ID, 'other')
+    await expect(updatePipeline('other', "x' or 1=1", {})).rejects.toMatchObject({ status: 404 })
+    expect(getRow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('what the Issues list hears', () => {
+  it('is only what needs a person', () => {
+    expect(pipelineProblem(row)).toBeNull()
+    const failing = { ...row, message: 'The connection broke off' }
+    expect(pipelineProblem(failing)).toMatchObject({ severity: 'warning', projectRef: null })
+    expect(pipelineProblem({ ...failing, enabled: false })).toBeNull()
+    const ended = { ...failing, phase: 'ended' as const, enabled: false, project_ref: 'abc' }
+    expect(pipelineProblem(ended)).toMatchObject({ severity: 'critical', projectRef: 'abc' })
+  })
+})
+
+describe('checking what was typed', () => {
+  it.each([
+    ['postgres', { ...place, host: 'https://db.example.com' }, 'without https://'],
+    ['postgres', { ...place, database: '' }, 'database'],
+    ['clickhouse', { url: 'https://c.example.com', database: 'd', user: 'a:b' }, 'colon'],
+    ['http', { url: 'file:///etc/passwd' }, 'https://'],
+    ['http', { url: 'https://a.example', headers: 'Host: b' }, 'set by Socket'],
+  ] as const)('%s %o', (kind, config, message) => {
+    expect(() => parseConfig(kind, config)).toThrow(message)
+  })
+})
