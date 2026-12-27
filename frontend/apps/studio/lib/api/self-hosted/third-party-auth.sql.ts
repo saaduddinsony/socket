@@ -4,8 +4,10 @@
  * - `third_party_issuers`: the providers whose sign-in tokens the project accepts, with
  *   their public keys.
  * - `apply()`: gives the data API the project's own secret plus those public keys, or its
- *   plain start-up settings again when no provider is left. The secret is read inside
- *   the database, so it never travels in a statement.
+ *   plain start-up settings again when no provider is left. The secret comes as a
+ *   parameter, so it is in no statement that the database writes down. The data API reads
+ *   it from its role's settings, which every login can read: read-only SQL is off for a
+ *   project with providers, see read-only-access.ts.
  * - `check_request()`: runs before every data API request. A token signed with the
  *   project's own secret passes untouched. Any other token must name a listed provider,
  *   and is then treated as a signed-in user whatever role it asks for.
@@ -64,13 +66,12 @@ $fn$;
 revoke all on function _socket_auth.check_request() from public;
 grant execute on function _socket_auth.check_request() to anon, authenticated, service_role;
 
-create or replace function _socket_auth.apply() returns boolean
+create or replace function _socket_auth.apply(secret text) returns boolean
 language plpgsql
 security definer
 set search_path = ''
 as $fn$
 declare
-  secret text := current_setting('app.settings.jwt_secret', true);
   provider_keys jsonb;
   wanted text;
   current_keys text;
@@ -99,7 +100,7 @@ begin
   end if;
 
   if secret is null or secret = '' then
-    raise exception 'This database does not know its own sign-in secret (app.settings.jwt_secret), so provider keys cannot be added next to it';
+    raise exception 'The project''s own sign-in secret is missing, so provider keys cannot be added next to it';
   end if;
 
   wanted := jsonb_build_object(
@@ -124,5 +125,5 @@ begin
 end
 $fn$;
 
-revoke all on function _socket_auth.apply() from public, anon, authenticated, service_role;
+revoke all on function _socket_auth.apply(text) from public, anon, authenticated, service_role;
 `
