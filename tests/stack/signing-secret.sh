@@ -4,7 +4,7 @@
 # directly, not only at the gateway: with the old keys, the new ones and forged ones.
 #
 #   tests/stack/signing-secret.sh    in the folder with docker-compose.yml and .env
-#   tests/stack/signing-secret.sh <id> <ref> joined    only this project, which is on a joined server
+#   tests/stack/signing-secret.sh <id> <ref> [joined]    only this project, which is on a joined server
 #
 # It adds a project and leaves the first one with another secret than .env has. For a throwaway
 # install only. NEVER run it on a server that holds real data.
@@ -330,6 +330,9 @@ PY
     # The session of now is not in the backup, the person is
     session password '{"email":"signed-in@stack-check.test","password":"a-long-password-1"}'
     ended restored
+    # The key for links came after the backup, so links are signed with the new secret again
+    link_after=$(make_link "$new")
+    link_says 200 "a link made after the restore" "$link_after"
     echo "nor does a restore of a backup from before"
   fi
   echo "every service refuses the old ones; the person, the file and the function are as before"
@@ -361,7 +364,7 @@ PY
 
 joined=${3:-}
 sign_in
-if [ -n "$joined" ]; then
+if [ -n "${1:-}" ]; then
   replace_secret "$1" "$2"
   exit
 fi

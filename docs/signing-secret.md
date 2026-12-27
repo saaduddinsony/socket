@@ -45,7 +45,8 @@ days. After that they are erased.
   know about replaced secrets: the first project would start with the one in `.env` again. Put the
   new secret and keys into `.env` before you go back.
 - **Backups**: a restore on the same server never brings an ended key back. On another server the
-  keys come with the backup, if that server can open it.
+  keys come with the backup, if that server can open it. A restore of a backup from before step 1
+  takes the links' own key away again: links made since then stop working.
 - **Your own servers that check tokens** with the secret (instead of asking Auth) need the new one
   before step 2. A token names the key that signed it in the `kid` of its header; tokens from
   before the first replacement have none.
