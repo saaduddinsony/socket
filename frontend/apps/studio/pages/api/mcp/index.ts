@@ -57,6 +57,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     headers: req.headers,
     projectRef: project_ref,
     readOnly: read_only,
+    remoteAddress: req.socket?.remoteAddress,
   })
   if (!access.ok) {
     if (access.status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="Socket MCP"')

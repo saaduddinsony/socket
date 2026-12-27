@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { MAX_FAILED_ATTEMPTS, resetLoginGuard } from './login-guard'
 import { resolveMcpAccess } from './mcp-access'
 
 const mocks = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ describe('who may use the MCP server', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
+    resetLoginGuard()
     mocks.verifyAccessToken.mockResolvedValue(null)
     mocks.getSocketProjectByRef.mockImplementation(async (ref: string) =>
       ref === 'default'
@@ -133,6 +135,25 @@ describe('who may use the MCP server', () => {
     })
     const wrong = { authorization: `Basic ${Buffer.from('admin:nope').toString('base64')}` }
     expect(await resolveMcpAccess({ headers: wrong })).toMatchObject({ ok: false, status: 401 })
+  })
+
+  it('counts wrong dashboard logins and then stops checking them', async () => {
+    vi.stubEnv('DASHBOARD_USERNAME', 'admin')
+    vi.stubEnv('DASHBOARD_PASSWORD', 'secret')
+    const from = { 'x-forwarded-for': '203.0.113.9', apikey: 'service-of-default' }
+    const wrong = {
+      ...from,
+      authorization: `Basic ${Buffer.from('admin:nope').toString('base64')}`,
+    }
+    for (let attempt = 0; attempt < MAX_FAILED_ATTEMPTS; attempt++) {
+      // The service key beside a wrong login does not get the request in
+      expect(await resolveMcpAccess({ headers: wrong })).toMatchObject({ ok: false, status: 401 })
+    }
+    const right = {
+      ...from,
+      authorization: `Basic ${Buffer.from('admin:secret').toString('base64')}`,
+    }
+    expect(await resolveMcpAccess({ headers: right })).toMatchObject({ ok: false, status: 401 })
   })
 
   it('does not work on a paused project or one without a database of its own', async () => {

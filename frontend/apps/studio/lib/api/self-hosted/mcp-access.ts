@@ -5,6 +5,7 @@
 
 import { bearerToken, grantAllows, verifyAccessToken } from './access-tokens'
 import { hasValidDashboardCredentials, safeEqual } from './dashboard-auth'
+import { callerAddresses, guardedLogin } from './login-guard'
 import { getProjectStack, getSocketProjectByRef, ProjectRemovedError } from './metadata'
 import { hasOwnStack, type ProjectStack } from './project-stack'
 
@@ -19,8 +20,15 @@ export async function resolveMcpAccess({
   headers,
   projectRef,
   readOnly,
+  remoteAddress,
 }: {
-  headers: { authorization?: string | string[]; apikey?: string | string[] }
+  headers: {
+    authorization?: string | string[]
+    apikey?: string | string[]
+    'x-forwarded-for'?: string | string[]
+  }
+  /** The address the request came from, for counting wrong dashboard logins. */
+  remoteAddress?: string | null
   /** The project in the address. Left out: the first project. */
   projectRef?: string
   /** What the address asked for. Left out: read only. */
@@ -30,8 +38,16 @@ export async function resolveMcpAccess({
   const authorization = Array.isArray(headers.authorization)
     ? headers.authorization[0]
     : headers.authorization
+  // A dashboard login sent here is a sign-in attempt like any other: wrong ones are counted,
+  // and nothing else in the request is looked at
+  const sentLogin = /^Basic\s/i.test(authorization ?? '')
+  const dashboardLogin =
+    sentLogin &&
+    guardedLogin(callerAddresses(headers['x-forwarded-for'], remoteAddress), () =>
+      hasValidDashboardCredentials(authorization)
+    ) === 'ok'
+  if (sentLogin && !dashboardLogin) return { ok: false, status: 401, message: NO_KEY }
   const key = bearerToken(headers)
-  const dashboardLogin = hasValidDashboardCredentials(authorization)
   if (!dashboardLogin && !key) return { ok: false, status: 401, message: NO_KEY }
 
   // Look the caller up before the project, so that a stranger cannot tell which projects exist
