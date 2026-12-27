@@ -64,8 +64,8 @@
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
 | `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
-| `project-api` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
-| `project-worker` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` | Background worker (ingestion, chunking, embeddings) |
+| `project-api` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.2` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
+| `project-worker` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.2` | Background worker (ingestion, chunking, embeddings) |
 | `cluster` | same image as `studio` | Links to joined servers. Reached through Kong at `/socket-link/v1`; accepts a link only from a server that proves a key. No access to Docker or the database |
 | `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
 | `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | Background worker (ingestion, chunking, embeddings) |
@@ -220,6 +220,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
   - **Image resizing** is `socket-<ref>-imgproxy` (about 20 MB, capped at 256 MB) with the project's files mounted read-only. It asks for no key, so it is only on `default-project-images`, a network without a way out that holds nothing but resizers and the storage services that use them. The project's storage container is created again from its own settings with the resizer's address; its image and volume stay.
   - **AI** is `socket-<ref>-ai-redis`, `-ai-api` and `-ai-worker` (about 1 GB together) on the project's database, with a queue that asks for a password and an encryption key of its own (`_socket_metadata.projects.service_secrets`, made once and kept). Routes: `/projects/<ref>/api/...`, service key only, except webhooks and health. Model provider keys set in `.env` are the server's and reach every project's AI service.
   - Pages of a service that is switched off say so and link to the switches (`ServiceOffState` in `DefaultProjectOnlyState.tsx`). The capabilities document follows the switches.
+- **Code runner** (`provisioner/code-runner.mjs`, `lib/api/self-hosted/code-runner.ts`, image from `code-runner/`): runs the programs that agents write. One container per project, `socket-<ref>-code-runner` (also for the default project), started by the helper when someone switches it on, downloaded then, and not in the compose file. The container is the only record of the switch. It has no network at all: the AI service reaches it over a socket file in the volume `socket-<ref>-code-runner`, which compose and `services/ai.mjs` mount read-only at `/run/code-runner`. Every run is a new process with a user of its own (20001 and up), Deno without permissions, and nothing to write to. `ask_first` on the tool decides whether a person is asked, and only a stored `false` switches that off (`_ask_before_programs` in `ai/.../hook_loader.py`). After an update `refreshCodeRunners` moves running ones to the new image. `tests/stack/code.sh` attacks it.
 - **Not on a joined server yet**: Realtime, functions, the AI service, analytics buckets, files in an outside S3 bucket and moving to another Postgres version. Their pages say so.
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 

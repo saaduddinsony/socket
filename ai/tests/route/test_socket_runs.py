@@ -429,13 +429,12 @@ class TestOrchestrationRuns:
         assert asked["run_id"] != done["run_id"]
         assert "4500 taka" in done["content"]
 
-    def test_the_supervisor_uses_a_tool_itself(self, client, mock_auth, auth_headers, monkeypatch):
-        monkeypatch.delenv("CODE_SANDBOX_URL", raising=False)
+    def test_the_supervisor_uses_a_tool_itself(self, client, mock_auth, auth_headers):
         orch = _orchestration(_agent("Policy"))
         url = f"/api/orchestrations/{orch}/entities"
         added = client.post(
             url,
-            json={"entity_type": "tool", "config": {"tool_name": "code_execute"}},
+            json={"entity_type": "tool", "config": {"tool_name": "http_request"}},
             headers=auth_headers,
         )
         assert added.status_code == 201, added.get_data(as_text=True)
@@ -443,16 +442,16 @@ class TestOrchestrationRuns:
             client,
             f"/api/orchestrations/{orch}/run/stream",
             auth_headers,
-            message='use code_execute {"language": "python", "code": "print(1)"}',
+            message='use http_request {"url": "http://127.0.0.1:9/"}',
         )
         [call] = [
             e
             for e in events
             if e.get("event") == "tool_call"
-            and "code_ex" in str(e)
+            and "http_re" in str(e)
             and not e["tool_name"].startswith("delegate_to_")
         ]
-        assert call["tool_name"] == "code_execute" and "agent_id" not in call
+        assert call["tool_name"] == "http_request" and "agent_id" not in call
 
     @pytest.mark.parametrize(
         ("config", "message"),
@@ -460,6 +459,7 @@ class TestOrchestrationRuns:
             ({}, "either"),
             ({"tool_name": "database_query"}, "only for an agent"),
             ({"tool_name": "database_write"}, "only for an agent"),
+            ({"tool_name": "code_execute"}, "only for an agent"),
             ({"tool_name": "nothing_like_it"}, "unknown"),
             ({"tool_name": ["web_search"]}, "unknown"),
             ({"tool_id": str(uuid.uuid4())}, "not found"),
@@ -549,3 +549,131 @@ class TestOrchestrationSessions:
         url = f"/api/orchestrations/{orch}/sessions/{session}"
         assert client.delete(url, headers=auth_headers).status_code == 409
         assert client.get(url, headers=auth_headers).status_code == 200
+
+
+class TestPrograms:
+    """code_execute asks a person first, whichever way the agent got it."""
+
+    @pytest.fixture
+    def programs(self, monkeypatch):
+        """What reached the code runner."""
+        from agentic_project_service.services import code_runner
+
+        seen = []
+
+        def run_program(language, code, files, timeout):
+            seen.append(code)
+            return {"status": "ok", "stdout": "42\n", "stderr": "", "files": [], "seconds": 0.1}
+
+        monkeypatch.setattr(code_runner, "run_program", run_program)
+        monkeypatch.setattr(code_runner, "socket_path", lambda: "/")
+        return seen
+
+    def _coder(self, client, headers, config=None, tools=1):
+        agent = _agent("Coder")
+        for _ in range(tools):
+            added = client.post(
+                f"/api/agents/{agent}/tools",
+                json={
+                    "tool_type": "builtin",
+                    "tool_name": "code_execute",
+                    "config_override": config or {},
+                },
+                headers=headers,
+            )
+            assert added.status_code == 201, added.get_data(as_text=True)
+        return agent
+
+    def _ask(self, app, client, headers, url, approved):
+        """Run it, and answer the question if there is one."""
+        questions, done, run_id = [], None, None
+        with client.post(
+            url,
+            json={"message": 'use code_execute {"language": "python", "code": "print(6 * 7)"}'},
+            headers=headers,
+            buffered=False,
+        ) as response:
+            for line in response.iter_encoded():
+                for part in line.decode().splitlines():
+                    if not part.startswith("data: "):
+                        continue
+                    event = json.loads(part[6:])
+                    run_id = event.get("run_id") or run_id
+                    if event["event"] == "approval_requested":
+                        questions.append(event)
+                        with app.test_client() as other:
+                            answer = other.post(
+                                f"/api/agents/runs/{run_id}/approve",
+                                json={"approved": approved},
+                                headers=headers,
+                            )
+                        assert answer.status_code == 200, answer.get_data(as_text=True)
+                    if event["event"] == "complete":
+                        done = event
+        return questions, done
+
+    def test_nothing_runs_until_a_person_says_yes(
+        self, app, client, mock_auth, auth_headers, programs
+    ):
+        agent = self._coder(client, auth_headers)
+        url = f"/api/agents/{agent}/run/stream"
+        [question], done = self._ask(app, client, auth_headers, url, approved=False)
+        assert question["tool_name"] == "code_execute"
+        assert question["tool_input"]["code"] == "print(6 * 7)"
+        assert programs == [] and done is not None
+        [_], _ = self._ask(app, client, auth_headers, url, approved=True)
+        assert programs == ["print(6 * 7)"]
+
+    def test_an_agent_of_an_orchestration_asks_too(
+        self, app, client, mock_auth, auth_headers, programs
+    ):
+        orch = _orchestration(self._coder(client, auth_headers))
+        url = f"/api/orchestrations/{orch}/run/stream"
+        questions, _ = self._ask(app, client, auth_headers, url, approved=False)
+        assert questions and programs == []
+
+    def test_only_a_real_no_switches_the_question_off(
+        self, app, client, mock_auth, auth_headers, programs
+    ):
+        from agentic_project_service.services.hook_loader import load_hooks_for_agent
+
+        for value in ("false", 0, None, "no"):
+            refused = client.post(
+                f"/api/agents/{_agent('X')}/tools",
+                json={
+                    "tool_type": "builtin",
+                    "tool_name": "code_execute",
+                    "config_override": {"ask_first": value},
+                },
+                headers=auth_headers,
+            )
+            assert refused.status_code == 400
+        quiet = self._coder(client, auth_headers, {"ask_first": False})
+        questions, _ = self._ask(
+            app, client, auth_headers, f"/api/agents/{quiet}/run/stream", approved=True
+        )
+        assert questions == [] and programs == ["print(6 * 7)"]
+        # Given twice, once with the question off: it still asks
+        both = self._coder(client, auth_headers, {"ask_first": False})
+        _sql(
+            "INSERT INTO ai.agent_tools (agent_id, tool_type, tool_name, config_override)"
+            " VALUES (:id, 'builtin', 'code_execute', '{\"ask_first\": 0}')",
+            id=both,
+        )
+        with app.app_context():
+            assert [h.type for h in load_hooks_for_agent(both)] == ["approval"]
+
+    def test_one_question_when_the_agent_has_its_own_approval_hook(
+        self, app, client, mock_auth, auth_headers, programs
+    ):
+        agent = self._coder(client, auth_headers)
+        added = client.post(
+            f"/api/agents/{agent}/hooks",
+            json={"event": "PreToolUse", "type": "approval", "config": {"message": "Mine"}},
+            headers=auth_headers,
+        )
+        assert added.status_code == 201, added.get_data(as_text=True)
+        questions, _ = self._ask(
+            app, client, auth_headers, f"/api/agents/{agent}/run/stream", approved=True
+        )
+        assert [q["message"] for q in questions] == ["Mine"]

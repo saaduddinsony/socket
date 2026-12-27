@@ -267,11 +267,26 @@ jobs:
             case " $platforms " in *" $platform "*) ;; *) echo "::error::$TAG has no $platform image"; exit 1 ;; esac
           done
 
+  # The code runner (code-runner/) has a tag of its own too. Servers download it only when
+  # someone switches it on, so nothing else would notice that it is missing.
+  code-runner:
+    name: Code runner
+    needs: version
+    uses: ./.github/workflows/image.yml
+    with:
+      folder: code-runner
+      image: socket-code-runner
+      named-in: frontend/apps/studio/provisioner/code-runner.mjs
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+
   release:
     name: Publish image and release
-    needs: [version, build, publish-ai]
+    needs: [version, build, publish-ai, code-runner]
     # publish-ai runs after a skipped build, which would otherwise skip this job too
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.publish-ai.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.publish-ai.result == 'success' && needs.code-runner.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
