@@ -4,7 +4,7 @@
 import { functionsStatus } from '../functions/runner'
 import { runSqlScript } from '../pg-tools'
 import { currentStack } from '../project-stack'
-import { executeQuery } from '../query'
+import { executeProjectSql } from '../project-role'
 import {
   importSql,
   insertRowsSql,
@@ -21,7 +21,7 @@ import { ContractInputError } from './caller'
 import { buildCapabilities, type CapabilityFacts } from './capabilities'
 
 async function query<T>(sql: string, parameters?: unknown[], readOnly = true): Promise<T[]> {
-  const { data, error } = await executeQuery<T>({ query: sql, parameters, readOnly })
+  const { data, error } = await executeProjectSql<T>({ query: sql, parameters, readOnly })
   if (error) throw error
   return data ?? []
 }

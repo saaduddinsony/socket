@@ -105,6 +105,44 @@ export function literal(value) {
   return `'${String(value).replace(/'/g, "''")}'`
 }
 
+const NEEDS_SUPERUSER_OWNER =
+  /^\d+; \d+ \d+ (COMMENT - )?(EVENT TRIGGER|PUBLICATION|PUBLICATION TABLE|PUBLICATION TABLES IN SCHEMA) /
+
+/**
+ * Event triggers and publications of a project's owner. The database lets that role make them,
+ * but PostgreSQL gives an existing one to a superuser only. So the role makes its event
+ * triggers itself, and the owner of a publication, whose tables can belong to others, is
+ * written down directly. The role never becomes a superuser, because its code would then too.
+ */
+export function withOwners(sql) {
+  return sql
+    .replace(
+      /^CREATE EVENT TRIGGER [^]*?^ALTER EVENT TRIGGER .+ OWNER TO (.+);$/gm,
+      (statements, owner) =>
+        owner === 'supabase_admin'
+          ? statements
+          : `SET ROLE ${owner};\n${statements.slice(0, statements.lastIndexOf('\n'))}\nRESET ROLE;`
+    )
+    .replace(
+      /^(ALTER PUBLICATION (.+) OWNER TO (.+);)$/gm,
+      (_, statement, name, owner) => `do $socket$
+declare
+  item pg_catalog.oid := (select oid from pg_catalog.pg_publication
+    where pubname = (pg_catalog.parse_ident(${literal(name)}))[1]);
+  owner pg_catalog.oid := ${literal(owner)}::pg_catalog.regrole;
+begin
+  if (select rolsuper from pg_catalog.pg_roles where oid = owner) then
+    ${statement}
+  else
+    update pg_catalog.pg_publication set pubowner = owner where oid = item;
+    insert into pg_catalog.pg_shdepend (dbid, classid, objid, objsubid, refclassid, refobjid, deptype)
+    select oid, 'pg_catalog.pg_publication'::pg_catalog.regclass, item, 0, 'pg_catalog.pg_authid'::pg_catalog.regclass, owner, 'o'
+    from pg_catalog.pg_database where datname = pg_catalog.current_database();
+  end if;
+end $socket$;`
+    )
+}
+
 /**
  * The lines of `pg_restore --list`, split for a restore into a fresh database.
  *
@@ -113,6 +151,8 @@ export function literal(value) {
  *
  * `late` is pg_cron with its jobs. PostgreSQL has it in one database only, the one named in
  * its settings, so it is restored after the new database has taken that name.
+ *
+ * `owned` is what `withOwners` has to look at first.
  */
 export function filterToc(toc) {
   const skip =
@@ -122,12 +162,31 @@ export function filterToc(toc) {
   const lines = toc.split('\n').filter((line) => !skip.test(line))
   const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
   const isLate = (line) => hasCron && !line.startsWith(';') && cron.test(line)
+  const isOwned = (line) => !line.startsWith(';') && NEEDS_SUPERUSER_OWNER.test(line)
   return {
-    toc: lines.filter((line) => !isLate(line)).join('\n'),
+    toc: lines.filter((line) => !isLate(line) && !isOwned(line)).join('\n'),
+    owned: lines.some(isOwned) ? lines.filter(isOwned).join('\n') + '\n' : null,
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
   }
+}
+
+/**
+ * What brings pg_graphql to work in a restored database. The extension makes its functions
+ * when it is created, and that has to be last. The right to use its public schema counts as
+ * part of the extension, so a backup leaves it out, unless a person changed it.
+ */
+export function graphqlTail(toc) {
+  const create =
+    'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
+  if (/ ACL - SCHEMA graphql_public /.test(toc)) return create
+  return `${create}
+do $$ begin
+  if to_regnamespace('graphql_public') is not null then
+    grant usage on schema graphql_public to anon, authenticated, service_role;
+  end if;
+end $$;`
 }
 
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */

@@ -22,7 +22,7 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -83,7 +83,7 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -182,6 +182,9 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
+      # A container that was stopped for a moment, or has not started yet, is not found. By default
+      # the gateway would go on answering 503 for 30 seconds after it is there.
+      KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # from Studio's internal network only: this port asks for no key.
@@ -1021,7 +1024,8 @@ services:
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
-      PG_META_DB_USER: supabase_admin
+      # The owner of a project, no superuser. Studio names the role itself in every request.
+      PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
     healthcheck:

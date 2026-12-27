@@ -6,14 +6,22 @@ import { Readable, type Writable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 
-import { POSTGRES_HOST, POSTGRES_USER_READ_WRITE } from './constants'
+import { POSTGRES_HOST, POSTGRES_USER_OWNER, POSTGRES_USER_READ_WRITE } from './constants'
 import { SqlRestoreFilter } from './sql-restore-filter'
+import { handOverNow, prepareProjectRole } from './project-role'
 import { currentStack } from './project-stack'
 import { assertSelfHosted } from './util'
 
 const MAX_STDERR_LENGTH = 4000
 
 export type PgTool = 'pg_dump' | 'pg_restore' | 'psql'
+
+type ToolOptions = {
+  /** Another database than the current project's */
+  connectionString?: string
+  /** Works as the owner of the project instead of as Socket itself */
+  asOwner?: boolean
+}
 
 export class PgToolError extends Error {
   constructor(message: string) {
@@ -26,7 +34,7 @@ export class PgToolError extends Error {
  * Environment for the Postgres command-line tools. Credentials go through the
  * environment, never through arguments, which any process can list.
  */
-function getToolEnv(connectionString?: string): NodeJS.ProcessEnv {
+function getToolEnv({ connectionString, asOwner }: ToolOptions): NodeJS.ProcessEnv {
   const base = {
     PATH: process.env.PATH,
     HOME: '/tmp',
@@ -58,7 +66,7 @@ function getToolEnv(connectionString?: string): NodeJS.ProcessEnv {
         ? process.env.POSTGRES_TOOLS_HOST || POSTGRES_HOST
         : stack.postgresHost,
     PGPORT: String(stack.postgresPort),
-    PGUSER: POSTGRES_USER_READ_WRITE,
+    PGUSER: asOwner ? POSTGRES_USER_OWNER : POSTGRES_USER_READ_WRITE,
     PGPASSWORD: stack.postgresPassword,
     PGDATABASE: stack.postgresDatabase,
   } as unknown as NodeJS.ProcessEnv
@@ -70,12 +78,12 @@ type RunningTool = { process: ChildProcess; done: Promise<void> }
 export function startPgTool(
   tool: PgTool,
   args: string[],
-  { connectionString }: { connectionString?: string } = {}
+  options: ToolOptions = {}
 ): RunningTool {
   assertSelfHosted()
 
   const child = spawn(tool, args, {
-    env: getToolEnv(connectionString),
+    env: getToolEnv(options),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
@@ -133,8 +141,16 @@ export async function pipeTool(tool: RunningTool, destination: Writable) {
  * It is one transaction that stops at the first error, so a failed restore
  * changes nothing. psql runs in restricted mode, which refuses backslash
  * commands such as `\!`: an uploaded file can run SQL but not shell commands.
+ *
+ * A dump of a whole database sets things that only a superuser may set, so one that the
+ * server's own admin uploads runs as Socket itself. What it makes belongs to the owner of the
+ * project afterwards. Everything else has to pass `asOwner`.
  */
-export async function restoreSql(source: Readable, sourceDone: Promise<void> = Promise.resolve()) {
+export async function restoreSql(
+  source: Readable,
+  sourceDone: Promise<void> = Promise.resolve(),
+  { asOwner = false }: { asOwner?: boolean } = {}
+) {
   const psql = startPgTool('psql', [
     '--no-psqlrc',
     '--quiet',
@@ -143,7 +159,7 @@ export async function restoreSql(source: Readable, sourceDone: Promise<void> = P
     '--output=/dev/null',
     `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
     '--file=-',
-  ])
+  ], { asOwner })
   psql.process.stdout?.resume()
 
   const stdin = psql.process.stdin as Writable
@@ -168,6 +184,10 @@ export async function restoreSql(source: Readable, sourceDone: Promise<void> = P
   // psql comes first: its SQL error explains the broken pipe that `feed` reports
   const failure = results.find((result) => result.status === 'rejected')
   if (failure) throw (failure as PromiseRejectedResult).reason
+  // The data is there. What cannot change hands now does so in the background.
+  if (!asOwner) {
+    await handOverNow().catch((error) => console.error('Could not hand over the new tables yet:', error))
+  }
 }
 
 /** Restores an uploaded file: plain SQL, gzipped SQL, or a `pg_dump -Fc` archive. */
@@ -196,10 +216,13 @@ export async function restoreFile(path: string) {
 /**
  * Runs a SQL script against this project's database as one transaction that stops at
  * the first error. With `dryRun` the transaction is rolled back at the end, so the
- * script is checked against the real database and changes nothing.
+ * script is checked against the real database and changes nothing. It runs as the owner of the project.
  */
 export async function runSqlScript(sql: string, { dryRun = false }: { dryRun?: boolean } = {}) {
-  if (!dryRun) return restoreSql(Readable.from([Buffer.from(sql, 'utf8')]))
+  await prepareProjectRole()
+  if (!dryRun) {
+    return restoreSql(Readable.from([Buffer.from(sql, 'utf8')]), undefined, { asOwner: true })
+  }
 
   const psql = startPgTool('psql', [
     '--no-psqlrc',
@@ -208,7 +231,7 @@ export async function runSqlScript(sql: string, { dryRun = false }: { dryRun?: b
     '--output=/dev/null',
     `--command=\\restrict ${crypto.randomBytes(16).toString('hex')}`,
     '--file=-',
-  ])
+  ], { asOwner: true })
   psql.process.stdout?.resume()
   const stdin = psql.process.stdin as Writable
   // psql sends the script as it reads it, so nothing of it is ever committed:
