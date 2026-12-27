@@ -48,6 +48,26 @@ untested; the pins are validated together.
   between them are dropped first. A merge that fails still changes nothing: it runs in one
   transaction.
 
+**Project Copilot** · **[config]** · **[image]**
+
+- **New: Project Copilot is a real assistant.** It answers with an AI model of your own provider
+  and looks things up in the project: tables, policies, functions, buckets, logs, and the checks
+  of the Advisors page. Each lookup follows the role of the person who asks. It needs the AI
+  service and a key under Project Settings, LLM provider keys. Without one it says so and
+  gives no answers. The prepared texts it used before are gone.
+- **New: it writes changes, and you run them.** A card shows the whole SQL. Nothing runs before you
+  press **Run**, and the card then shows what the database really answered. Each run is in the
+  audit log.
+- **New: Project Settings, Project Copilot** picks the model and decides whether Copilot may read
+  rows, which then go to the provider of the model. That is off at first.
+  Columns whose name says that they hold a secret stay out either way, whatever a query calls
+  them. The page lists them, and you can add columns with a plain name that have to stay out.
+  Log lines and database errors reach the model without the values in them.
+- **Changed: a chat belongs to one person in one project**, and is stored encrypted. Chats from
+  before stay with the login from `.env`.
+- [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.
+- The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+
 **AI, deleting an agent** · **[config]** · **[image]**
 
 - **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The

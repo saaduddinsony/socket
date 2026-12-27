@@ -20,6 +20,11 @@ New:
   pictures for a model, a reranker's own address and a changed `FIRECRAWL_API_BASE`. Only `http`
   and `https`, only public addresses, with a limit on size and time.
 - `SOCKET_AGENT_PRIVATE_ADDRESSES=on` adds the operator's private network.
+- `GET /api/copilot/assistant/models` and `POST /api/copilot/assistant/step`, for Project
+  Copilot in Socket's dashboard: one call of a model with the project's own provider key, as
+  server-sent events. The dashboard keeps the conversation and runs the tools, because only it
+  knows who asks and what that person may do. Service role only. An error names its kind and
+  never repeats the provider's text, which can hold a key.
 
 ## 0.15.0-socket.3
 
