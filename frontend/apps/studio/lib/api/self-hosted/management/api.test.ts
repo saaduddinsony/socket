@@ -292,10 +292,6 @@ describe('the management API', () => {
   })
 
   it('says plainly what it does not offer', async () => {
-    const functions = await call('GET', 'projects/default/functions')
-    expect(functions.status).toBe(501)
-    expect(functions.body.message).toMatch(/Server functions/)
-
     const unknown = await call('GET', 'projects/default/vanity-subdomain')
     expect(unknown.status).toBe(501)
     expect(unknown.body.message).toContain('/v1/projects/default/vanity-subdomain')

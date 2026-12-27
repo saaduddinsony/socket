@@ -597,6 +597,39 @@ for attempt in $(seq 10); do
 done
 echo "saved while off, answers once on, reads its own project, reaches nothing inside the server"
 
+step "Deploy a function and set its secret the way the Supabase CLI does"
+full=$(new_token full)
+upload_function() { # token, slug: what "supabase functions deploy --use-api" sends
+  curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $1" "$base/v1/projects/$ref/functions/deploy?slug=$2" \
+    -F "metadata={\"name\":\"$2\",\"entrypoint_path\":\"supabase/functions/$2/index.ts\",\"import_map_path\":\"supabase/functions/import_map.json\",\"verify_jwt\":false};type=application/json" \
+    -F "file=@$work/cli-index.ts;filename=supabase/functions/$2/index.ts" \
+    -F "file=@$work/cli-shared.ts;filename=supabase/functions/_shared/word.ts" \
+    -F "file=@$work/cli-map.json;filename=supabase/functions/import_map.json"
+}
+cat >"$work/cli-index.ts" <<'TS'
+import { word } from 'shared/word.ts'
+Deno.serve(() => Response.json({ word, secret: Deno.env.get('STACK_CHECK_CLI') }))
+TS
+echo "export const word = 'from the CLI'" >"$work/cli-shared.ts"
+echo '{"imports":{"shared/":"./_shared/"}}' >"$work/cli-map.json"
+[ "$(status_of "$(upload_function "$(new_token write)" from-cli)")" = 403 ] || fail "a token without secret keys may deploy a function"
+answer=$(upload_function "$full" from-cli)
+[ "$(status_of "$answer")" = 201 ] || fail "deploying like the CLI answered $answer"
+[ "$(body_of "$answer" | json "(d['slug'], d['status'], d['version'], d['import_map_path'])")" = "('from-cli', 'ACTIVE', 1, 'supabase/functions/import_map.json')" ] ||
+  fail "the deployed function is described as $(body_of "$answer")"
+answer=$(v1 "$full" POST "/projects/$ref/secrets" '[{"name":"STACK_CHECK_CLI","value":"set by the CLI"}]')
+[ "$(status_of "$answer")" = 201 ] || fail "setting a secret like the CLI answered $answer"
+for attempt in $(seq 20); do
+  answer=$(curl -sS "$api/functions/v1/from-cli" || true)
+  [ "$(json "(d['word'], d['secret'])" <<<"$answer" 2>/dev/null)" = "('from the CLI', 'set by the CLI')" ] && break
+  [ "$attempt" -lt 20 ] || fail "the function deployed like the CLI answered $answer"
+  sleep 2
+done
+curl -sS -H "Authorization: Bearer $full" "$base/v1/projects/$ref/functions/from-cli/body" | grep -q "from 'shared/word.ts'" || fail "the deployed files cannot be downloaded"
+[ "$(body_of "$(v1 "$full" GET "/projects/$ref/functions")" | json "sorted(f['slug'] for f in d)")" = "['from-cli', 'stack-check']" ] || fail "the list of functions is wrong"
+[ "$(status_of "$(v1 "$full" DELETE "/projects/$ref/functions/from-cli")")" = 200 ] || fail "deleting a function like the CLI failed"
+echo "deployed with an import map and a shared file, reads its secret, downloaded, listed, deleted; a lesser token may not"
+
 step "Replay in the project: a message is stored for a client that was away"
 for try in "$key 202" "$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['anon_key']") 403"; do
   for attempt in $(seq 20); do # Realtime makes its tables at the first request for a project

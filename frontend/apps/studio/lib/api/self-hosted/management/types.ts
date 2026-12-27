@@ -24,7 +24,10 @@ export type Context = {
   organizations: SocketOrganization[]
 }
 
-export type Answer = { status?: number; body: unknown }
+export type Answer =
+  | { status?: number; body: unknown }
+  /** Something other than JSON, such as the files of a function */
+  | { status?: number; raw: { contentType: string; data: Buffer } }
 
 export type Route = {
   method: string

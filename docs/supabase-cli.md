@@ -37,7 +37,7 @@ What each level allows:
 | `projects_read`: name, status, addresses, the anon key | yes | yes | yes | yes |
 | `database_read`: generated types, read-only SQL, migration history | yes | yes | yes | |
 | `database_write`: SQL that changes things, migrations, `db push` | | yes | yes | |
-| `api_keys_read`: the service role key and secret keys | | | yes | yes |
+| `api_keys_read`: the service role key and secret keys, and what those keys open: server functions and their secrets | | | yes | yes |
 | `projects_write`: create, rename and delete projects | | | | yes |
 | `settings_write`: read and change the settings of Auth, the Data API and storage | | | | yes |
 | `api_keys_write`: create, rename and delete API keys | | | | yes |
@@ -90,12 +90,34 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase db push` | write and a database connection | See below |
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
 | `supabase migration list --linked` | write and a database connection | |
-| `supabase functions ...`, `supabase secrets ...` | | Not available yet. Write functions in the dashboard, or send them to the admin API (`docs/socket-contract.md`). The CLI is told so (501). |
+| `supabase functions list` | read | |
+| `supabase functions deploy --use-api`, `download`, `delete` | secret keys | See "Server functions" below |
+| `supabase secrets list` | read | Names only. Socket never sends a value or its digest back |
+| `supabase secrets set`, `unset` | secret keys | |
 | `supabase domains create`, `get`, `reverify`, `activate`, `delete` | read to look, secret keys to change | See "Custom domain" in Project Settings for what DNS needs |
 | Branches, network bans, SSO, backups | | Not offered through this API |
 
 Commands that work on your own computer (`supabase start`, `supabase migration new`,
 `supabase db reset` without `--linked`) do not talk to Socket and work as always.
+
+### Server functions
+
+```bash
+supabase functions deploy hello --project-ref <ID from the list> --use-api
+supabase secrets set STRIPE_KEY=... --project-ref <ID from the list>
+```
+
+`--use-api` sends the files as they are. Without it the CLI may build a bundle for Supabase's
+own servers first, which Socket refuses with this advice. Files your function imports from
+beside its folder, such as `_shared/`, come along, and so do `deno.json` and `import_map.json`.
+Files that are not text are refused.
+
+In a project created after the first one, switch **Server functions** on under Settings >
+General. What you deploy before that is kept and runs once it is on. When several functions
+are deployed at once, each one is live as soon as it has arrived, not all at the same moment.
+
+Changing a function needs a token with secret keys, because a function runs with the
+project's service role key.
 
 ### Commands that connect to the database
 
@@ -202,6 +224,10 @@ curl -H "Authorization: Bearer sbp_..." https://socket.example.com/v1/projects
 | `GET /v1/projects/{ref}/custom-hostname` | `projects_read` |
 | `POST /v1/projects/{ref}/custom-hostname/initialize`, `/reverify`, `/activate` | `api_keys_read` |
 | `DELETE /v1/projects/{ref}/custom-hostname` | `api_keys_read` |
+| `GET /v1/projects/{ref}/functions`, `.../{slug}` | `projects_read` |
+| `POST /v1/projects/{ref}/functions/deploy?slug=`, `PUT .../functions`, `PATCH`, `DELETE .../{slug}`, `GET .../{slug}/body` | `api_keys_read` |
+| `GET /v1/projects/{ref}/secrets` | `projects_read` (names only) |
+| `POST`, `DELETE /v1/projects/{ref}/secrets` | `api_keys_read` |
 | `POST /v1/projects/{ref}/cli/login-role` | `database_write`, or `database_read` with `{"read_only": true}` |
 | `GET /v1/projects/{ref}/config/database/pooler` | `projects_read` |
 | `GET`, `PATCH /v1/projects/{ref}/config/storage` | `projects_read`, `settings_write` |

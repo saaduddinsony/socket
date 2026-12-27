@@ -3,6 +3,9 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { cliProfile, handleManagementRequest } from '@/lib/api/self-hosted/management/api'
 import { IS_PLATFORM } from '@/lib/constants'
 
+// The files of a server function come in one request, up to 4 MB of them
+export const config = { api: { bodyParser: { sizeLimit: '6mb' } } }
+
 /**
  * The management API for the Supabase CLI, reached as /v1/... (see next.config.js).
  *

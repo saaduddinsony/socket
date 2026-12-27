@@ -53,6 +53,7 @@ import { executeProjectSql } from '../project-role'
 import { assertReadOnlyAccess, ReadOnlyAccessError } from '../read-only-access'
 import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
+import { functionsRoutes } from './functions-routes'
 import { createLoginRole } from './login-role'
 import { ManagementError, type Answer, type Route } from './types'
 import { settingsRoutes } from './settings-routes'
@@ -184,10 +185,6 @@ function newProjectRequest(body: Record<string, any> | undefined, all: SocketOrg
     dbPassword: input.db_pass as string,
     region: region === undefined ? undefined : String(region),
   }
-}
-
-const notOffered = (what: string) => async (): Promise<Answer> => {
-  throw new ManagementError(501, `${what} on Socket yet`)
 }
 
 const routes: Route[] = [
@@ -458,20 +455,7 @@ const routes: Route[] = [
     needs: 'projects_read',
     handle: async () => ({ status: 201, body: { banned_ipv4_addresses: [] } }),
   },
-  ...['GET', 'POST', 'PATCH', 'DELETE'].flatMap((method) => [
-    {
-      method,
-      path: '/projects/{ref}/functions/**',
-      needs: 'projects_read' as const,
-      handle: notOffered('Server functions cannot be deployed'),
-    },
-    {
-      method,
-      path: '/projects/{ref}/secrets/**',
-      needs: 'projects_read' as const,
-      handle: notOffered('Function secrets cannot be set'),
-    },
-  ]),
+  ...functionsRoutes,
 ]
 
 async function runQuery(req: NextApiRequest, readOnly: boolean): Promise<Answer> {
@@ -524,6 +508,14 @@ export const managementRoutes = routes.map(({ method, path, needs }) => ({
 function fail(res: NextApiResponse, status: number, message: string) {
   // The CLI prints `message`; Studio's own pages read `error.message`
   return res.status(status).json({ message, error: { message } })
+}
+
+function send(res: NextApiResponse, answer: Answer) {
+  if ('raw' in answer) {
+    res.setHeader('Content-Type', answer.raw.contentType)
+    return res.status(answer.status ?? 200).send(answer.raw.data)
+  }
+  return res.status(answer.status ?? 200).json(answer.body)
 }
 
 export async function handleManagementRequest(
@@ -579,16 +571,14 @@ export async function handleManagementRequest(
 
       const context = { req, grant, params, organizations, project: project as SocketProject }
       if (!project) {
-        const { status = 200, body } = await route.handle(context)
-        return res.status(status).json(body)
+        return send(res, await route.handle(context))
       }
 
       if (project.status === 'INACTIVE' || project.status === 'PAUSING') {
         if (!route.whilePaused) return fail(res, 503, 'This project is paused')
       }
       const stack = await getProjectStack(project.ref)
-      const { status = 200, body } = await runWithProjectStack(stack, () => route.handle(context))
-      return res.status(status).json(body)
+      return send(res, await runWithProjectStack(stack, () => route.handle(context)))
     })
   } catch (error) {
     const known = error as { name?: string; message?: string; statusCode?: number }
