@@ -30,6 +30,9 @@ final class Db
     /** The open transaction only reads */
     public bool $reading = false;
 
+    /** Whether the vault stays shut, also for a query with the owner's rights: somebody who may only look asked */
+    public bool $veiled = false;
+
     /** @var list<callable> */
     private array $afterCommit = [];
 

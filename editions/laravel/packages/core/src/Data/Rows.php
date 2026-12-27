@@ -66,7 +66,7 @@ final class Rows
     {
         $compiler = new Compiler($this->project->catalog(), $this->db, $this->caller, $this->enforce);
         $compiler->setNow($this->now);
-        $compiler->secrets = fn () => (new Vault($this->project))->all();
+        $compiler->secrets = $this->project->db->veiled ? null : fn () => (new Vault($this->project))->all();
         $compiler->callFunction = fn (array $function, array $values) => (new Runner($this))->callValue($compiler, $function, $values);
         $compiler->callRows = fn (array $function, array $values) => (new Runner($this))->callRows($compiler, $function, $values);
 

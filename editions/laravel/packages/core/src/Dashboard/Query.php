@@ -27,6 +27,7 @@ final class Query
                 $done = $engine->script($sql);
             } else {
                 // Somebody who may only look gets a transaction that cannot write
+                $this->project->db->veiled = true;
                 $done = $engine->transaction(fn () => $engine->script($sql), true);
             }
             $rows = [];
