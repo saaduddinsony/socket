@@ -55,6 +55,7 @@ export class SocketTransport {
   #every = 1000
   #quiet = 0
   #address
+  #over = false
 
   constructor(address, protocols) {
     this.url = String(address)
@@ -66,7 +67,7 @@ export class SocketTransport {
     this.#address = url.toString()
     ask(base).then((info) => {
       if (this.#state !== 0) return
-      if (info.websocket && Native) this.#hand(protocols)
+      if (info.websocket && Native) this.#hand(protocols, base)
       else this.#turn()
     })
   }
@@ -76,11 +77,24 @@ export class SocketTransport {
   }
 
   /** The server has a WebSocket after all */
-  #hand(protocols) {
-    this.#native = new Native(this.url, protocols)
-    this.#native.binaryType = this.binaryType
+  #hand(protocols, base) {
+    const native = new Native(this.url, protocols)
+    this.#native = native
+    native.binaryType = this.binaryType
+    let opened = false
     for (const type of ['open', 'message', 'error', 'close']) {
-      this.#native.addEventListener(type, (event) => this.#tell(type, event))
+      native.addEventListener(type, (event) => {
+        if (this.#native !== native) return
+        if (type === 'open') opened = true
+        if (!opened && (type === 'error' || type === 'close') && !this.#over) {
+          // Something between here and the server does not pass WebSockets on. Asking still works.
+          this.#native = null
+          known.set(base, { answer: Promise.resolve({}), until: Date.now() + 300_000 })
+          this.#turn()
+          return
+        }
+        this.#tell(type, event)
+      })
     }
   }
 
@@ -109,6 +123,7 @@ export class SocketTransport {
   }
 
   close(code = 1000, reason = '') {
+    this.#over = true
     if (this.#native) return this.#native.close(code, reason)
     if (this.#state >= 2) return
     const session = this.#session
