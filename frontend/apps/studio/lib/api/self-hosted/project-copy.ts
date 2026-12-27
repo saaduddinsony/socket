@@ -10,7 +10,7 @@
 import crypto from 'node:crypto'
 
 import { copyAuthConfig } from './auth-config'
-import { copyBackupInto, createBackup, deleteBackup, getBackupStatus } from './backups'
+import { copyBackupInto, createBackup, deleteBackup, getBackupStatus, whenFree } from './backups'
 import { foreignSchemas } from './branching/branches'
 import { copyFunctions } from './functions/store'
 import {
@@ -245,7 +245,11 @@ async function runCopy(id: string, source: SocketProject, target: SocketProject)
 
     await update(id, { step: 'backup' })
     // Only a step of the copy: it does not go to the off-server storage, and is removed below
-    backup = (await runWithProjectStack(from, () => createBackup('manual', { offsite: false }))).name
+    backup = (
+      await runWithProjectStack(from, () =>
+        whenFree(() => createBackup('manual', { offsite: false }))
+      )
+    ).name
 
     // Before the data, which ends with a restart of the Auth service
     copyAuthConfig(from, to)
@@ -276,7 +280,7 @@ async function runCopy(id: string, source: SocketProject, target: SocketProject)
     if (backup) {
       const name = backup
       await getProjectStack(source.ref)
-        .then((stack) => runWithProjectStack(stack, () => deleteBackup(name)))
+        .then((stack) => runWithProjectStack(stack, () => whenFree(() => deleteBackup(name))))
         .catch((error) => console.error('Could not remove the backup a copy was made of:', error))
     }
   }

@@ -414,6 +414,9 @@ export async function getBackupPath(name: string): Promise<string | null> {
   )
 }
 
+/** The project helper (provisioner/server.mjs) refuses a second job in the same words. */
+const BUSY = 'A backup or restore of this project is already running.'
+
 function assertAvailable(status: BackupStatus) {
   if (!status.enabled) {
     throw new BackupUnavailableError(
@@ -421,7 +424,7 @@ function assertAvailable(status: BackupStatus) {
     )
   }
   if (status.running) {
-    throw new BackupUnavailableError('A backup or restore of this project is already running.')
+    throw new BackupUnavailableError(BUSY)
   }
 }
 
@@ -474,6 +477,24 @@ async function waitForWorker(ref: string, seconds: number) {
 }
 
 /** Starts a backup of everything: database, uploaded files and, when set up, the off-server copy. */
+/**
+ * For work with several steps: waits while another job of the project runs and then starts.
+ * A project that was just made is given its first scheduled backup within a minute, which is
+ * often when a copy or a restore wants to fill it.
+ */
+export async function whenFree<T>(start: () => Promise<T>, minutes = 60): Promise<T> {
+  const deadline = Date.now() + minutes * 60 * 1000
+  for (;;) {
+    try {
+      return await start()
+    } catch (error) {
+      const busy = error instanceof Error && error.message === BUSY
+      if (!busy || Date.now() > deadline) throw error
+    }
+    await sleep(1000)
+  }
+}
+
 export async function startBackup(kind: BackupKind, { offsite = true } = {}) {
   assertAvailable(await getBackupStatus())
   await startJob({ type: 'backup', kind, ...(offsite ? {} : { offsite: false }) })
@@ -681,14 +702,16 @@ export async function restoreToNewProject(
       const project = await createProject(projectName)
       entry.ref = project.ref
       entry.state = 'restoring'
-      await callProvisioner('POST', '/backup-jobs', {
-        type: 'restore',
-        ref: project.ref,
-        fromRef,
-        ...(moment
-          ? { moment }
-          : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
-      })
+      await whenFree(() =>
+        callProvisioner('POST', '/backup-jobs', {
+          type: 'restore',
+          ref: project.ref,
+          fromRef,
+          ...(moment
+            ? { moment }
+            : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
+        })
+      )
       const end = await waitForWorker(project.ref, 6 * 60 * 60)
       if (end.exitCode !== 0)
         throw new Error(end.error || 'The restore into the new project failed')
@@ -712,15 +735,17 @@ export async function restoreToNewProject(
  * carry between projects: its roles and the key of its Vault. Waits until that is done.
  */
 export async function copyBackupInto(target: string, backup: string, dropSchemas: string[]) {
-  await startJob({
-    type: 'restore',
-    ref: target,
-    fromRef: currentRef(),
-    backup,
-    source: 'local',
-    copy: true,
-    dropSchemas,
-  })
+  await whenFree(() =>
+    startJob({
+      type: 'restore',
+      ref: target,
+      fromRef: currentRef(),
+      backup,
+      source: 'local',
+      copy: true,
+      dropSchemas,
+    })
+  )
   const end = await waitForWorker(target, 6 * 60 * 60)
   if (end.exitCode !== 0) throw new Error(end.error || 'The data could not be copied')
 }

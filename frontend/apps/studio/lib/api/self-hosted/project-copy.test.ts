@@ -34,7 +34,7 @@ const backups = vi.hoisted(() => ({
   copyBackupInto: step('fill', undefined),
   deleteBackup: step('delete backup', undefined),
 }))
-vi.mock('./backups', () => backups)
+vi.mock('./backups', () => ({ ...backups, whenFree: (start: () => unknown) => start() }))
 vi.mock('./auth-config', () => ({ copyAuthConfig: step('auth', true) }))
 vi.mock('./branching/branches', () => ({ foreignSchemas: async () => ['project_old', 'ai'] }))
 const functions = vi.hoisted(() => ({ copyFunctions: step('functions', 0) }))
