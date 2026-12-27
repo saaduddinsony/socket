@@ -186,6 +186,15 @@ describe('checking a bucket', () => {
     await expect(checkBucket(used.places, 'server-1')).rejects.toThrow(/empty bucket/)
   })
 
+  it('takes over the bucket of a lost server only when asked to', async () => {
+    const lost = world({ remote: { 'stub/a/1/v': 3 } })
+    await lost.places.putText(MARKER, JSON.stringify({ server: 'server-2' }))
+    await expect(checkBucket(lost.places, 'server-1')).rejects.toThrow(/lost server/)
+    // Not marked as this server's yet: the copy does that
+    expect(await checkBucket(lost.places, 'server-1', true)).toEqual({ marked: false })
+    expect([...lost.there.keys()]).toContain('stub/a/1/v')
+  })
+
   it('names the switch that is the usual reason for an unknown address', async () => {
     const { places } = world({})
     places.putText = async () => {

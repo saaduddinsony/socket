@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeProgress, describeResult } from './FilesLocation.utils'
+import { describeMove, describeProgress, describeResult } from './FilesLocation.utils'
 
 describe('what the page says about a move', () => {
   it('counts files and size', () => {
@@ -10,6 +10,20 @@ describe('what the page says about a move', () => {
       percent: 25,
     })
     expect(describeProgress({ state: 'running' })).toBeNull()
+  })
+
+  it('says what a bucket holds already', () => {
+    const next = {
+      endpoint: 'https://s3.example.com',
+      region: 'eu',
+      bucket: 'files',
+      pathStyle: true,
+      accessKey: 'key',
+    }
+    expect(describeMove({ files: 0, bytes: 0, found: 3 }, next)).toBe(
+      'Moving copies 0 files (0 bytes) to the bucket “files” at https://s3.example.com. 3 files of this project are in it already.'
+    )
+    expect(describeMove({ files: 1, bytes: 1024, found: 0 }, next)).not.toContain('already')
   })
 
   it('does not hide files that were missing before', () => {

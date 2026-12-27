@@ -53,6 +53,30 @@ wait_job() { # what the job has to end as
   [ "$(json "d['job']['state']" <<<"$answer")" = "$1" ] || fail "the job ended as: $answer"
   json "d['job'].get('error') or d['job']['result']" <<<"$answer"
 }
+backups=/api/platform/database/default/backups
+start_backup_job() { # method, path, body
+  local answer
+  for attempt in $(seq 60); do
+    answer=$(studio "$1" "$2" "${3:-}")
+    [ "$(status_of "$answer")" = 202 ] && return
+    # One job at a time: a scheduled backup, or files of the last restore on their way
+    [ "$(status_of "$answer")" = 409 ] || break
+    sleep 3
+  done
+  fail "$1 $2 answered $(status_of "$answer"): $(body_of "$answer")"
+}
+wait_backup_job() { # backup, restore or undo
+  local answer state
+  for attempt in $(seq 100); do
+    # Studio's own database restarts with a restore of the default project
+    answer=$(body_of "$(studio GET "$backups" 2>/dev/null || true)")
+    state=$(JOB="$1" json "'running' if d['socket']['running'] or d['socket']['job']['type'] != os.environ['JOB'] else d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" <<<"$answer" 2>/dev/null || echo running)
+    [ "$state" = "done None" ] && return
+    [ "$state" = running ] || fail "the $1: $state"
+    sleep 3
+  done
+  fail "the $1 did not finish in 5 minutes"
+}
 in_use() { body_of "$(studio GET "$location")" | json "'s3' if d['s3'] else 'here'"; }
 # Name, version, type, cache setting and content of every stored copy
 fingerprint() {
@@ -77,9 +101,8 @@ login=$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], 
   "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")
 [ "$(status_of "$(studio POST /api/self-hosted/sign-in "$login")")" = 200 ] || fail "sign-in failed"
 [ "$(in_use)" = here ] || fail "this stack's files are not on this server"
-network=$(docker inspect default-storage -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' | cut -d' ' -f1)
 docker rm -f -v "$s3" >/dev/null 2>&1 || true
-docker run -d --name "$s3" --network "$network" -e RUSTFS_ACCESS_KEY=test-access \
+docker run -d --name "$s3" --network default-network -e RUSTFS_ACCESS_KEY=test-access \
   -e RUSTFS_SECRET_KEY=test-secret-key -e RUSTFS_VOLUMES=/data -e RUSTFS_ADDRESS=:9000 "$s3_image" >/dev/null
 for attempt in $(seq 30); do
   docker exec -i default-storage node - "$s3" 2>/dev/null <<'JS' && break
@@ -111,8 +134,16 @@ fingerprint >"$work/before"
 [ "$(wc -l <"$work/before")" = 6 ] || fail "expected 6 copies: $(cat "$work/before")"
 link=$(storage POST object/sign/outside/notes.txt -H 'Content-Type: application/json' -d '{"expiresIn":3600}' | json "d['signedURL']")
 
+step "Back up while the files are on this server"
+start_backup_job POST "$backups"
+wait_backup_job backup
+newest() { body_of "$(studio GET "$backups")" | json "(lambda b: b['name'] + ' ' + str(b['files'] and b['files']['count'] >= 6) + ' ' + str(b['filesOutside']))(d['socket']['backups'][0])"; }
+read -r backup held outside <<<"$(newest)"
+[ "$held $outside" = "True False" ] || fail "the backup does not hold the files: $(newest)"
+cp "$work/before" "$work/at-backup"
+
 step "A wrong key changes nothing"
-place() { python3 -c 'import json,sys; print(json.dumps({"action":"check","endpoint":sys.argv[1],"region":"us-east-1","bucket":"socket-files","pathStyle":True,"accessKey":"test-access","secretKey":sys.argv[2]}))' "http://$s3:9000" "$1"; }
+place() { python3 -c 'import json,sys; print(json.dumps({"action":"check","takeOver":len(sys.argv) > 3,"endpoint":sys.argv[1],"region":"us-east-1","bucket":"socket-files","pathStyle":True,"accessKey":"test-access","secretKey":sys.argv[2]}))' "http://$s3:9000" "$@"; }
 act "$(place wrong)"
 wait_job failed
 [ "$(in_use)" = here ] || fail "the place changed"
@@ -139,6 +170,40 @@ act '{"action":"remove-local-copy"}'
 wait_job done
 same_files "the copy was removed"
 
+step "A backup made now says that it holds no files"
+start_backup_job POST "$backups"
+wait_backup_job backup
+[ "$(newest | cut -d' ' -f2-)" = "None True" ] || fail "the backup says: $(newest)"
+
+step "Restore the older backup: its files come back into the bucket, then undo that"
+lost=$(sed -n 's/^dot.png \([^ ]*\) .*/\1/p' "$work/before")
+storage DELETE "object/outside/dot.png?versionId=$lost" >/dev/null
+[ "$(storage GET object/outside/dot.png -o /dev/null -w '%{http_code}')" = 400 ] || fail "dot.png is still there"
+fingerprint >"$work/before-restore"
+settled() { # Storage answers again and the files of the restore are in the bucket
+  for attempt in $(seq 60); do
+    state=$(body_of "$(studio GET "$location" 2>/dev/null || true)" | json "d['job'].get('kind') + ' ' + d['job']['state']" 2>/dev/null || true)
+    [ "$state" = "settle done" ] && return
+    case "$state" in *failed) break ;; esac
+    sleep 2
+  done
+  fail "after the restore the files are: $state $(body_of "$(studio GET "$location")")"
+}
+start_backup_job POST "$backups/restore" "{\"name\":\"$backup\",\"confirm\":\"default\"}"
+wait_backup_job restore
+settled
+[ "$(in_use)" = s3 ] || fail "the restore changed where the files are"
+cp "$work/at-backup" "$work/before"
+same_files "the restore, from the bucket"
+act '{"action":"remove-local-copy"}'
+wait_job done
+same_files "the restore, and the copy was removed"
+start_backup_job PUT "$backups/restore" '{}'
+wait_backup_job undo
+settled
+cp "$work/before-restore" "$work/before"
+same_files "the undo"
+
 step "A server that lost its settings volume finds its files again"
 # The scheduler writes the place into the database within a minute
 for attempt in $(seq 40); do
@@ -148,16 +213,30 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "the place is not in the database"
   sleep 2
 done
-docker compose rm -sf studio storage kong >/dev/null 2>&1
-docker volume rm "$(docker volume ls -q | grep 'default_service-config$')" >/dev/null
-docker compose up -d >/dev/null 2>&1
-for attempt in $(seq 90); do
-  [ "$(status_of "$(studio GET "$location" 2>/dev/null || true)")" = 200 ] && [ "$(in_use)" = s3 ] && break
-  [ "$attempt" -lt 90 ] || fail "Storage did not go back to the bucket"
-  sleep 2
-done
+lose_settings() { # where the files are expected afterwards, SQL to run in between
+  docker compose rm -sf studio storage kong >/dev/null 2>&1
+  [ -z "${2:-}" ] || docker exec default-db psql -U supabase_admin -d postgres -qc "$2"
+  docker volume rm "$(docker volume ls -q | grep 'default_service-config$')" >/dev/null
+  docker compose up -d >/dev/null 2>&1
+  for attempt in $(seq 90); do
+    [ "$(status_of "$(studio GET "$location" 2>/dev/null || true)")" = 200 ] && [ "$(in_use)" = "$1" ] && return
+    sleep 2
+  done
+  fail "after the settings were lost the files are not $1"
+}
+lose_settings s3
 wait_job done
 same_files "the settings volume was lost"
+
+step "A new server with the restored database takes over the bucket of a lost one"
+lose_settings here "delete from _socket_metadata.project_settings where project_ref = 'default' and key = 'storage_place'"
+act "$(place test-secret-key)"
+wait_job failed | grep -q 'lost server' || fail "a bucket of another server was accepted"
+act "$(place test-secret-key take-over)"
+wait_job done
+act '{"action":"move-to-s3"}'
+wait_job done
+same_files "the bucket was taken over"
 
 step "Move the files back to this server, to the bucket once more, and back"
 act '{"action":"move-here"}'

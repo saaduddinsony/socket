@@ -318,8 +318,12 @@ export async function keptDatabases({ databaseUrl, require }) {
   }
 }
 
-/** Tries everything a move needs, with one small object, and looks whose bucket it is. */
-export async function checkBucket(places, serverId) {
+/**
+ * Tries everything a move needs, with one small object, and looks whose bucket it is.
+ * `takeOver`: the person says that the server that used the bucket is gone, and wants its
+ * files. Nothing in the bucket is changed for that but the marker, by the copy.
+ */
+export async function checkBucket(places, serverId, takeOver = false) {
   try {
     const text = JSON.stringify({ check: crypto.randomUUID() })
     await places.putText(CHECK_KEY, text)
@@ -334,11 +338,12 @@ export async function checkBucket(places, serverId) {
     const owners = await places.listRemote(MARKER)
     if (owners.has(MARKER)) marker = JSON.parse(await places.getText(MARKER))
     if (marker && marker.server !== serverId) {
+      if (takeOver) return { marked: false }
       throw new MoveError(
-        'This bucket already holds the files of another Socket server. Use a bucket of its own for each server.'
+        'This bucket already holds the files of another Socket server. Use a bucket of its own for each server, or turn on "Take over the files of a lost server" if that server is gone.'
       )
     }
-    if (!marker && (await places.listRemote()).size > 0) {
+    if (!marker && !takeOver && (await places.listRemote()).size > 0) {
       throw new MoveError(
         `This bucket already has files under "${places.tenant}/", the folder Storage uses. Use an empty bucket.`
       )
@@ -479,13 +484,17 @@ async function main(asked) {
       for (const key of await keysOf(url)) keys.add(key)
     return keys
   }
-  const { marked } = await checkBucket(places, s3Env.SOCKET_STORAGE_SERVER_ID)
+  const takeOver = ['check', 'copy'].includes(pass) && s3Env.SOCKET_STORAGE_TAKE_OVER === 'yes'
+  const { marked } = await checkBucket(places, s3Env.SOCKET_STORAGE_SERVER_ID, takeOver)
   if (outward && pass !== 'clear') await assertNoTables(places)
 
   if (pass === 'check') {
-    const from = await (outward ? places.listLocal() : places.listRemote())
-    const files = missingIn(new Map(), from, await known())
-    return say({ result: { files: files.length, bytes: sum(files) } })
+    const [local, remote] = await Promise.all([places.listLocal(), places.listRemote()])
+    const [from, to] = outward ? [local, remote] : [remote, local]
+    const rows = await known()
+    const files = missingIn(to, from, rows)
+    const found = [...rows].filter((key) => to.has(key)).length
+    return say({ result: { files: files.length, bytes: sum(files), found } })
   }
 
   if (pass === 'copy' || pass === 'finish') {

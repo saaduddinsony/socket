@@ -41,6 +41,8 @@ untested; the pins are validated together.
 - **Backups made while the files are in a bucket hold the database only**, and say so on the
   Backups page. The bucket has to be protected at the S3 service. Older backups keep the
   files they hold: a restore puts them back, and into the bucket.
+- **After a lost server**, a new one can take over its bucket: restore the database first, then
+  turn on "Take over the files of a lost server" in the same form.
 - **Added: signed links can have a key of their own**, which can be changed (same page).
   Changing it stops every link made with the key before it. Links from before the first key
   are signed with the JWT secret and work until they expire.

@@ -32,12 +32,7 @@ import {
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import * as z from 'zod'
 
-import {
-  describeFiles,
-  describeProgress,
-  describeResult,
-  describeStep,
-} from './FilesLocation.utils'
+import { describeMove, describeProgress, describeResult, describeStep } from './FilesLocation.utils'
 import AlertError from '@/components/ui/AlertError'
 import NoPermission from '@/components/ui/NoPermission'
 import {
@@ -52,6 +47,7 @@ const PlaceSchema = z.object({
   region: z.string().trim().min(1, 'Enter the region'),
   bucket: z.string().trim().min(1, 'Enter the bucket name'),
   pathStyle: z.boolean(),
+  takeOver: z.boolean(),
   accessKey: z.string().trim().min(1, 'Enter the access key'),
   secretKey: z.string().trim().min(1, 'Enter the secret key'),
 })
@@ -87,6 +83,20 @@ const PLACE_FIELDS = [
   },
 ] as const
 
+const SWITCHES = [
+  {
+    name: 'pathStyle',
+    label: 'Bucket name in the path',
+    description: 'Works with nearly every service. Turn it off only if yours asks for that.',
+  },
+  {
+    name: 'takeOver',
+    label: 'Take over the files of a lost server',
+    description:
+      'Only after you restored its database here, and never while that server still runs: files deleted on one would be gone on both.',
+  },
+] as const
+
 const KEY_FIELDS = [
   { name: 'accessKey', label: 'Access key', type: 'text' },
   { name: 'secretKey', label: 'Secret key', type: 'password' },
@@ -108,6 +118,7 @@ const ConnectForm = ({ projectRef, canEdit, next }: SectionProps & { next: S3Pla
       region: next?.region ?? '',
       bucket: next?.bucket ?? '',
       pathStyle: next?.pathStyle ?? true,
+      takeOver: false,
       accessKey: next?.accessKey ?? '',
       secretKey: '',
     },
@@ -141,28 +152,26 @@ const ConnectForm = ({ projectRef, canEdit, next }: SectionProps & { next: S3Pla
             />
           </CardContent>
         ))}
-        <CardContent>
-          <FormField_Shadcn_
-            control={form.control}
-            name="pathStyle"
-            render={({ field }) => (
-              <FormItemLayout
-                layout="flex-row-reverse"
-                label="Bucket name in the path"
-                description="Works with nearly every service. Turn it off only if yours asks for that."
-              >
-                <FormControl_Shadcn_>
-                  <Switch
-                    size="large"
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                    disabled={!canEdit}
-                  />
-                </FormControl_Shadcn_>
-              </FormItemLayout>
-            )}
-          />
-        </CardContent>
+        {SWITCHES.map(({ name, label, description }) => (
+          <CardContent key={name}>
+            <FormField_Shadcn_
+              control={form.control}
+              name={name}
+              render={({ field }) => (
+                <FormItemLayout layout="flex-row-reverse" label={label} description={description}>
+                  <FormControl_Shadcn_>
+                    <Switch
+                      size="large"
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      disabled={!canEdit}
+                    />
+                  </FormControl_Shadcn_>
+                </FormItemLayout>
+              )}
+            />
+          </CardContent>
+        ))}
         {KEY_FIELDS.map(({ name, label, type }) => (
           <CardContent key={name}>
             <FormField_Shadcn_
@@ -210,7 +219,7 @@ const ReadyToMove = ({
         <p className="break-words text-sm text-foreground-light">
           {failed
             ? `Trying again goes on where the move to the bucket “${next.bucket}” stopped.`
-            : `Moving copies ${describeFiles(job.result)} to the bucket “${next.bucket}” at ${next.endpoint}.`}
+            : describeMove(job.result, next)}
         </p>
       </CardContent>
       <CardFooter className="justify-end gap-x-2">

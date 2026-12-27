@@ -201,7 +201,11 @@ export async function checkS3(input: Record<string, unknown>) {
     )
   }
   const server = await serverId()
-  writeServiceFile('storage-place.next', placeValues(parseS3Input(input), server))
+  writeServiceFile('storage-place.next', {
+    ...placeValues(parseS3Input(input), server),
+    // For the check and the copy only (storage-move.mjs)
+    ...(input.takeOver === true ? { SOCKET_STORAGE_TAKE_OVER: 'yes' } : {}),
+  })
   return start('check')
 }
 

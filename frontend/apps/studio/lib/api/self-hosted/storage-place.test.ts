@@ -86,6 +86,13 @@ describe('moving files', () => {
     expect(starts()).toEqual([['/storage-files', { start: 'check' }]])
   })
 
+  it('takes over a bucket only when the person said so', async () => {
+    await checkS3({ ...input, takeOver: 'yes' })
+    expect(text('storage-place.next')).not.toContain('TAKE_OVER')
+    await checkS3({ ...input, takeOver: true })
+    expect(text('storage-place.next')).toContain("SOCKET_STORAGE_TAKE_OVER='yes'")
+  })
+
   it('never shows the secret key', async () => {
     await checkS3(input)
     writeServiceFile('storage-place', place())

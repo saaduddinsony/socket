@@ -1,4 +1,4 @@
-import type { StorageJob } from '@/lib/api/self-hosted/storage-place'
+import type { S3Place, StorageJob } from '@/lib/api/self-hosted/storage-place'
 import { formatBytes } from '@/lib/helpers'
 
 const count = (files: number) =>
@@ -8,6 +8,14 @@ const number = (value: unknown) => (typeof value === 'number' ? value : 0)
 
 export const describeFiles = (result: StorageJob['result']) =>
   `${count(number(result?.files))} (${formatBytes(number(result?.bytes))})`
+
+/** What a move to a bucket that was checked is going to do. */
+export function describeMove(result: StorageJob['result'], { bucket, endpoint }: S3Place) {
+  const found = number(result?.found)
+  return `Moving copies ${describeFiles(result)} to the bucket “${bucket}” at ${endpoint}.${
+    found ? ` ${count(found)} of this project ${found === 1 ? 'is' : 'are'} in it already.` : ''
+  }`
+}
 
 /** What is going on, in one line. */
 export function describeStep(job: StorageJob): string {

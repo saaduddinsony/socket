@@ -8,7 +8,7 @@ import type { S3Place, StorageLocation } from '@/lib/api/self-hosted/storage-pla
 import { API_URL } from '@/lib/constants'
 import { ResponseError } from '@/types'
 
-type S3Form = S3Place & { secretKey: string }
+type S3Form = S3Place & { secretKey: string; takeOver: boolean }
 
 export type StorageLocationAction =
   | ({ action: 'check' } & S3Form)
