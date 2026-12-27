@@ -228,6 +228,10 @@ SQL
 
   docker exec "$DB" psql -X -q -At -v ON_ERROR_STOP=1 --single-transaction -o /dev/null \
     -U supabase_admin -d "$database" -f /tmp/socket-restore.sql || return 1
+  # A backup leaves out who owns the schema public. Without it the owner of the project could
+  # not make tables there.
+  public_owner=$(db_psql "$old_database" -c "select nspowner::regrole from pg_namespace where nspname = 'public'") || return 1
+  [ -z "$public_owner" ] || db_psql "$database" -c "alter schema public owner to $public_owner" || return 1
   docker exec "$DB" psql -X -q -c 'analyze' -U supabase_admin -d "$database"
 }
 restore_database || undo
