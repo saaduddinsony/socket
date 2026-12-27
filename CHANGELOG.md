@@ -41,9 +41,12 @@ untested; the pins are validated together.
 - **Fixed: a rule can be added to an agent's hooks in the dashboard.** The service refused the form
   that the page sent. The timeout of a webhook hook now counts too.
 - The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+
 **Merging a branch** · **[image]**
 
-- **Fixed: merging a branch that drops tables which point at each other** no longer fails. The foreign keys between them are dropped first, so the order the tables are dropped in cannot matter. A merge that fails for any reason still changes nothing, as it runs in one transaction.
+- **Fixed: a branch that drops tables which point at each other can be merged.** The foreign keys
+  between them are dropped first. A merge that fails still changes nothing: it runs in one
+  transaction.
 
 **AI, deleting an agent** · **[config]** · **[image]**
 
@@ -74,9 +77,7 @@ untested; the pins are validated together.
 
 **The SQL and code assistants** · **[image]**
 
-- **Fixed: they work on the project they are opened in.** They read the tables and policies of
-  the first project whichever one was open, because they took the project from the request body and
-  not the address. They now run against the project named, for members of its organization only.
+- **Fixed: they work on the project they are opened in**, for members of its organization.
 
 **Data pipelines** · **[image]**
 
