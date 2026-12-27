@@ -382,6 +382,12 @@ export async function ensureMetadataSchema(): Promise<void> {
       completed_at TIMESTAMPTZ
     );
 
+    -- Dashboard sessions that were signed out before they ran out (a fingerprint, not the session)
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_signed_out (
+      fingerprint TEXT PRIMARY KEY,
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS task_id TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS title TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS command TEXT;
