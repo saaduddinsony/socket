@@ -17,6 +17,9 @@ interface Host
     /** From now on the project's tables are those with this prefix */
     public function usePrefix(Project $project, string $prefix): void;
 
+    /** A new and empty project of the same install */
+    public function newProject(string $name): Project;
+
     /** Keeps the project's settings after they changed */
     public function saveSettings(Project $project, array $settings): void;
 }

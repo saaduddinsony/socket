@@ -82,6 +82,13 @@ final class Host implements Contract
         app(Projects::class)->forget($project->ref());
     }
 
+    public function newProject(string $name): Project
+    {
+        $projects = app(Projects::class);
+
+        return $projects->find($projects->create($name));
+    }
+
     public function saveSettings(Project $project, array $settings): void
     {
         $path = $this->install->path('projects/'.$project->ref().'/settings.php');

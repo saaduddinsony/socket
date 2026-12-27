@@ -43,6 +43,10 @@ final class Audit
             return $status < 300 ? ['sign_in', []] : ['sign_in.failed', array_filter(['login' => $text('username'), 'step' => $text('ticket') === '' ? '' : 'code'])];
         }
         if (in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+            if (preg_match('#^/platform/database/[^/]+/backups/socket-#', $path)) {
+                return ['backups.view', $status < 300 ? [] : ['failed' => true]];
+            }
+
             return $status < 300 && preg_match('#^/(platform/projects/[^/]+/(api-keys|settings)|platform/props/project/[^/]+/api|v1/projects/[^/]+/api-keys)$#', $path) ? ['keys.view', []] : null;
         }
         foreach (self::QUIET as $quiet) {
@@ -66,6 +70,7 @@ final class Audit
             (bool) preg_match('#/members/([^/]+)$#', $path, $m) && $method === 'DELETE' => ['member.remove', ['id' => $m[1]]],
             (bool) preg_match('#/members/([^/]+)#', $path, $m) => ['member.role', ['id' => $m[1], 'role' => self::ROLES[(int) (basename($path) === $m[1] ? $text('role_id') : basename($path))] ?? '']],
             (bool) preg_match('#^/platform/database/[^/]+/import#', $path) => ['database.import', []],
+            (bool) preg_match('#^/platform/database/[^/]+/backups/restore$#', $path) => [['POST' => 'backups.restore', 'PUT' => 'backups.undo', 'DELETE' => 'backups.keep'][$method] ?? '', ['backup' => $text('name')]],
             default => null,
         };
         if ($named !== null) {
@@ -78,6 +83,7 @@ final class Audit
             ($parts[1] ?? '') === 'organizations' => $parts[3] ?? 'organization',
             ($parts[1] ?? '') === 'projects' => $parts[3] ?? (isset($parts[2]) ? 'project' : 'projects'),
             ($parts[1] ?? '') === 'profile' => $parts[2] ?? 'profile',
+            ($parts[1] ?? '') === 'database' => $parts[3] ?? 'database',
             default => $parts[1] ?? 'dashboard',
         };
 
@@ -163,6 +169,7 @@ final class Audit
             'password.change' => 'Changed their password', 'two_step.on' => 'Turned on two-step sign-in', 'two_step.off' => 'Turned off two-step sign-in',
             'keys.view' => 'Viewed the API keys', 'sql.run' => 'Ran SQL that changes something', 'database.import' => 'Imported a database file', 'profile.update' => 'Changed their profile',
             'token.sql' => 'Ran SQL with an access token', 'tool.call' => 'An AI tool used '.($detail['tool'] ?? 'a tool'),
+            'backups.create' => 'Started a backup', 'backups.delete' => 'Deleted a backup', 'backups.restore' => 'Restored a backup', 'backups.undo' => 'Undid a restore', 'backups.keep' => 'Removed the data from before a restore', 'backups.view' => 'Downloaded a backup',
             default => null,
         };
         if ($label === null) {

@@ -100,9 +100,20 @@ final class Backups
             'enabled' => true, 'running' => ($job['state'] ?? '') === 'running', 'job' => $job === null ? null : array_diff_key($job, array_flip(['touched', 'tries', 'waiting', 'leftover'])), 'intervalHours' => $this->project->setting('backups.daily', true) ? 24 : 0, 'retentionDays' => $this->days(), 'undoDays' => self::UNDO_DAYS, 'lastError' => $this->read('failed'),
             'backups' => array_map(fn ($name, $about) => ['name' => "{$name}.zip", 'kind' => str_ends_with($name, 'scheduled') ? 'scheduled' : 'manual', 'createdAt' => $about['made_at'], 'sizeBytes' => $about['bytes'], 'local' => true, 'offsite' => false, 'offsiteError' => null, 'files' => $about['files'], 'postgres' => null, 'filesOutside' => false], array_keys($found = $this->finished()), $found),
             'restore' => $undo === null ? null : ['at' => $undo['at'], 'backup' => "{$undo['backup']}.zip", 'state' => $undo['state'], 'undoUntil' => $undo['until'], 'canUndo' => $undo['state'] === 'restored', 'otherServer' => ($undo['ours'] ?? true) ? null : ['keysDiffer' => false]],
-            'newProject' => null, 'offsite' => ['configured' => false, 'enabled' => false, 'endpoint' => null, 'bucket' => null, 'region' => null, 'prefix' => null, 'accessKeyId' => null, 'keyId' => null, 'retentionDays' => 0],
+            'newProject' => $this->newProject($job), 'offsite' => ['configured' => false, 'enabled' => false, 'endpoint' => null, 'bucket' => null, 'region' => null, 'prefix' => null, 'accessKeyId' => null, 'keyId' => null, 'retentionDays' => 0],
             'pitr' => ['enabled' => false, 'from' => null, 'archiveBytes' => 0, 'maxBytes' => 0, 'days' => 0, 'gapAt' => null, 'error' => null, 'checkedAt' => null], 'onJoinedServer' => false,
         ];
+    }
+
+    private function newProject(?array $job): ?array
+    {
+        $new = $this->read('new');
+        // The message about it stays for a day
+        if ($new === null || $job === null || $job['id'] !== $new['job'] || strtotime($job['finishedAt'] ?? 'now') < time() - 86_400) {
+            return null;
+        }
+
+        return array_diff_key(['state' => ['done' => 'done', 'failed' => 'failed'][$job['state']] ?? $new['state']] + ($job['state'] === 'failed' ? ['error' => $job['error']] : []) + $new, ['job' => 1]);
     }
 
     // ------------------------------------------------------------------ the work, which goes on after the answer
@@ -171,6 +182,17 @@ final class Backups
     {
         $name = $this->find($name);
         $this->start('restore', $name, [['before', $this->project->db->mysql ? 'Get ready' : 'Back up what is there now'], ['database', 'Put the database back'], ['files', 'Put the files back'], ['switch', 'Switch the project over']]);
+    }
+
+    public function restoreNew(string $name, string $title): void
+    {
+        $name = $this->find($name);
+        $title = mb_substr(trim($title), 0, 100);
+        if ($title === '') {
+            throw new Fail(400, 'invalid_name', 'The new project needs a name');
+        }
+        $this->start('restore', $name, [['before', 'Make the new project'], ['database', 'Put the database in'], ['files', 'Put the files in']]);
+        $this->save('new', ['ref' => '', 'name' => $title, 'state' => 'creating', 'job' => $this->read('job')['id']]);
     }
 
     public function undo(): void
@@ -351,6 +373,21 @@ final class Backups
         $folder = $this->path($job['backup']);
         $about = Copy::manifest($folder) ?? throw new Fail(400, 'bad_backup', 'This backup is not complete');
         $tell('before', []);
+        $new = $this->read('new');
+        if (($new['job'] ?? '') === $job['id']) {
+            $target = $this->project->host->newProject($new['name']);
+            $this->save('new', ['ref' => $target->ref(), 'state' => 'restoring'] + $new);
+            $settings = json_decode((string) @file_get_contents("{$folder}/settings.json"), true) ?: [];
+            // Passwords and keys in the settings are closed with the first project's key
+            array_walk_recursive($settings, function (&$value) {
+                $value = is_string($value) && str_starts_with($value, 'v1:') ? '' : $value;
+            });
+            unset($settings['storage']['link_key']);
+            $this->project->host->saveSettings($target, $settings);
+            (new Copy($target, $folder, $tell))->load();
+
+            return;
+        }
         $old = $this->read('restored');
         if (($old['state'] ?? '') === 'restored') {
             // Only the data from before the latest restore is kept
@@ -453,8 +490,13 @@ final class Backups
 
                 return $started();
             case 'POST /restore':
-                if (($body['target'] ?? 'in-place') !== 'in-place' || isset($body['moment'])) {
-                    throw new Fail(400, 'not_here', 'This edition restores a backup into the project it came from');
+                if (isset($body['moment'])) {
+                    throw new Fail(400, 'not_here', 'Going back to any minute needs a Postgres server of its own');
+                }
+                if (($body['target'] ?? 'in-place') === 'new-project') {
+                    $this->restoreNew((string) ($body['name'] ?? ''), (string) ($body['projectName'] ?? ''));
+
+                    return $started();
                 }
                 $sure();
                 $this->restore((string) ($body['name'] ?? ''));

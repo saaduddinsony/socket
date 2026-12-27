@@ -106,6 +106,19 @@ describe('backups', () => {
     assert.equal((await query("insert into public.notes (body) values ('new') returning id"))[0].id, 3)
     assert.ok((await boss.as('GET', '/api/platform/organizations/default/audit')).json.result.some((line) => line.action.name.includes('Ran SQL')), 'the activity log is not turned back')
 
+    // The same backup as a second project, with keys of its own
+    if (mysql) {
+      assert.equal((await boss.as('POST', `${at}/restore`, { body: { name, target: 'new-project', projectName: 'The copy' } })).status, 202)
+      const { newProject } = await done()
+      assert.equal(newProject.state, 'done', newProject.error)
+      const copy = socket.config().projects[newProject.ref]
+      const headers = { apikey: copy.service_key, authorization: `Bearer ${copy.service_key}` }
+      assert.equal((await socket.send('GET', `/projects/${newProject.ref}/rest/v1/notes?select=id`, { headers })).json.length, 2)
+      assert.equal((await socket.send('GET', `/projects/${newProject.ref}/storage/v1/object/pictures/a/b.txt`, { headers })).text, 'the file')
+      assert.ok((await socket.send('GET', `/projects/${newProject.ref}/rest/v1/notes`, { headers: socket.service })).status >= 400, 'the first project’s key opens nothing in it')
+      assert.equal((await boss.as('DELETE', `/api/platform/projects/${newProject.ref}`)).status, 200)
+    }
+
     assert.equal((await boss.as('PUT', `${at}/restore`)).status, 202)
     await done()
     assert.deepEqual(await query('select id from public.kinds order by id'), later)
