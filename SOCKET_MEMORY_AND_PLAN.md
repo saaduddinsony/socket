@@ -78,7 +78,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 19 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -97,6 +97,7 @@
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
 18. `server_locations` (where a server is, when set on the globe of the project home; the row `main` is this server and wins over `SOCKET_SERVER_LOCATION` / `SOCKET_SERVER_COORDINATES`; read with `resolveServerLocation()` in `server-location-store.ts`)
+19. `notebooks` (queries, charts and notes per project; created by `notebooks.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -154,6 +155,14 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Where the ID is translated**: `apiWrapper` turns the ID in a request's address into the internal ID (`resolveProjectRef`) before any handler runs, so route code only ever sees the internal one. Going out, the project routes answer with the public ID as `ref` (`withPublicProjectId`), plus `internal_ref` and `previous_refs`.
 - **Old addresses keep working**: the gateway gets every ID of a stack project as another path of the same services (`aliases` in `provisioner/kong.mjs`), and the dashboard resolves earlier IDs the same way. The default project's API address is the root of the API domain and does not carry an ID.
 - **In the forms**: on the create page and under Project Settings, General, the ID follows the name while it is typed, until the ID is typed by hand. Settings shows what changes before saving. `restore-backup.sh --project` accepts any of a project's IDs.
+
+### Notebooks
+- **What it is**: queries, charts and notes on one page (`pages/project/[ref]/notebooks/`, `components/interfaces/Notebooks/`). Results are never saved. User guide and file format: `docs/notebooks.md`.
+- **The format** (`lib/notebooks/notebook.ts`, shared by the browser and the server): what a cell is, the Markdown file, and reading dates and numbers the way Postgres writes them. A change to the file needs a new `NOTEBOOK_FILE_VERSION` when older versions of Socket would misread it.
+- **Saving** (`lib/api/self-hosted/notebooks.ts`): one row per notebook in `_socket_metadata.notebooks` in the default database, made on first use. Each save names the version it replaces, and a 409 makes the page ask which copy to keep. `autosave.ts` sends one save at a time.
+- **Running**: `POST .../notebooks/run` uses the read-only database user (`supabase_read_only_user`) unless the page allows changes. That is the protection, not a check of the SQL text.
+- **Ask** (`notebooks-ask.ts`): proposes cells through OpenAI from table and column names. It saves and runs nothing.
+- **Not built**: cells that read logs, and pulling or pushing notebooks from a command line.
 
 ### The Socket Contract (December 2026)
 - **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.

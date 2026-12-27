@@ -30,6 +30,12 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Studio** · **[image]**
+
+- **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
+  to run again. Queries only read unless you allow changes. Notebooks download and import
+  as Markdown files. See `docs/notebooks.md`.
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to

@@ -145,6 +145,20 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
 echo "300 KB uploaded and read back unchanged"
 
+step "Keep a notebook, run it, and save over it"
+notebooks=/api/platform/projects/$ref/notebooks
+answer=$(studio POST "$notebooks" '{"name":"Check","cells":[{"id":"a","type":"sql","source":"select body from public.notes","view":"table"},{"id":"b","type":"markdown","source":"A note"}]}')
+[ "$(status_of "$answer")" = 200 ] || fail "creating a notebook answered $(status_of "$answer"): $(body_of "$answer")"
+notebook=$(body_of "$answer" | json "d['id']")
+answer=$(studio POST "$notebooks/run" '{"sql":"select body from public.notes"}')
+[ "$(body_of "$answer" | json "d['rows'][0]['body']")" = "before the backup" ] || fail "the query answered $(body_of "$answer")"
+answer=$(studio POST "$notebooks/run" '{"sql":"delete from public.notes"}')
+[ "$(status_of "$answer")" != 200 ] || fail "a notebook that only reads deleted rows"
+[ "$(status_of "$(studio PATCH "$notebooks/$notebook" '{"name":"Check again","version":1}')")" = 200 ] || fail "saving failed"
+[ "$(status_of "$(studio PATCH "$notebooks/$notebook" '{"name":"Older copy","version":1}')")" = 409 ] || fail "an older copy replaced a newer one"
+[ "$(status_of "$(studio GET "/api/platform/projects/default/notebooks/$notebook")")" = 404 ] || fail "another project opened the notebook"
+echo "a query reads and cannot delete, and an older copy cannot replace a newer one"
+
 step "Back up the project"
 answer=$(studio POST "/api/platform/database/$ref/backups")
 [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
@@ -196,7 +210,9 @@ for attempt in $(seq 60); do
 done
 answer=$(studio GET "/api/platform/projects/$ref/status")
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
-echo "default project restored; the new project is still listed"
+answer=$(studio GET "/api/platform/projects/$ref/notebooks/$notebook")
+[ "$(body_of "$answer" | json "(d['name'], len(d['cells']))")" = "('Check again', 2)" ] || fail "the notebook after the restore: $(body_of "$answer")"
+echo "default project restored; the new project is still listed, with its notebook"
 
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
