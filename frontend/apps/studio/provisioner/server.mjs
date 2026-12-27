@@ -439,7 +439,16 @@ async function refreshPoolers() {
 
 let appliedHash = null
 
-async function syncGateway(projects, defaults = {}) {
+let gatewayQueue = Promise.resolve()
+
+/** One after the other: two at once write into the same file, and the gateway refuses both. */
+function syncGateway(projects, defaults) {
+  const result = gatewayQueue.then(() => applyGateway(projects, defaults))
+  gatewayQueue = result.catch(() => {})
+  return result
+}
+
+async function applyGateway(projects, defaults = {}) {
   const first = projects[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
   const plain = !first && !defaultKeys.length && defaults.legacy !== false
