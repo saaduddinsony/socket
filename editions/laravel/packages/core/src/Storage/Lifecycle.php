@@ -22,8 +22,9 @@ final class Lifecycle
         $clean = [];
         foreach ($rules as $rule) {
             $days = $rule['noncurrentVersionExpiration']['noncurrentDays'] ?? null;
+            $keep = $rule['noncurrentVersionExpiration']['newerNoncurrentVersions'] ?? null;
             $expire = $rule['expiration']['days'] ?? null;
-            foreach ([$days, $expire] as $number) {
+            foreach ([$days, $expire, $keep] as $number) {
                 if ($number !== null && (! is_int($number) || $number < 1)) {
                     throw new Fail(400, 'invalid_request', 'Days are a whole number above 0');
                 }
@@ -34,11 +35,18 @@ final class Lifecycle
             $clean[] = array_filter([
                 'id' => is_string($rule['id'] ?? null) ? mb_substr($rule['id'], 0, 255) : null, 'status' => ($rule['status'] ?? '') === 'Disabled' ? 'Disabled' : 'Enabled',
                 'filter' => (object) (is_string($rule['filter']['prefix'] ?? null) ? ['prefix' => $rule['filter']['prefix']] : []),
-                'noncurrentVersionExpiration' => $days === null ? null : ['noncurrentDays' => $days], 'expiration' => $expire === null ? null : ['days' => $expire],
+                'noncurrentVersionExpiration' => $days === null ? null : ['noncurrentDays' => $days] + ($keep === null ? [] : ['newerNoncurrentVersions' => min(100, $keep)]), 'expiration' => $expire === null ? null : ['days' => $expire],
             ], fn ($part) => $part !== null);
         }
 
         return ['rules' => $clean];
+    }
+
+    /** What a rule would remove now: versions replaced long enough ago, apart from the newest few of each file. @return list<array> */
+    public function old(string $bucket, string $prefix, int $days, int $keep, int $limit): array
+    {
+        return $this->project->db->all($this->project->sql('select id, version, metadata, is_delete_marker from (select id, version, metadata, is_delete_marker, archived_at, name, rank() over (partition by name_hash order by archived_at desc) as place from {storage.object_versions} where bucket_id = ? and archived_at is not null) as x where place > ? and archived_at < ? and name like ? limit '.$limit),
+            [$bucket, $keep, Time::in(-86_400 * $days), addcslashes($prefix, '\\%_').'%']);
     }
 
     public function run(): void
@@ -55,7 +63,7 @@ final class Lifecycle
                 $like = addcslashes((string) ($rule['filter']['prefix'] ?? ''), '\\%_').'%';
                 $days = $rule['noncurrentVersionExpiration']['noncurrentDays'] ?? null;
                 if ($days !== null) {
-                    $rows = $db->all($sql('select id, version from {storage.object_versions} where bucket_id = ? and archived_at < ? and name like ? limit 1000'), [$bucket['id'], Time::in(-86_400 * $days), $like]);
+                    $rows = $this->old($bucket['id'], (string) ($rule['filter']['prefix'] ?? ''), $days, $rule['noncurrentVersionExpiration']['newerNoncurrentVersions'] ?? 0, 1000);
                     if ($rows !== []) {
                         $own->delete('storage.object_versions', ['id' => array_column($rows, 'id')]);
                         $disk->remove(array_column($rows, 'version'));

@@ -40,6 +40,9 @@ final class Catalog
     /** @var array<string,array<string,list<string>>> table => role => privileges */
     public array $grants = [];
 
+    /** How many of Socket's own steps this project has run, see Setup */
+    public int $step = 0;
+
     /** @var array<string,list<array>> */
     public array $triggers = [];
 
@@ -55,7 +58,7 @@ final class Catalog
     /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
     public array $stored = [];
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored'];
+    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step'];
 
     public static function fromArray(array $data, int $version = 0): self
     {

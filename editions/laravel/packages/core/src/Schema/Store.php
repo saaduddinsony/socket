@@ -57,7 +57,7 @@ final class Store
         $data = $catalog->toArray();
         if (! $this->db->mysql) {
             // Postgres itself knows the rest
-            $data = array_intersect_key($data, array_flip(['grants', 'stored', 'policies', 'functions']));
+            $data = array_intersect_key($data, array_flip(['grants', 'stored', 'policies', 'functions', 'step']));
         }
         $this->db->run("update {$this->table()} set version = ?, doc = ?, updated_at = ? where id = 1", [$catalog->version, Json::encode($data), gmdate('Y-m-d H:i:s')]);
     }

@@ -28,6 +28,12 @@ final class Access
         if (hash_equals($this->project->config['anon_key'], $key)) {
             return 'anon';
         }
+        if (preg_match('/^sb_(publishable|secret)_[A-Za-z0-9_-]{20,}$/D', $key)) {
+            // One of the keys made in the dashboard. Deleting it there ends it at once.
+            $row = (new Data\Own($this->project))->one('socket.api_keys', ['key_hash' => hash('sha256', $key)]);
+
+            return $row === null ? null : ($row['type'] === 'secret' ? 'service_role' : 'anon');
+        }
         // A key made earlier with the same secret is still a key. A user's token is not.
         $claims = $this->claims($key);
         if ($claims !== null && ! isset($claims['sub']) && in_array($claims['role'] ?? null, ['anon', 'service_role'], true) && ! Jwt::expired($claims)) {

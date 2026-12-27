@@ -1,20 +1,24 @@
 <?php
 
-use Illuminate\Foundation\Application;
-use Illuminate\Http\Request;
+// The front door of Socket. This file is written so that an old PHP can still read it and say so.
+if (PHP_VERSION_ID < 80300) {
+    header('HTTP/1.1 503 Service Unavailable');
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><meta name="viewport" content="width=device-width"><title>Socket</title><body style="font:16px/1.6 system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem">'
+        .'<h1 style="font-size:1.4rem">Socket needs PHP 8.3 or newer</h1><p>This website runs PHP '.PHP_VERSION.'. In your hosting control panel, open <b>Select PHP Version</b> or <b>MultiPHP Manager</b>, choose 8.3 or newer for this website, and load this page again.</p>';
+    exit;
+}
 
 define('LARAVEL_START', microtime(true));
 
-// Determine if the application is in maintenance mode...
-if (file_exists($maintenance = __DIR__.'/../storage/framework/maintenance.php')) {
-    require $maintenance;
-}
+// In the package the program lies beside this file. In the repository it is one folder up.
+$root = is_dir(__DIR__.'/system/bootstrap') ? __DIR__.'/system' : dirname(__DIR__);
 
-// Register the Composer autoloader...
-require __DIR__.'/../vendor/autoload.php';
+require $root.'/vendor/autoload.php';
 
-// Bootstrap Laravel and handle the request...
-/** @var Application $app */
-$app = require_once __DIR__.'/../bootstrap/app.php';
+App\Socket\Install::boot($root, __DIR__);
 
-$app->handleRequest(Request::capture());
+/** @var Illuminate\Foundation\Application $app */
+$app = require $root.'/bootstrap/app.php';
+
+$app->handleRequest(Illuminate\Http\Request::capture());

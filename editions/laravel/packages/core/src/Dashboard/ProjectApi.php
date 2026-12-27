@@ -1,0 +1,743 @@
+<?php
+
+namespace Socket\Core\Dashboard;
+
+use Socket\Core\Contract\Bundle;
+use Socket\Core\Data\Own;
+use Socket\Core\Db\DbError;
+use Socket\Core\Fail;
+use Socket\Core\Functions\Runner as FunctionRunner;
+use Socket\Core\Functions\Store;
+use Socket\Core\Http\Reply;
+use Socket\Core\Http\Request;
+use Socket\Core\Project;
+use Socket\Core\Schema\Dump;
+use Socket\Core\Server;
+use Socket\Core\Sql\SqlError;
+use Socket\Core\Support\Json;
+use Socket\Core\Support\Seal;
+use Socket\Core\Support\Time;
+use Socket\Core\Support\Uuid;
+
+/**
+ * What the pages of one project ask for. The dashboard is Socket's own, built as plain files. It
+ * asks the same questions here that it asks a full install.
+ */
+final class ProjectApi
+{
+    private Own $own;
+
+    private Request $request;
+
+    /** @var array<string,mixed> */
+    private array $body = [];
+
+    public function __construct(private Project $project, private Who $who, private string $organization = 'default-org')
+    {
+        $this->own = new Own($project);
+    }
+
+    /** @param string $area the part before the project's ref, such as "projects" or "storage" @param string $path what comes after it */
+    public function handle(string $area, string $path, Request $request): Reply
+    {
+        $this->request = $request;
+        $method = $request->method;
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            $body = json_decode($request->body() === '' ? '{}' : $request->body(), true, 512, JSON_BIGINT_AS_STRING);
+            $this->body = is_array($body) ? $body : [];
+        }
+        $this->guard($area, $method, $path);
+        try {
+            $reply = match ($area) {
+                'projects' => $this->projects($method, $path),
+                'pg-meta' => $this->database($method, $path),
+                'auth' => $this->auth($method, $path),
+                'storage' => $this->storage($method, $path),
+                'functions' => $this->functions($method, $path),
+                'props' => $path === '/api' ? Reply::json($this->props()) : Reply::json(['project' => $this->describe()]),
+                'v1' => $this->management($method, $path),
+                default => null,
+            };
+        } catch (Fail $fail) {
+            return self::failed($fail->getMessage(), $fail->status, $fail->errorCode);
+        } catch (SqlError|DbError $error) {
+            return self::failed($error->getMessage(), 400, $error->sqlstate);
+        }
+
+        return $reply ?? self::failed('This page asks for something that this edition does not have yet', 404, 'not_found');
+    }
+
+    public static function failed(string $message, int $status, string $code = ''): Reply
+    {
+        return Reply::json(['message' => $message, 'formattedError' => $message, 'error' => ['message' => $message, 'code' => $code]], $status);
+    }
+
+    /** Somebody who may only look can look, and nothing else. The keys that pass every rule are not shown to them. */
+    private function guard(string $area, string $method, string $path): void
+    {
+        if ($this->who->atLeast(Who::DEVELOPER) || $method === 'GET' || $method === 'HEAD') {
+            return;
+        }
+        $reads = ($area === 'pg-meta' && $path === '/query') || ($area === 'storage' && preg_match('#/objects/(list|public-url|download|sign|sign-multi)$#', $path)) || ($area === 'projects' && str_starts_with($path, '/analytics/'));
+        if (! $reads) {
+            throw new Fail(403, 'forbidden', 'Your role in this project is read-only');
+        }
+    }
+
+    private function admin(): void
+    {
+        if (! $this->who->atLeast(Who::ADMINISTRATOR)) {
+            throw new Fail(403, 'forbidden', 'Only owners and administrators change this');
+        }
+    }
+
+    /** One of the project's own APIs, asked as the owner */
+    private function ask(string $method, string $path, mixed $body = null, array $headers = [], string $query = ''): Reply
+    {
+        $headers += ['apikey' => $this->project->config['service_key'], 'authorization' => 'Bearer '.$this->project->config['service_key'], 'content-type' => 'application/json'];
+
+        return (new Server($this->project))->handle(new Request($method, $path, $query, $headers, $body === null ? '' : (is_string($body) ? $body : json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)), $this->request->ip));
+    }
+
+    private static function text(Reply $reply): string
+    {
+        if (is_string($reply->body)) {
+            return $reply->body;
+        }
+        ob_start();
+        ($reply->body)();
+
+        return (string) ob_get_clean();
+    }
+
+    /** Hands an answer of the project's API on, in the words the pages understand */
+    private function pass(Reply $reply): Reply
+    {
+        if ($reply->status < 400) {
+            return $reply;
+        }
+        $body = json_decode(self::text($reply), true);
+
+        return self::failed((string) ($body['message'] ?? $body['msg'] ?? $body['error_description'] ?? 'It did not work'), 400);
+    }
+
+    private function saveSettings(string $part, array $values): void
+    {
+        $settings = $this->project->settings;
+        $settings[$part] = $values + ($settings[$part] ?? []);
+        $this->project->settings = $settings;
+        $this->project->host->saveSettings($this->project, $settings);
+    }
+
+    // ------------------------------------------------------------------ the project itself
+
+    private function host(): string
+    {
+        return preg_replace('#^https?://#', '', $this->project->url());
+    }
+
+    public function describe(): array
+    {
+        $config = $this->project->config;
+        $keys = $this->who->atLeast(Who::DEVELOPER);
+
+        return [
+            'id' => $config['id'] ?? 1, 'ref' => $config['ref'], 'name' => $config['name'], 'organization_id' => 1, 'cloud_provider' => 'localhost', 'status' => 'ACTIVE_HEALTHY', 'region' => 'local', 'inserted_at' => $config['created_at'] ?? '2027-01-01T00:00:00.000Z',
+            'is_branch_enabled' => false, 'connectionString' => '', 'restUrl' => $this->project->url().'/rest/v1/', 'dbVersion' => $this->project->db->version,
+            'service_api_keys' => [['api_key' => $keys ? $config['service_key'] : '', 'name' => 'service_role key', 'tags' => 'service_role'], ['api_key' => $config['anon_key'], 'name' => 'anon key', 'tags' => 'anon']],
+        ];
+    }
+
+    private function settings(): array
+    {
+        $about = $this->describe();
+
+        return [
+            'app_config' => ['db_schema' => 'public', 'endpoint' => $this->host(), 'storage_endpoint' => $this->host(), 'protocol' => parse_url($this->project->url(), PHP_URL_SCHEME)],
+            'cloud_provider' => 'localhost', 'db_dns_name' => '-', 'db_host' => 'localhost', 'db_ip_addr_config' => 'legacy', 'db_name' => 'postgres', 'db_port' => 5432, 'db_user' => 'postgres', 'inserted_at' => $about['inserted_at'],
+            'jwt_secret' => $this->who->atLeast(Who::ADMINISTRATOR) ? $this->project->config['jwt_secret'] : '', 'name' => $about['name'], 'ref' => $about['ref'], 'region' => 'local', 'service_api_keys' => $about['service_api_keys'], 'ssl_enforced' => false, 'status' => 'ACTIVE_HEALTHY',
+        ];
+    }
+
+    private function props(): array
+    {
+        $about = $this->describe();
+        $app = ['db_schema' => 'public', 'endpoint' => $this->host(), 'realtime_enabled' => true];
+        $hidden = [['api_key_encrypted' => '-', 'name' => 'service_role key', 'tags' => 'service_role'], ['api_key_encrypted' => '-', 'name' => 'anon key', 'tags' => 'anon']];
+        $service = ['id' => 1, 'name' => "{$about['name']} API", 'app' => ['id' => 1, 'name' => 'Auto API'], 'app_config' => $app, 'service_api_keys' => $hidden];
+
+        return ['project' => ['api_key_supabase_encrypted' => '', 'db_host' => 'localhost', 'db_name' => 'postgres', 'db_port' => 5432, 'db_ssl' => false, 'db_user' => 'postgres', 'services' => [$service]] + $about,
+            'autoApiService' => $service + ['project' => ['ref' => $about['ref']], 'protocol' => parse_url($this->project->url(), PHP_URL_SCHEME), 'endpoint' => $this->host(), 'restUrl' => $about['restUrl'], 'defaultApiKey' => $this->project->config['anon_key'], 'serviceApiKey' => $about['service_api_keys'][0]['api_key']]];
+    }
+
+    private function projects(string $method, string $path): ?Reply
+    {
+        $param = $this->request->param(...);
+        if (preg_match('#^/content(?:/(.*))?$#', $path, $m)) {
+            return $this->content($method, $m[1] ?? '');
+        }
+        if (preg_match('#^/logs(?:/(chart))?$#', $path, $m)) {
+            return (new Logs($this->project))->answer(isset($m[1]), $this->request);
+        }
+        if (str_starts_with($path, '/analytics/endpoints/')) {
+            return Reply::json(['result' => [], 'error' => null]);
+        }
+
+        return match ("{$method} {$path}") {
+            'GET ' => Reply::json($this->describe()),
+            'GET /settings' => Reply::json($this->settings()),
+            'GET /databases' => Reply::json([['cloud_provider' => 'localhost', 'connectionString' => '', 'connection_string_read_only' => '', 'db_host' => 'localhost', 'db_name' => 'postgres', 'db_port' => 5432, 'db_user' => 'postgres', 'identifier' => $this->project->ref(), 'inserted_at' => '', 'region' => 'local', 'restUrl' => $this->project->url().'/rest/v1/', 'size' => '', 'status' => 'ACTIVE_HEALTHY']]),
+            'GET /status' => Reply::json(['status' => 'ACTIVE_HEALTHY']),
+            'GET /config' => Reply::json(['db_extra_search_path' => 'public'] + $this->dataApi()),
+            'GET /config/postgrest' => Reply::json($this->dataApi()),
+            'PATCH /config/postgrest' => $this->saveDataApi(),
+            'GET /config/storage' => Reply::json($this->storageSettings()),
+            'PATCH /config/storage' => $this->saveStorageSettings(),
+            'GET /config/realtime' => Reply::json(['private_only' => false, 'max_concurrent_users' => 200, 'connection_pool' => null, 'suspend' => false, 'max_events_per_second' => 100, 'max_joins_per_second' => 100, 'max_channels_per_client' => 100, 'max_bytes_per_second' => 100_000, 'max_presence_events_per_second' => 100, 'max_payload_size_in_kb' => 256]),
+            'GET /api/rest' => $this->ask('GET', '/rest/v1/'),
+            'HEAD /api/rest' => new Reply(200),
+            'POST /api/graphql' => self::failed('GraphQL is not part of this edition yet', 400),
+            'GET /billing/addons' => Reply::json(['ref' => $this->project->ref(), 'selected_addons' => [], 'available_addons' => []]),
+            'GET /run-lints' => Reply::json([]),
+            'GET /services' => Reply::json(['services' => ['realtime' => true, 'imgproxy' => extension_loaded('gd'), 'ai' => false], 'containers' => [], 'editable' => false]),
+            'GET /copies', 'GET /branches/merges' => Reply::json([]),
+            'POST /api-keys/temporary' => Reply::json(['api_key' => $this->temporaryKey((int) ($param('authorization_exp') ?? 300))]),
+            default => null,
+        };
+    }
+
+    private function temporaryKey(int $seconds): string
+    {
+        return \Socket\Core\Support\Jwt::sign(['role' => 'service_role', 'iss' => 'socket', 'iat' => time(), 'exp' => time() + min(3600, max(30, $seconds))], $this->project->config['jwt_secret']);
+    }
+
+    private function dataApi(): array
+    {
+        return ['db_anon_role' => 'anon', 'db_extra_search_path' => implode(', ', $this->project->setting('api.search_path', ['public'])), 'db_schema' => implode(', ', $this->project->setting('api.schemas', ['public', 'storage'])),
+            'jwt_secret' => $this->who->atLeast(Who::ADMINISTRATOR) ? $this->project->config['jwt_secret'] : '', 'max_rows' => (int) $this->project->setting('api.max_rows', 1000), 'role_claim_key' => '.role'];
+    }
+
+    private function saveDataApi(): Reply
+    {
+        $this->admin();
+        $set = [];
+        $names = fn (mixed $text) => array_values(array_unique(array_filter(array_map(trim(...), explode(',', (string) $text)))));
+        if (isset($this->body['db_schema'])) {
+            $schemas = $names($this->body['db_schema']);
+            foreach ($schemas as $schema) {
+                if (! in_array($schema, ['public', 'storage', 'graphql_public'], true) && ! in_array($schema, $this->project->catalog()->schemas, true)) {
+                    throw new Fail(400, 'invalid_schema', "There is no schema \"{$schema}\"");
+                }
+                if (in_array($schema, ['auth', 'socket', 'realtime', 'cron', 'net', 'vault'], true)) {
+                    throw new Fail(400, 'invalid_schema', "The schema \"{$schema}\" belongs to Socket and stays closed");
+                }
+            }
+            $set['schemas'] = $schemas === [] ? ['public'] : $schemas;
+        }
+        if (isset($this->body['max_rows'])) {
+            $set['max_rows'] = min(1_000_000, max(1, (int) $this->body['max_rows']));
+        }
+        if (isset($this->body['db_extra_search_path'])) {
+            $set['search_path'] = $names($this->body['db_extra_search_path']);
+        }
+        $this->saveSettings('api', $set);
+
+        return Reply::json($this->dataApi());
+    }
+
+    private function storageSettings(): array
+    {
+        return ['capabilities' => ['iceberg_catalog' => false, 'list_v2' => true], 'databasePoolMode' => 'single_use', 'external' => ['upstreamTarget' => 'main'],
+            'features' => ['icebergCatalog' => ['enabled' => false, 'maxCatalogs' => 0, 'maxNamespaces' => 0, 'maxTables' => 0], 'imageTransformation' => ['enabled' => extension_loaded('gd')], 's3Protocol' => ['enabled' => false], 'vectorBuckets' => ['enabled' => false, 'maxBuckets' => 0, 'maxIndexes' => 0]],
+            'fileSizeLimit' => (int) $this->project->setting('storage.file_size_limit', 52_428_800), 'migrationVersion' => ''];
+    }
+
+    private function saveStorageSettings(): Reply
+    {
+        $this->admin();
+        if (isset($this->body['fileSizeLimit'])) {
+            $limit = (int) $this->body['fileSizeLimit'];
+            if ($limit < 1 || $limit > 500 * 1024 ** 3) {
+                throw new Fail(400, 'invalid_limit', 'The largest file is between 1 byte and 500 GB');
+            }
+            $this->saveSettings('storage', ['file_size_limit' => $limit]);
+        }
+
+        return Reply::json($this->storageSettings());
+    }
+
+    // ------------------------------------------------------------------ the database
+
+    private function database(string $method, string $path): ?Reply
+    {
+        if ($method === 'POST' && $path === '/query') {
+            $sql = $this->body['query'] ?? '';
+
+            return (new Query($this->project, $this->who))->run(is_string($sql) ? $sql : '');
+        }
+        if ($method === 'GET' && $path === '/socket-schema') {
+            return $this->schema();
+        }
+
+        return null;
+    }
+
+    /**
+     * The whole schema as Postgres SQL. On MySQL the dashboard loads it into a small Postgres in
+     * the browser, which then answers the pages' questions about tables, policies and the rest.
+     */
+    private function schema(): Reply
+    {
+        $catalog = $this->project->catalog();
+        $etag = '"'.$catalog->version.'-'.\Socket\Core\Contract\Api::VERSION.'"';
+        if ($this->request->header('if-none-match') === $etag) {
+            return new Reply(304, '', ['etag' => $etag]);
+        }
+
+        return Reply::json(['version' => $catalog->version, 'mysql' => $this->project->db->mysql, 'sql' => $this->project->db->mysql ? (new Dump($catalog))->everything() : [], 'sizes' => $this->project->db->mysql ? $this->sizes() : (object) []], 200, ['etag' => $etag, 'cache-control' => 'private, no-cache']);
+    }
+
+    /** About how many rows and bytes each table has, as the database remembers it */
+    private function sizes(): object
+    {
+        $by = [];
+        foreach ($this->project->db->all('select table_name as n, table_rows as r, data_length as d, index_length as i from information_schema.tables where table_schema = database()') as $row) {
+            $by[$row['n']] = [(int) $row['r'], (int) $row['d'], (int) $row['i']];
+        }
+        $sizes = [];
+        foreach ($this->project->catalog()->tables as $name => $table) {
+            if (isset($by[$table['phys']])) {
+                $sizes[$name] = $by[$table['phys']];
+            }
+        }
+
+        return (object) $sizes;
+    }
+
+    // ------------------------------------------------------------------ saved queries
+
+    private function content(string $method, string $path): ?Reply
+    {
+        $param = $this->request->param(...);
+        if ($path === '' && $method === 'PUT') {
+            return Reply::json($this->saveContent());
+        }
+        if ($path === '' && $method === 'DELETE') {
+            $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', (string) $param('ids')))));
+            if ($ids !== []) {
+                $this->own->delete('socket.content', ['id' => $ids]);
+            }
+
+            return Reply::json(array_map(fn ($id) => ['id' => $id], $ids));
+        }
+        if ($path === '' && $method === 'GET') {
+            [$rows, $cursor] = $this->contents(['type' => $param('type') ?? 'sql', 'visibility' => $param('visibility'), 'name' => $param('name'), 'favorite' => $param('favorite')]);
+
+            return Reply::json(['data' => $rows, 'cursor' => $cursor]);
+        }
+        if ($path === 'count' && $method === 'GET') {
+            $rows = $this->own->all('socket.content', ['type' => $param('type') ?? 'sql']);
+            if ($param('name') !== null) {
+                return Reply::json(['count' => count(array_filter($rows, fn ($row) => stripos($row['name'], $param('name')) !== false))]);
+            }
+
+            return Reply::json(['shared' => count(array_filter($rows, fn ($row) => $row['visibility'] === 'project')), 'favorites' => count(array_filter($rows, fn ($row) => (bool) $row['favorite'])), 'private' => count(array_filter($rows, fn ($row) => $row['visibility'] === 'user'))]);
+        }
+        if (preg_match('#^item/([^/]+)$#', $path, $m) && $method === 'GET') {
+            $row = Uuid::normal($m[1]) === null ? null : $this->own->one('socket.content', ['id' => $m[1]]);
+
+            return $row === null ? Reply::json(['message' => 'Content not found.'], 404) : Reply::json($this->showContent($row, true));
+        }
+        if ($path === 'folders') {
+            if ($method === 'POST') {
+                $name = trim((string) ($this->body['name'] ?? ''));
+                if ($name === '') {
+                    throw new Fail(400, 'invalid_name', 'A folder has a name');
+                }
+                $id = Uuid::v4();
+                $this->own->insert('socket.content_folders', ['id' => $id, 'name' => mb_substr($name, 0, 255)]);
+
+                return Reply::json($this->showFolder(['id' => $id, 'name' => $name]), 201);
+            }
+            if ($method === 'DELETE') {
+                $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', (string) $param('ids')))));
+                if ($ids !== []) {
+                    $this->own->delete('socket.content', ['folder_id' => $ids]);
+                    $this->own->delete('socket.content_folders', ['id' => $ids]);
+                }
+
+                return Reply::json(new \stdClass);
+            }
+            [$rows, $cursor] = $this->contents(['type' => 'sql', 'folder' => null, 'name' => $param('name'), 'visibility' => $param('visibility')]);
+
+            return Reply::json(['data' => ['folders' => $param('visibility') === 'project' ? [] : array_map($this->showFolder(...), $this->own->all('socket.content_folders', [], 'name')), 'contents' => $rows], 'cursor' => $cursor]);
+        }
+        if (preg_match('#^folders/([^/]+)$#', $path, $m)) {
+            if ($method === 'PATCH') {
+                $this->own->update('socket.content_folders', ['id' => $m[1]], ['name' => mb_substr((string) ($this->body['name'] ?? ''), 0, 255)]);
+
+                return Reply::json(new \stdClass);
+            }
+            [$rows, $cursor] = $this->contents(['type' => 'sql', 'folder' => $m[1], 'name' => $param('name')]);
+
+            return Reply::json(['data' => ['folders' => [], 'contents' => $rows], 'cursor' => $cursor]);
+        }
+
+        return null;
+    }
+
+    private function showFolder(array $row): array
+    {
+        return ['id' => $row['id'], 'name' => $row['name'], 'owner_id' => 1, 'parent_id' => null, 'project_id' => 1];
+    }
+
+    private function showContent(array $row, bool $whole): array
+    {
+        $person = ['id' => 1, 'username' => $row['owner'] ?? $this->who->username];
+
+        return ['id' => $row['id'], 'inserted_at' => Time::zulu($row['inserted_at']), 'updated_at' => Time::zulu($row['updated_at']), 'type' => $row['type'], 'name' => $row['name'], 'description' => $row['description'] ?? '', 'favorite' => (bool) $row['favorite'],
+            'visibility' => $row['visibility'], 'project_id' => 1, 'folder_id' => $row['folder_id'], 'owner_id' => 1, 'owner' => $person, 'updated_by' => $person] + ($whole ? ['content' => Json::decode($row['content'])] : []);
+    }
+
+    /** @return array{0:list<array>,1:?string} */
+    private function contents(array $filter): array
+    {
+        $rows = $this->own->all('socket.content', array_filter(['type' => $filter['type'], 'visibility' => $filter['visibility'] ?? null], fn ($value) => $value !== null));
+        $rows = array_filter($rows, fn ($row) => (! array_key_exists('folder', $filter) || ($filter['name'] ?? null) !== null || $row['folder_id'] === $filter['folder']) && (($filter['name'] ?? null) === null || stripos($row['name'], $filter['name']) !== false)
+            && (($filter['favorite'] ?? null) !== 'true' || (bool) $row['favorite']));
+        $by = $this->request->param('sort_by') === 'name' ? 'name' : 'inserted_at';
+        usort($rows, fn ($a, $b) => strnatcasecmp($a[$by], $b[$by]) ?: strcmp($a['id'], $b['id']));
+        if (($this->request->param('sort_order') ?? ($by === 'name' ? 'asc' : 'desc')) === 'desc') {
+            $rows = array_reverse($rows);
+        }
+        $after = $this->request->param('cursor');
+        if ($after !== null) {
+            $at = array_search($after, array_column($rows, 'id'), true);
+            $rows = $at === false ? $rows : array_slice($rows, $at + 1);
+        }
+        $limit = min(500, max(1, (int) ($this->request->param('limit') ?? 100)));
+        $page = array_slice($rows, 0, $limit);
+
+        return [array_map(fn ($row) => $this->showContent($row, true), $page), count($rows) > $limit ? end($page)['id'] : null];
+    }
+
+    private function saveContent(): array
+    {
+        $id = Uuid::normal((string) ($this->body['id'] ?? '')) ?? throw new Fail(400, 'invalid_id', 'What is saved has an id');
+        $content = json_decode($this->request->body());
+        $set = ['updated_at' => Time::now()];
+        foreach (['name', 'description', 'visibility', 'folder_id'] as $field) {
+            if (array_key_exists($field, $this->body)) {
+                $set[$field] = $this->body[$field] === null ? null : mb_substr((string) $this->body[$field], 0, $field === 'description' ? 5000 : 255);
+            }
+        }
+        if (isset($this->body['favorite'])) {
+            $set['favorite'] = $this->body['favorite'] === true;
+        }
+        if (isset($content->content)) {
+            $set['content'] = Json::encode($content->content);
+        }
+        if ($this->own->one('socket.content', ['id' => $id]) !== null) {
+            $this->own->update('socket.content', ['id' => $id], $set);
+        } else {
+            $this->own->insert('socket.content', ['id' => $id, 'type' => (string) ($this->body['type'] ?? 'sql'), 'owner' => $this->who->username] + $set + ['name' => 'Untitled', 'content' => '{}']);
+        }
+
+        return $this->showContent($this->own->one('socket.content', ['id' => $id]), true);
+    }
+
+    // ------------------------------------------------------------------ sign-in
+
+    private function auth(string $method, string $path): ?Reply
+    {
+        if ($path === '/config' && $method === 'GET') {
+            return Reply::json((new AuthSettings($this->project))->all());
+        }
+        if ($path === '/config' && $method === 'PATCH' || $path === '/config/hooks' && $method === 'PATCH') {
+            $this->admin();
+            $this->saveSettings('auth', (new AuthSettings($this->project))->check($this->body));
+
+            return Reply::json((new AuthSettings($this->project))->all());
+        }
+        if ($path === '/version') {
+            return Reply::json(['version' => \Socket\Core\Contract\Api::VERSION]);
+        }
+        if ($path === '/users' && $method === 'POST') {
+            return $this->pass($this->ask('POST', '/auth/v1/admin/users', $this->request->body()));
+        }
+        if (preg_match('#^/users/([^/]+)$#', $path, $m)) {
+            return $method === 'DELETE' ? $this->pass($this->ask('DELETE', "/auth/v1/admin/users/{$m[1]}")) : ($method === 'PATCH' ? $this->pass($this->ask('PUT', "/auth/v1/admin/users/{$m[1]}", ['ban_duration' => $this->body['ban_duration'] ?? 'none'])) : null);
+        }
+        if (preg_match('#^/users/([^/]+)/factors$#', $path, $m) && $method === 'DELETE') {
+            foreach (json_decode(self::text($this->ask('GET', "/auth/v1/admin/users/{$m[1]}/factors")), true) ?: [] as $factor) {
+                $this->ask('DELETE', "/auth/v1/admin/users/{$m[1]}/factors/{$factor['id']}");
+            }
+
+            return Reply::json(['data' => null, 'error' => null]);
+        }
+        if ($method === 'POST' && in_array($path, ['/invite', '/magiclink', '/otp', '/recover'], true)) {
+            $body = array_filter(['email' => $this->body['email'] ?? null, 'phone' => $this->body['phone'] ?? null]) + ($path === '/otp' ? ['create_user' => false] : []);
+
+            return $this->pass($this->ask('POST', "/auth/v1{$path}", $body));
+        }
+        if ($path === '/sso-providers' && $method === 'GET') {
+            return Reply::json(['items' => []]);
+        }
+
+        return null;
+    }
+
+    // ------------------------------------------------------------------ files
+
+    private function storage(string $method, string $path): ?Reply
+    {
+        $body = $this->body;
+        $bucketBody = fn () => array_intersect_key($body, array_flip(['public', 'allowed_mime_types', 'file_size_limit']));
+        if ($path === '/buckets') {
+            if ($method === 'POST') {
+                return $this->pass($this->ask('POST', '/storage/v1/bucket', ['id' => $body['id'] ?? '', 'name' => $body['id'] ?? ''] + $bucketBody()));
+            }
+            $rows = json_decode(self::text($this->ask('GET', '/storage/v1/bucket')), true) ?: [];
+            $search = (string) $this->request->param('search');
+            $rows = array_values(array_filter($rows, fn ($row) => $search === '' || stripos($row['name'], $search) !== false));
+            $by = in_array($this->request->param('sortColumn'), ['id', 'created_at', 'name'], true) ? $this->request->param('sortColumn') : 'name';
+            usort($rows, fn ($a, $b) => strnatcasecmp($a[$by], $b[$by]));
+            if ($this->request->param('sortOrder') === 'desc') {
+                $rows = array_reverse($rows);
+            }
+
+            return Reply::json(array_slice($rows, (int) $this->request->param('offset'), (int) ($this->request->param('limit') ?: 1000)));
+        }
+        if ($path === '/bucket-types') {
+            return Reply::json(['files' => true, 'analytics' => false, 'vectors' => false]);
+        }
+        if ($path === '/credentials' && $method === 'GET') {
+            return Reply::json(['data' => []]);
+        }
+        if (str_starts_with($path, '/analytics-buckets') || str_starts_with($path, '/vector-buckets')) {
+            return $method === 'GET' ? Reply::json(['data' => [], 'vectorBuckets' => []]) : self::failed('This kind of bucket needs a server that keeps programs running', 400);
+        }
+        if (! preg_match('#^/buckets/([^/]+)(/.*)?$#', $path, $m)) {
+            return null;
+        }
+        $id = rawurldecode($m[1]);
+        $safe = rawurlencode($id);
+        $rest = $m[2] ?? '';
+        $name = fn (string $file) => implode('/', array_map(rawurlencode(...), explode('/', $file)));
+        $url = $this->project->url().'/storage/v1';
+        $versions = new Versions($this->project);
+
+        return match ("{$method} {$rest}") {
+            'GET ' => $this->pass($this->ask('GET', "/storage/v1/bucket/{$safe}")),
+            'PATCH ' => $this->pass($this->ask('PUT', "/storage/v1/bucket/{$safe}", $bucketBody())),
+            'DELETE ' => $this->pass($this->ask('DELETE', "/storage/v1/bucket/{$safe}")),
+            'POST /empty' => $this->pass($this->ask('POST', "/storage/v1/bucket/{$safe}/empty")),
+            'POST /objects/list' => $this->pass($this->ask('POST', "/storage/v1/object/list/{$safe}", ['prefix' => $body['path'] ?? ''] + (array) ($body['options'] ?? []) + ['limit' => 100, 'offset' => 0, 'sortBy' => ['column' => 'name', 'order' => 'asc']])),
+            'DELETE /objects' => $this->pass($this->ask('DELETE', "/storage/v1/object/{$safe}", ['prefixes' => $body['paths'] ?? []])),
+            'POST /objects/move' => $this->pass($this->ask('POST', '/storage/v1/object/move', ['bucketId' => $id, 'sourceKey' => $body['from'] ?? '', 'destinationKey' => $body['to'] ?? ''])),
+            'POST /objects/download' => $this->pass($this->ask('GET', "/storage/v1/object/authenticated/{$safe}/".$name((string) ($body['path'] ?? '')))),
+            'POST /objects/public-url' => Reply::json(['publicUrl' => "{$url}/object/public/{$safe}/".$name((string) ($body['path'] ?? ''))]),
+            'POST /objects/sign' => $this->signed($this->ask('POST', "/storage/v1/object/sign/{$safe}/".$name((string) ($body['path'] ?? '')), ['expiresIn' => (int) ($body['expiresIn'] ?? 86_400)]), $url),
+            'POST /objects/sign-multi' => $this->signedMany($this->ask('POST', "/storage/v1/object/sign/{$safe}", ['paths' => $body['path'] ?? [], 'expiresIn' => (int) ($body['expiresIn'] ?? 86_400)]), $url),
+            'GET /versions' => Reply::json($versions->bucket($id)),
+            'PATCH /versions' => Reply::json($versions->switch($id, $body)),
+            'PUT /clean-up' => Reply::json($versions->rule($id, $body)),
+            'DELETE /clean-up' => Reply::json($versions->rule($id, null)),
+            'GET /clean-up/preview' => Reply::json($versions->preview($id, ['days' => $this->request->param('days'), 'keep' => $this->request->param('keep')])),
+            'GET /objects/versions' => Reply::json($versions->file($id, (string) $this->request->param('path'))),
+            'DELETE /objects/versions' => Reply::json($versions->remove($id, (string) ($body['path'] ?? ''), (string) ($body['versionId'] ?? ''))),
+            'POST /objects/versions/restore' => Reply::json($versions->restore($id, (string) ($body['path'] ?? ''), (string) ($body['versionId'] ?? ''))),
+            'GET /objects/versions/download' => $versions->download($id, (string) $this->request->param('path'), (string) $this->request->param('versionId')),
+            'GET /objects/deleted' => Reply::json($versions->deleted($id, (string) $this->request->param('search'), (string) $this->request->param('after'))),
+            default => null,
+        };
+    }
+
+    private function signed(Reply $reply, string $url): Reply
+    {
+        $body = json_decode(self::text($reply), true);
+
+        return $reply->status >= 400 ? self::failed($body['message'] ?? 'It did not work', 400) : Reply::json(['signedUrl' => $url.$body['signedURL']]);
+    }
+
+    private function signedMany(Reply $reply, string $url): Reply
+    {
+        $body = json_decode(self::text($reply), true);
+
+        return $reply->status >= 400 ? self::failed($body['message'] ?? 'It did not work', 400) : Reply::json(array_map(fn ($item) => ['error' => $item['error'], 'path' => $item['path'], 'signedUrl' => $item['signedURL'] === null ? null : $url.$item['signedURL']], $body), 201);
+    }
+
+    // ------------------------------------------------------------------ functions
+
+    private function functions(string $method, string $path): ?Reply
+    {
+        $store = new Store($this->project);
+        $body = $this->body;
+        if ($path === '/status') {
+            $deno = FunctionRunner::deno($this->project) !== null;
+            $php = $this->project->setting('functions.php') === true;
+
+            return Reply::json(['running' => $deno || $php, 'url' => $this->project->url().'/functions/v1', 'version' => null, 'project' => $this->project->ref(), 'shared' => false, 'typescript' => $deno, 'php' => $php]);
+        }
+        if ($path === '/runtime' && $method === 'PATCH') {
+            // PHP functions may do whatever the hosting account may do. Only the owner lets them in.
+            if (! $this->who->atLeast(Who::OWNER)) {
+                throw new Fail(403, 'forbidden', 'Only an owner switches PHP functions on');
+            }
+            $this->saveSettings('functions', ['php' => ($body['php'] ?? false) === true]);
+
+            return Reply::json(['php' => $this->project->setting('functions.php') === true]);
+        }
+        if ($path === '/secrets') {
+            return match ($method) {
+                'GET' => Reply::json(['secrets' => $store->secrets()]),
+                'POST' => Reply::json(['secrets' => $store->setSecrets($body['secrets'] ?? null)]),
+                'DELETE' => Reply::json(['secrets' => $store->deleteSecrets($body['names'] ?? null)]),
+                default => null,
+            };
+        }
+        if ($path === '/stats') {
+            return Reply::json($this->functionStats());
+        }
+        if ($path === '/items') {
+            return $method === 'POST' ? Reply::json($store->create($body), 201) : Reply::json(['functions' => $store->all()]);
+        }
+        if (! preg_match('#^/items/([^/]+)(?:/(\w+))?$#', $path, $m)) {
+            return null;
+        }
+        $slug = rawurldecode($m[1]);
+        $missing = fn () => throw new Fail(404, 'not_found', "There is no function \"{$slug}\"");
+        switch ("{$method} ".($m[2] ?? '')) {
+            case 'GET ':
+                return Reply::json($store->get($slug) ?? $missing());
+            case 'PATCH ':
+            case 'PUT ':
+                return Reply::json($store->update($slug, $body) ?? $missing());
+            case 'DELETE ':
+                return $store->delete($slug) ? Reply::json(['deleted' => $slug]) : $missing();
+            case 'GET logs':
+                return Reply::json(['lines' => $store->logs($slug, (int) ($this->request->param('limit') ?: 100), $this->request->param('before') === null ? null : (int) $this->request->param('before'), $this->request->param('level'))]);
+            case 'GET schedules':
+                return Reply::json(['schedules' => $store->schedules($slug)]);
+            case 'POST schedules':
+                return Reply::json($store->addSchedule($slug, $body), 201);
+            case 'PATCH schedules':
+                return Reply::json($store->changeSchedule($this->request->param('id') ?? (string) ($body['id'] ?? ''), $body) ?? throw new Fail(404, 'not_found', 'There is no such schedule'));
+            case 'DELETE schedules':
+                $id = $this->request->param('id') ?? (string) ($body['id'] ?? '');
+
+                return $store->deleteSchedule($id) ? Reply::json(['deleted' => $id]) : throw new Fail(404, 'not_found', 'There is no such schedule');
+            case 'POST invoke':
+                return $this->invoke($slug, $body);
+        }
+
+        return null;
+    }
+
+    private function invoke(string $slug, array $body): Reply
+    {
+        $method = strtoupper((string) ($body['method'] ?? 'POST'));
+        $headers = array_change_key_case(array_filter((array) ($body['headers'] ?? []), is_string(...)));
+        $key = $body['key'] ?? 'service';
+        $headers['authorization'] ??= $key === 'none' ? '' : 'Bearer '.$this->project->config[$key === 'anon' ? 'anon_key' : 'service_key'];
+        $headers += ['apikey' => $key === 'none' ? '' : $this->project->config[$key === 'anon' ? 'anon_key' : 'service_key'], 'content-type' => 'application/json'];
+        [$path, $query] = explode('?', (string) ($body['path'] ?? ''), 2) + ['', ''];
+        $began = microtime(true);
+        $reply = $this->ask($method, "/functions/v1/{$slug}".($path === '' ? '' : '/'.ltrim($path, '/')), is_string($body['body'] ?? null) ? $body['body'] : '', $headers, $query);
+
+        return Reply::json(['status' => $reply->status, 'headers' => (object) $reply->headers, 'body' => mb_scrub(self::text($reply)), 'duration_ms' => (int) round((microtime(true) - $began) * 1000)]);
+    }
+
+    private function functionStats(): array
+    {
+        $rows = $this->project->db->all($this->project->sql("select slug, at, status, duration_ms from {socket.function_logs} where kind = 'request' and at > ? order by id desc limit 20000"), [Time::in(-86_400)]);
+        $functions = [];
+        $hours = [];
+        foreach ($rows as $row) {
+            $bad = (int) $row['status'] >= 500 ? 1 : 0;
+            $f = &$functions[$row['slug']];
+            $f ??= ['slug' => $row['slug'], 'requests' => 0, 'errors' => 0, 'total' => 0];
+            $f['requests']++;
+            $f['errors'] += $bad;
+            $f['total'] += (int) $row['duration_ms'];
+            unset($f);
+            $hour = substr($row['at'], 0, 13).':00:00Z';
+            $hour = str_replace(' ', 'T', $hour);
+            $hours[$hour] ??= ['hour' => $hour, 'requests' => 0, 'errors' => 0];
+            $hours[$hour]['requests']++;
+            $hours[$hour]['errors'] += $bad;
+        }
+        ksort($hours);
+
+        return ['functions' => array_values(array_map(fn ($f) => ['slug' => $f['slug'], 'requests' => $f['requests'], 'errors' => $f['errors'], 'average_ms' => (int) round($f['total'] / max(1, $f['requests']))], $functions)), 'hours' => array_values($hours)];
+    }
+
+    // ------------------------------------------------------------------ the management part: keys and the like
+
+    private function management(string $method, string $path): ?Reply
+    {
+        if ($path === '/api-keys') {
+            if ($method === 'POST') {
+                $this->admin();
+
+                return Reply::json($this->makeKey(), 201);
+            }
+            $reveal = $this->request->param('reveal') === 'true' && $this->who->atLeast(Who::DEVELOPER);
+            $first = fn (string $name, string $key) => ['name' => $name, 'api_key' => $key, 'id' => $name, 'type' => 'legacy', 'hash' => '', 'prefix' => '', 'description' => "Legacy {$name} API key"];
+
+            return Reply::json([$first('anon', $this->project->config['anon_key']), $first('service_role', $this->who->atLeast(Who::DEVELOPER) ? $this->project->config['service_key'] : ''), ...array_map(fn ($row) => $this->showKey($row, $reveal), $this->own->all('socket.api_keys', [], 'inserted_at'))]);
+        }
+        if ($path === '/api-keys/legacy') {
+            return Reply::json(['enabled' => true]);
+        }
+        if (preg_match('#^/api-keys/([0-9a-f-]{36})$#', $path, $m)) {
+            $row = $this->own->one('socket.api_keys', ['id' => $m[1]]) ?? throw new Fail(404, 'not_found', 'There is no such key');
+            if ($method === 'DELETE') {
+                $this->admin();
+                $this->own->delete('socket.api_keys', ['id' => $m[1]]);
+            }
+
+            return Reply::json($this->showKey($row, $this->request->param('reveal') === 'true' && $this->who->atLeast(Who::DEVELOPER)));
+        }
+        if ($method === 'GET' && $path === '/branches') {
+            return Reply::json([]);
+        }
+        if ($method === 'GET' && $path === '/types/typescript') {
+            return Reply::json(['types' => '']);
+        }
+        if ($method === 'GET' && in_array($path, ['/database/migrations', '/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
+            return Reply::json([]);
+        }
+
+        return null;
+    }
+
+    private function showKey(array $row, bool $reveal): array
+    {
+        $key = (string) Seal::open($this->project, "api-key:{$row['id']}", $row['key_sealed']);
+        $secret = $row['type'] === 'secret';
+
+        return ['id' => $row['id'], 'type' => $row['type'], 'name' => $row['name'], 'description' => $row['description'], 'prefix' => substr($key, 0, $secret ? 15 : 20), 'hash' => $row['key_hash'], 'api_key' => $secret && ! $reveal ? substr($key, 0, 15).str_repeat('·', 16) : $key,
+            'inserted_at' => Time::zulu($row['inserted_at']), 'updated_at' => Time::zulu($row['updated_at']), 'secret_jwt_template' => $secret ? ['role' => 'service_role'] : null];
+    }
+
+    private function makeKey(): array
+    {
+        $type = $this->body['type'] ?? null;
+        $name = $this->body['name'] ?? null;
+        if (! in_array($type, ['publishable', 'secret'], true)) {
+            throw new Fail(400, 'invalid_type', 'A key is publishable or secret');
+        }
+        if (! is_string($name) || ! preg_match('/^[a-z_][a-z0-9_]{3,63}$/D', $name) || in_array($name, ['anon', 'service_role'], true)) {
+            throw new Fail(400, 'invalid_name', 'A key name has 4 to 64 characters: lowercase letters, digits and underscores, not starting with a digit.');
+        }
+        if ($this->own->one('socket.api_keys', ['name' => $name]) !== null) {
+            throw new Fail(409, 'taken', "There is already a key \"{$name}\"");
+        }
+        $id = Uuid::v4();
+        $key = "sb_{$type}_".rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
+        $this->own->insert('socket.api_keys', ['id' => $id, 'type' => $type, 'name' => $name, 'description' => is_string($this->body['description'] ?? null) ? mb_substr($this->body['description'], 0, 1000) : null, 'key_hash' => hash('sha256', $key), 'key_sealed' => Seal::close($this->project, "api-key:{$id}", $key)]);
+
+        return $this->showKey($this->own->one('socket.api_keys', ['id' => $id]), true);
+    }
+}
