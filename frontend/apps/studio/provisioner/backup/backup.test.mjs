@@ -505,6 +505,25 @@ describe('the backup worker container', () => {
     expect(backupJobName('default-', 'default')).toBe('default-backup-job-default')
   })
 
+  it('can see whether the files are in an S3 bucket, and cannot change that', () => {
+    const target = stack('default', 'pw')
+    target.storage.Mounts.unshift(volume('default-service-config', '/etc/socket-config'))
+    const body = buildBackupJob({
+      job: checkBackupJobRequest({
+        type: 'restore',
+        backup: 'socket-20261226T120000Z-manual.dump',
+      }),
+      prefix: 'default-',
+      self,
+      studio,
+      target,
+      source: null,
+      network: 'default-network',
+    })
+    expect(body.HostConfig.Binds).toContain('default-service-config:/service-config:ro')
+    expect(body.HostConfig.Binds).toContain('default-storage:/storage')
+  })
+
   it('gives a restore Docker, where the helper has it, and the folders it writes', () => {
     const body = build({
       type: 'restore',

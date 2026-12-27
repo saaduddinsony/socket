@@ -19,6 +19,7 @@ import {
   useRestoreBackupMutation,
   useRestoreToNewProjectMutation,
 } from '@/data/database/self-hosted-backups-query'
+import { useStorageLocationQuery } from '@/data/config/storage-location-query'
 import type { BackupFile } from '@/lib/api/self-hosted/backups'
 
 const when = (backup: BackupFile) => dayjs(backup.createdAt).format('D MMM YYYY, HH:mm')
@@ -46,6 +47,11 @@ export const RestoreHereDialog = ({
 }: Props & { undoDays: number; isDefaultProject: boolean; hasSafetyCopy: boolean }) => {
   const [typed, setTyped] = useState('')
   const { mutate: restore, isPending } = useRestoreBackupMutation(projectRef)
+  // A backup says so itself. For a moment, where the files are now is what is known.
+  const { data: place } = useStorageLocationQuery(projectRef, {
+    enabled: isDefaultProject && !!moment,
+  })
+  const withoutFiles = backup ? backup.filesOutside : !!place?.available && place.s3 !== null
   const close = () => {
     setTyped('')
     onClose()
@@ -73,8 +79,9 @@ export const RestoreHereDialog = ({
               written after it are no longer in the project.
             </li>
             <li>
-              Uploaded files that were deleted since come back. Files uploaded since stay on the
-              server.
+              {withoutFiles
+                ? 'Uploaded files are not part of this. They stay in the S3 bucket as they are now, and files that were deleted since do not come back.'
+                : 'Uploaded files that were deleted since come back. Files uploaded since stay on the server.'}
             </li>
             <li>
               The data as it is now is kept for {undoDays} days. Until then{' '}

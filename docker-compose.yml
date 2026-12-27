@@ -323,6 +323,9 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
+      # While a service is started again its name is gone for a moment. Without this the gateway
+      # goes on answering 503 for 30 seconds after the service is back.
+      KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # from Studio's internal network only: this port asks for no key.
@@ -369,7 +372,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.17.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -489,7 +492,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.17.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -718,7 +721,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.17.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -1059,10 +1062,11 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
-  # Prepares the database for Storage: makes the two schemas that vector and
-  # analytics buckets keep their tables in, owned by Storage's own database user,
-  # which may not make schemas itself. Safe to run again on every start. It always
-  # ends without an error: a failure here must never keep Storage from starting.
+  # Prepares the database for Storage: makes the two schemas that vector and analytics
+  # buckets keep their tables in, owned by Storage's own database user, and lets that user
+  # make schemas, which its background jobs (clean-up rules) need for their list, pgboss_v12.
+  # Safe to run again on every start. It always ends without an error: a failure here must
+  # never keep Storage from starting, and is in its log.
   storage-prepare:
     container_name: default-storage-prepare
     image: supabase/postgres:15.8.1.085
@@ -1081,6 +1085,7 @@ services:
     # The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs)
     command:
       - |
+        psql -X -q -v ON_ERROR_STOP=1 -c "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'" || echo "storage-prepare: FAILED: background jobs"
         psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' || echo "storage-prepare: FAILED: vector extension"
         psql -X -q -v ON_ERROR_STOP=1 -c 'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' || echo "storage-prepare: FAILED: use of the vector extension"
         psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: vector buckets"
@@ -1092,7 +1097,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.17.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1128,11 +1133,12 @@ services:
           nocopy: true
     # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
     # service-config volume. They are read here, after the values below, on every start.
-    # Without the file the service runs with the values below.
+    # Without the file the service runs with the values below. storage-place.env says where the
+    # files are: in the volume above (no file), or in an S3 bucket (storage-move.mjs).
     entrypoint:
       - sh
       - -c
-      - 'if [ -r /etc/socket-config/storage.env ]; then set -a; . /etc/socket-config/storage.env; set +a; fi; exec docker-entrypoint.sh "$$@"'
+      - 'for f in /etc/socket-config/storage.env /etc/socket-config/storage-place.env; do if [ -r $$f ]; then set -a; . $$f; set +a; fi; done; exec docker-entrypoint.sh "$$@"'
       - socket-start
     healthcheck:
       test:
@@ -1173,6 +1179,18 @@ services:
       FILE_SIZE_LIMIT: 52428800
       STORAGE_BACKEND: file
       FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      # Old versions of files and clean-up rules. This only makes them available: a
+      # bucket keeps old versions after someone switches that on for it. The rules run
+      # as background jobs, which Storage lists in the database (see storage-prepare).
+      # Socket sends no webhooks from Storage, so uploads must not queue a job for one.
+      STORAGE_VERSIONING_ENABLED: "true"
+      PG_QUEUE_ENABLE: "true"
+      WEBHOOKS_ENABLED: "false"
+      # With background jobs on, Storage answers "empty this bucket" before the files are
+      # gone, and an app that deletes the bucket next is refused. This runs that one job
+      # at once, as Storage does without background jobs. What a very large bucket has left
+      # after 10 seconds goes on in the background. %20 is a space.
+      NODE_OPTIONS: "--import=data:text/javascript,import%20m%20from'node:module';const%20load=m._load;m._load=function(...a){const%20x=load.apply(this,a);if(String(a[0]).endsWith('/object-admin-delete-all-before.js')){m._load=load;const%20e=x.ObjectAdminDeleteAllBefore;const%20queue=e.send.bind(e);e.send=(p,o)=>e.invoke(p).catch((r)=>{if(r.name==='InlineCascadeError')return%20queue(p,o);throw%20r})}return%20x}"
       TENANT_ID: stub
       REGION: stub
       GLOBAL_S3_BUCKET: stub
@@ -1196,7 +1214,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.17.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.18.0}
     networks:
       - default
       - internal

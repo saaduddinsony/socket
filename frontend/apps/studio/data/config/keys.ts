@@ -6,6 +6,10 @@ export const configKeys = {
   jwtSecretUpdatingStatus: (projectRef: string | undefined) =>
     ['projects', projectRef, 'jwt-secret-updating-status'] as const,
   storage: (projectRef: string | undefined) => ['projects', projectRef, 'storage'] as const,
+  storageLocation: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'storage-location'] as const,
+  storageLinkKey: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'storage-link-key'] as const,
   upgradeEligibility: (projectRef: string | undefined) =>
     ['projects', projectRef, 'upgrade-eligibility'] as const,
   upgradeStatus: (projectRef: string | undefined) =>

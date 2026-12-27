@@ -442,6 +442,38 @@ listening=$(docker exec "socket-$internal-storage" node -e "
 [ "$listening" = 5000 ] || [ "$listening" = "5000 5001" ] || fail "Storage listens to others on: $listening"
 echo "vectors found by distance, an analytics table made, both kept in the project"
 
+step "Keep old versions of a file, bring one back, and preview a clean-up rule"
+versions=/api/platform/storage/$ref/buckets/files
+answer=$(studio PATCH "$versions/versions" '{"on":true}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning on old versions answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(project PUT /storage/v1/object/files/folder/file.bin -H 'Content-Type: application/octet-stream' --data-binary 'replaced')
+[ "$(status_of "$answer")" = 200 ] || fail "replacing the file answered $(status_of "$answer"): $(body_of "$answer")"
+fetch_file
+[ "$(cat "$work/back.bin")" = replaced ] || fail "the file was not replaced"
+# The copy from before old versions were turned on is kept too
+old=$(body_of "$(studio GET "$versions/objects/versions?path=folder/file.bin")" |
+  json "next(v['versionId'] for v in d['versions'] if not v['current'])")
+code=$(curl -sS -b "$jar" -o "$work/old.bin" -w '%{http_code}' "$base$versions/objects/versions/download?path=folder/file.bin&versionId=$old")
+[ "$code" = 200 ] && cmp "$work/file.bin" "$work/old.bin" || fail "the old version differs from the first upload ($code)"
+answer=$(studio POST "$versions/objects/versions/restore" "{\"path\":\"folder/file.bin\",\"versionId\":\"$old\"}")
+[ "$(status_of "$answer")" = 200 ] || fail "bringing back the old version answered $(status_of "$answer"): $(body_of "$answer")"
+fetch_file
+cmp "$work/file.bin" "$work/back.bin" || fail "the file brought back differs from the first upload"
+answer=$(studio GET "$versions/clean-up/preview?days=1&keep=0")
+[ "$(body_of "$answer" | json "d['versions']")" = 0 ] || fail "a clean-up rule would remove versions made today: $(body_of "$answer")"
+answer=$(studio PUT "$versions/clean-up" '{"days":1,"keep":0}')
+[ "$(body_of "$answer" | json "(d['rule'], d['oldVersions']['count'])")" = "({'days': 1, 'keep': 0}, 2)" ] ||
+  fail "after saving a clean-up rule: $(body_of "$answer")"
+echo "replaced, read the old copy, brought it back; a rule of 1 day removes nothing on the first day"
+
+step "A bucket can be deleted as soon as it is emptied"
+for call in 'POST bucket {"id":"scratch","name":"scratch"}' 'POST object/scratch/a.txt "a"' 'POST bucket/scratch/empty {}' 'DELETE bucket/scratch {}'; do
+  read -r method path body <<<"$call"
+  answer=$(project "$method" "/storage/v1/$path" -H 'Content-Type: application/json' -d "$body")
+  [ "$(status_of "$answer")" = 200 ] || fail "$method $path answered $(status_of "$answer"): $(body_of "$answer")"
+done
+echo "emptied and deleted"
+
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
@@ -493,7 +525,9 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 [ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
 [ "$(analytics_table)" = id ] || fail "the analytics table is gone after the restore"
-echo "row, table list, user and vectors are as they were at the backup; the stored files are still there"
+kept=$(body_of "$(studio GET "$versions/versions")" | json "(d['status'], d['oldVersions']['count'])")
+[ "$kept" = "('ENABLED', 2)" ] || fail "old versions after the restore: $kept"
+echo "row, table list, user and vectors are as they were at the backup; the stored files and their old versions are still there"
 
 step "Restore the same backup from the dashboard, then undo it"
 wait_for_job() { # restore, undo or pitr-on; the project, when it is another one

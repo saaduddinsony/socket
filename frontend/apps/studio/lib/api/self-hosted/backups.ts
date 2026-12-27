@@ -41,6 +41,8 @@ export type BackupFile = {
   offsiteError: string | null
   /** Uploaded files in this backup. Null for a backup made before files were part of one. */
   files: { count: number; bytes: number } | null
+  /** The files were in an S3 bucket, so the backup does not hold them */
+  filesOutside: boolean
 }
 export type BackupJobStep = {
   key: string
@@ -206,7 +208,7 @@ export function toBackupName(date: Date, kind: BackupKind) {
 }
 
 type Manifest = {
-  files?: { included: boolean; count?: number; bytes?: number }
+  files?: { included: boolean; outside?: boolean; count?: number; bytes?: number }
   offsite?: { state: 'done' | 'failed'; error?: string } | null
 }
 type OffsiteIndex = { backups: { name: string; sizeBytes: number }[] }
@@ -240,6 +242,7 @@ export async function listBackups(): Promise<BackupFile[]> {
       files: manifest?.files?.included
         ? { count: manifest.files.count ?? 0, bytes: manifest.files.bytes ?? 0 }
         : null,
+      filesOutside: manifest?.files?.outside === true,
       ...parsed,
     })
   }
@@ -259,6 +262,7 @@ export async function listBackups(): Promise<BackupFile[]> {
         offsite: true,
         offsiteError: null,
         files: null,
+        filesOutside: false,
         ...parsed,
       })
     }

@@ -39,6 +39,7 @@ export async function generateTypescriptTypes({
     'extensions',
     'graphql',
     'net',
+    'pgboss_v12',
     'pgsodium',
     'pgsodium_masks',
     'realtime',

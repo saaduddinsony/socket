@@ -33,6 +33,9 @@ export const storageKeys = {
     ['projects', projectRef, 'vector-buckets', vectorBucketName, 'indexes'] as const,
   objects: (projectRef: string | undefined, bucketId: string, path: string) =>
     ['projects', projectRef, 'buckets', bucketId, 'objects', path] as const,
+  /** Everything about old versions of files in one bucket */
+  bucketVersions: (projectRef: string | undefined, bucketId: string | undefined) =>
+    ['projects', projectRef, 'bucket-versions', bucketId] as const,
   archive: (projectRef: string | undefined) => ['projects', projectRef, 'archive'] as const,
   publicBucketsWithSelectPolicies: (projectRef: string | undefined, bucketId: string | undefined) =>
     ['projects', projectRef, 'public-buckets-with-select-policies', bucketId] as const,

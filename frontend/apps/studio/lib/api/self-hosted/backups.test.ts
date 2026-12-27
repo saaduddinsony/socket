@@ -123,6 +123,7 @@ describe('the list of backups', () => {
         offsite: false,
         offsiteError: 'The storage answered 403',
         files: { count: 3, bytes: 300 },
+        filesOutside: false,
       },
       expect.objectContaining({ name: old, local: true, offsite: true, files: null }),
       expect.objectContaining({ name: remoteOnly, local: false, offsite: true, sizeBytes: 0 }),

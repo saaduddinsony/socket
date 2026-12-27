@@ -90,6 +90,23 @@ agent=$(json "d['id']" <"$work/agent.json")
 tables_before=$(docker exec default-db psql -U postgres -qtAc "select version_num from ai.alembic_version")
 echo "agent $agent, AI tables at $tables_before"
 
+step "A file with an old version that must still be there afterwards"
+storage() { # method, path, curl arguments
+  local method=$1 path=$2
+  shift 2
+  curl -sS -X "$method" -H "apikey: $service" -H "Authorization: Bearer $service" "$@" "$base/storage/v1$path"
+}
+old_version() {
+  docker exec default-db psql -U postgres -qtAc \
+    "select version from storage.objects where bucket_id = 'update-check' and name = 'note.txt' and archived_at is not null order by archived_at limit 1"
+}
+storage POST /bucket -H 'Content-Type: application/json' -d '{"id":"update-check","name":"update-check","public":false}' >/dev/null
+storage PUT /bucket/update-check -H 'Content-Type: application/json' -d '{"versioning_status":"ENABLED"}' >/dev/null
+for text in first second; do
+  storage POST /object/update-check/note.txt -H 'x-upsert: true' -H 'Content-Type: text/plain' --data-binary "$text" >/dev/null
+done
+[ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version was not kept"
+
 step "Studio offers the release"
 sign_in || fail "sign-in failed"
 
@@ -150,7 +167,8 @@ done
 [ "$(env_value SOCKET_STUDIO_VERSION)" = "$version" ] || fail ".env does not name $version"
 note=$(docker exec default-db psql -U postgres -qtAc "select note from public.update_check where id = 1")
 [ "$note" = "before the update" ] || fail "the row is gone"
-service=$(env_value SERVICE_ROLE_KEY)
+[ "$(storage GET /object/update-check/note.txt)" = second ] || fail "the stored file changed"
+[ "$(storage GET "/object/update-check/note.txt?versionId=$(old_version)")" = first ] || fail "the old version of the file is gone"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
 # An update keeps the networks a container had, so ask again after one

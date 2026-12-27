@@ -377,6 +377,12 @@ const storageSub = () => env.SOCKET_JOB_STORAGE_SUB || 'stub/stub'
 const liveRoot = (root = STORAGE) => path.join(root, storageSub())
 const keptRoot = (root = STORAGE) => path.join(root, KEPT, 'files')
 
+/** Whether Storage keeps this project's files in an S3 bucket and not in its volume. */
+async function filesOutside() {
+  const text = await readFile('/service-config/storage-place.env', 'utf8').catch(() => '')
+  return /^STORAGE_BACKEND='s3'$/m.test(text)
+}
+
 const parseFileList = (text) =>
   text
     .split('\n')
@@ -617,7 +623,7 @@ async function runBackup({ ref, kind }) {
 
     // Files first, so that a row in the backup never points at a file that is not kept
     const found = new Map()
-    if (hasStorage) await keepFiles(found, () => {})
+    if (hasStorage && !(await filesOutside())) await keepFiles(found, () => {})
 
     // Tables differ in size by orders of magnitude, so the bar follows the data, not the count
     const sizes = new Map(
@@ -667,7 +673,13 @@ async function runBackup({ ref, kind }) {
 
     // ---- Uploaded files
     await status.start('files', { done: found.size, unit: 'files' })
-    if (!hasStorage) {
+    // Asked again: files may have been moved while the database was read
+    const outside = await filesOutside()
+    if (outside) {
+      // What is left on this server is an older copy, and calling that a backup would mislead
+      await writeFile(path.join(dir, parts.files), '', { mode: 0o600 })
+      await status.skip('files', 'The files are in an S3 bucket and are not part of this backup')
+    } else if (!hasStorage) {
       await status.skip('files', 'This project has no storage volume')
     } else {
       // Again, for what was uploaded while the database was read
@@ -700,13 +712,13 @@ async function runBackup({ ref, kind }) {
         sizeBytes: Number(databaseSize),
         sha256: await sha256File(partial),
       },
-      files: hasStorage
+      files: hasStorage && !outside
         ? {
             included: true,
             count: found.size,
             bytes: [...found.values()].reduce((a, b) => a + b, 0),
           }
-        : { included: false },
+        : { included: false, outside },
       offsite: null,
     }
     await writeJson(path.join(dir, parts.manifest), manifest)
@@ -1307,7 +1319,11 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     }
     await status.done(
       'files',
-      filesResult.lost ? { note: `${filesResult.lost} files are in no copy` } : {}
+      manifest?.files?.outside
+        ? { note: 'The files were in an S3 bucket and are not part of this backup' }
+        : filesResult.lost
+          ? { note: `${filesResult.lost} files are in no copy` }
+          : {}
     )
 
     // Auth settings saved in the dashboard, when the backup comes from another server

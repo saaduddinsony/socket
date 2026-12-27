@@ -4,7 +4,7 @@
 
 import { fork } from 'node:child_process'
 import crypto from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
@@ -49,12 +49,15 @@ import {
   buildProjectContainers,
   containerWithEnv,
   envDifference,
+  buildStorageMoveContainer,
   maxProjects,
   projectResource,
   projectRefsFromContainerNames,
   projectNames,
   projectVolumes,
   PROJECT_ROLES,
+  readMoveLog,
+  STORAGE_MOVE_STARTS,
   STORAGE_PREPARE_SQL,
 } from './spec.mjs'
 
@@ -821,6 +824,8 @@ async function startUpdate(version, backupName) {
 
   const running = await inspectContainer(UPDATER)
   if (running?.State?.Running) throw new HttpError(409, 'An update is already running')
+  if (storageMove.state === 'running')
+    throw new HttpError(409, 'Stored files are being moved. Update when that is done.')
   if (!existsSync(COMPOSE_BIN)) {
     throw new HttpError(
       409,
@@ -880,6 +885,184 @@ async function startUpdate(version, backupName) {
   return { started: true, version }
 }
 
+// ---------------------------------------------------------------------------
+// Storage's files: on this server or in an S3 bucket (storage-move.mjs does the work)
+// ---------------------------------------------------------------------------
+//
+// Storage is only stopped by us while the container MOVER exists. So a helper that starts
+// and finds MOVER knows that a move was cut off, and starts Storage again. That is safe at
+// any moment: the switch is one rename of a file, and Storage reads what is there.
+
+const MOVER = `${PREFIX}storage-move`
+const STORAGE = `${PREFIX}storage`
+
+/** @type {{state: 'idle' | 'running' | 'done' | 'failed', step?: string, progress?: object, result?: object, error?: string, startedAt?: string, endedAt?: string}} */
+let storageMove = { state: 'idle' }
+
+async function removeMover() {
+  await docker('DELETE', `/containers/${MOVER}?force=true`, undefined, { allow: [404, 409] })
+}
+
+async function createMover(pass) {
+  await removeMover()
+  const storage = await inspectContainer(STORAGE)
+  if (!storage) throw new Error(`The storage container (${STORAGE}) was not found`)
+  // Storage is on a second network too, one without a way out to an S3 service
+  const { network } = await baseStack()
+  const program = readFileSync(new URL('./storage-move.mjs', import.meta.url), 'utf8')
+  await docker(
+    'POST',
+    `/containers/create?name=${MOVER}`,
+    buildStorageMoveContainer({ storage, program, pass, network })
+  )
+}
+
+async function readMover() {
+  const { body } = await dockerRaw('GET', `/containers/${MOVER}/logs?stdout=1&tail=20`)
+  return readMoveLog(demux(body))
+}
+
+/** Starts MOVER and waits for its end. Returns what it found, or throws what stopped it. */
+async function runMover() {
+  await docker('POST', `/containers/${MOVER}/start`)
+  for (;;) {
+    await sleep(500)
+    const info = await inspectContainer(MOVER)
+    if (!info) throw new Error('The move was stopped.')
+    const said = await readMover()
+    if (said?.progress) storageMove.progress = said.progress
+    if (info.State.Running) continue
+    if (info.State.ExitCode === 0 && said?.result) return said.result
+    throw new Error(said?.error || `The move stopped (exit code ${info.State.ExitCode}).`)
+  }
+}
+
+async function runPass(pass) {
+  await createMover(pass)
+  return runMover()
+}
+
+/**
+ * Starts Storage, also when it runs already: a redeploy may have started it before the switch,
+ * and it reads where its files are only when it starts.
+ */
+async function restartStorage() {
+  await docker('POST', `/containers/${STORAGE}/restart?t=10`)
+}
+
+async function moveStorageFiles() {
+  storageMove.step = 'copy'
+  await runPass('copy')
+
+  storageMove.step = 'finish'
+  delete storageMove.progress
+  await createMover('finish')
+  try {
+    await docker('POST', `/containers/${STORAGE}/stop?t=30`, undefined, { allow: [304] })
+    await runMover()
+  } finally {
+    await restartStorage()
+  }
+  try {
+    await waitHealthy(STORAGE, 90)
+  } catch (error) {
+    // Files are in both places now, so going back loses nothing
+    await runPass('undo')
+    await restartStorage()
+    throw new Error(`Storage did not start in the new place and is back in the old one. ${error.message}`)
+  }
+  storageMove.step = 'sweep'
+  delete storageMove.progress
+  // Everything is switched and checked. What this finds, if anything, came in between.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await runPass('sweep')
+    } catch (error) {
+      if (attempt === 3) {
+        throw new Error(
+          `Storage uses the new place now, and every file was checked before that. Only a last look for files stored during the switch failed: ${error.message}`
+        )
+      }
+      await sleep(5000)
+    }
+  }
+}
+
+function startStorageWork(start) {
+  storageMove = { state: 'running', kind: start, step: start, startedAt: new Date().toISOString() }
+  const work = start === 'move' ? moveStorageFiles() : runPass(start)
+  const end = (outcome) => {
+    storageMove = { ...storageMove, ...outcome, endedAt: new Date().toISOString() }
+    delete storageMove.progress
+  }
+  return work
+    .then((result) => end({ state: 'done', result }))
+    .catch((error) => end({ state: 'failed', error: error.message }))
+    .finally(() => removeMover().catch(() => {}))
+}
+
+/**
+ * A restore puts missing files back on this server. When Storage works with an S3 bucket,
+ * they go there once the restore of the default project is over.
+ */
+async function settleAfterRestore() {
+  const name = backupJobName(PREFIX, 'default')
+  const isRestore = (info) => ['restore', 'undo'].includes(info?.Config?.Labels?.['socket.backup-job'])
+  try {
+    let job = await inspectContainer(name)
+    if (!isRestore(job) || !job.State.Running) return
+    while (isRestore(job) && job.State.Running) {
+      await sleep(3000)
+      job = await inspectContainer(name)
+    }
+    if (storageMove.state !== 'running') await startStorageWork('settle')
+  } catch (error) {
+    console.error('Files of a restore were not taken along to the S3 bucket:', error)
+  }
+}
+
+async function recoverStorageMove() {
+  const mover = await inspectContainer(MOVER)
+  if (!mover) return
+  console.warn('A move of the stored files was cut off. Starting Storage again.')
+  await docker('POST', `/containers/${MOVER}/stop?t=5`, undefined, { allow: [304, 404] })
+  await restartStorage()
+  await removeMover()
+  if (['check', 'clear'].includes(mover.Config.Labels?.['socket.storage-move'])) return
+  // The switch may have been made just before the cut
+  startStorageWork('sweep').then(() => {
+    storageMove = {
+      ...storageMove,
+      state: 'failed',
+      kind: 'move',
+      error: 'A restart cut the move off. No file is lost, and this page shows where the files are.',
+    }
+  })
+}
+
+async function routeStorageFiles(method, request) {
+  if (method === 'GET') return [200, storageMove]
+  if (method === 'DELETE') {
+    // Only while files are being copied: Storage still works in the old place then
+    if (storageMove.state !== 'running' || storageMove.step !== 'copy')
+      throw new HttpError(409, 'There is nothing that can be stopped now')
+    await removeMover()
+    return [200, { stopped: true }]
+  }
+  if (method !== 'POST') throw new HttpError(404, 'Not found')
+  const { start } = await readBody(request)
+  if (!STORAGE_MOVE_STARTS.includes(start))
+    throw new HttpError(400, `start must be one of: ${STORAGE_MOVE_STARTS.join(', ')}`)
+  if (storageMove.state === 'running')
+    throw new HttpError(409, 'Files are being moved or checked already')
+  if ((await inspectContainer(UPDATER))?.State?.Running)
+    throw new HttpError(409, 'An update is running. Try again when it is done.')
+  if ((await inspectContainer(backupJobName(PREFIX, 'default')))?.State?.Running)
+    throw new HttpError(409, 'A backup or restore is running. Try again when it is done.')
+  void startStorageWork(start)
+  return [202, storageMove]
+}
+
 /**
  * Starts the backup worker for one project, in a container of its own with that project's
  * volumes. A caller chooses what to do, for which project and with which backup: which
@@ -896,6 +1079,8 @@ async function startBackupJob(input) {
   if (job.usesDocker) {
     const updater = await inspectContainer(UPDATER)
     if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
+    if (job.ref === 'default' && storageMove.state === 'running')
+      throw new HttpError(409, 'Stored files are being moved. Try again when that is done.')
   }
 
   const roleNames = (ref) =>
@@ -933,6 +1118,7 @@ async function startBackupJob(input) {
     const lines = demux(logs).trim().split('\n')
     throw new HttpError(502, lines.at(-1)?.replace(/^Failed: /, '') || 'The backup worker stopped at once')
   }
+  void settleAfterRestore()
   return { started: true, type: job.type, ref: job.ref }
 }
 
@@ -1034,6 +1220,8 @@ async function route(request) {
     }
   }
 
+  if (url.pathname === '/storage-files') return routeStorageFiles(method, request)
+
   // Starts one service of the default stack again, so that it reads its saved settings
   if (method === 'POST' && parts[0] === 'services' && parts[2] === 'restart' && parts.length === 3) {
     let service
@@ -1042,6 +1230,8 @@ async function route(request) {
     } catch (error) {
       throw new HttpError(400, error.message)
     }
+    if (service === 'storage' && storageMove.state === 'running')
+      throw new HttpError(409, 'stored files are being moved')
     const container = `${PREFIX}${service}`
     if (!(await inspectContainer(container)))
       throw new HttpError(404, `The ${service} container (${container}) was not found`)
@@ -1202,7 +1392,13 @@ export function startProvisioner({
       send(status || 500, { error: error.message })
     }
   })
-  server.listen(port, '0.0.0.0')
+  // First, so that no request can start a move before a cut-off one is settled
+  recoverStorageMove()
+    .catch((error) => console.error('A cut-off move of stored files was not settled:', error))
+    .finally(() => {
+      server.listen(port, '0.0.0.0')
+      void settleAfterRestore()
+    })
   return server
 }
 
