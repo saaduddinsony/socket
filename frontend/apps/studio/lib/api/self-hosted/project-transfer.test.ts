@@ -12,6 +12,8 @@ const metadata = vi.hoisted(() => ({
 }))
 vi.mock('./query', () => ({ executeQuery }))
 vi.mock('./metadata', () => metadata)
+const emitPlatformEvent = vi.hoisted(() => vi.fn(async (_event: unknown) => {}))
+vi.mock('./platform-webhooks/deliver', () => ({ emitPlatformEvent }))
 
 const acme = { id: 1, name: 'Acme', slug: 'acme' }
 const globex = { id: 2, name: 'Globex', slug: 'globex' }
@@ -77,6 +79,13 @@ describe('project transfer', () => {
     expect(result).toMatchObject({ from: acme, to: globex, project: { organization_id: 2 } })
     const update = executeQuery.mock.calls.find(([call]) => /UPDATE/.test(call.query))![0]
     expect(update.parameters).toEqual([project.ref, 2, 1])
+    expect(emitPlatformEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'project.transferred',
+        projectRef: project.ref,
+        organizationIds: [1, 2],
+      })
+    )
   })
 
   it('says so when someone else moved it first', async () => {

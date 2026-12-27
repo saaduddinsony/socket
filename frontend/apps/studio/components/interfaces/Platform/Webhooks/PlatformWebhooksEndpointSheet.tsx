@@ -157,6 +157,7 @@ interface EndpointSheetProps {
   endpoint?: WebhookEndpoint
   enabledOverride?: boolean | null
   eventTypes: string[]
+  isSaving?: boolean
   onClose: () => void
   onSubmit: (values: EndpointFormValues) => void
 }
@@ -169,6 +170,7 @@ export const PlatformWebhooksEndpointSheet = ({
   endpoint,
   enabledOverride,
   eventTypes,
+  isSaving = false,
   onClose,
   onSubmit,
 }: EndpointSheetProps) => {
@@ -300,7 +302,7 @@ export const PlatformWebhooksEndpointSheet = ({
                       <FormControl_Shadcn_>
                         <InputField
                           {...field}
-                          placeholder="https://api.example.com/webhooks/supabase"
+                          placeholder="https://api.example.com/webhooks/socket"
                         />
                       </FormControl_Shadcn_>
                     </FormItemLayout>
@@ -586,7 +588,7 @@ export const PlatformWebhooksEndpointSheet = ({
           <Button type="default" onClick={confirmOnClose}>
             Cancel
           </Button>
-          <Button form="platform-webhook-endpoint-form" htmlType="submit">
+          <Button form="platform-webhook-endpoint-form" htmlType="submit" loading={isSaving}>
             {mode === 'create' ? 'Create endpoint' : 'Save changes'}
           </Button>
         </SheetFooter>

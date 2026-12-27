@@ -13,6 +13,7 @@ import {
 
 import { useFeaturePreviews } from './useFeaturePreviews'
 import { useStaticEffectEvent } from '@/hooks/useStaticEffectEvent'
+import { IS_PLATFORM } from '@/lib/constants'
 import { EMPTY_OBJ } from '@/lib/void'
 
 type FeaturePreviewContextType = {
@@ -109,6 +110,8 @@ export const useIsPgDeltaDiffEnabled = () => {
 export const useIsPlatformWebhooksEnabled = () => {
   const { flags } = useFeaturePreviewContext()
   const platformWebhooksEnabled = useFlag('platformWebhooks')
+  // Self-hosted Socket sends webhooks itself, for every organization and project
+  if (!IS_PLATFORM) return true
   return platformWebhooksEnabled && flags[LOCAL_STORAGE_KEYS.UI_PREVIEW_PLATFORM_WEBHOOKS]
 }
 

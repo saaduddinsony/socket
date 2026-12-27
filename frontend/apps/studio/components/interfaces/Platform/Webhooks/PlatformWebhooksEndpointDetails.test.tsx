@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { PLATFORM_WEBHOOKS_MOCK_DATA } from './PlatformWebhooks.mock'
+import { WEBHOOK_FIXTURES } from './PlatformWebhooks.fixtures'
 import { PlatformWebhooksEndpointDetails } from './PlatformWebhooksEndpointDetails'
 
 vi.mock('@/components/ui/DataTable/DataTableColumn/DataTableColumnStatusCode', () => ({
@@ -38,8 +38,8 @@ vi.mock('ui-patterns', async () => {
 })
 
 describe('PlatformWebhooksEndpointDetails', () => {
-  const selectedEndpoint = PLATFORM_WEBHOOKS_MOCK_DATA.organization.endpoints[0]
-  const allDeliveries = PLATFORM_WEBHOOKS_MOCK_DATA.organization.deliveries.filter(
+  const selectedEndpoint = WEBHOOK_FIXTURES.organization.endpoints[0]
+  const allDeliveries = WEBHOOK_FIXTURES.organization.deliveries.filter(
     (delivery) => delivery.endpointId === selectedEndpoint.id
   )
 

@@ -13,6 +13,8 @@ import {
   type SocketOrganization,
   type SocketProject,
 } from './metadata'
+import { emitPlatformEvent } from './platform-webhooks/deliver'
+import { organizationData, projectData } from './platform-webhooks/events'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery, type QueryOptions } from './query'
 
@@ -171,9 +173,17 @@ export async function transferSocketProject(
       409
     )
   }
-  return {
-    project: { ...project!, organization_id: target!.id },
-    from: source,
-    to: target!,
-  }
+  const moved = { ...project!, organization_id: target!.id }
+  // Both organizations hear of it: the one it left as well as the one it is in now
+  await emitPlatformEvent({
+    type: 'project.transferred',
+    projectRef: ref,
+    organizationIds: [source?.id, target!.id],
+    data: {
+      project: projectData(moved),
+      from_organization: source ? organizationData(source) : null,
+      to_organization: organizationData(target!),
+    },
+  })
+  return { project: moved, from: source, to: target! }
 }

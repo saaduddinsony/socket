@@ -24,6 +24,9 @@ import {
   runPitrTickIfDue,
 } from './backups'
 import { organizationSlugProblem } from './organization-slug'
+import { emitPlatformEvent } from './platform-webhooks/deliver'
+import { organizationData, projectData } from './platform-webhooks/events'
+import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
@@ -731,6 +734,11 @@ export async function updateSocketOrganization(
   if (!data || data.length === 0) return null
 
   const org = data[0]
+  await emitPlatformEvent({
+    type: 'organization.updated',
+    organizationIds: [org.id],
+    data: { organization: organizationData(org) },
+  })
   return {
     id: org.id,
     name: org.name,
@@ -788,6 +796,10 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
     parameters: [orgs[0].id],
   })
   if (error) throw new Error(error.message || 'Failed to delete organization')
+  // The number of a deleted organization can be given out again, and must not bring them along
+  await removeEndpointsOf({ scope: 'organization', organizationId: orgs[0].id }).catch((failure) =>
+    console.error('Could not remove the webhooks of a deleted organization:', failure)
+  )
 
   return true
 }
@@ -1189,8 +1201,29 @@ export async function createSocketProject({
   }
 
   projectRefCache.clear()
+  await emitProjectEvent('project.created', data[0])
   return data[0]
 }
+
+/** Tells the webhooks of the project and of its organization that something happened to it. */
+async function emitProjectEvent(
+  type: 'project.created' | 'project.updated' | 'project.deleted' | 'project.paused' | 'project.resumed',
+  project: SocketProject,
+  status = project.status
+) {
+  await emitPlatformEvent({
+    type,
+    projectRef: project.ref,
+    organizationIds: [project.organization_id],
+    data: { project: projectData({ ...project, status }) },
+  })
+}
+
+/** Removes the webhooks of a project whose data is gone for good. */
+const removeProjectEndpoints = (ref: string) =>
+  removeEndpointsOf({ scope: 'project', projectRef: ref }).catch((error) =>
+    console.error(`Could not remove the webhooks of project ${ref}:`, error)
+  )
 
 // ---------------------------------------------------------------------------
 // Project stacks
@@ -1380,6 +1413,7 @@ export async function syncProjectStacks(): Promise<void> {
       const authDir = projectAuthConfigDir(project.ref)
       if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
       await removeProjectBackups(project.ref).catch(() => {})
+      await removeProjectEndpoints(project.ref)
     }
   }
 }
@@ -1688,6 +1722,11 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
   try {
     await callProvisioner('POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
     await setProjectStatus(ref, running ? 'ACTIVE_HEALTHY' : 'INACTIVE')
+    await emitProjectEvent(
+      running ? 'project.resumed' : 'project.paused',
+      project!,
+      running ? 'ACTIVE_HEALTHY' : 'INACTIVE'
+    )
   } catch (error) {
     await setProjectStatus(ref, 'UNKNOWN')
     throw error
@@ -1714,6 +1753,7 @@ export async function updateSocketProject(
     if (error || !data || data.length === 0) {
       throw new Error(error?.message || 'Failed to update project')
     }
+    await emitProjectEvent('project.updated', data[0])
     return data[0]
   }
 
@@ -1762,6 +1802,7 @@ export async function updateSocketProject(
   projectRefCache.clear()
   // The gateway learns the new address now. If that fails, the sync that runs every minute does it.
   if (hasOwnStack(project)) await syncProjectStacks().catch(() => {})
+  await emitProjectEvent('project.updated', project)
   return project
 }
 
@@ -1783,6 +1824,7 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
     await syncProjectStacks().catch(() => {})
+    await emitProjectEvent('project.deleted', project!, 'REMOVED')
     return true
   }
 
@@ -1808,6 +1850,8 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (error) {
     throw new Error(error.message || 'Failed to delete project')
   }
+  if (project) await emitProjectEvent('project.deleted', project, 'REMOVED')
+  await removeProjectEndpoints(ref)
 
   return true
 }
@@ -1895,6 +1939,14 @@ export async function createSocketOrganizationInvitation(
     throw new Error(error?.message || 'Failed to create invitation')
   }
 
+  await emitPlatformEvent({
+    type: 'organization.member_invited',
+    organizationIds: [org.id],
+    data: {
+      organization: organizationData(org),
+      member: { email: cleanEmail, role_id: Number(roleId) },
+    },
+  })
   return data[0]
 }
 
@@ -1926,15 +1978,27 @@ export async function deleteSocketOrganizationMember(
 
   const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
 
-  const { error } = await executeQuery({
-    query: isNumeric
-      ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
-      : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`,
+  const { data: removed, error } = await executeQuery<{ primary_email: string; role_id: number }>({
+    query: `${
+      isNumeric
+        ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
+        : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`
+    } RETURNING primary_email, role_id`,
     parameters: [org.id, gotrueIdOrId],
   })
 
   if (error) {
     throw new Error(error.message || 'Failed to delete member')
+  }
+  for (const member of removed ?? []) {
+    await emitPlatformEvent({
+      type: 'organization.member_removed',
+      organizationIds: [org.id],
+      data: {
+        organization: organizationData(org),
+        member: { email: member.primary_email, role_id: Number(member.role_id) },
+      },
+    })
   }
 
   return true
@@ -2553,6 +2617,8 @@ export async function createSocketBranch({
     ],
   })
 
+  await emitBranchEvent('project.branch_created', parentProj, { id: branchId, name: cleanName })
+
   return {
     id: branchId,
     name: cleanName,
@@ -2571,6 +2637,21 @@ export async function createSocketBranch({
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   }
+}
+
+/** Tells the webhooks of the project a branch belongs to that it came or went. */
+async function emitBranchEvent(
+  type: 'project.branch_created' | 'project.branch_deleted',
+  parent: SocketProject | null,
+  branch: { id: string; name: string }
+) {
+  if (!parent) return
+  await emitPlatformEvent({
+    type,
+    projectRef: parent.ref,
+    organizationIds: [parent.organization_id],
+    data: { project: projectData(parent), branch },
+  })
 }
 
 export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean> {
@@ -2621,6 +2702,11 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
   await executeQuery({
     query: `DELETE FROM _socket_metadata.projects WHERE ref = $1`,
     parameters: [childProjectRef],
+  })
+  await removeProjectEndpoints(childProjectRef)
+  await emitBranchEvent('project.branch_deleted', await getSocketProjectByRef(branch.project_ref), {
+    id: branch.id,
+    name: branch.name,
   })
 
   return true

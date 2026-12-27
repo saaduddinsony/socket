@@ -572,6 +572,8 @@ services:
       SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
       # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
+      # Webhooks only go to public addresses. "true" also allows ones on your own network.
+      SOCKET_WEBHOOKS_ALLOW_PRIVATE: ${SOCKET_WEBHOOKS_ALLOW_PRIVATE:-}
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from

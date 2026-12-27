@@ -1,11 +1,17 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { PlatformWebhooksPage } from '@/components/interfaces/Platform/Webhooks'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import OrganizationLayout from '@/components/layouts/OrganizationLayout'
+import OrganizationSettingsLayout from '@/components/layouts/ProjectLayout/OrganizationSettingsLayout'
+import type { NextPageWithLayout } from '@/types'
 
-export default function RedirectToOrg() {
-  const router = useRouter()
-  const slug = router.query.slug as string
-  useEffect(() => {
-    if (slug) router.replace(`/org/${slug}`)
-  }, [slug, router])
-  return null
-}
+const OrgWebhooks: NextPageWithLayout = () => <PlatformWebhooksPage scope="organization" />
+
+OrgWebhooks.getLayout = (page) => (
+  <DefaultLayout>
+    <OrganizationLayout title="Webhooks">
+      <OrganizationSettingsLayout>{page}</OrganizationSettingsLayout>
+    </OrganizationLayout>
+  </DefaultLayout>
+)
+
+export default OrgWebhooks

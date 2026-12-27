@@ -1,11 +1,14 @@
-import { useRouter } from 'next/router'
-import { useEffect } from 'react'
+import { PlatformWebhooksPage } from '@/components/interfaces/Platform/Webhooks'
+import DefaultLayout from '@/components/layouts/DefaultLayout'
+import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
+import type { NextPageWithLayout } from '@/types'
 
-export default function RedirectToGeneralSettings() {
-  const router = useRouter()
-  const ref = router.query.ref as string
-  useEffect(() => {
-    if (ref) router.replace(`/project/${ref}/settings/general`)
-  }, [ref, router])
-  return null
-}
+const ProjectWebhooksSettings: NextPageWithLayout = () => <PlatformWebhooksPage scope="project" />
+
+ProjectWebhooksSettings.getLayout = (page) => (
+  <DefaultLayout>
+    <SettingsLayout title="Webhooks">{page}</SettingsLayout>
+  </DefaultLayout>
+)
+
+export default ProjectWebhooksSettings

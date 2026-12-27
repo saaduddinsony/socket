@@ -1,6 +1,5 @@
 import { Copy, RotateCcw } from 'lucide-react'
 import {
-  AlertDialog,
   Badge,
   Button,
   Card,
@@ -121,11 +120,16 @@ export const PlatformWebhooksDeliveryDetailsSheet = ({
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm text-foreground-light">Event ID</p>
-                    <code className="text-code-inline">{selectedDelivery.id}</code>
+                    <code className="text-code-inline break-all">
+                      {selectedDelivery.eventId ?? selectedDelivery.id}
+                    </code>
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm text-foreground-light">Event timestamp</p>
-                    <TimestampInfo className="text-sm" utcTimestamp={selectedDelivery.attemptAt} />
+                    <TimestampInfo
+                      className="text-sm"
+                      utcTimestamp={selectedDelivery.createdAt ?? selectedDelivery.attemptAt}
+                    />
                   </div>
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -139,7 +143,7 @@ export const PlatformWebhooksDeliveryDetailsSheet = ({
                       </Button>
                     </div>
                     <div className="rounded-md border border-default bg-surface-200 p-3">
-                      <pre className="whitespace-pre-wrap text-xs text-foreground">
+                      <pre className="whitespace-pre-wrap break-words text-xs text-foreground">
                         {deliveryEventPayload}
                       </pre>
                     </div>
@@ -165,20 +169,38 @@ export const PlatformWebhooksDeliveryDetailsSheet = ({
                       <span className="text-xs text-foreground-muted">–</span>
                     )}
                   </div>
+                  {selectedDelivery.error && (
+                    <div className="space-y-1">
+                      <p className="text-sm text-foreground-light">What went wrong</p>
+                      <p className="text-sm text-foreground">{selectedDelivery.error}</p>
+                    </div>
+                  )}
+                  {selectedDelivery.status === 'pending' && selectedDelivery.nextAttemptAt && (
+                    <div className="space-y-1">
+                      <p className="text-sm text-foreground-light">Next attempt</p>
+                      <TimestampInfo
+                        className="text-sm"
+                        utcTimestamp={selectedDelivery.nextAttemptAt}
+                      />
+                    </div>
+                  )}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm text-foreground-light">Response payload</p>
                       <Button
                         type="text"
                         icon={<Copy size={14} />}
+                        disabled={!deliveryResponsePayload}
                         onClick={() => onCopy(deliveryResponsePayload, 'response payload')}
                       >
                         Copy
                       </Button>
                     </div>
                     <div className="rounded-md border border-default bg-surface-200 p-3">
-                      <pre className="whitespace-pre-wrap text-xs text-foreground">
-                        {deliveryResponsePayload}
+                      <pre className="whitespace-pre-wrap break-words text-xs text-foreground">
+                        {deliveryResponsePayload || (
+                          <span className="text-foreground-lighter">The answer had no content</span>
+                        )}
                       </pre>
                     </div>
                   </div>

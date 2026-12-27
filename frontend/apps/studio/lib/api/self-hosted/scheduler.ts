@@ -12,6 +12,7 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
+import { runWebhooksIfDue } from './platform-webhooks/deliver'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -80,6 +81,7 @@ export function startScheduler() {
     syncAllPullRequests().catch((error) =>
       console.error('Could not check the pull requests:', error)
     )
+    runWebhooksIfDue().catch((error) => console.error('Could not send the webhooks:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 
