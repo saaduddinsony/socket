@@ -62,6 +62,9 @@ def test_whole_stack_is_tried_on_x86_and_arm():
     check = (COMPOSE.parent / "tests/stack/check.sh").read_text()
     # It creates and restores a project, so it must refuse to run unless told the install is a throwaway
     assert check.index("SOCKET_STACK_CHECK") < check.index("docker compose")
+    assert "tests/stack/ai.sh" in workflow
+    ai = (COMPOSE.parent / "tests/stack/ai.sh").read_text()
+    assert ai.index("SOCKET_STACK_CHECK") < ai.index("docker run")
 
 
 def test_the_ai_image_is_published_for_x86_and_arm_before_the_release():
