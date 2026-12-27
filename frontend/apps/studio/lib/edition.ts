@@ -12,7 +12,7 @@ const LEFT_OUT = [
   /^\/project\/[^/]+\/storage\/(analytics|vectors|s3)\b/,
   /^\/project\/[^/]+\/settings\/(compute-and-disk|infrastructure|agents|agents-tools|tools|sources|knowledge-indexing|knowledge-retrieval|copilot|llm-keys|webhooks|integrations|log-drains|addons)\b/,
   /^\/project\/[^/]+\/observability\/(query-insights|query-performance|connections|database)\b/,
-  /^\/org\/[^/]+\/(webhooks|audit|servers|apps|private-apps|sso|billing|usage)\b/,
+  /^\/org\/[^/]+\/(webhooks|servers|apps|private-apps|sso|billing|usage)\b/,
 ];
 
 /** Whether a page belongs in the menus of this edition. */

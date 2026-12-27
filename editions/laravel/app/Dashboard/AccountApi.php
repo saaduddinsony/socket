@@ -6,6 +6,7 @@ use App\Socket\Address;
 use App\Socket\Install;
 use App\Socket\Projects;
 use App\Socket\Sessions;
+use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Who;
 use Socket\Core\Fail;
@@ -24,6 +25,9 @@ final class AccountApi
     /** @var list<\Symfony\Component\HttpFoundation\Cookie> */
     public array $cookies = [];
 
+    /** Who signed in with this request */
+    public ?string $signedIn = null;
+
     public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions) {}
 
     private static function allow(string $method, array $methods): void
@@ -31,6 +35,13 @@ final class AccountApi
         if (! in_array($method, $methods, true)) {
             throw new Fail(405, 'method_not_allowed', "Method {$method} Not Allowed");
         }
+    }
+
+    private function audit(?string $actor): array
+    {
+        $time = fn (string $name) => is_string($_GET[$name] ?? null) ? $_GET[$name] : null;
+
+        return (new Audit($this->first()))->list($actor, $time('iso_timestamp_start'), $time('iso_timestamp_end'));
     }
 
     private function first(): Project
@@ -89,7 +100,7 @@ final class AccountApi
             'GET /platform/profile/permissions' => Reply::json([['organization_id' => 1, 'organization_slug' => self::SLUG, 'role_id' => $who->role, 'actions' => $who->role === Who::READ_ONLY ? ['%:Read', '%:read', 'read:%', '%:Read:Select'] : ['%'], 'resources' => ['%'], 'condition' => null, 'project_refs' => [], 'restrictive' => false]]),
             'GET /platform/profile/identities' => Reply::json(['identities' => []]),
             'GET /platform/profile/access-tokens', 'GET /platform/notifications' => Reply::json([]),
-            'GET /platform/profile/audit' => Reply::json(['result' => [], 'retention_period' => 0]),
+            'GET /platform/profile/audit' => Reply::json($this->audit($who->id)),
             'PATCH /platform/notifications' => Reply::json(['updated' => true]),
             'POST /platform/telemetry/event' => Reply::json(new \stdClass),
             'GET /platform/issues' => Reply::json(['issues' => [], 'alerts' => ['email' => null, 'webhook' => null], 'status' => null]),
@@ -148,6 +159,7 @@ final class AccountApi
         }
         $limits->clear('dashboard', $ip);
         $this->cookies[] = $this->sessions->start($person['id']);
+        $this->signedIn = $person['id'];
         $this->accounts->change($person['id'], ['last_sign_in_at' => gmdate('c')]);
         if ($person['id'] === 'owner' && Address::seen() !== $this->install->get('url')) {
             // The website moved to another address. Its owner is here, so this is where it is now.
@@ -350,7 +362,9 @@ final class AccountApi
 
                 return $this->invite($who);
             case 'GET /audit':
-                return Reply::json(['result' => [], 'retention_period' => 0]);
+                $admin();
+
+                return Reply::json($this->audit(null));
         }
 
         return null;
@@ -419,6 +433,7 @@ final class AccountApi
             return $config;
         });
         $this->cookies[] = $this->sessions->start($id);
+        $this->signedIn = $id;
 
         return Reply::json(['success' => true], 201);
     }

@@ -10,7 +10,9 @@ use App\Socket\Install;
 use App\Socket\Projects;
 use App\Socket\Sessions;
 use Illuminate\Support\Facades\Log;
+use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
+use Socket\Core\Dashboard\Who;
 use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Jobs\Runner;
@@ -19,6 +21,14 @@ use Symfony\Component\HttpFoundation\Response;
 /** Everything the dashboard's pages ask for, at /api. */
 final class DashboardController
 {
+    private ?Who $who = null;
+
+    /** @var array<string,mixed> */
+    private array $body = [];
+
+    /** @var array<string,string> who was in the team before this request */
+    private array $names = [];
+
     public function __invoke(Install $install, Projects $projects, Accounts $accounts, Sessions $sessions, AccountApi $account): Response
     {
         if (! $install->done()) {
@@ -35,6 +45,7 @@ final class DashboardController
             Log::error($error);
             $reply = ProjectApi::failed('Something went wrong in Socket. The log says what: '.basename($install->data).'/laravel/logs', 500, 'internal');
         }
+        $this->record($projects, $accounts, $account, $method, $path, $reply);
         $response = Answer::of($reply);
         foreach ($account->cookies as $cookie) {
             $response->headers->setCookie($cookie);
@@ -42,6 +53,30 @@ final class DashboardController
         $response->headers->set('X-Frame-Options', 'DENY');
 
         return $response;
+    }
+
+    /** Writes down who did what. The answer never waits for it, and never fails because of it. */
+    private function record(Projects $projects, Accounts $accounts, AccountApi $account, string $method, string $path, Reply $reply): void
+    {
+        try {
+            $named = Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
+            if ($named === null) {
+                return;
+            }
+            [$action, $detail] = $named;
+            $who = $account->signedIn !== null ? $accounts->find($account->signedIn) : $this->who;
+            if ($who === null && $action !== 'sign_in.failed') {
+                return; // nobody was signed in, so nothing was done
+            }
+            if (isset($detail['id'])) {
+                $detail['member'] = $this->names[$detail['id']] ?? null;
+                unset($detail['id']);
+            }
+            $ref = preg_match('#^/(?:platform/(?:projects|pg-meta|auth|storage|functions|database|project-api|props/project)|v1/projects)/([a-z0-9-]+)#', $path, $m) ? $m[1] : null;
+            (new Audit($projects->find('default')))->add($who === null ? null : ['id' => $who->id, 'email' => $who->email ?: $who->username, 'role' => $who->role], $action, array_filter($detail, fn ($value) => $value !== null), $method, $path, $reply->status, $ref, Address::ip());
+        } catch (\Throwable $error) {
+            Log::error($error);
+        }
     }
 
     /** The browser sends the session along with requests that other sites make. Only the dashboard's own pages may change something with it. */
@@ -64,7 +99,7 @@ final class DashboardController
         if (self::foreign($method)) {
             return ProjectApi::failed('This request came from another website', 403, 'foreign');
         }
-        $who = $accounts->find($sessions->user());
+        $who = $this->who = $accounts->find($sessions->user());
         if ($who === null && isset($_SERVER['HTTP_APIKEY']) && ! preg_match('#^/(platform|v1|self-hosted)/#', $path)) {
             // An app's key means that it looks for a service of the full edition, such as the AI service
             return ProjectApi::failed('This edition does not have this service yet', 404, 'not_found');
@@ -72,7 +107,8 @@ final class DashboardController
         $body = [];
         if ($method !== 'GET' && ! preg_match('#^/platform/database/[^/]+/import$#', $path)) {
             $body = json_decode((string) file_get_contents('php://input'), true);
-            $body = is_array($body) ? $body : [];
+            $body = $this->body = is_array($body) ? $body : [];
+            $this->names = str_contains($path, '/members/') ? array_map(fn ($person) => ($person['email'] ?? '') ?: $person['username'], $accounts->all()) : [];
         }
         $area = null;
         if (preg_match('#^/platform/(projects|pg-meta|auth|storage|functions|database)/([a-z0-9-]+)(/.*)?$#', $path, $m)) {
