@@ -1,6 +1,6 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
 import {
-  prepareReadOnlyAccessOfProjects,
+  prepareProjectDatabases,
   runProjectBackupsIfDue,
   syncGatewayKeys,
   syncProjectStacks,
@@ -11,8 +11,8 @@ import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 
 const TICK = 60 * 1000
-/** How often the databases are looked at for settings that a read-only login must not see, in ticks */
-const READ_ONLY_EVERY = 5
+/** How often every project's database is looked at, for SQL of its owner and of read-only logins, in ticks */
+const DATABASES_EVERY = 5
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -40,18 +40,20 @@ export function startScheduler() {
   protectRecords()
 
   let ticks = 0
-  const prepareReadOnly = () => {
-    if (ticks++ % READ_ONLY_EVERY !== 0) return
-    prepareReadOnlyAccessOfProjects().catch((error) =>
-      console.error('Could not prepare the databases for read-only SQL:', error)
-    )
+  const prepareDatabases = () => {
+    if (ticks++ % DATABASES_EVERY !== 0) return
+    prepareProjectDatabases().catch((error) => {
+      console.error('Could not prepare the databases yet:', error)
+      // The database tools can still be starting. The next minute is soon enough.
+      ticks = 0
+    })
   }
-  prepareReadOnly()
+  prepareDatabases()
 
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
     protectRecords()
-    prepareReadOnly()
+    prepareDatabases()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))

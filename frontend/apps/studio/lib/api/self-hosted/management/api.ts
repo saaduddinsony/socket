@@ -35,7 +35,7 @@ import {
   runWithDefaultStack,
   runWithProjectStack,
 } from '../project-stack'
-import { executeQuery } from '../query'
+import { executeProjectSql } from '../project-role'
 import { assertReadOnlyAccess, ReadOnlyAccessError } from '../read-only-access'
 import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
@@ -140,7 +140,7 @@ async function visibleProjects(grant: AccessTokenGrant) {
 }
 
 async function databaseVersion(): Promise<string> {
-  const { data } = await executeQuery<{ server_version: string }>({
+  const { data } = await executeProjectSql<{ server_version: string }>({
     query: 'show server_version',
     readOnly: true,
   })
@@ -352,7 +352,7 @@ const routes: Route[] = [
     path: '/projects/{ref}/config/storage',
     needs: 'projects_read',
     handle: async () => {
-      const { data } = await executeQuery<{ name: string }>({
+      const { data } = await executeProjectSql<{ name: string }>({
         query: 'select name from storage.migrations order by id desc limit 1',
         readOnly: true,
       })
@@ -429,7 +429,7 @@ async function runQuery(req: NextApiRequest, readOnly: boolean): Promise<Answer>
     throw new ManagementError(400, 'parameters must be a list')
   }
   if (readOnly) await assertReadOnlyAccess()
-  const { data, error } = await executeQuery({ query, parameters, readOnly })
+  const { data, error } = await executeProjectSql({ query, parameters, readOnly })
   if (error) throw error
   return { status: 201, body: data }
 }

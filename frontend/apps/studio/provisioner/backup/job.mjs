@@ -73,6 +73,7 @@ import {
   WAL_FOLDER,
   WAL_FOLDER_IN_DB,
   walSettings,
+  withOwners,
 } from './lib.mjs'
 import { createS3 } from './s3.mjs'
 
@@ -176,6 +177,10 @@ function createStatus({ dir, type, ref, steps, extra = {} }) {
 // Small tools
 // ---------------------------------------------------------------------------
 
+// These sessions are superusers. With only pg_catalog in the search path they never call a
+// function that somebody made in the database by the name of one of PostgreSQL.
+const OWN_FUNCTIONS_ONLY = '-c search_path=pg_catalog'
+
 const pgEnv = (database, server = {}) => ({
   PATH: env.PATH,
   HOME: '/tmp',
@@ -185,6 +190,7 @@ const pgEnv = (database, server = {}) => ({
   PGUSER: env.PGUSER || 'supabase_admin',
   PGPASSWORD: server.password || env.PGPASSWORD,
   PGDATABASE: database || env.PGDATABASE || 'postgres',
+  PGOPTIONS: OWN_FUNCTIONS_ONLY,
 })
 
 /** Starts a PostgreSQL tool. `done` rejects with the end of what it printed. */
@@ -1053,8 +1059,28 @@ for line in open(os.path.join(root, ${JSON.stringify(KEPT)}, "attributes.jsonl")
   }
 }
 
+/** The SQL of a few entries of a backup. */
+async function readEntries(dumpPath, tocPath) {
+  const reader = pgTool('pg_restore', [`--use-list=${tocPath}`, '--file=-', dumpPath])
+  reader.child.stdin.end()
+  let text = ''
+  reader.child.stdout.on('data', (chunk) => (text += chunk))
+  await reader.done
+  return text
+    .split('\n')
+    .filter((line) => !UNKNOWN_TO_OLDER_SERVERS.test(line))
+    .join('\n')
+}
+
 /** Restores the listed entries of a backup into a database: all of them, or none. */
-async function restoreEntries({ dumpPath, tocPath, database, onEntry = () => {}, tail = '' }) {
+async function restoreEntries({
+  dumpPath,
+  tocPath,
+  ownedPath = null,
+  database,
+  onEntry = () => {},
+  tail = '',
+}) {
   const reader = pgTool(
     'pg_restore',
     ['--verbose', `--use-list=${tocPath}`, '--file=-', dumpPath],
@@ -1088,7 +1114,8 @@ async function restoreEntries({ dumpPath, tocPath, database, onEntry = () => {},
     })
     // psql commits when its input ends, so its input ends only after the backup was read whole
     await reader.done
-    writer.child.stdin.end(`\n${tail}\n`)
+    const owned = ownedPath ? withOwners(await readEntries(dumpPath, ownedPath)) : ''
+    writer.child.stdin.end(`\n${owned}\n${tail}\n`)
   })().catch((error) => {
     writer.child.kill()
     throw error
@@ -1167,9 +1194,11 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     await list.done.catch(() => {
       throw new Error('This backup cannot be read. Nothing was changed.')
     })
-    const { toc, late, hasGraphql, entries } = filterToc(rawToc)
+    const { toc, owned, late, hasGraphql, entries } = filterToc(rawToc)
     const tocPath = `/tmp/socket-restore-${status.job.id}.toc`
     await writeFile(tocPath, toc)
+    const ownedPath = owned ? `${tocPath}.owned` : null
+    if (ownedPath) await writeFile(ownedPath, owned)
     const [[currentSize]] = await sql('select pg_database_size(current_database())')
     const needed =
       Math.max(Number(manifest?.database?.sizeBytes ?? 0), Number(currentSize) / 2) + MIN_FREE_BYTES
@@ -1213,6 +1242,7 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     await restoreEntries({
       dumpPath,
       tocPath,
+      ownedPath,
       database: restoring,
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
       tail: hasGraphql ? graphqlTail(rawToc) : '',
@@ -1261,6 +1291,7 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
       await restoreEntries({ dumpPath, tocPath, database })
     }
     await rm(tocPath, { force: true })
+    if (ownedPath) await rm(ownedPath, { force: true })
     const record = {
       id: status.job.id,
       at: now.toISOString(),
@@ -1461,6 +1492,7 @@ const WALG_ENV = [
   'PGHOST=127.0.0.1',
   'PGUSER=supabase_admin',
   'PGDATABASE=postgres',
+  `PGOPTIONS=${OWN_FUNCTIONS_ONLY}`,
 ]
 
 /** Runs WAL-G inside a project's database container, as the user that owns the data. */
@@ -1480,7 +1512,7 @@ async function sqlIn(ref, query) {
   const result = await execIn(
     containerOf(ref, 'db'),
     ['psql', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-c', query],
-    ['PGHOST=127.0.0.1', 'PGUSER=supabase_admin', 'PGDATABASE=postgres']
+    ['PGHOST=127.0.0.1', 'PGUSER=supabase_admin', 'PGDATABASE=postgres', `PGOPTIONS=${OWN_FUNCTIONS_ONLY}`]
   )
   if (result.exitCode !== 0) throw new Error(result.output.trim().split('\n').at(-1))
   return result.output.trim()
