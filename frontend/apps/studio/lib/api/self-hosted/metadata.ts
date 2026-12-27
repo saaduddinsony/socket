@@ -300,6 +300,10 @@ export async function ensureMetadataSchema(): Promise<void> {
       last_error TEXT,
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS max_branches INT NOT NULL DEFAULT 3;
+    -- Pull request number to the one commit a person said yes to (pull requests from forks)
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS approvals JSONB;
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS waiting JSONB;
 
     CREATE TABLE IF NOT EXISTS _socket_metadata.branch_merges (
       id BIGSERIAL PRIMARY KEY,

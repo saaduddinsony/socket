@@ -15,6 +15,7 @@ import type {
   PullRequestBranch,
   PullRequestSettings,
   SyncResult,
+  WaitingPullRequest,
 } from '@/lib/api/self-hosted/branching/pull-requests'
 import { BASE_PATH } from '@/lib/constants'
 
@@ -128,7 +129,7 @@ export function useMergesQuery(projectRef: string | undefined) {
 
 // A branch for each GitHub pull request
 
-export type { PullRequestBranch, PullRequestSettings, SyncResult }
+export type { PullRequestBranch, PullRequestSettings, SyncResult, WaitingPullRequest }
 
 export type PullRequestOverview = {
   settings: PullRequestSettings | null
@@ -156,6 +157,7 @@ export type PullRequestSettingsInput = {
   migrations_path?: string
   enabled?: boolean
   report_status?: boolean
+  max_branches?: number
 }
 
 export function usePullRequestSettingsMutation() {
@@ -195,5 +197,23 @@ export function usePullRequestSyncMutation() {
         queryClient.invalidateQueries({ queryKey: branchKeys.list(projectRef) }),
       ])
     },
+  })
+}
+
+export function usePullRequestApproveMutation() {
+  const queryClient = useQueryClient()
+  return useMutation<
+    unknown,
+    MergeRequestError,
+    { projectRef: string; number: number; sha: string }
+  >({
+    mutationFn: ({ projectRef, number, sha }) =>
+      request(`${githubUrl(projectRef)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number, sha }),
+      }),
+    onSuccess: (_data, { projectRef }) =>
+      queryClient.invalidateQueries({ queryKey: socketBranchKeys.github(projectRef) }),
   })
 }

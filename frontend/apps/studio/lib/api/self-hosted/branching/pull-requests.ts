@@ -6,6 +6,14 @@
 // result is reported on the pull request as a commit status. When the pull request is
 // closed or merged, its branch is deleted.
 //
+// Who may have SQL run here: a pull request whose branch is in the connected repository
+// itself comes from someone who may push to it, and runs by itself. A pull request from a
+// fork can be opened by anyone on a public repository, so nothing of it runs until a person
+// says yes in the dashboard, and that yes is for one commit only. The SQL runs as the
+// database's ordinary owner role, not as a superuser: it cannot read or write files on the
+// server, start programs or become another role. It can use extensions that make web
+// requests (pg_net, http) where they are installed; that is not closed here.
+//
 // Nothing here ever changes production. Carrying a pull request's changes to production
 // is the same reviewed merge as for any branch.
 //
@@ -15,8 +23,10 @@
 import crypto from 'node:crypto'
 
 import { getProjectStack, getSocketProjectByRef } from '../metadata'
-import { runSqlScript } from '../pg-tools'
-import { defaultStack, runWithProjectStack } from '../project-stack'
+import { Readable } from 'node:stream'
+
+import { restoreSql } from '../pg-tools'
+import { defaultStack, runWithProjectStack, type ProjectStack } from '../project-stack'
 import { executeQuery as executeProjectQuery } from '../query'
 import {
   BranchError,
@@ -33,6 +43,10 @@ const STATUS_CONTEXT = 'Socket branch'
 /** A pull request with more new SQL files than this is refused, not half applied */
 const MAX_FILES = 200
 const MAX_FILE_BYTES = 5 * 1024 * 1024
+export const DEFAULT_MAX_BRANCHES = 3
+const MAX_BRANCHES_CEILING = 20
+/** The role a pull request's SQL runs as. Not a superuser in the Postgres image Socket uses. */
+const MIGRATION_ROLE = 'postgres'
 
 export type PullRequestSettings = {
   project_ref: string
@@ -41,8 +55,22 @@ export type PullRequestSettings = {
   migrations_path: string
   enabled: boolean
   report_status: boolean
+  /** How many pull request branches this project may have at once */
+  max_branches: number
+  /** Pull requests that have no branch, or whose newest commit has not run, and why */
+  waiting: WaitingPullRequest[]
   last_checked_at: string | null
   last_error: string | null
+}
+
+export type WaitingPullRequest = {
+  number: number
+  title: string
+  url: string
+  author: string
+  sha: string
+  /** 'approval': from a fork, needs a yes. 'limit': the project has its number of branches. */
+  reason: 'approval' | 'limit'
 }
 
 export type PullRequestState = {
@@ -57,13 +85,19 @@ export type PullRequestState = {
   checked_at?: string
 }
 
-type SettingsRow = Omit<PullRequestSettings, 'has_token'> & { token_enc: string | null }
+type SettingsRow = Omit<PullRequestSettings, 'has_token' | 'waiting'> & {
+  token_enc: string | null
+  waiting: WaitingPullRequest[] | null
+  /** Pull request number to the one commit a person said yes to */
+  approvals: Record<string, string> | null
+}
 
 type OpenPullRequest = {
   number: number
   title: string
   html_url: string
-  head: { ref: string; sha: string }
+  user?: { login?: string } | null
+  head: { ref: string; sha: string; repo?: { full_name?: string } | null }
   base: { ref: string; sha: string }
 }
 
@@ -170,7 +204,7 @@ const repoPath = (repo: string) => `/repos/${repo.split('/').map(encodeURICompon
 // ---------------------------------------------------------------------------
 
 const SETTINGS_COLUMNS = `project_ref, repo, token_enc, migrations_path, enabled, report_status,
-  last_checked_at, last_error`
+  max_branches, waiting, approvals, last_checked_at, last_error`
 
 async function settingsRow(projectRef: string): Promise<SettingsRow | null> {
   const rows = await query<SettingsRow>(
@@ -180,10 +214,24 @@ async function settingsRow(projectRef: string): Promise<SettingsRow | null> {
   return rows[0] ?? null
 }
 
-const publicSettings = ({ token_enc, ...row }: SettingsRow): PullRequestSettings => ({
+const publicSettings = ({ token_enc, approvals, ...row }: SettingsRow): PullRequestSettings => ({
   ...row,
+  waiting: row.waiting ?? [],
+  max_branches: row.max_branches ?? DEFAULT_MAX_BRANCHES,
   has_token: !!token_enc,
 })
+
+export function cleanMaxBranches(value: unknown, fallback = DEFAULT_MAX_BRANCHES): number {
+  if (value === undefined || value === null || value === '') return fallback
+  const number = Number(value)
+  if (!Number.isInteger(number) || number < 1 || number > MAX_BRANCHES_CEILING) {
+    throw new BranchError(
+      400,
+      `The number of branches is a whole number from 1 to ${MAX_BRANCHES_CEILING}.`
+    )
+  }
+  return number
+}
 
 export async function getPullRequestSettings(
   projectRef: string
@@ -211,6 +259,7 @@ export async function savePullRequestSettings(
     migrations_path?: unknown
     enabled?: unknown
     report_status?: unknown
+    max_branches?: unknown
   }
 ): Promise<PullRequestSettings> {
   const project = await getSocketProjectByRef(projectRef)
@@ -225,6 +274,9 @@ export async function savePullRequestSettings(
     throw new BranchError(400, 'Write the repository as owner/name, for example acme/shop.')
   }
   const migrationsPath = cleanMigrationsPath(input.migrations_path ?? current?.migrations_path)
+  const maxBranches = cleanMaxBranches(input.max_branches, current?.max_branches)
+  // A yes was given for a commit of one repository. It does not carry over to another.
+  const sameRepo = !!current && current.repo.toLowerCase() === repo.toLowerCase()
 
   const newToken = typeof input.token === 'string' ? input.token.trim() : ''
   const token = newToken || (current?.token_enc ? decryptToken(current.token_enc) : '')
@@ -246,12 +298,14 @@ export async function savePullRequestSettings(
 
   await query(
     `INSERT INTO _socket_metadata.branch_github
-       (project_ref, repo, token_enc, migrations_path, enabled, report_status, last_error, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NULL, NOW())
+       (project_ref, repo, token_enc, migrations_path, enabled, report_status, max_branches,
+        approvals, waiting, last_error, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, '[]'::jsonb, NULL, NOW())
      ON CONFLICT (project_ref) DO UPDATE SET
        repo = EXCLUDED.repo, token_enc = EXCLUDED.token_enc,
        migrations_path = EXCLUDED.migrations_path, enabled = EXCLUDED.enabled,
-       report_status = EXCLUDED.report_status, last_error = NULL, updated_at = NOW()`,
+       report_status = EXCLUDED.report_status, max_branches = EXCLUDED.max_branches,
+       approvals = EXCLUDED.approvals, last_error = NULL, updated_at = NOW()`,
     [
       projectRef,
       repo,
@@ -259,6 +313,8 @@ export async function savePullRequestSettings(
       migrationsPath,
       enabled,
       reportStatus,
+      maxBranches,
+      JSON.stringify(sameRepo ? (current!.approvals ?? {}) : {}),
     ]
   )
   return (await getPullRequestSettings(projectRef))!
@@ -275,33 +331,68 @@ export async function removePullRequestSettings(projectRef: string) {
 
 export const branchNameForPullRequest = (number: number) => `pr-${number}`
 
+/**
+ * A pull request whose branch is in the connected repository itself was pushed by someone
+ * who may write to that repository. One from a fork can come from anyone.
+ */
+export function isFromTheRepository(pr: Pick<OpenPullRequest, 'head'>, repo: string): boolean {
+  const from = pr.head.repo?.full_name
+  return typeof from === 'string' && from.toLowerCase() === repo.toLowerCase()
+}
+
+/** Whether the newest commit of a pull request may have its SQL run */
+export function mayRun(
+  pr: Pick<OpenPullRequest, 'number' | 'head'>,
+  repo: string,
+  approvals: Record<string, string> | null | undefined
+): boolean {
+  return isFromTheRepository(pr, repo) || approvals?.[String(pr.number)] === pr.head.sha
+}
+
 export type SyncPlan = {
-  /** Open pull requests that have no branch yet */
+  /** Open pull requests that get a branch now */
   create: number[]
   /** Branches that are ready and whose pull request has commits not looked at yet */
   apply: number[]
   /** Branches whose pull request is no longer in the list of open ones */
   gone: number[]
+  /** Pull requests nothing is done for, and why */
+  waiting: { number: number; reason: WaitingPullRequest['reason'] }[]
 }
 
 export function planSync(
   open: Pick<OpenPullRequest, 'number' | 'head'>[],
-  branches: Pick<PrBranch, 'pr_number' | 'status' | 'pr_state'>[]
+  branches: Pick<PrBranch, 'pr_number' | 'status' | 'pr_state'>[],
+  {
+    repo,
+    approvals,
+    maxBranches,
+  }: { repo: string; approvals?: Record<string, string> | null; maxBranches: number }
 ): SyncPlan {
   const byNumber = new Map(branches.map((branch) => [branch.pr_number, branch]))
   const openNumbers = new Set(open.map((pr) => pr.number))
-  return {
-    create: open.filter((pr) => !byNumber.has(pr.number)).map((pr) => pr.number),
-    apply: open
-      .filter((pr) => {
-        const branch = byNumber.get(pr.number)
-        return (
-          !!branch && branch.status === 'MIGRATIONS_PASSED' && branch.pr_state?.sha !== pr.head.sha
-        )
-      })
-      .map((pr) => pr.number),
-    gone: branches.filter((b) => !openNumbers.has(b.pr_number)).map((b) => b.pr_number),
+  const plan: SyncPlan = { create: [], apply: [], gone: [], waiting: [] }
+
+  plan.gone = branches.filter((b) => !openNumbers.has(b.pr_number)).map((b) => b.pr_number)
+  // A branch that is about to be deleted still holds its place until it is gone
+  let room = maxBranches - branches.length
+
+  for (const pr of open) {
+    const branch = byNumber.get(pr.number)
+    const allowed = mayRun(pr, repo, approvals)
+    if (!branch) {
+      if (!allowed) plan.waiting.push({ number: pr.number, reason: 'approval' })
+      else if (room > 0) {
+        plan.create.push(pr.number)
+        room--
+      } else plan.waiting.push({ number: pr.number, reason: 'limit' })
+      continue
+    }
+    if (branch.status !== 'MIGRATIONS_PASSED' || branch.pr_state?.sha === pr.head.sha) continue
+    if (allowed) plan.apply.push(pr.number)
+    else plan.waiting.push({ number: pr.number, reason: 'approval' })
   }
+  return plan
 }
 
 const isBeingMade = (status: string) =>
@@ -372,6 +463,26 @@ async function report(
     method: 'POST',
     body: { state, context: STATUS_CONTEXT, description: description.slice(0, 140) },
   }).catch(() => undefined)
+}
+
+/**
+ * Runs one file of a pull request on a branch, as the database's ordinary owner role and
+ * never as a superuser, in one transaction. psql is told to refuse its own backslash
+ * commands, so the file cannot start a program on the Studio side either.
+ */
+async function runMigration(stack: ProjectStack, sql: string) {
+  if (stack.kind !== 'stack') throw new BranchError(409, 'The stack of this branch is gone.')
+  const address = new URL('postgres://localhost')
+  address.hostname = stack.postgresHost
+  address.port = String(stack.postgresPort)
+  address.username = MIGRATION_ROLE
+  address.password = stack.postgresPassword
+  address.pathname = `/${stack.postgresDatabase}`
+  await runWithProjectStack(stack, () =>
+    restoreSql(Readable.from([Buffer.from(sql, 'utf8')]), undefined, {
+      connectionString: address.toString(),
+    })
+  )
 }
 
 async function listOpenPullRequests(settings: SettingsRow, token: string) {
@@ -447,7 +558,7 @@ async function applyFor(
       }
       try {
         // One file, one transaction: a file that fails leaves nothing of itself behind
-        await runWithProjectStack(stack, () => runSqlScript(sql))
+        await runMigration(stack, sql)
       } catch (error: any) {
         throw new BranchError(
           400,
@@ -513,7 +624,12 @@ export async function syncPullRequests(projectRef: string): Promise<SyncResult> 
     const token = decryptToken(settings.token_enc)
     const open = await listOpenPullRequests(settings, token)
     const branches = await prBranches(projectRef)
-    const plan = planSync(open, branches)
+    const maxBranches = settings.max_branches ?? DEFAULT_MAX_BRANCHES
+    const plan = planSync(open, branches, {
+      repo: settings.repo,
+      approvals: settings.approvals,
+      maxBranches,
+    })
     const prOf = new Map(open.map((pr) => [pr.number, pr]))
     const branchOf = new Map(branches.map((branch) => [branch.pr_number, branch]))
 
@@ -538,6 +654,42 @@ export async function syncPullRequests(projectRef: string): Promise<SyncResult> 
         .catch((error) => result.errors.push(`#${number}: ${error?.message ?? error}`))
     }
 
+    // What waits, for the page. GitHub is told once per commit, not every minute.
+    const told = new Set((settings.waiting ?? []).map((entry) => `${entry.number}:${entry.sha}`))
+    const waiting: WaitingPullRequest[] = plan.waiting.map(({ number, reason }) => {
+      const pr = prOf.get(number)!
+      return {
+        number,
+        reason,
+        title: String(pr.title ?? '').slice(0, 300),
+        url: pr.html_url,
+        author: String(pr.user?.login ?? '').slice(0, 100),
+        sha: pr.head.sha,
+      }
+    })
+    for (const entry of waiting) {
+      if (told.has(`${entry.number}:${entry.sha}`)) continue
+      await report(
+        settings,
+        token,
+        entry.sha,
+        'pending',
+        entry.reason === 'approval'
+          ? 'From a fork: waiting for a yes in the Socket dashboard before any SQL runs'
+          : `Waiting: this project already has its ${maxBranches} pull request branches`
+      )
+    }
+    // Forget a yes whose pull request is closed
+    const openNumbers = new Set(open.map((pr) => String(pr.number)))
+    const approvals = Object.fromEntries(
+      Object.entries(settings.approvals ?? {}).filter(([number]) => openNumbers.has(number))
+    )
+    await query(
+      `UPDATE _socket_metadata.branch_github SET waiting = $2::jsonb, approvals = $3::jsonb
+       WHERE project_ref = $1`,
+      [projectRef, JSON.stringify(waiting), JSON.stringify(approvals)]
+    )
+
     await query(
       `UPDATE _socket_metadata.branch_github SET last_checked_at = NOW(), last_error = $2
        WHERE project_ref = $1`,
@@ -554,6 +706,41 @@ export async function syncPullRequests(projectRef: string): Promise<SyncResult> 
   } finally {
     running().delete(projectRef)
   }
+}
+
+/**
+ * A person's yes for one commit of a pull request from a fork. The commit must still be the
+ * newest one: a yes for what was read must not cover what was pushed afterwards.
+ */
+export async function approvePullRequest(projectRef: string, number: unknown, sha: unknown) {
+  const settings = await settingsRow(projectRef)
+  if (!settings || !settings.token_enc) {
+    throw new BranchError(400, 'No repository is connected to this project.')
+  }
+  if (!Number.isInteger(number) || (number as number) < 1 || typeof sha !== 'string' || !sha) {
+    throw new BranchError(400, 'Name the pull request and the commit that was looked at.')
+  }
+  const token = decryptToken(settings.token_enc)
+  let pr: { state: string; head: { sha: string } }
+  try {
+    pr = await github(token, `${repoPath(settings.repo)}/pulls/${number}`)
+  } catch (error) {
+    if (error instanceof GitHubError) throw new BranchError(502, error.message)
+    throw error
+  }
+  if (pr.state !== 'open') throw new BranchError(409, 'This pull request is not open any more.')
+  if (pr.head.sha !== sha) {
+    throw new BranchError(
+      409,
+      'The pull request has a newer commit than the one shown. Look at it again, then say yes.'
+    )
+  }
+  await query(
+    `UPDATE _socket_metadata.branch_github
+     SET approvals = COALESCE(approvals, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+     WHERE project_ref = $1`,
+    [projectRef, String(number), sha]
+  )
 }
 
 /** Called by the scheduler. Each connected project is checked about once a minute. */

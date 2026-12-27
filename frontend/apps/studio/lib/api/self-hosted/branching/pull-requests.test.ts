@@ -4,7 +4,7 @@ vi.mock('../metadata', () => ({
   getProjectStack: vi.fn(),
   getSocketProjectByRef: vi.fn(async () => ({ ref: 'default', branch_of: null })),
 }))
-vi.mock('../pg-tools', () => ({ runSqlScript: vi.fn() }))
+vi.mock('../pg-tools', () => ({ restoreSql: vi.fn() }))
 vi.mock('../query', () => ({ executeQuery: vi.fn() }))
 vi.mock('../project-stack', () => ({
   defaultStack: () => ({ jwtSecret: 'a-secret-of-this-server' }),
@@ -33,17 +33,29 @@ import {
   cleanMigrationsPath,
   decryptToken,
   encryptToken,
+  approvePullRequest,
+  cleanMaxBranches,
+  mayRun,
   migrationFiles,
   planSync,
   savePullRequestSettings,
   syncPullRequests,
 } from './pull-requests'
 
-const pr = (number: number, sha: string) => ({ number, head: { ref: `b${number}`, sha } })
+const pr = (number: number, sha: string, from = 'acme/shop') => ({
+  number,
+  head: { ref: `b${number}`, sha, repo: { full_name: from } },
+})
+const rules = { repo: 'acme/shop', approvals: {}, maxBranches: 3 }
 
 describe('planSync', () => {
-  it('makes a branch for a pull request that has none', () => {
-    expect(planSync([pr(1, 'a')], [])).toEqual({ create: [1], apply: [], gone: [] })
+  it('makes a branch for a pull request from the repository that has none', () => {
+    expect(planSync([pr(1, 'a')], [], rules)).toEqual({
+      create: [1],
+      apply: [],
+      gone: [],
+      waiting: [],
+    })
   })
 
   it('looks at a ready branch again only when the pull request has a new commit', () => {
@@ -53,13 +65,68 @@ describe('planSync', () => {
       { pr_number: 3, status: 'CREATING_PROJECT', pr_state: null },
       { pr_number: 4, status: 'MIGRATIONS_FAILED', pr_state: null },
     ]
-    const plan = planSync([pr(1, 'a'), pr(2, 'new'), pr(3, 'x'), pr(4, 'y')], branches)
-    expect(plan).toEqual({ create: [], apply: [2], gone: [] })
+    const plan = planSync([pr(1, 'a'), pr(2, 'new'), pr(3, 'x'), pr(4, 'y')], branches, {
+      ...rules,
+      maxBranches: 10,
+    })
+    expect(plan).toMatchObject({ create: [], apply: [2], gone: [], waiting: [] })
   })
 
   it('names the branches whose pull request is not open any more', () => {
     const branches = [{ pr_number: 9, status: 'MIGRATIONS_PASSED', pr_state: { sha: 'a' } }]
-    expect(planSync([], branches).gone).toEqual([9])
+    expect(planSync([], branches, rules).gone).toEqual([9])
+  })
+
+  it('does nothing for a pull request from a fork until a person said yes', () => {
+    const fork = pr(5, 'a', 'stranger/shop')
+    expect(planSync([fork], [], rules)).toMatchObject({
+      create: [],
+      waiting: [{ number: 5, reason: 'approval' }],
+    })
+    expect(planSync([fork], [], { ...rules, approvals: { '5': 'a' } }).create).toEqual([5])
+  })
+
+  it('asks again when a fork pushes a commit after the yes', () => {
+    const branches = [{ pr_number: 5, status: 'MIGRATIONS_PASSED', pr_state: { sha: 'a' } }]
+    const plan = planSync([pr(5, 'b', 'stranger/shop')], branches, {
+      ...rules,
+      approvals: { '5': 'a' },
+    })
+    expect(plan.apply).toEqual([])
+    expect(plan.waiting).toEqual([{ number: 5, reason: 'approval' }])
+  })
+
+  it('treats a pull request whose source repository is gone as a fork', () => {
+    const orphan = { number: 6, head: { ref: 'x', sha: 'a', repo: null } }
+    expect(planSync([orphan], [], rules).waiting).toEqual([{ number: 6, reason: 'approval' }])
+  })
+
+  it('never has more branches than the project may have', () => {
+    const branches = [
+      { pr_number: 1, status: 'MIGRATIONS_PASSED', pr_state: { sha: 'a' } },
+      { pr_number: 2, status: 'MIGRATIONS_PASSED', pr_state: { sha: 'b' } },
+    ]
+    const plan = planSync([pr(1, 'a'), pr(2, 'b'), pr(3, 'c'), pr(4, 'd')], branches, rules)
+    expect(plan.create).toEqual([3])
+    expect(plan.waiting).toEqual([{ number: 4, reason: 'limit' }])
+  })
+
+  it('keeps the place of a branch until it is really deleted', () => {
+    const branches = [1, 2, 3].map((n) => ({
+      pr_number: n,
+      status: 'MIGRATIONS_PASSED',
+      pr_state: { sha: 's' },
+    }))
+    const plan = planSync([pr(2, 's'), pr(3, 's'), pr(4, 'd')], branches, rules)
+    expect(plan.gone).toEqual([1])
+    expect(plan.create).toEqual([])
+  })
+})
+
+describe('mayRun', () => {
+  it('compares the repository without regard to letter case', () => {
+    expect(mayRun(pr(1, 'a', 'Acme/Shop'), 'acme/shop', {})).toBe(true)
+    expect(mayRun(pr(1, 'a', 'acme/shop-fork'), 'acme/shop', {})).toBe(false)
   })
 })
 
@@ -185,6 +252,9 @@ describe('with GitHub', () => {
     migrations_path: 'supabase/migrations',
     enabled: true,
     report_status: false,
+    max_branches: 3,
+    waiting: [],
+    approvals: {},
     last_checked_at: null,
     last_error: null,
   }
@@ -231,7 +301,7 @@ describe('with GitHub', () => {
       number: n,
       title: `t${n}`,
       html_url: `https://github.com/acme/shop/pull/${n}`,
-      head: { ref: `b${n}`, sha: `s${n}` },
+      head: { ref: `b${n}`, sha: `s${n}`, repo: { full_name: 'acme/shop' } },
       base: { ref: 'main', sha: 'base' },
     }))
     fetchMock.mockImplementation(async () => answer(200, open))
@@ -252,5 +322,49 @@ describe('with GitHub', () => {
     tables([{ ...branchRow, pr_number: 1, status: 'CREATING_PROJECT', pr_state: null }])
     expect((await syncPullRequests('default')).created).toBe(0)
     expect(createStackBranch).not.toHaveBeenCalled()
+  })
+  it('takes a yes only for the newest commit of an open pull request', async () => {
+    tables([])
+    fetchMock.mockResolvedValue(answer(200, { state: 'open', head: { sha: 'new' } }))
+    await expect(approvePullRequest('default', 5, 'old')).rejects.toThrow('newer commit')
+    const writes = () =>
+      vi.mocked(branchQuery).mock.calls.filter(([sql]) => /SET approvals/.test(sql))
+    expect(writes()).toEqual([])
+
+    await approvePullRequest('default', 5, 'new')
+    expect(writes()[0][1]).toEqual(['default', '5', 'new'])
+
+    fetchMock.mockResolvedValue(answer(200, { state: 'closed', head: { sha: 'new' } }))
+    await expect(approvePullRequest('default', 5, 'new')).rejects.toThrow('not open')
+  })
+
+  it('runs nothing of a fork and tells GitHub once that it waits', async () => {
+    const fork = {
+      number: 5,
+      title: 'x',
+      html_url: 'https://github.com/acme/shop/pull/5',
+      user: { login: 'stranger' },
+      head: { ref: 'p', sha: 'f1', repo: { full_name: 'stranger/shop' } },
+      base: { ref: 'main', sha: 'base' },
+    }
+    fetchMock.mockImplementation(async () => answer(200, [fork]))
+    tables([])
+    const result = await syncPullRequests('default')
+    expect(result).toMatchObject({ created: 0, applied: 0 })
+    expect(createStackBranch).not.toHaveBeenCalled()
+    const saved = vi.mocked(branchQuery).mock.calls.find(([sql]) => /SET waiting/.test(sql))!
+    expect(JSON.parse((saved[1] as string[])[1])).toEqual([
+      expect.objectContaining({ number: 5, reason: 'approval', author: 'stranger', sha: 'f1' }),
+    ])
+  })
+})
+
+describe('cleanMaxBranches', () => {
+  it('keeps the number within 1 to 20', () => {
+    expect(cleanMaxBranches(undefined)).toBe(3)
+    expect(cleanMaxBranches(5)).toBe(5)
+    expect(() => cleanMaxBranches(0)).toThrow()
+    expect(() => cleanMaxBranches(21)).toThrow()
+    expect(() => cleanMaxBranches(1.5)).toThrow()
   })
 })

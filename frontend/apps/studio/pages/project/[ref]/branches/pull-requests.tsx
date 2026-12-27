@@ -10,11 +10,13 @@ import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import BranchLayout from '@/components/layouts/BranchLayout/BranchLayout'
 import { DefaultLayout } from '@/components/layouts/DefaultLayout'
 import {
+  usePullRequestApproveMutation,
   usePullRequestBranchesQuery,
   usePullRequestDisconnectMutation,
   usePullRequestSettingsMutation,
   usePullRequestSyncMutation,
   type PullRequestBranch,
+  type WaitingPullRequest,
 } from '@/data/branches/socket-branching'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import type { NextPageWithLayout } from '@/types'
@@ -110,6 +112,69 @@ function BranchRow({ branch }: { branch: PullRequestBranch }) {
   )
 }
 
+function WaitingRow({ entry, projectRef }: { entry: WaitingPullRequest; projectRef: string }) {
+  const { mutate: approve, isPending } = usePullRequestApproveMutation()
+  const safeUrl = /^https:\/\//.test(entry.url) ? entry.url : undefined
+
+  return (
+    <li className="flex flex-col gap-2 px-6 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <GitPullRequest size={14} className="shrink-0 text-foreground-lighter" />
+        <span className="min-w-0 break-words text-sm text-foreground">
+          #{entry.number} {entry.title}
+        </span>
+        {entry.reason === 'approval' ? (
+          <Badge variant="warning">Needs your yes</Badge>
+        ) : (
+          <Badge variant="default">Waiting for a free place</Badge>
+        )}
+      </div>
+      {entry.reason === 'approval' ? (
+        <p className="break-words text-sm text-foreground-light">
+          {entry.author ? `Opened by ${entry.author} from` : 'From'} a copy of the repository, which
+          anyone can do. None of its SQL has run. Read the files on GitHub first: once you say yes,
+          the SQL files of commit {entry.sha.slice(0, 7)} run on a branch of this server. They
+          cannot touch production, read files or start programs, but they can use extensions that
+          call other servers. A newer commit will ask again.
+        </p>
+      ) : (
+        <p className="break-words text-sm text-foreground-light">
+          This project already has as many pull request branches as it may have. It gets one when
+          another pull request is closed, or when you raise the number above.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {safeUrl && (
+          <Button asChild size="tiny" type="default" iconRight={<ExternalLink size={12} />}>
+            <a href={`${safeUrl}/files`} target="_blank" rel="noreferrer noopener">
+              Read the files on GitHub
+            </a>
+          </Button>
+        )}
+        {entry.reason === 'approval' && (
+          <Button
+            size="tiny"
+            type="warning"
+            loading={isPending}
+            onClick={() =>
+              approve(
+                { projectRef, number: entry.number, sha: entry.sha },
+                {
+                  onSuccess: () =>
+                    toast.success(`Pull request #${entry.number} runs at the next check.`),
+                  onError: (e) => toast.error(e.message),
+                }
+              )
+            }
+          >
+            Yes, run this commit&apos;s SQL on a branch
+          </Button>
+        )}
+      </div>
+    </li>
+  )
+}
+
 const PullRequestBranchesPage: NextPageWithLayout = () => {
   const { ref = 'default' } = useParams()
   const { data: project } = useSelectedProjectQuery()
@@ -118,12 +183,14 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
   const { data, isPending, error } = usePullRequestBranchesQuery(projectRef)
   const settings = data?.settings ?? null
   const branches = data?.branches ?? []
+  const waiting = settings?.waiting ?? []
 
   const [repo, setRepo] = useState('')
   const [token, setToken] = useState('')
   const [path, setPath] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [reportStatus, setReportStatus] = useState(true)
+  const [maxBranches, setMaxBranches] = useState('3')
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
 
   // Fill the form once per project with what is saved
@@ -133,6 +200,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
     setPath(data.settings?.migrations_path ?? data.default_migrations_path)
     setEnabled(data.settings?.enabled ?? true)
     setReportStatus(data.settings?.report_status ?? true)
+    setMaxBranches(String(data.settings?.max_branches ?? 3))
     setToken('')
     setLoadedFor(projectRef)
   }, [data, loadedFor, projectRef])
@@ -181,6 +249,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                     migrations_path: path.trim(),
                     enabled,
                     report_status: reportStatus,
+                    max_branches: Number(maxBranches),
                   },
                   {
                     onSuccess: () => {
@@ -249,9 +318,10 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                 <span>
                   <span className="text-foreground">Make a branch for each open pull request</span>
                   <span className="block text-foreground-light">
-                    Checked once a minute. A branch is deleted when its pull request is closed or
-                    merged. Each branch uses about 250 MB of memory and counts toward the number of
-                    projects this server may hold.
+                    Checked once a minute. A pull request from a branch of this repository runs by
+                    itself, because only people who may push to it can open one. A pull request from
+                    someone&apos;s copy of the repository waits here for your yes. A branch is
+                    deleted when its pull request is closed or merged.
                   </span>
                 </span>
               </label>
@@ -270,6 +340,25 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                   </span>
                 </span>
               </label>
+
+              <div className="flex flex-col gap-2">
+                <label htmlFor="pr-max" className="text-sm text-foreground">
+                  Pull request branches at once
+                </label>
+                <Input_Shadcn_
+                  id="pr-max"
+                  type="number"
+                  min={1}
+                  max={20}
+                  className="w-24"
+                  value={maxBranches}
+                  onChange={(event) => setMaxBranches(event.target.value)}
+                />
+                <p className="text-xs text-foreground-lighter">
+                  Each branch uses about 250 MB of memory and counts toward the number of projects
+                  this server may hold. Further pull requests wait for a free place.
+                </p>
+              </div>
 
               {settings && (
                 <p className="text-xs text-foreground-lighter">
@@ -345,6 +434,22 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
           )}
         </CardContent>
       </Card>
+
+      {waiting.length > 0 && (
+        <Card>
+          <CardContent className="p-0">
+            <ul className="flex flex-col divide-y divide-border">
+              {waiting.map((entry) => (
+                <WaitingRow
+                  key={`${entry.number}-${entry.sha}`}
+                  entry={entry}
+                  projectRef={projectRef}
+                />
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardContent className="p-0">
