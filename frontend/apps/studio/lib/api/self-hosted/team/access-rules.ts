@@ -131,6 +131,8 @@ export const RULES: readonly Rule[] = [
   // They hold the login of another service, and Vercel is sent the project's keys
   ['project', '/api/platform/projects/[ref]/integrations/stripe', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/integrations/vercel', 'A', 'A'],
+  // Holds a Cloudflare API token, and clearing the cache acts on another service's account
+  ['project', '/api/platform/projects/[ref]/integrations/cloudflare', 'A', 'A'],
   // A notebook runs SQL and keeps the rows it found
   ['project', '/api/platform/projects/[ref]/notebooks', 'D', 'D'],
   ['project', '/api/platform/projects/[ref]/notebooks/[...]', 'D', 'D'],

@@ -1,4 +1,4 @@
-// Keys of other services that a person typed into the dashboard: Stripe, Vercel.
+// Keys of other services that a person typed into the dashboard: Stripe, Vercel, Cloudflare.
 //
 // They belong to other companies' accounts, so they are kept in a file in Studio's own volume
 // and never in a table: out of reach of SQL, of access tokens and of database backups. The
@@ -43,7 +43,21 @@ export type VercelSecrets = {
   }
 }
 
-type ProjectSecrets = { stripe?: StripeSecrets; vercel?: VercelSecrets }
+export type CloudflareSecrets = {
+  /** The zone (a 32-character hex id) whose cache this project's purge button clears */
+  zone: string
+  /** A Cloudflare API token with the "Cache Purge" permission on that zone */
+  token: string
+  savedAt: string
+  /** When the cache was last cleared from here, for the page to show */
+  purgedAt?: string
+}
+
+type ProjectSecrets = {
+  stripe?: StripeSecrets
+  vercel?: VercelSecrets
+  cloudflare?: CloudflareSecrets
+}
 type Contents = Record<string, ProjectSecrets>
 
 function secretsFile(): string | null {
