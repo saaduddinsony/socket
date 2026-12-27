@@ -203,9 +203,7 @@ ${timeout}    routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
-${paths}
-    plugins:
-${plugins.join('\n')}`
+${paths}${plugins.length ? `\n    plugins:\n${plugins.join('\n')}` : ''}`
 }
 
 /** Lets only the service key of the project through. */

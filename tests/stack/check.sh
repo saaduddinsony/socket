@@ -528,6 +528,94 @@ for name in at_once_a at_once_b at_once_c; do
 done
 echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works, three at once work"
 
+step "Server functions of the project: its own service, keys and address"
+at_functions() { # curl arguments: the body and the status the project's function answers
+  curl -sS -w '\n%{http_code}' "$@" "$api/functions/v1/stack-check" || true
+}
+project_function_answers() { # waits until the project's own function answers
+  local answer attempt
+  for attempt in $(seq 60); do
+    answer=$(at_functions -H "Authorization: Bearer $key")
+    [ "$(status_of "$answer")" = 200 ] && { body_of "$answer"; return 0; }
+    sleep 3
+  done
+  fail "the project's function answered $(status_of "$answer"): $(body_of "$answer")"
+}
+cat >"$work/function.ts" <<'TS'
+const reaches = async (hostname: string, port: number) => {
+  try {
+    const connecting = Deno.connect({ hostname, port })
+    const connection = await Promise.race([
+      connecting,
+      new Promise<null>((done) => setTimeout(() => done(null), 3000)),
+    ])
+    connection?.close()
+    return connection !== null
+  } catch {
+    return false
+  }
+}
+Deno.serve(async () => {
+  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  const answer = await fetch(`${Deno.env.get('SUPABASE_URL')}/rest/v1/notes?select=body&id=eq.1`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}` },
+  })
+  const [note] = await answer.json()
+  return Response.json({
+    project: Deno.env.get('SOCKET_PROJECT_REF'),
+    note: note?.body,
+    secret: Deno.env.get('STACK_CHECK_SECRET'),
+    inside: await Promise.all([
+      reaches('default-db', 5432),
+      reaches(`socket-${Deno.env.get('SOCKET_PROJECT_REF')}-db`, 5432),
+      reaches('default-studio', 3000),
+      reaches('default-provisioner', 3002),
+    ]),
+  })
+})
+TS
+answer=$(project PUT /socket/v1/admin/functions/stack-check -H 'Content-Type: application/json' \
+  -d "$(python3 -c 'import json,sys; print(json.dumps({"files": {"index.ts": open(sys.argv[1]).read()}}))' "$work/function.ts")")
+[ "$(status_of "$answer")" = 201 ] || fail "saving a function while the service is off answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(studio GET "/api/platform/functions/$ref/status")
+[ "$(body_of "$answer" | json "(d['running'], d['reason'])")" = "(False, 'switched_off')" ] || fail "with the service off, the status is $(body_of "$answer")"
+answer=$(studio POST "/api/platform/functions/$ref/secrets" '{"secrets":[{"name":"STACK_CHECK_SECRET","value":"of the project"}]}')
+[[ $(status_of "$answer") == 20? ]] || fail "saving a secret answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(studio PATCH "/api/platform/projects/$ref/services" '{"services":{"functions":true}}')
+[[ $(status_of "$answer") == 20? ]] || fail "switching functions on answered $(status_of "$answer"): $(body_of "$answer")"
+project_function_answers | json "(d['project'], d['note'], d['secret'], any(d['inside']))" |
+  grep -qx "('$internal', 'before the backup', 'of the project', False)" ||
+  fail "the project's function answered $(at_functions -H "Authorization: Bearer $key")"
+[ "$(status_of "$(at_functions)")" = 401 ] || fail "the project's function answers without a key"
+[ "$(status_of "$(at_functions -H "Authorization: Bearer $anon")")" = 401 ] || fail "the default project's key opens the project's function"
+function_answers # the first project's function of the same name is still its own
+for attempt in $(seq 10); do
+  answer=$(studio GET "/api/platform/functions/$ref/items/stack-check/logs")
+  [ "$(body_of "$answer" | json "len(d['lines']) > 0" 2>/dev/null)" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the function's calls are not in its log: $(body_of "$answer")"
+  sleep 2
+done
+echo "saved while off, answers once on, reads its own project, reaches nothing inside the server"
+
+step "Replay in the project: a message is stored for a client that was away"
+for try in "$key 202" "$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['anon_key']") 403"; do
+  for attempt in $(seq 20); do # Realtime makes its tables at the first request for a project
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "apikey: ${try% *}" -H "Authorization: Bearer ${try% *}" \
+      -H 'Content-Type: application/json' -d '{"body": "missed"}' \
+      "$api/realtime/v1/api/broadcast/$topic/events/note?private=true&persist=true")
+    [ "$code" = "${try##* }" ] && break
+    [ "$attempt" -lt 20 ] || fail "storing a message in the project answered $code, expected ${try##* }"
+    sleep 2
+  done
+done
+for attempt in $(seq 10); do
+  answer=$(sql "select count(*)::int as n from realtime.messages where topic = '$topic' and private and expires_at > now() at time zone 'utc'")
+  [ "$(body_of "$answer" | json "d[0]['n'] > 0" 2>/dev/null)" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the message was not stored in the project: $(body_of "$answer")"
+  sleep 1
+done
+echo "stored in the project's own database with its service key, refused with its public key"
+
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"
 answer=$(project POST /storage/v1/bucket -H 'Content-Type: application/json' -d '{"id":"files","name":"files","public":false}')
@@ -1086,6 +1174,12 @@ copied=$(body_of "$answer" | json "d['copy']['targetId']")
 copied_internal=$(body_of "$answer" | json "d['copy']['targetRef']")
 copied_key=$(body_of "$(studio GET "/api/platform/projects/$copied/connection")" | json "d['service_role_key']")
 [ "$copied_key" != "$key" ] || fail "the copy has the key of the project it was made of"
+for attempt in $(seq 40); do # its service starts after the copy is reported ready
+  answer=$(curl -sS -H "Authorization: Bearer $copied_key" "$base/projects/$copied/functions/v1/stack-check" || true)
+  [ "$(json "(d['project'], d['secret'])" <<<"$answer" 2>/dev/null)" = "('$copied_internal', 'of the project')" ] && break
+  [ "$attempt" -lt 40 ] || fail "the function in the copy answered $answer"
+  sleep 3
+done
 answer=$(studio POST "/api/platform/pg-meta/$copied/query" "$(python3 -c 'import json; print(json.dumps({"query": """
   select (select body from public.notes where id = 1) as body, (select count(*) from auth.users) as users,
          (select active from cron.job where jobname = \x27stack-check\x27) as job_runs,
@@ -1110,7 +1204,7 @@ for attempt in $(seq 20); do # removed after the copy is reported ready
 done
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 [ -z "$(docker ps -q --filter "name=socket-$copied_internal")" ] || fail "containers of the deleted copy still run"
-echo "row, user, file, role and Vault secret are in the copy, its scheduled job is off, its keys are its own"
+echo "row, user, file, role, function and Vault secret are in the copy, its scheduled job is off, its keys are its own"
 
 step "A custom domain waits for its DNS record and opens nothing before"
 answer=$(studio POST "/api/platform/projects/$ref/custom-domain" '{"hostname":"stack-check.invalid"}')
@@ -1162,9 +1256,19 @@ for attempt in $(seq 40); do
   sleep 3
 done
 [ "$(docker inspect -f '{{.State.Running}}' "$pooler")" = true ] || fail "the pooler did not come back after resume"
+project_function_answers >/dev/null
+answer=$(studio PATCH "/api/platform/projects/$ref/services" '{"services":{"functions":false}}')
+[[ $(status_of "$answer") == 20? ]] || fail "switching functions off answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 20); do
+  [ -z "$(docker ps -q --filter "name=socket-$internal-functions")" ] && break
+  [ "$attempt" -lt 20 ] || fail "the functions service still runs after it was switched off"
+  sleep 2
+done
+[ "$(status_of "$(at_functions -H "Authorization: Bearer $key")")" != 200 ] || fail "a function answers after the service was switched off"
+[ "$(status_of "$(project GET /socket/v1/admin/functions/stack-check)")" = 200 ] || fail "the function was lost when the service was switched off"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
-echo "paused, resumed with its data, deleted"
+echo "paused, resumed with its data and functions, functions switched off without losing them, deleted"
 
 step "A project runs on a joined server and is used through the main server"
 docker rm -f socket-node >/dev/null 2>&1 || true

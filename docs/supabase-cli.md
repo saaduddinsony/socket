@@ -90,7 +90,7 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase db push` | write and a database connection | See below |
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
 | `supabase migration list --linked` | write and a database connection | |
-| `supabase functions ...`, `supabase secrets ...` | | Not available yet: Socket has no server functions. The CLI is told so (501). |
+| `supabase functions ...`, `supabase secrets ...` | | Not available yet. Write functions in the dashboard, or send them to the admin API (`docs/socket-contract.md`). The CLI is told so (501). |
 | `supabase domains create`, `get`, `reverify`, `activate`, `delete` | read to look, secret keys to change | See "Custom domain" in Project Settings for what DNS needs |
 | Branches, network bans, SSO, backups | | Not offered through this API |
 

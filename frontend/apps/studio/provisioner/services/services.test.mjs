@@ -56,6 +56,26 @@ const base = {
   'project-api': container('powabase-ai:0.4.0', aiEnv),
   'project-worker': container('powabase-ai:0.4.0', aiEnv, { Config: { Image: 'powabase-ai:0.4.0', Env: aiEnv, Cmd: ['celery'], Entrypoint: null, Healthcheck: null } }),
   redis: container('redis:7-alpine', []),
+  functions: container(
+    'supabase/edge-runtime:v1',
+    [
+      'SOCKET_PROJECT_REF=default',
+      'SOCKET_API_URL=http://kong:8000',
+      'SOCKET_PUBLIC_URL=https://api.example.com',
+      'SOCKET_ANON_KEY=default-anon-key',
+      'SOCKET_SERVICE_KEY=default-service-key-0000',
+      'SOCKET_JWT_SECRET=default-secret',
+      'SOCKET_FUNCTIONS_TIMEOUT_SECONDS=150',
+    ],
+    {
+      Mounts: [
+        { Type: 'volume', Name: 'app_functions-runtime', Destination: '/runtime' },
+        { Type: 'volume', Name: 'app_functions-cache', Destination: '/var/lib/socket-functions' },
+      ],
+      HostConfig: { Memory: 512 * 1024 * 1024, PidsLimit: 256 },
+      NetworkSettings: { Networks: { 'default-functions-network': {} } },
+    }
+  ),
 }
 
 const secrets = {
@@ -85,8 +105,18 @@ const env = (item) =>
 
 describe('the switches', () => {
   it('lists every service, off unless switched on', () => {
-    expect(normalizeServices(undefined)).toEqual({ realtime: false, images: false, ai: false })
-    expect(normalizeServices({ ai: true })).toEqual({ realtime: false, images: false, ai: true })
+    expect(normalizeServices(undefined)).toEqual({
+      realtime: false,
+      functions: false,
+      images: false,
+      ai: false,
+    })
+    expect(normalizeServices({ ai: true })).toEqual({
+      realtime: false,
+      functions: false,
+      images: false,
+      ai: true,
+    })
   })
 
   it('refuses a service that does not exist and a value that is not on or off', () => {
@@ -104,18 +134,22 @@ describe('the switches', () => {
     const listed = describeServices({ ...base, 'project-worker': null })
     expect(listed.map((item) => [item.name, item.available])).toEqual([
       ['realtime', true],
+      ['functions', true],
       ['images', true],
       ['ai', false],
     ])
-    expect(listed[2].missing).toEqual(['project-worker'])
+    expect(listed[3].missing).toEqual(['project-worker'])
     expect(listed[0].memoryMb).toBe(0)
-    expect(listed[2].memoryMb).toBeGreaterThanOrEqual(900)
+    expect(listed[3].memoryMb).toBeGreaterThanOrEqual(900)
     expect(missingFor(service('images'), { ...base, imgproxy: null })).toEqual(['imgproxy'])
   })
 
   it('names every container and volume of a service after the project', () => {
-    expect(SERVICE_ROLES).toEqual(['imgproxy', 'ai-redis', 'ai-api', 'ai-worker'])
-    expect(allServiceVolumes('acmeshop')).toEqual(['socket-acmeshop-ai-indexes'])
+    expect(SERVICE_ROLES).toEqual(['functions', 'imgproxy', 'ai-redis', 'ai-api', 'ai-worker'])
+    expect(allServiceVolumes('acmeshop')).toEqual([
+      'socket-acmeshop-functions-cache',
+      'socket-acmeshop-ai-indexes',
+    ])
   })
 })
 
@@ -145,6 +179,65 @@ describe('image resizing', () => {
     })
     const off = coreEnvFor(context(), { realtime: false, images: false, ai: false })
     expect(off.storage).toEqual({ ENABLE_IMAGE_TRANSFORMATION: 'false' })
+  })
+})
+
+describe('server functions', () => {
+  const runtime = (overrides) => service('functions').containers(context(overrides))[0]
+
+  it('runs a runtime of the project\'s own, with the project\'s keys and address', () => {
+    const container = runtime()
+    expect(container.name).toBe('socket-acmeshop-functions')
+    expect(env(container)).toMatchObject({
+      SOCKET_PROJECT_REF: 'acmeshop',
+      SOCKET_API_URL: 'http://kong:8000/projects/acmeshop',
+      SOCKET_PUBLIC_URL: 'https://api.example.com/projects/acmeshop',
+      SOCKET_ANON_KEY: secrets.anonKey,
+      SOCKET_SERVICE_KEY: secrets.serviceKey,
+      SOCKET_JWT_SECRET: secrets.jwtSecret,
+      SOCKET_FUNCTIONS_TIMEOUT_SECONDS: '150',
+    })
+    const text = JSON.stringify(container.body)
+    for (const leak of ['default-secret', 'default-service-key', 'default-anon-key', secrets.dbPassword]) {
+      expect(text).not.toContain(leak)
+    }
+  })
+
+  it('keeps people\'s code apart: no stack network, no privileges, nothing to write but its cache', () => {
+    const { HostConfig, NetworkingConfig } = runtime().body
+    expect(HostConfig).toMatchObject({
+      NetworkMode: 'default-functions-network',
+      Binds: [
+        'app_functions-runtime:/runtime:ro',
+        'socket-acmeshop-functions-cache:/var/lib/socket-functions',
+      ],
+      CapDrop: ['ALL'],
+      SecurityOpt: ['no-new-privileges:true'],
+      ReadonlyRootfs: true,
+      Memory: 512 * 1024 * 1024,
+      PidsLimit: 256,
+    })
+    expect(Object.keys(NetworkingConfig.EndpointsConfig)).toEqual(['default-functions-network'])
+  })
+
+  it('does not start where the default service shares the stack\'s network or has no scripts', () => {
+    const changed = (extra) => ({ base: { ...base, functions: { ...base.functions, ...extra } } })
+    expect(() =>
+      runtime(changed({ NetworkSettings: { Networks: { 'default-network': {} } } }))
+    ).toThrow('network')
+    expect(() => runtime(changed({ Mounts: [] }))).toThrow('scripts')
+  })
+
+  it('has an address that asks for no key, only while it is on', () => {
+    const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+    const yaml = 'consumers:\nacls:\nservices:\n'
+    const on = mergeKongConfig(yaml, [{ ...project, services: { functions: true } }])
+    const route = on.slice(on.indexOf('- name: p-acmeshop-functions'))
+    expect(route).toContain('url: http://socket-acmeshop-functions:9000/')
+    expect(route).toContain('read_timeout: 160000')
+    expect(route).toContain('- /projects/acmeshop/functions/v1/')
+    expect(route.split('\n\n')[0]).not.toContain('plugins:')
+    expect(mergeKongConfig(yaml, [project])).not.toContain('p-acmeshop-functions')
   })
 })
 

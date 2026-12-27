@@ -1,3 +1,5 @@
+import Link from 'next/link'
+import { Button } from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { useFunctionsStatusQuery } from '@/data/functions/functions-query'
@@ -10,6 +12,28 @@ export const ServiceNotice = ({ projectRef }: { projectRef?: string }) => {
   const { data: status } = useFunctionsStatusQuery(projectRef)
   if (!status) return null
 
+  if (status.reason === 'switched_off') {
+    return (
+      <Admonition
+        type="default"
+        title="Server functions are switched off for this project"
+        description="They run in a service of the project's own, which takes about 60 MB of memory on the server. What you write here is saved, and starts running once the service is on."
+      >
+        <Button asChild type="default" className="mt-2">
+          <Link href={`/project/${projectRef}/settings/general#services`}>Open the switches</Link>
+        </Button>
+      </Admonition>
+    )
+  }
+  if (status.reason === 'joined_server') {
+    return (
+      <Admonition
+        type="default"
+        title="Server functions are for projects on the main server only"
+        description="This project runs on another server. What you write here is saved, but it does not run."
+      />
+    )
+  }
   if (!status.running) {
     return (
       <Admonition

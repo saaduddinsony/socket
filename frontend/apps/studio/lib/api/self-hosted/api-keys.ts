@@ -267,16 +267,19 @@ export async function legacyKeysEnabled(ref: string): Promise<boolean> {
   return saved?.enabled !== false
 }
 
-async function usesAiService(ref: string): Promise<boolean> {
-  if (ref === 'default') return false
+/** The services of a project that work with its first service key, and are switched on. */
+async function servicesWithFirstKey(ref: string): Promise<{ ai: boolean; functions: boolean }> {
+  if (ref === 'default') return { ai: false, functions: false }
   const { data, error } = await runWithDefaultStack(() =>
-    executeQuery<{ ai: boolean }>({
-      query: `SELECT COALESCE((services->>'ai')::boolean, false) AS ai FROM _socket_metadata.projects WHERE ref = $1`,
+    executeQuery<{ ai: boolean; functions: boolean }>({
+      query: `SELECT COALESCE((services->>'ai')::boolean, false) AS ai,
+                     COALESCE((services->>'functions')::boolean, false) AS functions
+              FROM _socket_metadata.projects WHERE ref = $1`,
       parameters: [ref],
     })
   )
   if (error) throw new Error(error.message || 'The services of the project could not be read')
-  return data?.[0]?.ai === true
+  return { ai: data?.[0]?.ai === true, functions: data?.[0]?.functions === true }
 }
 
 /**
@@ -294,10 +297,17 @@ export async function setLegacyKeysEnabled(ref: string, enabled: boolean): Promi
         `Create a ${missing.join(' and a ')} key first, and move your apps to the new keys. Turning the old keys off now would leave the project without a working key.`
       )
     }
-    // A project's own AI service reaches the project's files with the first service key
-    if (await usesAiService(ref)) {
+    // A project's own AI service reaches the project's files with the first service key, and
+    // its functions service fetches the functions with it
+    const uses = await servicesWithFirstKey(ref)
+    if (uses.ai) {
       throw new SettingsError(
         "This project's AI service still works with the first service key. Switch AI off under Settings > General first."
+      )
+    }
+    if (uses.functions) {
+      throw new SettingsError(
+        "This project's server functions still work with the first service key. Switch them off under Settings > General first."
       )
     }
   }

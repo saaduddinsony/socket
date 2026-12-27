@@ -380,6 +380,20 @@ export async function copyFunctions(from: string, to: string): Promise<void> {
   })
 }
 
+/** Everything kept for a project that is deleted for good: code, secrets, schedules and logs. */
+export async function deleteFunctionsOf(ref: string): Promise<void> {
+  if (ref === 'default') return
+  await ensureFunctionTables()
+  await query({
+    query: `
+      WITH code AS (DELETE FROM _socket_metadata.functions WHERE project_ref = $1),
+           secrets AS (DELETE FROM _socket_metadata.function_secrets WHERE project_ref = $1),
+           schedules AS (DELETE FROM _socket_metadata.function_schedules WHERE project_ref = $1)
+      DELETE FROM _socket_metadata.function_logs WHERE project_ref = $1`,
+    parameters: [ref],
+  })
+}
+
 // ---------------------------------------------------------------------------
 // What the runtime container asks for
 

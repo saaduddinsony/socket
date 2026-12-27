@@ -1772,6 +1772,11 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   await removeProjectBackups(ref).catch(() => {})
   await forgetIntegrations(ref).catch(() => {})
   await removeProjectEndpoints(ref)
+  // Loaded here, because that file needs this one
+  const { deleteFunctionsOf } = await import('./functions/store')
+  await deleteFunctionsOf(ref).catch((cause) =>
+    console.error('Could not delete the functions of project', ref, cause)
+  )
   return true
 }
 
@@ -2104,10 +2109,10 @@ export async function setSocketProjectServices(
     if (typeof enabled !== 'boolean') {
       throw new ProvisionerError(400, `"${name}" must be true or false`)
     }
-    if (enabled && name === 'ai' && !(await legacyKeysEnabled(ref))) {
+    if (enabled && ['ai', 'functions'].includes(name) && !(await legacyKeysEnabled(ref))) {
       throw new ProvisionerError(
         409,
-        "The AI service needs the project's first service key, and that key is turned off. Turn it on under Settings > API Keys first."
+        `${service.label} needs the project's first service key, and that key is turned off. Turn it on under Settings > API Keys first.`
       )
     }
     if (enabled && !service.available) {

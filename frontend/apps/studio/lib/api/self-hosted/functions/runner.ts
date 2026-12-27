@@ -16,7 +16,13 @@ export type FunctionsStatus = {
   /** It has read the project's functions from Studio at least once */
   loaded: boolean
   /** Why not, in words for the page */
-  reason: 'ok' | 'not_installed' | 'not_running' | 'other_project'
+  reason:
+    | 'ok'
+    | 'not_installed'
+    | 'not_running'
+    | 'other_project'
+    | 'switched_off'
+    | 'joined_server'
   message: string
   /** Where clients call a function */
   url: string
@@ -38,10 +44,16 @@ export async function functionsStatus(
     message,
     url,
   })
+  // The first project's service belongs to the server. Every other project has a switch.
+  if (stack.kind === 'stack' && stack.services.functions !== true) {
+    return stack.serverId
+      ? no('joined_server', 'Server functions run for projects on the main server only.')
+      : no('switched_off', 'Server functions are switched off for this project.')
+  }
   const installed =
     stack.kind === 'default'
       ? 'This server runs a Socket version without the functions service. Update Socket or redeploy it from the current docker-compose.yml.'
-      : 'Functions are not switched on for this project.'
+      : 'The gateway has no address for the functions of this project yet.'
   try {
     const response = await fetch(`${stack.apiUrl}/functions/v1/_internal/health`, {
       headers: { apikey: stack.anonKey },

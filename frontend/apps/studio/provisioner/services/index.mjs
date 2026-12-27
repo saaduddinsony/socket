@@ -22,12 +22,13 @@
 //   hooks        {before, after, disable, status}: async (ctx, tools)
 
 import ai from './ai.mjs'
+import functions from './functions.mjs'
 import images from './images.mjs'
 import realtime from './realtime.mjs'
 
 import { assertSecret, envToMap, labels, mapToEnv, networking, projectNames, projectResource } from '../spec.mjs'
 
-export const SERVICES = [realtime, images, ai]
+export const SERVICES = [realtime, functions, images, ai]
 
 const byName = new Map(SERVICES.map((service) => [service.name, service]))
 
