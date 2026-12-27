@@ -166,6 +166,14 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Known failures on the pinned images** (found by the suite with supabase-js 2.121): Realtime `v2.65.3` drops broadcasts sent with protocol 2.0.0, which supabase-js now uses by default, and Storage `v1.33.0` answers a missing file with HTTP 400, which makes `exists()` throw.
 - **Not in the contract yet**: server functions, applying `auth/settings.json` on import, a diff between a bundle and an install, and the `ai` schema.
 
+### Realtime Replay
+- **What it is**: Realtime `v2.190.20` hands a client the messages it missed when it joins a private channel with `config.broadcast.replay` (`since`, `limit` up to 100). It stores what a client sends with `persist` (its flag `broadcast_persistence` is on in the self-hosted seed) and everything sent with `realtime.send()`, in `realtime.messages`, one partition a day, dropped after 72 hours. No new service, setting or table.
+- **Who may use it is row security on `realtime.messages`**: select with `extension = 'broadcast'` joins and replays, insert with `extension = 'persistence'` stores. Realtime asks the policies once for each joined channel and then reads and writes past them, so a change reaches a connected client when it joins again.
+- **The page** (`pages/project/[ref]/realtime/replay.tsx`, `components/interfaces/Realtime/Replay/`): writes two policies named `Socket Replay: ...` and reads its settings back from their printed conditions (`parseScope`), so there is nothing else to keep in step. A condition it did not write is shown as changed by hand. The off switch is a third, restrictive policy, which wins over every other one; the service role key and the database pass it.
+- **How long a message can be replayed is chosen by the app** (`persist: { ttl }`), not by the server. The page offers it as example code only.
+- **Tests**: `Replay.utils.test.ts`, the replay cases in `conformance/tests/realtime.test.mjs` (feature `realtime.replay`), and a step in `tests/stack/check.sh`.
+- **Projects with their own stack** have no Realtime yet, so the page says so like the other Realtime pages. It asks the database of the project in the address and needs no change once they have one, apart from `realtime.replay` in `capabilities.ts`.
+
 ### Updates from the Dashboard
 - **What the user sees**: Settings → Updates (`pages/org/[slug]/updates.tsx`, `components/interfaces/Organization/Updates/`) and "Check for updates" in the account menu. API: `pages/api/self-hosted/updates.ts`, logic in `lib/api/self-hosted/updates.ts`.
 - **Version**: the release workflow bakes `SOCKET_VERSION` into the image. An image without it (a `latest` build) is offered every release.

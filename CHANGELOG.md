@@ -30,6 +30,18 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Realtime Replay** · **[image]**
+
+- **Added: a Replay page under Realtime.** An app that was offline can be sent the messages
+  it missed when it joins a private channel again. Realtime 2.190.20 stores the messages an
+  app sends with `persist` for up to 72 hours, and every message sent from the database.
+  The page sets who may join and replay, who may store, and on which channels, as row
+  security policies on `realtime.messages`. It has a switch that stops apps from storing
+  whatever other policies allow, lists the stored messages, and gives the code for an app.
+  Nothing can be stored by an app until you save the page. The app needs
+  `@supabase/supabase-js` 2.119.0 or newer. For now it covers the default project, as the
+  other Realtime pages do.
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to

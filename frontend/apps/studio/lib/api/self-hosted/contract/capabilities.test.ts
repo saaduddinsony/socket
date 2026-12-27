@@ -70,7 +70,12 @@ describe('the capabilities document', () => {
   it('says what a project with its own stack does not have yet', () => {
     const own = { ...facts, ref: 'acmeshop', ownStack: true }
     expect(buildCapabilities(own).project.ref).toBe('acmeshop')
-    for (const id of ['realtime.broadcast', 'realtime.presence', 'realtime.postgres_changes']) {
+    for (const id of [
+      'realtime.broadcast',
+      'realtime.presence',
+      'realtime.postgres_changes',
+      'realtime.replay',
+    ]) {
       expect(status(own, id), id).toBe('unavailable')
     }
     expect(status(own, 'rest')).toBe('native')

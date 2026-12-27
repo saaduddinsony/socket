@@ -80,6 +80,26 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
 echo "/rest/v1/ 200 with the service key, 403 with the public key"
 
+step "Realtime stores a message that a client can be sent later"
+topic="stack-check-$$"
+for try in "$service 202" "$anon 403"; do
+  key=${try% *}
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "apikey: $key" -H "Authorization: Bearer $key" \
+    -H 'Content-Type: application/json' -d '{"body": "missed"}' \
+    "$base/realtime/v1/api/broadcast/$topic/events/note?private=true&persist=true")
+  [ "$code" = "${try##* }" ] || fail "storing a message answered $code, expected ${try##* }"
+done
+for attempt in $(seq 10); do
+  answer=$(studio POST /api/platform/pg-meta/default/query \
+    "{\"query\": \"select count(*)::int as n from realtime.messages where topic = '$topic' and private and expires_at > now() at time zone 'utc'\"}")
+  [ "$(body_of "$answer" | json "d[0]['n']" 2>/dev/null)" = 1 ] && break
+  [ "$attempt" -lt 10 ] || fail "the message was not stored: $(body_of "$answer")"
+  sleep 1
+done
+code=$(curl -sS -b "$jar" -o /dev/null -w '%{http_code}' "$base/project/default/realtime/replay")
+[ "$code" = 200 ] || fail "the Replay page answered $code"
+echo "stored with the service key, refused with the public key"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac

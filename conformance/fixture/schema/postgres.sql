@@ -113,6 +113,39 @@ create policy conf_files_owner on storage.objects for all to authenticated
   using (bucket_id = 'conf-private' and (storage.foldername(name))[1] = auth.uid()::text)
   with check (bucket_id = 'conf-private' and (storage.foldername(name))[1] = auth.uid()::text);
 
+-- Replay: on private channels that start with conf-replay-, a signed-in user sends and stores
+-- messages. On conf-replay-read-, only the server stores them. Written the way the dashboard's
+-- Replay page writes them. The columns are missing on an install whose Realtime cannot replay.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'realtime' and table_name = 'messages' and column_name = 'expires_at'
+  ) then
+    drop policy if exists conf_replay_join on realtime.messages;
+    create policy conf_replay_join on realtime.messages for select to authenticated
+      using (extension = 'broadcast' and starts_with((select realtime.topic()), 'conf-replay-'));
+    drop policy if exists conf_replay_send on realtime.messages;
+    create policy conf_replay_send on realtime.messages for insert to authenticated
+      with check (extension = 'broadcast' and starts_with((select realtime.topic()), 'conf-replay-'));
+    drop policy if exists conf_replay_store on realtime.messages;
+    create policy conf_replay_store on realtime.messages for insert to authenticated
+      with check (
+        extension = 'persistence'
+        and starts_with((select realtime.topic()), 'conf-replay-')
+        and not starts_with((select realtime.topic()), 'conf-replay-read-')
+      );
+  end if;
+end $$;
+
+-- A message sent from the database, as a trigger would
+create or replace function public.conf_replay_from_database(topic text, body text)
+returns void language sql security definer set search_path = '' as $$
+  select realtime.send(jsonb_build_object('body', body), 'note', topic, true);
+$$;
+revoke execute on function public.conf_replay_from_database from public, anon, authenticated;
+grant execute on function public.conf_replay_from_database to service_role;
+
 do $$
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
