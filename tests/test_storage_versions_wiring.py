@@ -29,6 +29,15 @@ def test_storage_can_keep_versions_and_run_rules():
     assert env["WEBHOOKS_ENABLED"] == "false"
 
 
+def test_emptying_a_bucket_is_done_before_storage_answers():
+    """conformance/tests/storage.test.mjs checks the behaviour. This keeps the option in a
+    form that Node reads from the environment."""
+    option = COMPOSE["storage"]["environment"]["NODE_OPTIONS"]
+    assert option.startswith("--import=data:text/javascript,")
+    assert "object-admin-delete-all-before.js" in option
+    assert not re.search(r"""[\s"\\#$]""", option)
+
+
 def test_storage_starts_after_the_database_is_prepared():
     waits = COMPOSE["storage"]["depends_on"]
     assert waits["storage-prepare"]["condition"] == "service_completed_successfully"
