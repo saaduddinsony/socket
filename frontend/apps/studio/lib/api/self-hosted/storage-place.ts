@@ -177,9 +177,17 @@ export async function getStorageLocation(): Promise<StorageLocation> {
     if (!(error instanceof ProvisionerError)) throw error
     return { available: false, reason: error.message }
   }
+  const inUse = await readPlaceFile('storage-place')
+  // Whoever moves the files watches this page. So the new place is written down as soon as
+  // the move is over, and not with the scheduler's next round.
+  if (inUse && job.state === 'done' && job.kind === 'move') {
+    await syncStoragePlace().catch((error) =>
+      console.error('The new place of the stored files was not written down yet:', error)
+    )
+  }
   return {
     available: true,
-    s3: placeOf(await readPlaceFile('storage-place')),
+    s3: placeOf(inUse),
     next: placeOf(await readPlaceFile('storage-place.next')),
     job,
   }
