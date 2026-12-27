@@ -27,8 +27,18 @@ secret db POSTGRES_PASSWORD >>"$work/secrets"
 
 echo "waiting until Socket's records are sealed"
 for attempt in $(seq 40); do
-  docker exec default-studio cat /app/backups/server-keys.json 2>/dev/null |
-    json "'yes' if d.get('protected') else 'no'" 2>/dev/null | grep -q yes && break
+  # Sealed, and for the database that a restore may just have put in place
+  sealed=$(docker exec -i default-studio node - <<'JS' 2>/dev/null || true
+const fs = require('fs')
+const read = (file) => { try { return JSON.parse(fs.readFileSync('/app/backups/' + file)) } catch { return null } }
+const restore = read('restore.json')
+let byHand = 'none'
+try { byHand = fs.statSync('/app/backups/database-replaced').mtimeMs } catch {}
+const at = restore?.state === 'undone' ? `undone ${restore.undoneAt}` : (restore?.at ?? 'none')
+console.log(read('server-keys.json')?.protected === `restore: ${at}, by hand: ${byHand}`)
+JS
+  )
+  [ "$sealed" = true ] && break
   [ "$attempt" -lt 40 ] || fail "the records were not sealed within 2 minutes"
   sleep 3
 done
