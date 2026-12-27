@@ -7,8 +7,6 @@
 // So the saved values are kept in _socket_metadata.project_settings and put back by Studio's
 // scheduler within a minute.
 
-import { isDeepStrictEqual } from 'node:util'
-
 import { currentStack, defaultStack, runWithDefaultStack } from './project-stack'
 import { getProjectSetting, setProjectSetting, SettingsError } from './project-settings'
 import { executeQuery } from './query'
@@ -154,23 +152,18 @@ export const realtimeKeys = (signing: Signing) => ({
 })
 
 /**
- * Makes sure Realtime checks the current project's tokens with the keys in use. It writes the
- * default project's settings again at every start, and does not know the list of keys then.
- * @returns whether anything was put back
+ * Makes sure the running Realtime checks the current project's tokens with the keys in use.
+ *
+ * The row in Realtime's own table is not proof of what the running service holds: a restart
+ * writes the tenant from docker-compose's values (it does not know the list of keys then), and
+ * a restored backup writes the row straight to the database, so Realtime's in-memory copy can
+ * be behind either. So tell Realtime over its management API every time rather than trust the
+ * row. The call is refused until Realtime runs the current secret, so a success means the
+ * running service now takes a token of the new secret; `keysProblem` then confirms it takes the
+ * new one and refuses the old before the step is called done.
  */
 export async function restoreRealtimeKeys(signing: Signing): Promise<boolean> {
-  const tenant = tenantName()
-  const { data, error } = await runWithDefaultStack(() =>
-    executeQuery<{ keys: unknown }>({
-      query: `SELECT jwt_jwks AS keys FROM _realtime.tenants WHERE external_id = $1`,
-      parameters: [tenant],
-    })
-  )
-  if (error) throw error
-  const wanted = realtimeKeys(signing)
-  if (!data?.length) return false
-  if (isDeepStrictEqual(data[0].keys, wanted.jwt_jwks)) return false
-  await sendToRealtime(wanted)
+  await sendToRealtime(realtimeKeys(signing))
   return true
 }
 
