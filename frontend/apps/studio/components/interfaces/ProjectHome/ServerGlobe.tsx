@@ -1,5 +1,11 @@
-import { geoGraticule10, geoOrthographic, geoPath } from 'd3-geo'
-import { Check, Copy, LocateFixed, Minus, Plus, RotateCcw } from 'lucide-react'
+import {
+  geoGraticule10,
+  geoOrthographic,
+  geoPath,
+  type GeoPath,
+  type GeoPermissibleObjects,
+} from 'd3-geo'
+import { LocateFixed, MapPin, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import {
   useCallback,
@@ -11,14 +17,10 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import {
-  cn,
-  copyToClipboard,
-  PopoverContent_Shadcn_,
-  PopoverTrigger_Shadcn_,
-  Popover_Shadcn_,
-} from 'ui'
+import { Button, cn } from 'ui'
 
+import { createEarthRenderer, EARTH_TEXTURE_PATH, type EarthRenderer } from './ServerGlobe.earth'
+import { nearestPlace, searchPlaces } from './ServerGlobe.places'
 import MapData from '../Settings/Infrastructure/InfrastructureConfiguration/MapData.json'
 import {
   clampZoom,
@@ -29,6 +31,7 @@ import {
   turnTowards,
   wrapTurn,
   type GlobeRotation,
+  type LandGeometry,
   type LonLat,
   type WorldTopology,
 } from './ServerGlobe.utils'
@@ -45,6 +48,16 @@ interface ServerGlobeProps {
   servers: GlobeServer[]
   /** False while another view covers the globe, so it stops turning unseen. */
   active?: boolean
+  /** Saves where this server is. Without it the globe only shows places. */
+  onSaveLocation?: (place: PlaceInput) => Promise<void>
+  /** Forgets the place set here. Pass it only when the place was set in the dashboard. */
+  onRemoveLocation?: () => Promise<void>
+}
+
+export interface PlaceInput {
+  name: string
+  latitude: number
+  longitude: number
 }
 
 interface Palette {
@@ -57,6 +70,8 @@ interface Palette {
   glow: string
   highlight: string
   shadow: string
+  /** Air around the photographed Earth: red, green, blue and strength, each 0..1. */
+  air: [number, number, number, number]
 }
 
 // The canvas cannot read Tailwind tokens, so the two themes are spelled out here.
@@ -71,6 +86,7 @@ const PALETTES: Record<'dark' | 'light', Palette> = {
     glow: 'rgba(255, 255, 255, 0.13)',
     highlight: 'rgba(255, 255, 255, 0.10)',
     shadow: 'rgba(0, 0, 0, 0.62)',
+    air: [0.42, 0.66, 1, 0.55],
   },
   light: {
     oceanLit: '#ffffff',
@@ -82,17 +98,13 @@ const PALETTES: Record<'dark' | 'light', Palette> = {
     glow: 'rgba(0, 0, 0, 0.10)',
     highlight: 'rgba(255, 255, 255, 0.16)',
     shadow: 'rgba(0, 0, 0, 0.26)',
+    air: [0.3, 0.52, 0.95, 0.4],
   },
 }
 
 const START_ROTATION: GlobeRotation = [-20, -18]
 const IDLE_SPIN_DEGREES_PER_MS = 0.004
 const KEY_STEP_DEGREES = 12
-
-const LOCATION_SETTINGS = [
-  'SOCKET_SERVER_LOCATION=Frankfurt, Germany',
-  'SOCKET_SERVER_COORDINATES=50.11,8.68',
-].join('\n')
 
 interface GlobeState {
   rotation: GlobeRotation
@@ -105,19 +117,33 @@ interface GlobeState {
   spinning: boolean
   /** Once someone has turned the globe themselves it stays where they left it. */
   touched: boolean
-  drag: { pointerId: number; x: number; y: number; time: number } | null
+  drag: {
+    pointerId: number
+    x: number
+    y: number
+    time: number
+    startX: number
+    startY: number
+  } | null
   width: number
   height: number
   frame: number
   lastTime: number
 }
 
-export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
+export function ServerGlobe({
+  servers,
+  active = true,
+  onSaveLocation,
+  onRemoveLocation,
+}: ServerGlobeProps) {
   const { resolvedTheme } = useTheme()
   const palette = PALETTES[resolvedTheme?.includes('dark') ? 'dark' : 'light']
 
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const earthCanvasRef = useRef<HTMLCanvasElement>(null)
+  const earthRef = useRef<EarthRenderer | null>(null)
   const pinRefs = useRef(new Map<string, HTMLDivElement>())
   const reducedMotionRef = useRef(false)
   const stateRef = useRef<GlobeState>({
@@ -136,7 +162,13 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
   })
 
   const [isDragging, setIsDragging] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draftName, setDraftName] = useState('')
+  const [draftPoint, setDraftPoint] = useState<LonLat | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  // The photographed Earth when the browser can draw it, the drawn globe when it cannot.
+  const [earthReady, setEarthReady] = useState(false)
 
   const land = useMemo(() => decodeLand(MapData as unknown as WorldTopology), [])
   const graticule = useMemo(() => geoGraticule10(), [])
@@ -149,6 +181,13 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
   const homeLongitude = home?.[0]
   const homeLatitude = home?.[1]
   const named = servers.find((server) => server.name.trim() !== '')
+
+  // While a place is being chosen, the globe shows the choice and not the saved place.
+  const shown = useMemo(() => {
+    if (!editing) return placed
+    if (!draftPoint) return []
+    return [{ id: 'draft', name: draftName.trim() || 'New location', coordinates: draftPoint }]
+  }, [draftName, draftPoint, editing, placed])
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current
@@ -174,72 +213,14 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
       .scale(radius)
       .rotate(state.rotation)
       .clipAngle(90)
-    const path = geoPath(projection, context)
-
-    // Thin halo of air around the globe.
-    const glow = context.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.16)
-    glow.addColorStop(0, palette.glow)
-    glow.addColorStop(1, 'rgba(128, 128, 128, 0)')
-    context.fillStyle = glow
-    context.beginPath()
-    context.arc(cx, cy, radius * 1.16, 0, Math.PI * 2)
-    context.fill()
-
-    // Ocean, lit from the upper left.
-    const ocean = context.createRadialGradient(
-      cx - radius * 0.38,
-      cy - radius * 0.42,
-      radius * 0.05,
-      cx,
-      cy,
-      radius
-    )
-    ocean.addColorStop(0, palette.oceanLit)
-    ocean.addColorStop(1, palette.oceanShade)
-    context.fillStyle = ocean
-    context.beginPath()
-    context.arc(cx, cy, radius, 0, Math.PI * 2)
-    context.fill()
-
-    context.beginPath()
-    path(graticule)
-    context.strokeStyle = palette.grid
-    context.lineWidth = 0.6
-    context.stroke()
-
-    context.beginPath()
-    path(land)
-    context.fillStyle = palette.land
-    context.fill()
-    context.strokeStyle = palette.coast
-    context.lineWidth = 0.5
-    context.stroke()
-
-    // The same light over the land, so the whole thing reads as a ball and not a disc.
-    const shade = context.createRadialGradient(
-      cx - radius * 0.38,
-      cy - radius * 0.42,
-      0,
-      cx,
-      cy,
-      radius * 1.02
-    )
-    shade.addColorStop(0, palette.highlight)
-    shade.addColorStop(0.45, 'rgba(128, 128, 128, 0)')
-    shade.addColorStop(1, palette.shadow)
-    context.fillStyle = shade
-    context.beginPath()
-    context.arc(cx, cy, radius, 0, Math.PI * 2)
-    context.fill()
-
-    context.beginPath()
-    context.arc(cx, cy, radius, 0, Math.PI * 2)
-    context.strokeStyle = palette.rim
-    context.lineWidth = 1
-    context.stroke()
-
+    const earth = earthReady ? earthRef.current : null
+    if (earth) {
+      earth.render({ width, height, ratio, radius, rotation: state.rotation, glow: palette.air })
+    } else {
+      drawGlobe(context, geoPath(projection, context), { cx, cy, radius, palette, land, graticule })
+    }
     // Pins are ordinary elements laid over the canvas, moved here with the globe.
-    placed.forEach((server) => {
+    shown.forEach((server) => {
       const pin = pinRefs.current.get(server.id)
       if (!pin) return
       const point = projection(server.coordinates)
@@ -247,7 +228,7 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
       pin.style.opacity = visible ? '1' : '0'
       if (point) pin.style.transform = `translate3d(${point[0]}px, ${point[1]}px, 0)`
     })
-  }, [graticule, land, palette, placed])
+  }, [earthReady, graticule, land, palette, shown])
 
   const step = useCallback(
     (time: number) => {
@@ -306,6 +287,13 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     if (state.frame === 0) state.frame = requestAnimationFrame(step)
   }, [step])
 
+  // The effects below start the loop without being re-run each time the drawing changes,
+  // which would turn the globe back to where it started.
+  const wakeRef = useRef(wake)
+  useEffect(() => {
+    wakeRef.current = wake
+  }, [wake])
+
   // Redraw when the theme or the servers change, and restart the loop with the new drawing.
   useEffect(() => {
     const state = stateRef.current
@@ -333,6 +321,35 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     observer.observe(element)
     return () => observer.disconnect()
   }, [draw])
+
+  // The picture of the Earth is fetched here, which is only once the globe view is open.
+  useEffect(() => {
+    const canvas = earthCanvasRef.current
+    if (!canvas) return
+    let cancelled = false
+    const image = new Image()
+    image.onload = () => {
+      if (cancelled) return
+      const renderer = createEarthRenderer(canvas, image)
+      if (!renderer) return
+      earthRef.current = renderer
+      setEarthReady(true)
+    }
+    image.src = EARTH_TEXTURE_PATH
+    // A lost graphics context cannot draw any more, so the drawn globe takes over.
+    const handleLost = () => {
+      earthRef.current = null
+      setEarthReady(false)
+    }
+    canvas.addEventListener('webglcontextlost', handleLost)
+    return () => {
+      cancelled = true
+      image.onload = null
+      canvas.removeEventListener('webglcontextlost', handleLost)
+      earthRef.current?.dispose()
+      earthRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -373,8 +390,8 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
       state.target = null
       state.spinning = !reduced
     }
-    wake()
-  }, [homeLongitude, homeLatitude, wake])
+    wakeRef.current()
+  }, [homeLongitude, homeLatitude])
 
   // Stop the idle turn while the globe is covered or scrolled out of view.
   useEffect(() => {
@@ -384,7 +401,7 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     const allow = (visible: boolean) => {
       state.spinning =
         visible && active && unplaced && !reducedMotionRef.current && !state.drag && !state.touched
-      if (state.spinning) wake()
+      if (state.spinning) wakeRef.current()
     }
     allow(active)
     if (!element || typeof IntersectionObserver === 'undefined') return
@@ -393,7 +410,7 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     })
     observer.observe(element)
     return () => observer.disconnect()
-  }, [active, homeLongitude, wake])
+  }, [active, homeLongitude])
 
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return
@@ -403,6 +420,8 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
       x: event.clientX,
       y: event.clientY,
       time: event.timeStamp,
+      startX: event.clientX,
+      startY: event.clientY,
     }
     state.target = null
     state.spinning = false
@@ -427,7 +446,7 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
       wrapTurn(state.rotation[0] - before[0]) / elapsed,
       -(state.rotation[1] - before[1]) / elapsed,
     ]
-    state.drag = { pointerId: drag.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp }
+    state.drag = { ...drag, x: event.clientX, y: event.clientY, time: event.timeStamp }
     wake()
   }
 
@@ -445,6 +464,29 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     }
     setIsDragging(false)
     wake()
+
+    // While a place is being chosen, a click that was not a drag picks the spot under it.
+    const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
+    if (editing && event.type === 'pointerup' && moved < 5) {
+      const box = event.currentTarget.getBoundingClientRect()
+      const x = event.clientX - box.left
+      const y = event.clientY - box.top
+      const radius = globeRadius(state.width, state.height) * state.zoom
+      if (Math.hypot(x - state.width / 2, y - state.height / 2) > radius) return
+      const spot = geoOrthographic()
+        .translate([state.width / 2, state.height / 2])
+        .scale(radius)
+        .rotate(state.rotation)
+        .invert?.([x, y])
+      if (!spot) return
+      const point: LonLat = [Math.round(spot[0] * 100) / 100, Math.round(spot[1] * 100) / 100]
+      setDraftPoint(point)
+      setSaveError(null)
+      if (draftName.trim() === '') {
+        const near = nearestPlace(point)
+        if (near) setDraftName(near.name)
+      }
+    }
   }
 
   const turnTo = (rotation: GlobeRotation) => {
@@ -500,10 +542,47 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
     }
   }
 
-  const handleCopy = () => {
-    copyToClipboard(LOCATION_SETTINGS)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
+  const startEditing = () => {
+    setDraftName(named?.name === 'This server' ? '' : named?.name ?? '')
+    setDraftPoint(home ?? null)
+    setSaveError(null)
+    setEditing(true)
+  }
+
+  const suggestions = editing
+    ? searchPlaces(draftName).filter((place) => place.name !== draftName.trim())
+    : []
+
+  const handleSave = async () => {
+    if (!onSaveLocation || !draftPoint || draftName.trim() === '') return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await onSaveLocation({
+        name: draftName.trim(),
+        latitude: draftPoint[1],
+        longitude: draftPoint[0],
+      })
+      setEditing(false)
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'The location could not be saved')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleRemove = async () => {
+    if (!onRemoveLocation) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await onRemoveLocation()
+      setEditing(false)
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'The location could not be removed')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const description =
@@ -513,6 +592,14 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
 
   return (
     <div ref={containerRef} className="relative h-full w-full select-none overflow-hidden">
+      <canvas
+        ref={earthCanvasRef}
+        aria-hidden
+        className={cn(
+          'pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-300',
+          earthReady ? 'opacity-100' : 'opacity-0'
+        )}
+      />
       <canvas
         ref={canvasRef}
         role="application"
@@ -527,11 +614,11 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
         style={{ touchAction: 'pan-y' }}
         className={cn(
           'absolute inset-0 h-full w-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground-muted',
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          isDragging ? 'cursor-grabbing' : editing ? 'cursor-crosshair' : 'cursor-grab'
         )}
       />
 
-      {placed.map((server) => (
+      {shown.map((server) => (
         <div
           key={server.id}
           ref={(element) => {
@@ -548,61 +635,104 @@ export function ServerGlobe({ servers, active = true }: ServerGlobeProps) {
         </div>
       ))}
 
-      {/* What the globe is showing, and how to place the server when it is not placed */}
-      <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-7.5rem)] items-center gap-1.5 rounded-full border border-default bg-surface-100/90 px-3 py-1.5 text-[11px] text-foreground-light shadow-xs backdrop-blur-md">
-        {placed.length > 0 ? (
-          <>
-            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-            <span className="truncate font-medium text-foreground">{placed[0].name}</span>
-            {placed.length > 1 && (
-              <span className="shrink-0 text-foreground-lighter">+{placed.length - 1} more</span>
-            )}
-          </>
-        ) : (
-          <>
-            <span className="h-2 w-2 shrink-0 rounded-full border border-foreground-lighter" />
-            <span className="truncate">
-              {named ? `${named.name}: no coordinates set` : 'Server location not set'}
-            </span>
-            <Popover_Shadcn_>
-              <PopoverTrigger_Shadcn_ asChild>
-                <button
-                  type="button"
-                  className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:no-underline"
-                >
-                  Set it
-                </button>
-              </PopoverTrigger_Shadcn_>
-              <PopoverContent_Shadcn_ side="top" align="start" className="w-[22rem] max-w-[calc(100vw-2rem)] space-y-3 p-4">
-                <p className="text-sm font-medium text-foreground">Put this server on the globe</p>
-                <p className="text-xs text-foreground-light">
-                  Socket cannot tell where a server is, so it does not guess. Add these two
-                  settings to the environment of your install (the <code>.env</code> file, or the
-                  environment tab of your hosting panel), then restart Studio.
-                </p>
-                <div className="relative rounded-lg border border-default bg-surface-200 p-3 pr-10">
-                  <pre className="overflow-x-auto whitespace-pre font-mono text-[11px] leading-5 text-foreground">
-                    {LOCATION_SETTINGS}
-                  </pre>
+      {editing ? (
+        <div className="absolute bottom-3 left-3 z-30 w-64 max-w-[calc(100%-1.5rem)] space-y-2 rounded-2xl border border-default bg-surface-100/95 p-3 shadow-md backdrop-blur-md">
+          <label htmlFor="server-location-name" className="block text-xs font-medium text-foreground">
+            Where is this server?
+          </label>
+          <input
+            id="server-location-name"
+            value={draftName}
+            onChange={(event) => {
+              setDraftName(event.target.value)
+              setSaveError(null)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') handleSave()
+              if (event.key === 'Escape') setEditing(false)
+            }}
+            placeholder="City, or any name"
+            maxLength={80}
+            autoComplete="off"
+            autoFocus
+            className="h-8 w-full rounded-full border border-control bg-background px-3 text-xs text-foreground outline-none placeholder:text-foreground-lighter focus:border-foreground-muted"
+          />
+          {suggestions.length > 0 && (
+            <ul className="max-h-28 overflow-y-auto">
+              {suggestions.map((place) => (
+                <li key={place.name}>
                   <button
                     type="button"
-                    onClick={handleCopy}
-                    aria-label="Copy the two settings"
-                    title="Copy"
-                    className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full text-foreground-light hover:bg-surface-300 hover:text-foreground"
+                    onClick={() => {
+                      setDraftName(place.name)
+                      setDraftPoint([place.longitude, place.latitude])
+                      setSaveError(null)
+                      turnTo(rotationFacing([place.longitude, place.latitude]))
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs text-foreground-light hover:bg-surface-200 hover:text-foreground"
                   >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    <MapPin size={11} className="shrink-0" />
+                    <span className="truncate">{place.name}</span>
                   </button>
-                </div>
-                <p className="text-xs text-foreground-lighter">
-                  The location is any name you like. The coordinates are latitude, then
-                  longitude.
-                </p>
-              </PopoverContent_Shadcn_>
-            </Popover_Shadcn_>
-          </>
-        )}
-      </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-[11px] text-foreground-lighter">
+            {draftPoint
+              ? `Pin at ${draftPoint[1].toFixed(2)}, ${draftPoint[0].toFixed(2)}. Click the globe to move it.`
+              : 'Pick a city from the list, or click the place on the globe.'}
+          </p>
+          {saveError && <p className="text-[11px] text-destructive">{saveError}</p>}
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="primary"
+              size="tiny"
+              loading={saving}
+              disabled={!draftPoint || draftName.trim() === '' || saving}
+              onClick={handleSave}
+            >
+              Save
+            </Button>
+            <Button type="default" size="tiny" disabled={saving} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            {onRemoveLocation && (
+              <Button type="text" size="tiny" disabled={saving} onClick={handleRemove} className="ml-auto">
+                Remove
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-7.5rem)] items-center gap-1.5 rounded-full border border-default bg-surface-100/90 px-3 py-1.5 text-[11px] text-foreground-light shadow-xs backdrop-blur-md">
+          {placed.length > 0 ? (
+            <>
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+              <span className="truncate font-medium text-foreground">{placed[0].name}</span>
+              {placed.length > 1 && (
+                <span className="shrink-0 text-foreground-lighter">+{placed.length - 1} more</span>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="h-2 w-2 shrink-0 rounded-full border border-foreground-lighter" />
+              <span className="truncate">
+                {named ? `${named.name}: not on the globe yet` : 'Server location not set'}
+              </span>
+            </>
+          )}
+          {onSaveLocation && (
+            <button
+              type="button"
+              onClick={startEditing}
+              className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:no-underline"
+            >
+              {placed.length > 0 ? 'Change' : 'Set it'}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-full border border-default bg-surface-100/90 p-1 shadow-xs backdrop-blur-md">
         <GlobeButton label="Zoom out" onClick={() => zoomBy(1 / 1.35)}>
@@ -639,6 +769,88 @@ function GlobeButton({
       {children}
     </button>
   )
+}
+
+function drawGlobe(
+  context: CanvasRenderingContext2D,
+  path: GeoPath,
+  {
+    cx,
+    cy,
+    radius,
+    palette,
+    land,
+    graticule,
+  }: {
+    cx: number
+    cy: number
+    radius: number
+    palette: Palette
+    land: LandGeometry
+    graticule: GeoPermissibleObjects
+  }
+) {
+  // Thin halo of air around the globe.
+  const glow = context.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.16)
+  glow.addColorStop(0, palette.glow)
+  glow.addColorStop(1, 'rgba(128, 128, 128, 0)')
+  context.fillStyle = glow
+  context.beginPath()
+  context.arc(cx, cy, radius * 1.16, 0, Math.PI * 2)
+  context.fill()
+
+  // Ocean, lit from the upper left.
+  const ocean = context.createRadialGradient(
+    cx - radius * 0.38,
+    cy - radius * 0.42,
+    radius * 0.05,
+    cx,
+    cy,
+    radius
+  )
+  ocean.addColorStop(0, palette.oceanLit)
+  ocean.addColorStop(1, palette.oceanShade)
+  context.fillStyle = ocean
+  context.beginPath()
+  context.arc(cx, cy, radius, 0, Math.PI * 2)
+  context.fill()
+
+  context.beginPath()
+  path(graticule)
+  context.strokeStyle = palette.grid
+  context.lineWidth = 0.6
+  context.stroke()
+
+  context.beginPath()
+  path(land)
+  context.fillStyle = palette.land
+  context.fill()
+  context.strokeStyle = palette.coast
+  context.lineWidth = 0.5
+  context.stroke()
+
+  // The same light over the land, so the whole thing reads as a ball and not a disc.
+  const shade = context.createRadialGradient(
+    cx - radius * 0.38,
+    cy - radius * 0.42,
+    0,
+    cx,
+    cy,
+    radius * 1.02
+  )
+  shade.addColorStop(0, palette.highlight)
+  shade.addColorStop(0.45, 'rgba(128, 128, 128, 0)')
+  shade.addColorStop(1, palette.shadow)
+  context.fillStyle = shade
+  context.beginPath()
+  context.arc(cx, cy, radius, 0, Math.PI * 2)
+  context.fill()
+
+  context.beginPath()
+  context.arc(cx, cy, radius, 0, Math.PI * 2)
+  context.strokeStyle = palette.rim
+  context.lineWidth = 1
+  context.stroke()
 }
 
 function globeRadius(width: number, height: number): number {

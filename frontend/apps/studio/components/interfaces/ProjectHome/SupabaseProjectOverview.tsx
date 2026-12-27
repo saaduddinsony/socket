@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, cn, Skeleton } from 'ui'
 
 import dynamic from 'next/dynamic'
@@ -85,6 +85,8 @@ interface ServerResourcesResponse {
     /** [longitude, latitude], or null until the operator sets it. */
     coordinates?: [number, number] | null
     locationConfigured?: boolean
+    /** 'dashboard' when the place was set here, 'environment' when it comes from the settings file. */
+    locationSource?: 'dashboard' | 'environment' | 'none'
   }
 }
 
@@ -109,6 +111,23 @@ export function SupabaseProjectOverview() {
     },
     refetchInterval: 10000,
   })
+
+  // Setting or removing this server's place on the globe, then reading it back.
+  const queryClient = useQueryClient()
+  const changeServerLocation = async (
+    place: { name: string; latitude: number; longitude: number } | null
+  ) => {
+    const res = await fetch('/api/self-hosted/server-location', {
+      method: place ? 'PUT' : 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: place ? JSON.stringify(place) : undefined,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      throw new Error(body?.message ?? 'The location could not be saved')
+    }
+    await queryClient.invalidateQueries({ queryKey: ['project-overview-server-resources'] })
+  }
 
   // What the API gateway counted in the last hour. Missing numbers show as a dash.
   const { data: serverMetrics } = useServerMetricsQuery(projectRef, '60m')
@@ -419,6 +438,12 @@ export function SupabaseProjectOverview() {
                     {globeOpened && (
                       <ServerGlobe
                         active={canvasMode === 'map'}
+                        onSaveLocation={(place) => changeServerLocation(place)}
+                        onRemoveLocation={
+                          serverResources?.host?.locationSource === 'dashboard'
+                            ? () => changeServerLocation(null)
+                            : undefined
+                        }
                         servers={[
                           {
                             id: 'primary',

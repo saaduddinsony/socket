@@ -357,6 +357,15 @@ export async function ensureMetadataSchema(): Promise<void> {
       completed_at TIMESTAMPTZ
     );
 
+    -- Where each server is, when set in the dashboard. 'main' is this server.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.server_locations (
+      server_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      latitude DOUBLE PRECISION NOT NULL,
+      longitude DOUBLE PRECISION NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS task_id TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS title TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS command TEXT;

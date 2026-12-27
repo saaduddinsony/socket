@@ -3,7 +3,7 @@ import os from 'os'
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { executeQuery } from '@/lib/api/self-hosted/query'
-import { readServerLocation } from '@/lib/api/self-hosted/server-location'
+import { resolveServerLocation } from '@/lib/api/self-hosted/server-location-store'
 import { PROJECT_ENDPOINT } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -348,7 +348,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       )
     )
 
-    const location = readServerLocation()
+    const location = await resolveServerLocation()
     const host = {
       hostname: PROJECT_ENDPOINT,
       platform: os.platform() === 'linux' ? 'Linux' : os.platform(),
@@ -365,6 +365,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       country: location.country,
       coordinates: location.coordinates,
       locationConfigured: location.configured,
+      locationSource: location.source,
     }
 
     const cpu = {
