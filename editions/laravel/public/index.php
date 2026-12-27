@@ -16,7 +16,11 @@ $root = is_dir(__DIR__.'/system/bootstrap') ? __DIR__.'/system' : dirname(__DIR_
 
 require $root.'/vendor/autoload.php';
 
-App\Socket\Install::boot($root, __DIR__);
+try {
+    App\Socket\Install::boot($root, __DIR__);
+} catch (App\Socket\NotWritable $error) {
+    $error->show();
+}
 
 /** @var Illuminate\Foundation\Application $app */
 $app = require $root.'/bootstrap/app.php';

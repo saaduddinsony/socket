@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 top="$work/socket"
 mkdir -p "$top/system"
 cp "$here/public/index.php" "$here/public/.htaccess" "$here/public/.user.ini" "$top/"
-for part in app bootstrap config packages resources routes artisan composer.json composer.lock; do cp -R "$here/$part" "$top/system/"; done
+for part in app bootstrap config packages resources routes artisan probe.php composer.json composer.lock; do cp -R "$here/$part" "$top/system/"; done
 find "$top/system/bootstrap/cache" -name '*.php' -delete
 (cd "$top/system" && composer install --no-dev --no-scripts --no-interaction --no-progress --classmap-authoritative --quiet)
 # Tests and documents of other people's packages are not needed on a server

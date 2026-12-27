@@ -23,6 +23,27 @@ the old one: the database, files, settings and keys lie outside the program and 
 The setup page asks for a code that stands in a file on the account, so that nobody else can finish
 an installation that you have begun. Once Socket is installed, the page is shut.
 
+### Where the owner's data lies
+
+Settings, uploaded files and the log lie in one folder beside the website, `.socket-…` in your home
+folder. Where a host lets Socket write only inside the website, it is `data-…` in Socket's own
+folder. Part of its name is random, and settings and log begin with a line that keeps a web server
+from showing them.
+
+Apache and LiteSpeed close the program's folders by the `.htaccess` files in the package. nginx does
+not read those. The setup page asks the web server for files that must stay closed, and does not
+install while one of them opens. On your own server with nginx, add this, with the folder that
+Socket lies in:
+
+```nginx
+location ^~ /socket/system/ { return 404; }
+location ^~ /socket/data- { return 404; }
+location / { try_files $uri $uri/ /socket/index.php?$query_string; }
+```
+
+If Socket cannot write to its folder, or the account's disk space is used up, it says so on the page
+and works again as soon as it can.
+
 ## How it works
 
 Everything of a project goes through Socket: the Data API, sign-in, files, live updates and the SQL
