@@ -138,8 +138,9 @@ services:
     container_name: default-redis
     image: redis:7-alpine
     restart: unless-stopped
-    # Listens only on the internal network (see `networks:` at the end of this file) and to
-    # its own health check
+    # Takes commands from anyone who reaches it, so it listens only on the internal network
+    # (see `networks:` at the end of this file) and to its own health check. The address
+    # matters, not only the network list: an update keeps the networks a container had.
     command: ["redis-server", "--bind", "redis-internal", "127.0.0.1"]
     healthcheck:
       test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
@@ -1148,7 +1149,8 @@ volumes:
 networks:
   default:
     name: default-network
-  # For services that only Socket's own services call
+  # Services that answer without asking for a key (the table service, image resizing, redis)
+  # listen only here. The containers of projects with their own stack are not on it.
   internal:
     name: default-internal
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,

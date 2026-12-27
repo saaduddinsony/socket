@@ -288,6 +288,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    `mergeKongConfig` splices text with `String.replace`. Pass a function as the replacement, or `$'` and `$&` in a route (the exact-match route `/rest/v1/?$`) are read as patterns and the route is cut short. In `volumes/api/kong.yml` the same sign is written `\$`, because the file goes through a shell.
 37. **The root of the Data API is its own route**:
    `rest-v1-root` (`/rest/v1/?$`, service key only) sits beside `rest-v1`. Kong tries the exact route first. Keep both when changing the Data API routes, also in `provisioner/kong.mjs`.
+38. **Services without a key check listen on `default-internal` only**:
+   `meta`, `imgproxy` and `redis` bind to `meta-internal`, `imgproxy-internal` and `redis-internal`, names that exist only on the network `default-internal` (gateway, Studio, Storage, AI service). Project stacks are on `default-network` and must get no answer from them. Binding is what counts, not only the network list: the updater keeps every network a container had (`keptSettings`), so after an update `redis` is still on `default-network` too. A new service that trusts its caller goes on `default-internal` and binds the same way; callers and health checks use the internal name (`tests/test_keyless_services_listen_internally.py`, `tests/stack/internal-only.sh`).
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)

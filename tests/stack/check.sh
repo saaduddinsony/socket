@@ -135,7 +135,7 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
 echo "table, user and key separation work"
 
-step "Internal services listen on the internal network only"
+step "Services that ask for no key are out of reach of the project's database"
 "$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
 step "Upload a file and read it back"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that the table service, image resizing and redis listen on the internal network only.
+# Checks that the services that ask for no key (the table service, image resizing, redis)
+# give no answer to a container outside the internal network, by name or by any address.
 #
 #   tests/stack/internal-only.sh <container>     a database container, which has bash
 #
