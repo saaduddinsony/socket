@@ -119,8 +119,8 @@ done
 [ "$(env_value SOCKET_STUDIO_VERSION)" = "$version" ] || fail ".env does not name $version"
 note=$(docker exec default-db psql -U postgres -qtAc "select note from public.update_check where id = 1")
 [ "$note" = "before the update" ] || fail "the row is gone"
-anon=$(env_value ANON_KEY)
-code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/")
+service=$(env_value SERVICE_ROLE_KEY)
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
 
 printf '\nUpdate with the button works on %s.\n' "$(uname -m)"

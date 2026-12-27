@@ -67,11 +67,18 @@ answer=$(studio GET /api/platform/projects)
 
 step "The default project's API answers with its key"
 anon=$(env_value ANON_KEY)
-for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do
+service=$(env_value SERVICE_ROLE_KEY)
+for path in /auth/v1/settings /storage/v1/bucket; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base$path")
   [ "$code" = 200 ] || fail "$path answered $code"
   echo "$path 200"
 done
+# The root of the Data API lists every table and function: for the service key only
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
+[ "$code" = 200 ] || fail "/rest/v1/ answered $code with the service key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/")
+[ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
+echo "/rest/v1/ 200 with the service key, 403 with the public key"
 
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
@@ -178,7 +185,7 @@ for attempt in $(seq 60); do
 done
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
-  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/" || true)
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
