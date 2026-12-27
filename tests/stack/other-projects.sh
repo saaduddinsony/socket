@@ -80,7 +80,9 @@ opens_other() { # token: the status of the other project's keys, asked with it
 code=$(opens_other "$write_token")
 case $code in 401 | 403 | 404) ;; *) fail "a token for the default project got $code from the other one" ;; esac
 write_id=$(json 'd["id"]' <<<"$made_write")
-v1 "$write_token" "update _socket_metadata.personal_access_tokens set project_refs = null, permissions = array['projects_read','database_read','database_write','api_keys_read'] where id = $write_id" >/dev/null
+more_rights="update _socket_metadata.personal_access_tokens set project_refs = null, permissions = array['projects_read','database_read','database_write','api_keys_read'] where id = $write_id"
+v1 "$write_token" "$more_rights" | grep -q 'permission denied' || fail "a token could change Socket's own records"
+docker exec default-db psql -U supabase_admin -qtAc "$more_rights" >/dev/null
 # It is refused from now on, everywhere: its row is no longer what Studio wrote
 code=$(opens_other "$write_token")
 [ "$code" = 401 ] || fail "a token that was given more rights in the database answered $code, expected 401"

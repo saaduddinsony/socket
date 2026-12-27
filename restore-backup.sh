@@ -31,7 +31,7 @@ fail() {
 db_psql() { # database, then psql arguments
   local database=$1
   shift
-  docker exec -i "$DB" psql -X -q -At -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" "$@"
+  docker exec -i -e PGOPTIONS='-c search_path=pg_catalog' "$DB" psql -X -q -At -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" "$@"
 }
 
 command -v docker >/dev/null || fail "docker is not installed."
@@ -126,10 +126,27 @@ dump=/tmp/socket-restore.dump
 toc=/tmp/socket-restore.toc
 pg_restore --list $dump >$toc.all
 grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' $toc.all >$toc
-rm $toc.all
+# Event triggers and publications of a project's owner need a hand: see withOwners in
+# provisioner/backup/lib.mjs
+owned='^[0-9]+; [0-9]+ [0-9]+ (COMMENT - )?(EVENT TRIGGER|PUBLICATION|PUBLICATION TABLE|PUBLICATION TABLES IN SCHEMA) '
+grep -E "$owned" $toc >$toc.owned || true
+grep -vE "$owned" $toc >$toc.all
+mv $toc.all $toc
 pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
+if [ -s $toc.owned ]; then
+  pg_restore --use-list=$toc.owned --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )' |
+    node -e 'import("/app/apps/studio/provisioner/backup/lib.mjs").then(({ withOwners }) => {
+      const sql = require("node:fs").readFileSync(0, "utf8")
+      process.stdout.write(withOwners ? withOwners(sql) : sql)
+    })'
+fi
+rm -f $toc.owned
 if grep -q ' EXTENSION - pg_graphql ' $toc; then
   echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
+  # The right to use its schema counts as part of the extension, so a backup leaves it
+  # out, unless a person changed it (graphqlTail in provisioner/backup/lib.mjs)
+  grep -q ' ACL - SCHEMA graphql_public ' $toc ||
+    echo 'grant usage on schema graphql_public to anon, authenticated, service_role;'
 fi
 SH
 [ -s "$work_dir/restore.sql" ] || fail "This is not a readable backup. Nothing was changed."

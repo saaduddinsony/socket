@@ -21,7 +21,7 @@ import {
 } from '@/lib/ai/model.utils'
 import { getTools } from '@/lib/ai/tools'
 import apiWrapper from '@/lib/api/apiWrapper'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 import { getURL } from '@/lib/helpers'
 
 export const maxDuration = 120
@@ -193,7 +193,7 @@ async function handlePost(req: NextApiRequest, res: NextApiResponse, claims?: Jw
           'Content-Type': 'application/json',
           ...(authorization && { Authorization: authorization }),
         },
-        IS_PLATFORM ? undefined : executeQuery
+        IS_PLATFORM ? undefined : executeProjectSql
       )
 
       return schemas?.length > 0
