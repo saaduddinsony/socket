@@ -1,5 +1,4 @@
-import { EdgeFunctions } from 'icons'
-import { Layers, Loader2, Table } from 'lucide-react'
+import { Layers, Loader2, Table, Webhook } from 'lucide-react'
 import { SchemaInstallationStatus } from 'stripe-experiment-sync/supabase'
 import { Card, CardContent, cn } from 'ui'
 
@@ -39,13 +38,13 @@ export const StripeSyncChangesCard = ({
   const isInstalledWithUpgrade = installed && isUpgrade
 
   const title = isInstalledWithUpgrade
-    ? 'This integration will upgrade your Supabase project:'
+    ? 'This integration will upgrade your project:'
     : uninstallDone || installError
-      ? 'This integration will modify your Supabase project:'
+      ? 'This integration will modify your project:'
       : isInProgress
-        ? 'This integration is modifying your Supabase project:'
+        ? 'This integration is modifying your project:'
         : installDone || installed || uninstallError
-          ? 'This integration has modified your Supabase project:'
+          ? 'This integration has modified your project:'
           : ''
 
   const dbLine = isInstalledWithUpgrade
@@ -76,32 +75,32 @@ export const StripeSyncChangesCard = ({
             ? 'Dropping tables and views in the'
             : ''
 
-  const edgeFunctionsLine = isInstalledWithUpgrade
-    ? 'Upgrades Edge Functions to handle incoming webhooks from Stripe'
+  const webhookLine = isInstalledWithUpgrade
+    ? 'Uses the same webhook in your Stripe account'
     : uninstallDone || installError
-      ? 'Deploys Edge Functions to handle incoming webhooks from Stripe'
+      ? 'Adds a webhook to your Stripe account, so changes arrive at once'
       : installInProgress
         ? isUpgrade
-          ? 'Upgrading Edge Functions to handle incoming webhooks from Stripe'
-          : 'Deploying Edge Functions to handle incoming webhooks from Stripe'
+          ? 'Checking the webhook in your Stripe account'
+          : 'Adding a webhook to your Stripe account, so changes arrive at once'
         : installDone || installed || uninstallError
-          ? 'Deployed Edge Functions to handle incoming webhooks from Stripe'
+          ? 'Added a webhook to your Stripe account, so changes arrive at once'
           : uninstallInProgress
-            ? 'Undeploying Edge Functions to handle incoming webhooks from Stripe'
+            ? 'Removing the webhook from your Stripe account'
             : ''
 
   const scheduleLine = isInstalledWithUpgrade
-    ? 'Upgrades automatic Stripe data syncs using Supabase Queues'
+    ? 'Copies everything again'
     : uninstallDone || installError
-      ? 'Schedules automatic Stripe data syncs using Supabase Queues'
+      ? 'Copies all your Stripe data, and checks all of it again every day'
       : installInProgress
         ? isUpgrade
-          ? 'Upgrading automatic Stripe data syncs using Supabase Queues'
-          : 'Scheduling automatic Stripe data syncs using Supabase Queues'
+          ? 'Copying everything again'
+          : 'Preparing to copy all your Stripe data'
         : installDone || installed || uninstallError
-          ? 'Scheduled automatic Stripe data syncs using Supabase Queues'
+          ? 'Copies all your Stripe data, and checks all of it again every day'
           : uninstallInProgress
-            ? 'Unscheduling automatic Stripe data syncs using Supabase Queues'
+            ? 'Stopping the daily check'
             : ''
 
   return (
@@ -135,13 +134,9 @@ export const StripeSyncChangesCard = ({
               {isInProgress ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : (
-                <EdgeFunctions
-                  size={16}
-                  strokeWidth={1.5}
-                  className="text-foreground-lighter shrink-0"
-                />
+                <Webhook size={16} strokeWidth={1.5} className="text-foreground-lighter shrink-0" />
               )}
-              <span>{edgeFunctionsLine}</span>
+              <span>{webhookLine}</span>
             </li>
             <li className="flex items-center gap-x-3 py-2 px-3">
               {isInProgress ? (

@@ -65,6 +65,7 @@ const ACCESS_LABELS: Record<string, string> = {
   read: 'Read only',
   write: 'Read and write',
   full: 'Read, write and secret keys',
+  manage: 'Manage projects',
 }
 
 interface AccessCellProps {

@@ -29,6 +29,7 @@ import { IntegrationOverviewTabV2 } from '../../Integration/IntegrationOverviewT
 import { InstallationError } from './InstallationError'
 import { IntegrationInstalledActions, IntegrationNotInstalledActions } from './IntegrationActions'
 import { StatusDisplay } from './StatusDisplay'
+import { StripeConnectionCard } from './StripeConnectionCard'
 import {
   canInstall as checkCanInstall,
   hasInstallError,
@@ -152,7 +153,6 @@ export const StripeSyncEngineOverviewTab = () => {
 
     uninstallStripeSync({
       projectRef: project.ref,
-      startTime: Date.now(),
     })
   }, [project?.ref, uninstallStripeSync])
 
@@ -282,6 +282,9 @@ export const StripeSyncEngineOverviewTab = () => {
               </>
             ) : installed || uninstalling || uninstallError ? (
               <>
+                {installed && !uninstalling && (
+                  <StripeConnectionCard onEnterKey={handleOpenInstallSheet} />
+                )}
                 <StripeSyncChangesCard
                   installationStatus={installationStatus}
                   isUpgrade={upgradeAvailable}
@@ -310,7 +313,6 @@ export const StripeSyncEngineOverviewTab = () => {
                     installStripeSync({
                       projectRef: project.ref,
                       stripeSecretKey,
-                      startTime: Date.now(),
                     })
                   })}
                   className="overflow-auto flex-grow px-0 flex flex-col"
@@ -336,7 +338,7 @@ export const StripeSyncEngineOverviewTab = () => {
                           <FormItemLayout
                             layout="flex-row-reverse"
                             label="Stripe API secret key"
-                            description="Your Stripe secret key. Requires write access to Webhook Endpoints and read-only access to all other categories."
+                            description="Best a restricted key (rk_...) made for this: write access to Webhook Endpoints, read access to everything else. It is kept in a file on this server, outside the database, and is not part of backups."
                           >
                             <FormControl_Shadcn_ className="col-span-8">
                               <Input
@@ -434,11 +436,12 @@ export const StripeSyncEngineOverviewTab = () => {
             Remove the <code className="text-code-inline">stripe</code> schema and all tables
           </li>
           <li>Delete all synced Stripe data</li>
-          <li>Remove the associated Edge Functions</li>
-          <li>Remove the scheduled sync jobs</li>
+          <li>Remove the webhook Socket added to your Stripe account</li>
+          <li>Forget your Stripe key on this server</li>
         </ul>
         <p className="mt-4 text-sm text-foreground-light font-medium">
-          This action cannot be undone.
+          Nothing in Stripe itself is deleted. Views and foreign keys of yours that use these tables
+          go with them.
         </p>
       </ConfirmationModal>
     </>

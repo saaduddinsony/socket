@@ -1,6 +1,6 @@
 import { useParams } from 'common'
 import { formatRelative } from 'date-fns'
-import { BadgeCheck, RefreshCwIcon } from 'lucide-react'
+import { BadgeCheck, CircleAlert, RefreshCwIcon } from 'lucide-react'
 import Link from 'next/link'
 import { Button, Card, CardContent, CardHeader, CardTitle } from 'ui'
 import { Admonition, ShimmeringLoader, TimestampInfo } from 'ui-patterns'
@@ -80,8 +80,17 @@ export const StripeSyncSettingsPage = () => {
                     ) : (
                       <>
                         <div className="flex items-center gap-x-3 text-foreground-light">
-                          <BadgeCheck size={14} />
-                          <p>All up to date</p>
+                          {syncState.status === 'error' ? (
+                            <>
+                              <CircleAlert size={14} />
+                              <p>Some of the data could not be copied. It is tried again.</p>
+                            </>
+                          ) : (
+                            <>
+                              <BadgeCheck size={14} />
+                              <p>Everything was copied</p>
+                            </>
+                          )}
                         </div>
                         {syncState.closed_at && (
                           <p className="text-foreground-light">

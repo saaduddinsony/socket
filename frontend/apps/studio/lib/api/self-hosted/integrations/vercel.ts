@@ -11,6 +11,7 @@ import crypto from 'node:crypto'
 
 import { legacyKeysEnabled, listApiKeyRows } from '../api-keys'
 import { getPoolerStatus } from '../pooler'
+import { cliRefOf } from '../management/cli-ref'
 import { openSecret, SettingsError } from '../project-settings'
 import { currentStack } from '../project-stack'
 import {
@@ -92,6 +93,7 @@ export async function projectVariables(publicPrefix: string): Promise<Variable[]
   }
 
   forEveryone('SUPABASE_URL', stack.publicUrl)
+  variables.push({ key: 'SUPABASE_PROJECT_REF', value: cliRefOf(stack.ref), secret: false })
 
   const rows = await listApiKeyRows(stack.ref)
   const newest = (type: 'publishable' | 'secret') =>
@@ -119,6 +121,7 @@ export async function projectVariables(publicPrefix: string): Promise<Variable[]
     forServer('POSTGRES_URL_NON_POOLING', address(sessionPort))
     forServer('POSTGRES_USER', user)
     forServer('POSTGRES_HOST', host)
+    forServer('POSTGRES_POOLER_HOST', host)
     forServer('POSTGRES_PASSWORD', password)
     forServer('POSTGRES_DATABASE', stack.postgresDatabase)
   }

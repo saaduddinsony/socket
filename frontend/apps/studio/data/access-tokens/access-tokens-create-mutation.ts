@@ -6,7 +6,7 @@ import { accessTokenKeys } from './keys'
 import { handleError, post } from '@/data/fetchers'
 import type { ResponseError, UseCustomMutationOptions } from '@/types'
 
-export type AccessTokenAccess = 'read' | 'write' | 'full'
+export type AccessTokenAccess = 'read' | 'write' | 'full' | 'manage'
 
 export type AccessTokenCreateVariables = components['schemas']['CreateAccessTokenBody'] & {
   /** Self-hosted: what the token may do. Left out: read only. */
