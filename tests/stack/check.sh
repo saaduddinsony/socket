@@ -816,8 +816,14 @@ for attempt in $(seq 60); do
   sleep 2
 done
 # The project's keys are sealed with it
-opened=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
-[ "$opened" = "$key" ] || fail "the project's key could not be opened with it"
+# The key is written before Studio answers its first request
+for attempt in $(seq 30); do
+  answer=$(studio GET "/api/platform/projects/$ref/connection" || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 30 ] || fail "Studio answered $(status_of "$answer") after its restart: $(body_of "$answer")"
+  sleep 2
+done
+[ "$(body_of "$answer" | json "d['service_role_key']")" = "$key" ] || fail "the project's key could not be opened with it"
 echo "the key is back, and the project's own keys open with it"
 
 step "Back up the project"
