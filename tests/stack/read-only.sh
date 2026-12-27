@@ -52,5 +52,8 @@ stored=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select 
 [ -n "$stored" ] || fail "Realtime has no settings"
 opened=$(printf '%s' "$stored" | base64 -d 2>/dev/null |
   openssl enc -d -aes-128-ecb -K "$(printf subabaserealtime | od -An -tx1 | tr -d ' \n')" 2>/dev/null | tr -d '\0' || true)
-if [ -n "$opened" ] && grep -qF -- "$opened" "$work/secrets"; then fail "Realtime's settings open with its public key"; fi
+# With the wrong key, random bytes come out. An empty line among them would match anything in grep.
+while IFS= read -r secret; do
+  [ -z "$secret" ] || [[ $opened != *"$secret"* ]] || fail "Realtime's settings open with its public key"
+done <"$work/secrets"
 echo "Realtime's settings open only with this server's own key"
