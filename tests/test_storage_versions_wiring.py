@@ -70,5 +70,12 @@ def test_whatever_makes_a_storage_container_prepares_the_database_first():
     makers = [body for body in functions if "buildProjectContainers({" in body and "/containers/create" in body]
     assert makers
     for body in makers:
-        # The plan for a joined server brings the same statements with the start scripts
-        assert "prepareForStorage(" in body or "initScriptsCommand(" in body, body.splitlines()[0]
+        assert "prepareForStorage(" in body, body.splitlines()[0]
+
+
+def test_a_project_on_a_joined_server_takes_the_statements_along():
+    """Nobody runs them from outside there, so they are one of the database's start scripts."""
+    server = (PROVISIONER / "server.mjs").read_text()
+    plan = server[server.index("async function projectPlan(") :]
+    plan = plan[: plan.index("\n}\n")]
+    assert "storageInitScript()" in plan

@@ -50,6 +50,7 @@ export const BucketTypeUnavailable = () => {
         title="This kind of bucket is off on this server"
         description={
           error?.message ??
+          data?.reason ??
           'Analytics buckets need the file storage that comes with Socket (STORAGE_BACKEND=file). When it is in use, the log of the Storage service says why they are off.'
         }
       />

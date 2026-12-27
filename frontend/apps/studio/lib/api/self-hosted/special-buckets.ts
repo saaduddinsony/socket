@@ -61,6 +61,15 @@ export type BucketTypesUpgrade = {
   /** Whether starting Storage again would add the kinds of bucket this project misses */
   needed: boolean
   job: { state: 'running' | 'done' | 'failed'; step: string; error?: string } | null
+  /** Why this project cannot have them at all */
+  reason?: string
+}
+
+const ONLY_ON_THE_MAIN_SERVER: BucketTypesUpgrade = {
+  needed: false,
+  job: null,
+  reason:
+    'This project runs on another server. Analytics buckets are available only for projects on the main server.',
 }
 
 /**
@@ -69,13 +78,15 @@ export type BucketTypesUpgrade = {
  */
 export async function getBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
   const stack = currentStack()
-  if (stack.kind === 'default' || stack.serverId) return { needed: false, job: null }
+  if (stack.kind === 'default') return { needed: false, job: null }
+  if (stack.serverId) return ONLY_ON_THE_MAIN_SERVER
   return await callProvisioner('GET', `/projects/${stack.ref}/storage-upgrade`)
 }
 
 export async function startBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
   const stack = currentStack()
-  if (stack.kind === 'default' || stack.serverId) return { needed: false, job: null }
+  if (stack.kind === 'default') return { needed: false, job: null }
+  if (stack.serverId) return ONLY_ON_THE_MAIN_SERVER
   return await callProvisioner('POST', `/projects/${stack.ref}/storage-upgrade`)
 }
 
