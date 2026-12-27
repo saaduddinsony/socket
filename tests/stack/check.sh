@@ -1279,6 +1279,9 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "Data API answered $(status_of "$answer") after resume"
   sleep 3
 done
+# Its pooler runs on the main server, and has to go with it
+answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{}}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning the pooler on answered $(status_of "$answer"): $(body_of "$answer")"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 copy=$(cat "$work/copy-left")
