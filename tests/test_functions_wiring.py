@@ -29,8 +29,14 @@ def test_functions_join_only_the_network_they_share_with_the_gateway():
     assert networks, "the functions service must name its networks"
     assert re.findall(r"- (\S+)", networks.group(1)) == ["functions"]
     kong = _service_block(_compose_text(), "kong")
-    kong_networks = re.search(r"^    networks:\n((?:      - \S+\n)+)", kong, re.M).group(1)
-    assert sorted(re.findall(r"- (\S+)", kong_networks)) == ["default", "functions"]
+    kong_networks = re.search(r"^    networks:\n((?:      .*\n)+)", kong, re.M).group(1)
+    assert sorted(re.findall(r"^      ([a-z]+):$", kong_networks, re.M)) == [
+        "default",
+        "functions",
+        "internal",
+    ]
+    # The names Socket's own services listen on lead nowhere from the functions network
+    assert "kong-internal" not in kong_networks.split("      functions:")[1]
     # Nothing else is on that network
     for name in re.findall(r"^  ([a-z][a-z0-9-]*):\n    container_name:", _compose_text(), re.M):
         if name in ("functions", "kong"):
