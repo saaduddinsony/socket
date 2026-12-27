@@ -41,7 +41,8 @@ export function McpConfigPanel({
   isPlatform,
   apiUrl,
 }: McpConfigPanelProps) {
-  const [readonly, setReadonly] = useState(false)
+  // Self-hosted starts read only: the server does too, and writing has to be asked for
+  const [readonly, setReadonly] = useState(!isPlatform)
   const [selectedFeatures, setSelectedFeatures] = useState<string[]>([])
   const [selectedClient, setSelectedClient] = useState(initialSelectedClient ?? MCP_CLIENTS[0])
 
@@ -113,9 +114,15 @@ export function McpConfigPanel({
           <Separator />
           <div className={cn(innerPanelSpacing, 'space-y-2 text-sm text-foreground-light')}>
             <p>
-              Send your service role key, or a personal access token from your account settings, as{' '}
-              <code>Authorization: Bearer</code>. Replace <code>{MCP_KEY_PLACEHOLDER}</code> below
-              with it. The key gives full access to your database, so do not commit it.
+              Send an access token as <code>Authorization: Bearer</code>. Create one under Account,
+              Access Tokens: it can be limited to this project and to reading, and you can revoke it
+              at any time. Replace <code>{MCP_KEY_PLACEHOLDER}</code> below with it, and do not
+              commit it.
+            </p>
+            <p>
+              The server only reads unless you turn Read-only off above, and then only for a token
+              that may write. The service role key of this project also works, with full access to
+              its database.
             </p>
             <p>
               In Claude on the web or desktop, add a custom connector with the server URL above,

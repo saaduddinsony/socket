@@ -104,6 +104,9 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'admin.import': yes(),
       'admin.rows': yes(),
       'admin.users': facts.auth ? yes() : no(authDown),
+      // For the people who run the install: both take an access token made in the dashboard
+      'tools.supabase_cli': yes(),
+      'tools.mcp': yes(),
     },
   }
 }

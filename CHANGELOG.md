@@ -30,6 +30,31 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Supabase CLI and AI tools** · **[image]** · **[config]**
+
+- **Added: the Supabase CLI works against Socket.** Studio now answers the part of the
+  Supabase management API that the CLI uses, at `/v1` on your Socket address: `projects
+  list`, `link`, `gen types`, `db query`, `migration list`, and `db push`, `db pull` and
+  `db diff`. The dashboard shows the three setup commands under Account, Access Tokens.
+  `db push`, `db pull` and `db diff` connect to Postgres directly, so they also need the
+  database reachable from your computer: set the new `SOCKET_DB_PUBLIC_HOST` in `.env`
+  once it is (first project only for now), or use an SSH tunnel with `--db-url`. Functions
+  and secrets commands answer that Socket does not offer them yet. See
+  [docs/supabase-cli.md](docs/supabase-cli.md).
+- **Changed: access tokens are limited.** A new token is given one of three levels (read
+  only, read and write, full access) and can be limited to chosen projects. Read only is
+  the default. Tokens now look like `sbp_...`, which the Supabase CLI requires. Only a
+  hash is stored, and deleting a token also removes the temporary database logins it
+  made. Tokens made before this release keep working with the access they had.
+- **Added: MCP for every project.** A project with its own stack has its MCP server at
+  `/projects/<id>/mcp`. The first project stays at `/mcp`.
+- **Changed: MCP only reads unless you ask for more.** Until now a key could write through
+  `/mcp` unless the address had `?read_only=true`. Now it can only read unless the
+  address has `?read_only=false`, and a read-only access token cannot write either way.
+  **If an AI tool of yours writes through `/mcp`, add `?read_only=false` to its address.**
+- **Added: an agent skill** in `skills/socket/` that tells AI coding tools how to work
+  with a Socket project.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,

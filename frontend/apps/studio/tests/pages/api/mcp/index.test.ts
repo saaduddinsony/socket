@@ -19,65 +19,73 @@ vi.mock('@modelcontextprotocol/sdk/server/streamableHttp.js', () => ({
   })),
 }))
 
-vi.mock('@supabase/mcp-server-supabase', () => ({
-  createSupabaseMcpServer: vi.fn().mockReturnValue({
-    connect: vi.fn().mockResolvedValue(undefined),
-  }),
+const { resolveMcpAccess, createSupabaseMcpServer } = vi.hoisted(() => ({
+  resolveMcpAccess: vi.fn(),
+  createSupabaseMcpServer: vi.fn(),
 }))
 
-const { verifySocketPersonalAccessToken } = vi.hoisted(() => ({
-  verifySocketPersonalAccessToken: vi.fn(),
-}))
+// Who may call is tested in lib/api/self-hosted/mcp-access.test.ts
+vi.mock('@/lib/api/self-hosted/mcp-access', () => ({ resolveMcpAccess }))
 
-vi.mock('@/lib/api/self-hosted/metadata', () => ({
-  verifySocketPersonalAccessToken,
-  getSocketProjectByRef: vi.fn(),
-}))
+const docsReachable = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/api/self-hosted/mcp-docs', () => ({ docsReachable }))
+vi.mock('@supabase/mcp-server-supabase', () => ({ createSupabaseMcpServer }))
 
-const SERVICE_KEY = 'test-service-key'
-const headers = { authorization: `Bearer ${SERVICE_KEY}` }
+const stack = { ref: 'default', kind: 'default', serviceKey: 'test-service-key' }
+const headers = { authorization: 'Bearer test-service-key' }
 
 describe('/api/mcp', () => {
   beforeEach(() => {
-    vi.stubEnv('SUPABASE_SERVICE_KEY', SERVICE_KEY)
-    verifySocketPersonalAccessToken.mockResolvedValue(false)
     // Disable MSW for these tests
     mswServer.close()
     // Clear mock state between tests
     vi.clearAllMocks()
+    createSupabaseMcpServer.mockReturnValue({ connect: vi.fn().mockResolvedValue(undefined) })
+    resolveMcpAccess.mockResolvedValue({ ok: true, ref: 'default', stack, readOnly: true })
+    docsReachable.mockResolvedValue(true)
   })
 
   describe('Authentication', async () => {
-    const send = async (requestHeaders: Record<string, string>) => {
-      const { req, res } = createMocks({ method: 'POST', headers: requestHeaders, body: {} })
+    const send = async (query: Record<string, string> = {}) => {
+      const { req, res } = createMocks({ method: 'POST', headers, query, body: {} })
       await handler(req, res)
       return res
     }
 
-    it('should reject requests without a valid key', async () => {
-      const attempts = [{}, { authorization: 'Bearer wrong' }, { apikey: 'wrong' }]
-      for (const requestHeaders of attempts) {
-        const res = await send(requestHeaders as Record<string, string>)
-        expect(res._getStatusCode()).toBe(401)
-        expect(res.getHeader('www-authenticate')).toMatch(/^Bearer/)
-      }
+    it('should answer what the access check says to a refused caller', async () => {
+      resolveMcpAccess.mockResolvedValue({ ok: false, status: 401, message: 'Send a key' })
+      const res = await send()
+      expect(res._getStatusCode()).toBe(401)
+      expect(res.getHeader('www-authenticate')).toMatch(/^Bearer/)
+      expect(createSupabaseMcpServer).not.toHaveBeenCalled()
+
+      resolveMcpAccess.mockResolvedValue({ ok: false, status: 404, message: 'Project not found' })
+      expect((await send({ project_ref: 'other' }))._getStatusCode()).toBe(404)
+      expect(createSupabaseMcpServer).not.toHaveBeenCalled()
     })
 
-    it('should reject every key when no service key is configured', async () => {
-      vi.stubEnv('SUPABASE_SERVICE_KEY', '')
-      expect((await send({ authorization: 'Bearer ' }))._getStatusCode()).toBe(401)
-      expect((await send(headers))._getStatusCode()).toBe(401)
+    it('should be read only unless the address says otherwise', async () => {
+      await send()
+      expect(resolveMcpAccess).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectRef: undefined, readOnly: undefined })
+      )
+      expect(createSupabaseMcpServer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectId: 'default', readOnly: true })
+      )
+
+      resolveMcpAccess.mockResolvedValue({ ok: true, ref: 'shop', stack, readOnly: false })
+      await send({ read_only: 'false', project_ref: 'shop' })
+      expect(resolveMcpAccess).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectRef: 'shop', readOnly: false })
+      )
+      expect(createSupabaseMcpServer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectId: 'shop', readOnly: false })
+      )
     })
 
-    it('should accept the service role key as bearer token or apikey header', async () => {
-      expect((await send(headers))._getStatusCode()).toBe(200)
-      expect((await send({ apikey: SERVICE_KEY }))._getStatusCode()).toBe(200)
-    })
-
-    it('should accept a valid personal access token', async () => {
-      verifySocketPersonalAccessToken.mockResolvedValue(true)
-      expect((await send({ authorization: 'Bearer skt_abc' }))._getStatusCode()).toBe(200)
-      expect(verifySocketPersonalAccessToken).toHaveBeenCalledWith('skt_abc')
+    it('should refuse a project ID that is not one', async () => {
+      expect((await send({ project_ref: '../etc' }))._getStatusCode()).toBe(400)
+      expect(resolveMcpAccess).not.toHaveBeenCalled()
     })
   })
 
@@ -150,6 +158,20 @@ describe('/api/mcp', () => {
       await handler(req, res)
 
       expect(res._getStatusCode()).not.toBe(400)
+      expect(createSupabaseMcpServer.mock.calls[0][0].features).toBeUndefined()
+    })
+
+    it('leaves the docs tool out on a server that cannot reach the documentation site', async () => {
+      docsReachable.mockResolvedValue(false)
+      const { req, res } = createMocks({ method: 'POST', headers, query: {}, body: {} })
+
+      await handler(req, res)
+
+      expect(createSupabaseMcpServer.mock.calls[0][0].features).toEqual([
+        'database',
+        'development',
+        'debugging',
+      ])
     })
   })
 })
