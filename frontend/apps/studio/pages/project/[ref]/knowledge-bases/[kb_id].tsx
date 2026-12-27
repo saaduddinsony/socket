@@ -8,7 +8,7 @@ import { knowledgeBasesApi, kbInspectorApi, sourcesApi, hasAiAuth, ChunksListRes
 import { cn } from "@/lib/utils";
 import { useProjectSupabaseClient, KnowledgeBase, Source, IndexedSource } from "@/hooks/ai/useProjectSupabaseClient";
 import { useKBDefaults } from "@/hooks/useKBDefaults";
-import { KBConfigFields, isValidInt } from "@/components/interfaces/AI/KnowledgeBases/KBConfigFields";
+import { CONTEXT_MODES, KBConfigFields, isValidInt } from "@/components/interfaces/AI/KnowledgeBases/KBConfigFields";
 import {
   buildGraphExpansionConfig,
   isGraphExpansionValid,
@@ -1508,9 +1508,10 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
             <div>
               <dt className="text-sm text-foreground-muted">Context Mode</dt>
               <dd className="text-sm text-foreground-light">
-                {(kb.retrieval_config as { context_mode?: string })?.context_mode === "image"
-                  ? "Image (retrieve original pages)"
-                  : "Text"}
+                {CONTEXT_MODES.find(
+                  (mode) =>
+                    mode.value === (kb.retrieval_config as { context_mode?: string })?.context_mode
+                )?.label ?? "Text"}
               </dd>
             </div>
             {(kb.retrieval_config as { query_enrichment?: { enabled?: boolean } })?.query_enrichment?.enabled && (

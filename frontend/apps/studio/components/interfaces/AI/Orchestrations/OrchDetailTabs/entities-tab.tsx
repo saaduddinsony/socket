@@ -22,6 +22,15 @@ interface EntitiesTabProps {
 // See kb-tab.tsx for the same tradeoff on a similar "pick from all N" dropdown.
 const MAX_AGENTS_FOR_PICKER = 100;
 
+// Built-in tools that make sense without an agent. The server refuses the database tools
+// here: what they may touch is set per agent.
+const BUILT_IN_TOOLS: Record<string, string> = {
+  web_search: "Web search",
+  web_scrape: "Read a web page",
+  http_request: "HTTP request",
+};
+const BUILT_IN = "built-in:";
+
 export function EntitiesTab({ orchId }: EntitiesTabProps) {
   const { token, ref, isReady } = useProjectSupabaseClient();
 
@@ -89,9 +98,14 @@ export function EntitiesTab({ orchId }: EntitiesTabProps) {
   const handleAddTool = async () => {
     if (!hasAiAuth(token) || !selectedToolId) return;
     try {
+      const builtIn = selectedToolId.startsWith(BUILT_IN)
+        ? selectedToolId.slice(BUILT_IN.length)
+        : null;
       await orchestrationsApi.addEntity(token, ref, orchId, {
         entity_type: "tool",
-        entity_ref_id: selectedToolId,
+        ...(builtIn
+          ? { config: { tool_name: builtIn } }
+          : { entity_ref_id: selectedToolId }),
       });
       setShowAddTool(false);
       setSelectedToolId("");
@@ -132,6 +146,8 @@ export function EntitiesTab({ orchId }: EntitiesTabProps) {
       const agent = agents.find((a) => a.id === entity.entity_ref_id);
       return agent?.name || entity.agent_name || entity.entity_ref_id;
     }
+    const builtIn = entity.config?.tool_name;
+    if (typeof builtIn === "string") return BUILT_IN_TOOLS[builtIn] ?? builtIn;
     const tool = tools.find((t) => t.id === entity.entity_ref_id);
     return tool?.name || entity.tool_name || entity.entity_ref_id;
   };
@@ -163,7 +179,7 @@ export function EntitiesTab({ orchId }: EntitiesTabProps) {
           <p>Entities are the building blocks of an orchestration:</p>
           <ul className="list-disc pl-4 space-y-1">
             <li><strong>Agents</strong> — Autonomous AI agents that receive delegated tasks. Each agent uses its own model, tools, and knowledge bases. The orchestrator decides when to invoke them.</li>
-            <li><strong>Tools</strong> — Direct tools (HTTP endpoints) that the orchestrator can call without delegation. Useful for simple lookups or API calls.</li>
+            <li><strong>Tools</strong> — Direct tools that the orchestrator can call without delegation. Useful for simple lookups or API calls.</li>
           </ul>
           <p>Position determines the order shown in the UI. For the Supervisor strategy, the orchestrator decides execution order dynamically.</p>
         </InfoTooltip>
@@ -317,9 +333,18 @@ export function EntitiesTab({ orchId }: EntitiesTabProps) {
               className="w-full px-3 py-2 bg-surface-200 border border-default rounded-md text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400"
             >
               <option value="">Select a tool...</option>
-              {tools.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
+              <optgroup label="Built in">
+                {Object.entries(BUILT_IN_TOOLS).map(([name, label]) => (
+                  <option key={name} value={`${BUILT_IN}${name}`}>{label}</option>
+                ))}
+              </optgroup>
+              {tools.length > 0 && (
+                <optgroup label="Your tools">
+                  {tools.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             <div className="flex gap-2">
               <button type="button" onClick={handleAddTool} disabled={!selectedToolId} className="px-4 py-2 bg-[#17181A] text-white hover:bg-black dark:bg-white dark:text-black dark:hover:bg-neutral-200 disabled:opacity-50 text-sm font-medium rounded-full shadow-none whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground-muted focus-visible:ring-offset-2">Add</button>

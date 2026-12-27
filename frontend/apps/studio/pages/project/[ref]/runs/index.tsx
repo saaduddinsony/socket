@@ -1368,6 +1368,9 @@ const RunsPage: NextPageWithLayout = () => {
         // Non-streaming mode (kill switch off) — today's APPEND behavior preserved
         setMessages((prev) => applyTerminalChunkAppend(prev, event.content));
         setTimeout(scrollToBottom, 0);
+      } else if (event.event === "content_delta" && event.agent_id) {
+        // What an agent of the orchestration says is its own answer to the supervisor.
+        // The feed shows it when the agent is done; it is not part of this answer.
       } else if (event.event === "content_delta") {
         hasContentDeltaRef.current = true;
         setMessages((prev) => applyContentDelta(prev, event.delta));
@@ -1594,7 +1597,7 @@ const RunsPage: NextPageWithLayout = () => {
           setReasoningEventTick((t) => t + 1);
         }
       } else if (event.event === "approval_requested") {
-        setPendingApproval({ runId: event.run_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.message });
+        setPendingApproval({ runId: event.run_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
       } else if (event.event === "error") {
         // The fetch/stream resolves normally even when the run itself failed
         // server-side — this SSE event is the only signal, so it must restore
@@ -1618,7 +1621,11 @@ const RunsPage: NextPageWithLayout = () => {
           token,
           ref!,
           selectedOrchId,
-          { message, session_id: selectedSessionId ?? undefined },
+          {
+            message,
+            session_id: selectedSessionId ?? undefined,
+            citations_enabled: citationsEnabled || undefined,
+          },
           onEvent,
           { signal: abortController.signal }
         );
@@ -2333,15 +2340,15 @@ const RunsPage: NextPageWithLayout = () => {
                     </div>
                   )}
                 </div>}
-                {selectedType === "agent" && (
-                  <label className="flex items-center gap-2 cursor-pointer text-sm text-foreground">
-                    <Checkbox
-                      checked={citationsEnabled}
-                      onCheckedChange={(checked) => setCitationsEnabled(!!checked)}
-                    />
-                    <span className="text-xs text-foreground-muted">Enable citations</span>
-                  </label>
-                )}
+                <label className="flex items-center gap-2 cursor-pointer text-sm text-foreground">
+                  <Checkbox
+                    checked={citationsEnabled}
+                    onCheckedChange={(checked) => setCitationsEnabled(!!checked)}
+                  />
+                  <span className="text-xs text-foreground-light">
+                    Cite sources, with the page for documents that have pages
+                  </span>
+                </label>
                 <div className="flex gap-2">
                   <input
                     type="text"

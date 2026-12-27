@@ -1,7 +1,7 @@
 
 
 import { useEffect } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -27,6 +27,8 @@ interface MarkdownTextProps {
    * Leave false for agent-generated content where LaTeX is intentional.
    */
   disableMath?: boolean;
+  /** Renderers to add, such as one that turns certain links into badges. */
+  components?: Components;
 }
 
 // Sanitize schema: extend the default allowlist to preserve the classes our
@@ -48,6 +50,7 @@ export function MarkdownText({
   rawClassName = "whitespace-pre-wrap break-words",
   forceRaw,
   disableMath,
+  components,
 }: MarkdownTextProps) {
   const { renderMarkdown } = useMarkdownState();
 
@@ -115,6 +118,7 @@ export function MarkdownText({
               // Let the code component handle rendering; just pass through children
               return <>{preChildren}</>;
             },
+            ...components,
           }}
         >
           {children}
