@@ -4,6 +4,7 @@ import path from 'path'
 
 import {
   callProvisioner,
+  ProvisionerError,
   defaultStack,
   hasOwnStack,
   type ProjectStack,
@@ -51,6 +52,8 @@ export interface SocketProject {
   stack_kind?: string | null
   db_password?: string | null
   removed_at?: string | null
+  /** Which optional services are switched on. Null: never set (a project from before the switches). */
+  services?: Record<string, boolean> | null
 }
 
 export interface SocketMember {
@@ -175,6 +178,8 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS stack_kind TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS db_password TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS service_secrets JSONB;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
@@ -675,7 +680,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
 
   let sql = `
     SELECT p.id, p.ref, p.name, p.organization_id, p.cloud_provider, p.status, p.region, p.inserted_at,
-           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at
+           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.services
     FROM _socket_metadata.projects p
   `
   const params: unknown[] = []
@@ -737,7 +742,7 @@ export async function getSocketProjectByRef(
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, services
       FROM _socket_metadata.projects
       WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
@@ -828,7 +833,7 @@ function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: s
 }
 
 const PROJECT_COLUMNS = `id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at`
+  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, services`
 
 /** Where the Auth service of a project reads the settings changed in Studio. */
 export function projectAuthConfigDir(ref: string): string | undefined {
@@ -885,24 +890,45 @@ export async function createSocketProject({
   const authDir = projectAuthConfigDir(ref)
   if (authDir) await fs.mkdir(authDir, { recursive: true })
 
+  // A new project starts with the services that cost next to nothing, where this server
+  // has them. The heavy one, AI, waits for its switch.
+  const offered = await listOfferedServices().catch(() => [])
+  const services = Object.fromEntries(
+    offered.map((service) => [
+      service.name,
+      service.available && service.memoryMb <= LIGHT_SERVICE_MB,
+    ])
+  )
+
   // Ask the helper first: when it refuses, no project is listed that does not exist
   await callProvisioner('POST', '/projects', {
     ref,
     apiExternalUrl: defaultStack().publicUrl,
     dbMemoryMb,
     secrets: { jwtSecret, anonKey, serviceKey: serviceRoleKey, dbPassword },
+    // An older helper does not know services and ignores them; the next sync sets them
+    ...(offered.length ? { services } : {}),
   })
 
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, services
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8::jsonb)
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [ref, trimmedName, orgId, jwtSecret, anonKey, serviceRoleKey, dbPassword],
+    parameters: [
+      ref,
+      trimmedName,
+      orgId,
+      jwtSecret,
+      anonKey,
+      serviceRoleKey,
+      dbPassword,
+      offered.length ? JSON.stringify(services) : null,
+    ],
   })
 
   if (error || !data || data.length === 0) {
@@ -950,9 +976,14 @@ export function isProjectStackPaused(ref: string): boolean {
   return stackCache.get(ref)?.paused ?? false
 }
 
+type HelperJob = { state: 'running' | 'done' | 'failed'; step: string; error?: string }
+
 type HelperStatus = {
   containers: Record<string, { state: string; health: string | null } | null>
-  job: { state: 'running' | 'done' | 'failed'; step: string; error?: string } | null
+  job: HelperJob | null
+  /** Missing from a helper older than the service switches */
+  services?: Record<string, { state: string; available: boolean }>
+  serviceJob?: HelperJob | null
 }
 
 export function statusFromHelper(current: string, helper: HelperStatus): string {
@@ -990,6 +1021,7 @@ async function syncGateway(projects: SocketProject[]) {
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        services: project.services ?? {},
       })),
   })
 }
@@ -1023,6 +1055,9 @@ export async function syncProjectStacks(): Promise<void> {
   const projects = await listStackProjects()
   if (projects.length === 0) return
 
+  // Projects from before the service switches get the light services once
+  await adoptServiceSwitches(projects)
+
   // Routes first: a project is only reported ready once its API can be reached
   await syncGateway(projects)
 
@@ -1044,6 +1079,222 @@ export async function syncProjectStacks(): Promise<void> {
       await removeProjectBackups(project.ref).catch(() => {})
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Optional services of a project: Realtime, image resizing, AI
+// ---------------------------------------------------------------------------
+
+/** A service at or below this idle memory use is switched on without being asked for. */
+const LIGHT_SERVICE_MB = 50
+
+export type OfferedService = {
+  name: string
+  label: string
+  description: string
+  memoryMb: number
+  available: boolean
+  missing: string[]
+}
+
+export type ProjectServiceState = OfferedService & {
+  enabled: boolean
+  /** 'running', 'starting', 'stopped', 'unhealthy' or 'off', as the helper sees it */
+  state: string
+}
+
+export type ProjectServices = {
+  ref: string
+  /** false: the default project, or an older project that shares the default database */
+  ownStack: boolean
+  services: ProjectServiceState[]
+  job: HelperJob | null
+}
+
+/** The services this server can give a project. Empty with a helper from before the switches. */
+export async function listOfferedServices(): Promise<OfferedService[]> {
+  try {
+    const result = await callProvisioner<{ services: OfferedService[] }>('GET', '/services')
+    return Array.isArray(result.services) ? result.services : []
+  } catch (error) {
+    if (error instanceof ProvisionerError && error.status === 404) return []
+    throw error
+  }
+}
+
+async function readServiceSecrets(ref: string): Promise<Record<string, string>> {
+  const { data } = await executeQuery<{ service_secrets: Record<string, string> | null }>({
+    query: `SELECT service_secrets FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  return data?.[0]?.service_secrets ?? {}
+}
+
+/**
+ * The secrets the services of a project need beside the project's own, made the first time
+ * a service is switched on and kept from then on: switching a service off and on again must
+ * find what it stored readable.
+ */
+async function serviceSecretsFor(
+  ref: string,
+  services: Record<string, boolean>
+): Promise<Record<string, string>> {
+  const secrets = await readServiceSecrets(ref)
+  if (services.ai && !secrets.aiEncryptionKey) {
+    // The AI service locks saved provider keys with this: 32 random bytes, URL-safe base64
+    const made = crypto.randomBytes(32).toString('base64url') + '='
+    // Stored before the service starts, and never replaced by a second writer
+    const { data, error } = await executeQuery<{ service_secrets: Record<string, string> }>({
+      query: `
+        UPDATE _socket_metadata.projects
+        SET service_secrets = jsonb_build_object('aiEncryptionKey', $2::text) || COALESCE(service_secrets, '{}'::jsonb)
+        WHERE ref = $1
+        RETURNING service_secrets`,
+      parameters: [ref, made],
+    })
+    if (error || !data?.[0]) throw new Error('The key of the AI service could not be saved')
+    return data[0].service_secrets
+  }
+  return secrets
+}
+
+function helperInput(project: SocketProject, services: Record<string, boolean>) {
+  return {
+    apiExternalUrl: defaultStack().publicUrl,
+    secrets: {
+      jwtSecret: project.jwt_secret,
+      anonKey: project.anon_key,
+      serviceKey: project.service_role_key,
+      dbPassword: project.db_password,
+    },
+    services,
+  }
+}
+
+async function saveServiceSwitches(ref: string, services: Record<string, boolean>) {
+  const { error } = await executeQuery({
+    query: `UPDATE _socket_metadata.projects SET services = $2::jsonb WHERE ref = $1`,
+    parameters: [ref, JSON.stringify(services)],
+  })
+  if (error) throw new Error(error.message || 'The switches could not be saved')
+  stackCache.delete(ref)
+}
+
+const adoptAttempts = new Map<string, number>()
+
+/**
+ * A project made before the switches existed has none set. It gets the light services, once,
+ * while it runs: nothing it has is removed, and its storage restarts once to learn where
+ * its image resizer is. After three failed tries it is left alone until Studio restarts.
+ */
+async function adoptServiceSwitches(projects: SocketProject[]) {
+  const pending = projects.filter(
+    (project) =>
+      !project.removed_at &&
+      project.services == null &&
+      project.status === 'ACTIVE_HEALTHY' &&
+      (adoptAttempts.get(project.ref) ?? 0) < 3
+  )
+  if (!pending.length) return
+  const offered = await listOfferedServices().catch(() => [])
+  if (!offered.length) return
+  for (const project of pending) {
+    adoptAttempts.set(project.ref, (adoptAttempts.get(project.ref) ?? 0) + 1)
+    const services = Object.fromEntries(
+      offered.map((service) => [
+        service.name,
+        service.available && service.memoryMb <= LIGHT_SERVICE_MB,
+      ])
+    )
+    try {
+      await callProvisioner('POST', `/projects/${project.ref}/services`, helperInput(project, services))
+      await saveServiceSwitches(project.ref, services)
+      project.services = services
+    } catch (error) {
+      console.error(`Could not switch on the services of project ${project.ref}:`, error)
+    }
+  }
+}
+
+/** The switches of a project with what actually runs. */
+export async function getSocketProjectServices(ref: string): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  const offered = await listOfferedServices()
+  if (!hasOwnStack(project)) {
+    // The default project's services are part of the server itself and always run
+    return {
+      ref,
+      ownStack: false,
+      services: offered.map((service) => ({
+        ...service,
+        enabled: service.available,
+        state: service.available ? 'running' : 'off',
+      })),
+      job: null,
+    }
+  }
+  const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+  return {
+    ref,
+    ownStack: true,
+    services: offered.map((service) => ({
+      ...service,
+      enabled: project.services?.[service.name] === true,
+      state: helper.services?.[service.name]?.state ?? 'off',
+    })),
+    job: helper.serviceJob ?? null,
+  }
+}
+
+/**
+ * Switches services of a project on or off. Returns once the helper has started on it;
+ * `getSocketProjectServices` shows how far it is.
+ */
+export async function setSocketProjectServices(
+  ref: string,
+  changes: Record<string, boolean>
+): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  if (!hasOwnStack(project)) {
+    throw new ProvisionerError(
+      400,
+      'The services of this project are part of the server itself and cannot be switched here'
+    )
+  }
+  const offered = await listOfferedServices()
+  if (!offered.length) {
+    throw new ProvisionerError(
+      503,
+      'This server cannot switch services per project yet. Update Socket to the current release.'
+    )
+  }
+  const services: Record<string, boolean> = {}
+  for (const service of offered) services[service.name] = project.services?.[service.name] === true
+  for (const [name, enabled] of Object.entries(changes)) {
+    const service = offered.find((item) => item.name === name)
+    if (!service) throw new ProvisionerError(400, `There is no service named "${name}"`)
+    if (typeof enabled !== 'boolean') {
+      throw new ProvisionerError(400, `"${name}" must be true or false`)
+    }
+    if (enabled && !service.available) {
+      throw new ProvisionerError(
+        409,
+        `${service.label} is not available on this server: its compose file has no ${service.missing.join(', ')} service`
+      )
+    }
+    services[name] = enabled
+  }
+
+  await callProvisioner('POST', `/projects/${ref}/services`, {
+    ...helperInput(project, services),
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  await saveServiceSwitches(ref, services)
+  // The routes of a service are added now. Until it answers, they answer "not ready".
+  await syncGateway(await listStackProjects()).catch(() => {})
+  return getSocketProjectServices(ref)
 }
 
 /**
@@ -1088,7 +1339,7 @@ export async function updateSocketProject(
       SET name = $1
       WHERE ref = $2
       RETURNING id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-                db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+                db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, services
     `,
     parameters: [name.trim(), ref],
   })

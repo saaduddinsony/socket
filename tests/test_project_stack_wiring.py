@@ -58,7 +58,7 @@ def test_a_project_can_be_restored_by_its_id_only():
     assert check < script.index("DB=socket-$project-db")
     assert "BACKUP_DIR=/app/backups/projects/$project" in script
     # Only that project's services are stopped
-    assert 'services_pattern="^socket-$project-(auth|rest|storage)\\$"' in script
+    assert 'services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\\$"' in script
 
 
 def test_scheduler_backs_up_projects_with_their_own_stack():

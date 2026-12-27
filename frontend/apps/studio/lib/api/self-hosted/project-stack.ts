@@ -27,6 +27,11 @@ export type ProjectStack = {
   anonKey: string
   serviceKey: string
   jwtSecret: string
+  /**
+   * The optional services switched on for this project (Realtime, image resizing, AI).
+   * The default project has them from the server itself, so it lists none.
+   */
+  services: Record<string, boolean>
 }
 
 /** A project row that has a stack of its own */
@@ -37,6 +42,7 @@ export type StackProjectRow = {
   jwt_secret?: string | null
   anon_key?: string | null
   service_role_key?: string | null
+  services?: Record<string, boolean> | null
 }
 
 const storage = new AsyncLocalStorage<ProjectStack>()
@@ -56,6 +62,7 @@ export function defaultStack(): ProjectStack {
     anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
     jwtSecret: process.env.AUTH_JWT_SECRET || '',
+    services: {},
   }
 }
 
@@ -89,6 +96,7 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
+    services: project.services ?? {},
   }
 }
 

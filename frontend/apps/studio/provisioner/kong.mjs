@@ -1,6 +1,7 @@
 // Adds the routes and keys of project stacks to the gateway's configuration.
 // Pure functions: the text goes in, the text comes out.
 
+import { enabledServices } from './services/index.mjs'
 import { assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
@@ -72,16 +73,30 @@ ${list('            ', exposed)}
           max_age: 3600`
 }
 
-function keyAuth(ref) {
+/**
+ * Lets a request through only with one of this project's own API keys.
+ * @param {string} ref
+ * @param {{serviceKeyOnly?: boolean, hideKey?: boolean}} [options]
+ */
+function keyAuth(ref, { serviceKeyOnly = false, hideKey = true } = {}) {
   return `      - name: key-auth
         config:
-          hide_credentials: true
+          hide_credentials: ${hideKey ? 'true' : 'false'}
       - name: acl
         config:
           hide_groups_header: true
           allow:
-            - p_${ref}_admin
-            - p_${ref}_anon`
+            - p_${ref}_admin${serviceKeyOnly ? '' : `\n            - p_${ref}_anon`}`
+}
+
+/** Sends the request on under another host name, for a service that reads the project from it. */
+function hostHeader(host) {
+  if (!/^[a-z0-9.-]+$/.test(host)) throw new Error('Not a host name')
+  return `      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - ${quote(`Host:${host}`)}`
 }
 
 function service(ref, name, url, path, plugins) {
@@ -104,7 +119,7 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, services?: Record<string, boolean>}[]} projects
  */
 export function mergeKongConfig(baseYaml, projects) {
   if (!projects.length) return baseYaml
@@ -151,6 +166,18 @@ export function mergeKongConfig(baseYaml, projects) {
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),
       ])
     )
+    // The services switched on for this project add their own routes
+    const toolkit = {
+      ref,
+      route: (name, url, path, plugins) => service(ref, name, url, path, plugins),
+      cors: (headers = REST_HEADERS, exposed = ['Content-Length', 'Content-Range']) =>
+        cors(origin, headers, exposed),
+      keyAuth: (options) => keyAuth(ref, options),
+      hostHeader,
+    }
+    for (const item of enabledServices(project.services)) {
+      if (item.gateway) services.push(...item.gateway(toolkit))
+    }
   }
 
   let merged = baseYaml

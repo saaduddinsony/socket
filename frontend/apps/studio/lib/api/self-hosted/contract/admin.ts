@@ -64,6 +64,7 @@ export async function readCapabilities() {
   const facts: CapabilityFacts = {
     ref: stack.ref,
     ownStack: stack.kind === 'stack',
+    services: stack.services,
     databaseVersion: database.version,
     extensions: database.extensions,
     auth,

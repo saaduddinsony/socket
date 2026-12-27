@@ -27,7 +27,7 @@ import ProductMenuBar from '../Navigation/ProductMenuBar'
 import BuildingState from './BuildingState'
 import ConnectingState from './ConnectingState'
 import { StackPausedState } from './StackPausedState'
-import { DefaultProjectOnlyState, defaultProjectOnlyFeature } from './DefaultProjectOnlyState'
+import { DefaultProjectOnlyState, heldBackPage, ServiceOffState } from './DefaultProjectOnlyState'
 import { getSectionKeyFromPathname, MobileMenuContent } from './LayoutHeader/MobileMenuContent'
 import { LoadingState } from './LoadingState'
 import { ProjectPausedState } from './PausedState/ProjectPausedState'
@@ -429,11 +429,25 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
   if (!isHomePage && isProjectDetailLoading) return <LogoLoader />
 
   // Self-hosted: a project with a stack of its own does not borrow the default project's data
-  const defaultOnlyFeature = defaultProjectOnlyFeature(router.pathname)
-  if (defaultOnlyFeature && (selectedProject as { stack_kind?: string })?.stack_kind === 'stack') {
+  const stackProject = selectedProject as
+    | { stack_kind?: string; services?: Record<string, boolean> | null }
+    | undefined
+  const heldBack =
+    stackProject?.stack_kind === 'stack'
+      ? heldBackPage(router.pathname, stackProject.services)
+      : undefined
+  if (heldBack?.serviceLabel && selectedProject) {
     return (
-      <DefaultProjectOnlyState feature={defaultOnlyFeature} projectName={selectedProject?.name} />
+      <ServiceOffState
+        feature={heldBack.feature}
+        serviceLabel={heldBack.serviceLabel}
+        projectRef={selectedProject.ref}
+        projectName={selectedProject.name}
+      />
     )
+  }
+  if (heldBack) {
+    return <DefaultProjectOnlyState feature={heldBack.feature} projectName={selectedProject?.name} />
   }
 
   if (isRestarting && !isBackupsPage) {

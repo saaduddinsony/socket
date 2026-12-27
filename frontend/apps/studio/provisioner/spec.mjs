@@ -28,6 +28,12 @@ export function projectNames(ref) {
   }
 }
 
+/** The name of anything that belongs to a project: a container or a volume. */
+export function projectResource(ref, suffix) {
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(String(suffix))) throw new Error('Not a resource name')
+  return `socket-${assertProjectRef(ref)}-${suffix}`
+}
+
 export const PROJECT_ROLES = ['db', 'auth', 'rest', 'storage']
 const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData']
 
@@ -36,7 +42,7 @@ export function projectVolumes(ref) {
   return VOLUME_KEYS.map((key) => names[key])
 }
 
-function envToMap(env = []) {
+export function envToMap(env = []) {
   const map = new Map()
   for (const line of env) {
     const at = line.indexOf('=')
@@ -45,22 +51,22 @@ function envToMap(env = []) {
   return map
 }
 
-function mapToEnv(map) {
+export function mapToEnv(map) {
   return [...map.entries()].map(([key, value]) => `${key}=${value}`)
 }
 
-function assertSecret(name, value) {
+export function assertSecret(name, value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{16,}$/.test(value)) {
     throw new Error(`${name} must have at least 16 characters from A-Z, a-z, 0-9, ".", "_" and "-"`)
   }
   return value
 }
 
-function labels(ref, role) {
+export function labels(ref, role) {
   return { 'socket.project': ref, 'socket.role': role }
 }
 
-function networking(network, name) {
+export function networking(network, name) {
   return { EndpointsConfig: { [network]: { Aliases: [name] } } }
 }
 
@@ -175,6 +181,51 @@ export function buildProjectContainers({
   })
 
   return [db, auth, rest, storage]
+}
+
+/**
+ * A copy of a running container with some settings changed, from its `docker inspect`.
+ * Image, volumes, limits and everything else stay as they are, so changing a setting never
+ * moves a project to another version. A value of null removes the setting.
+ * @param {object} info  `docker inspect` of the container
+ * @param {Record<string, string | null>} envPatch
+ * @param {string} network
+ */
+export function containerWithEnv(info, envPatch, network) {
+  const name = String(info.Name || '').replace(/^\//, '')
+  const env = envToMap(info.Config.Env)
+  for (const [key, value] of Object.entries(envPatch)) {
+    if (value === null) env.delete(key)
+    else env.set(key, String(value))
+  }
+  const host = info.HostConfig || {}
+  return {
+    Image: info.Config.Image,
+    Env: mapToEnv(env),
+    Cmd: info.Config.Cmd,
+    Entrypoint: info.Config.Entrypoint,
+    Healthcheck: info.Config.Healthcheck,
+    Labels: info.Config.Labels || {},
+    HostConfig: {
+      RestartPolicy: host.RestartPolicy || { Name: 'unless-stopped' },
+      NetworkMode: network,
+      Binds: host.Binds || [],
+      ...(host.Memory ? { Memory: host.Memory } : {}),
+    },
+    NetworkingConfig: networking(network, name),
+  }
+}
+
+/** Which of the wanted settings a container does not have yet. Empty: nothing to change. */
+export function envDifference(info, wanted) {
+  const env = envToMap(info?.Config?.Env)
+  const patch = {}
+  for (const [key, value] of Object.entries(wanted)) {
+    const now = env.has(key) ? env.get(key) : null
+    const want = value === null ? null : String(value)
+    if (now !== want) patch[key] = want
+  }
+  return patch
 }
 
 /** How many projects with a stack of their own a server may hold, when the operator sets nothing. */

@@ -136,9 +136,10 @@ describe('realtime', () => {
   // Realtime's own settings are for the server's owner. A visitor's key and a
   // signed-in user's token send messages and nothing else.
   describe('management routes', () => {
-    const origin = new URL(url).origin
+    // The project's own address: for a project with its own stack it ends in /projects/<ref>
+    const base = url.replace(/\/+$/, '')
     const call = async (path, token, init = {}) => {
-      const response = await fetch(`${origin}/realtime/v1/api${path}`, {
+      const response = await fetch(`${base}/realtime/v1/api${path}`, {
         ...init,
         headers: {
           apikey: anonKey,
