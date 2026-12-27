@@ -17,7 +17,7 @@ import { ResponseError, ResponseFailure } from '@/types'
 export { isResponseOk } from './isResponseOk'
 
 const PROJECT_ITSELF =
-  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches|services))?\/?(\?.*)?$/
+  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|transfer(\/preview)?|status|api|api-keys|settings|databases|connection|branches|services))?\/?(\?.*)?$/
 
 // Purpose of this apiWrapper is to function like a global catchall for ANY errors
 // It's a safety net as the API service should never drop, nor fail

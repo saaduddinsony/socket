@@ -11,6 +11,7 @@ import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/Del
 import { General } from '@/components/interfaces/Settings/General/General'
 import { PauseStackProjectPanel } from '@/components/interfaces/Settings/General/PauseStackProjectPanel'
 import { ProjectServicesPanel } from '@/components/interfaces/Settings/General/ProjectServicesPanel'
+import { MoveProjectPanel } from '@/components/interfaces/Settings/General/TransferProjectPanel/MoveProjectPanel'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
@@ -37,6 +38,7 @@ const ProjectSettings: NextPageWithLayout = () => {
         <General />
         <ProjectServicesPanel />
         <PauseStackProjectPanel />
+        {!isBranch && <MoveProjectPanel />}
         {!isBranch && <DeleteProjectPanel />}
       </PageContainer>
     </>
