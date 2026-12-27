@@ -361,7 +361,7 @@ services:
 
   # pg-meta service routes (for dashboard database management)
   - name: meta
-    url: http://meta:8080
+    url: http://meta-internal:8080
     routes:
       - name: meta-route
         paths:

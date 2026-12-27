@@ -80,6 +80,37 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
 echo "/rest/v1/ 200 with the service key, 403 with the public key"
 
+step "An access token works for the Supabase CLI and AI tools, and only reads"
+answer=$(studio POST /api/platform/profile/access-tokens '{"name":"stack check"}')
+[ "$(status_of "$answer")" = 201 ] || fail "creating an access token answered $(status_of "$answer")"
+token_id=$(body_of "$answer" | json 'd["id"]')
+token=$(body_of "$answer" | json 'd["token"]')
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code without a token, expected 401"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $service" "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code with the service key, expected 401"
+cli_ref=$(curl -sS -H "Authorization: Bearer $token" "$base/v1/projects" |
+  json 'next(p["ref"] for p in d if p["socket_ref"] == "default")')
+code=$(curl -sS -o "$work/types" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects/$cli_ref/types/typescript")
+[ "$code" = 200 ] && grep -q 'export type Database' "$work/types" || fail "generated types answered $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -d '{"query":"create table public.stack_check_refused (id int)"}' "$base/v1/projects/$cli_ref/database/query")
+[ "$code" = 400 ] || fail "a read-only token's write answered $code, expected 400"
+mcp() {
+  curl -sS -o "$work/mcp" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/mcp$1"
+}
+code=$(mcp '')
+[ "$code" = 200 ] && grep -q execute_sql "$work/mcp" || fail "/mcp answered $code with a token"
+code=$(mcp '?read_only=false')
+[ "$code" = 403 ] || fail "/mcp let a read-only token ask for writing ($code), expected 403"
+answer=$(studio DELETE "/api/platform/profile/access-tokens/$token_id")
+[ "$(status_of "$answer")" = 200 ] || fail "deleting the token answered $(status_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects")
+[ "$code" = 401 ] || fail "a deleted token still answered $code"
+echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -175,6 +206,9 @@ else
   pipeline=
   echo "private addresses are refused; set SOCKET_PIPELINES_PRIVATE_ADDRESSES=on to check a whole pipeline"
 fi
+
+step "Services that ask for no key are out of reach of the project's database"
+"$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"

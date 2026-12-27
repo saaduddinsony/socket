@@ -10,6 +10,8 @@ import type { ResponseError, UseCustomMutationOptions } from '@/types'
 
 export type OrganizationCreateVariables = {
   name: string
+  /** Self-hosted only: the slug to give the organization. Without it the server makes one. */
+  slug?: string
   kind?: string
   size?: string
   tier: 'tier_payg' | 'tier_pro' | 'tier_free' | 'tier_team' | 'tier_enterprise' | 'tier_platform'
@@ -21,6 +23,7 @@ export type OrganizationCreateVariables = {
 
 export async function createOrganization({
   name,
+  slug,
   kind,
   size,
   tier,
@@ -32,6 +35,7 @@ export async function createOrganization({
   const { data, error } = await post('/platform/organizations', {
     body: {
       name,
+      ...(slug ? { slug } : {}),
       kind,
       size,
       tier,

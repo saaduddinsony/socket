@@ -1,0 +1,42 @@
+name: Feedback or bug report
+description: Tell us what did not work, or what would make Socket better.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Anyone on the internet can read what you write here.
+
+        - Do not paste API keys, passwords, connection strings or tokens. If one has been posted anywhere, replace it on your server.
+        - Do not paste your users' data (emails, names, rows from your tables). Describe it instead.
+        - Leave your server's address out unless it is needed, and blur it in screenshots.
+        - Found a security problem? Do not write it here. Use [Report a security problem privately](https://github.com/saaduddinsony/socket/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+      description: For a bug, say what you did, what you expected and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Socket version
+      description: Shown under Organization settings, Updates.
+      placeholder: 0.9.2
+  - type: dropdown
+    id: host
+    attributes:
+      label: How is Socket installed?
+      options:
+        - install.sh on my own server
+        - Dokploy
+        - Coolify
+        - OpenShip
+        - Other
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send
+      options:
+        - label: I checked that this report holds no keys, passwords or personal data.
+          required: true

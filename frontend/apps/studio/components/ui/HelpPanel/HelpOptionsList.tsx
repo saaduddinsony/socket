@@ -34,6 +34,8 @@ export const HelpOptionsList = ({
   const include = (id: HelpOptionId): boolean => {
     if (id === 'assistant') return !!projectRef && aiAssistantEnabled
     if (id === 'support') return isPlatform
+    // Self-hosted docs are the repository, which has no troubleshooting guide to link to.
+    if (id === 'troubleshooting') return isPlatform
     return true
   }
 
@@ -51,7 +53,7 @@ export const HelpOptionsList = ({
                 icon={<AiIconAnimation allowHoverEffect size={14} />}
                 onClick={onAssistantClick}
               >
-                Powabase Assistant
+                Assistant
               </ButtonGroupItem>
             )
           case 'docs':

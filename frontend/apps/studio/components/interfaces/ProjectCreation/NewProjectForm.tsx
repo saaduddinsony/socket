@@ -4,6 +4,7 @@ import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
 import { ComputeUpgradeUpsell } from '@/components/interfaces/Billing/ComputeUpgradeUpsell'
+import { FollowingIdField } from '@/components/ui/FollowingIdField'
 import Panel from '@/components/ui/Panel'
 import { COMPUTE_TIERS, ComputeTierId, PlanTierId } from '@/data/billing/compute-tiers.display'
 import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creation-eligibility-query'
@@ -99,7 +100,7 @@ export const NewProjectForm = ({
       : 'Upgrade to a paid plan to create more projects.'
 
   const [projectName, setProjectName] = useState('')
-  // The ID follows the name until it is typed by hand. Emptying the field hands it back to the name.
+  // The ID follows the name until it is edited by hand
   const [typedProjectId, setTypedProjectId] = useState<string | null>(null)
   const projectId = typedProjectId ?? suggestProjectId(projectName)
   const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
@@ -235,20 +236,17 @@ export const NewProjectForm = ({
             {!IS_PLATFORM && (
               <div className="space-y-1">
                 <Label_Shadcn_ htmlFor="projectId">Project ID</Label_Shadcn_>
-                <Input_Shadcn_
+                <FollowingIdField
                   id="projectId"
-                  className="font-mono"
-                  placeholder="my-project"
+                  label="Project ID"
                   value={projectId}
+                  following={typedProjectId === null}
+                  invalid={!!projectIdError}
                   maxLength={PROJECT_ID_MAX_LENGTH}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={!!projectIdError}
+                  clean={cleanProjectIdInput}
                   aria-describedby="projectIdHelp"
-                  onChange={(e) => {
-                    const next = cleanProjectIdInput(e.target.value)
-                    setTypedProjectId(next === '' ? null : next)
-                  }}
+                  onType={setTypedProjectId}
+                  onFollow={() => setTypedProjectId(null)}
                 />
                 {projectIdError ? (
                   <p id="projectIdHelp" className="text-sm text-destructive">
@@ -257,7 +255,7 @@ export const NewProjectForm = ({
                 ) : (
                   <p id="projectIdHelp" className="text-xs text-foreground-light">
                     {projectId
-                      ? `Used in the dashboard address and in the API address: /projects/${projectId}. You can change it later.`
+                      ? `Used in the dashboard address and in the API address: /projects/${projectId}. It follows the name until you edit it, and you can change it later.`
                       : 'Used in the dashboard address and in the API address. Leave it empty and Socket makes one.'}
                   </p>
                 )}

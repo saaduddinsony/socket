@@ -32,8 +32,11 @@ export function getMcpUrl({
   if (projectRef && isPlatform) {
     url.searchParams.set('project_ref', projectRef)
   }
-  if (readonly) {
-    url.searchParams.set('read_only', 'true')
+  if (isPlatform) {
+    if (readonly) url.searchParams.set('read_only', 'true')
+  } else if (!readonly) {
+    // A self-hosted server only reads unless the address says otherwise
+    url.searchParams.set('read_only', 'false')
   }
   if (features.length > 0) {
     url.searchParams.set('features', features.join(','))

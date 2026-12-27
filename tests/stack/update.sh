@@ -122,5 +122,7 @@ note=$(docker exec default-db psql -U postgres -qtAc "select note from public.up
 service=$(env_value SERVICE_ROLE_KEY)
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
+# An update keeps the networks a container had, so ask again after one
+"$(dirname "$0")/internal-only.sh" default-db
 
 printf '\nUpdate with the button works on %s.\n' "$(uname -m)"
