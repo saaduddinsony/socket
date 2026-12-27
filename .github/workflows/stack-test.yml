@@ -11,6 +11,11 @@ on:
         required: false
         type: boolean
         default: false
+      only_update:
+        description: 'Only the move from the published release'
+        required: false
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -20,6 +25,7 @@ jobs:
   stack:
     # "new" is a server set up today. "moved" was set up before Postgres 17 and moves its
     # databases from 15, which is what the update runs on afterwards.
+    if: ${{ !inputs.only_update }}
     name: ${{ matrix.server == 'new' && 'Whole stack' || 'Move to Postgres 17' }} on ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -221,7 +227,7 @@ jobs:
             runner: ubuntu-24.04-arm
             way: redeploy
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
