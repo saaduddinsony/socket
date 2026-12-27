@@ -163,6 +163,13 @@ plt.savefig('/output/sales.png')
 call = {"language": "python", "code": code, "files": [{"bucket": "code-check", "path": "sales.csv"}]}
 print(json.dumps({"message": "use code_execute " + json.dumps(call)}))
 PY
+# A browser asks for compressed answers. A compressed stream would keep the question back
+# until the run is over, so the dashboard has to pass a run on as it is.
+curl -sS -N -m 20 -o /dev/null -D "$work/headers" -b "$jar" -H "Origin: $base" -H 'Accept-Encoding: gzip, br' -H 'Content-Type: application/json' \
+  -d '{"message":"hello"}' "$base/api/platform/project-api/default/agents/$agent/run/stream" || true
+grep -qi '^content-type: text/event-stream' "$work/headers" || fail "the dashboard does not stream a run: $(cat "$work/headers")"
+! grep -qi '^content-encoding' "$work/headers" || fail "the dashboard compresses a run, so a question would not show"
+echo "the dashboard passes a run on as it happens"
 for approved in false true; do
   before=$(docker logs "$runner" 2>&1 | grep -c '^python' || true)
   ai POST "/agents/$agent/run/stream" -H 'Content-Type: application/json' -d @- <"$work/question" >"$work/answer" &

@@ -1597,7 +1597,12 @@ const RunsPage: NextPageWithLayout = () => {
           setReasoningEventTick((t) => t + 1);
         }
       } else if (event.event === "approval_requested") {
-        setPendingApproval({ runId: event.run_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
+        // A run can ask more than once. Only the agent of an orchestration names its own
+        // run in the question; otherwise it is the run that is being shown.
+        const runId = event.run_id ?? streamingRunIdRef.current;
+        if (!runId) return;
+        setApprovalResolved(null);
+        setPendingApproval({ runId, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
       } else if (event.event === "error") {
         // The fetch/stream resolves normally even when the run itself failed
         // server-side — this SSE event is the only signal, so it must restore
@@ -2263,8 +2268,8 @@ const RunsPage: NextPageWithLayout = () => {
                       <div className="flex flex-col items-start">
                         <div className={`max-w-[90%] p-3 rounded-lg border text-sm ${
                           approvalResolved === "approved"
-                            ? "bg-emerald-400/30 border-emerald-300/70 text-white"
-                            : "bg-red-500/40 border-red-300/70 text-white"
+                            ? "bg-emerald-400/10 border-emerald-500/40 text-foreground"
+                            : "bg-red-500/10 border-red-500/40 text-foreground"
                         }`}>
                           {approvalResolved === "approved" ? "✓ Approved" : "✗ Denied"}
                         </div>

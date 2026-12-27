@@ -155,6 +155,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   // Stream SSE (agent-run / copilot-chat) chunk-by-chunk instead of
   // buffering — mirrors the control plane's own `generate()` passthrough.
   if (upstreamContentType?.includes('text/event-stream') && upstream.body) {
+    // Next.js compresses answers, and a compressed stream reaches a browser only when it
+    // is full or over. A run that waits for an approval would then never show its question.
+    res.setHeader('Cache-Control', 'no-cache, no-transform')
+    res.setHeader('X-Accel-Buffering', 'no')
     const reader = upstream.body.getReader()
     try {
       for (;;) {
