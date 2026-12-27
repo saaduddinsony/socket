@@ -35,6 +35,7 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
+
 **Every project gets what the first one has** · **[image]**
 
 - **New: storage settings for every project.** The upload size limit, the S3 access key, the key
