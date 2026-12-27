@@ -738,7 +738,7 @@ if [ -n "$pipeline" ]; then
     sleep 2
   done
   [ "$(status_of "$(studio POST "$pipelines/$pipeline/start-over")")" = 200 ] || fail "starting over failed"
-  wait_for_note "before the backup"
+  wait_for_note "$(notes_body)"
   echo "it stopped, said so, and copied the restored rows"
 fi
 
