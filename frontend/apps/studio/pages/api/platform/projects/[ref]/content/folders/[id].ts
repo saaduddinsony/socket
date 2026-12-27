@@ -1,17 +1,23 @@
 import { paths } from 'api-types'
 import { NextApiRequest, NextApiResponse } from 'next'
 
-import apiWrapper from '@/lib/api/apiWrapper'
+import { savedQueriesRoute } from '@/lib/api/self-hosted/saved-queries'
+import { withoutSql } from '@/lib/api/self-hosted/team/withheld'
 import { getFolders, getSnippets } from '@/lib/api/snippets.utils'
 
-const wrappedHandler = (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
+export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res)
+      return handleGetAll(req, res, queriesOf, seesSql)
     case 'PATCH':
       return handlePatch(req, res)
     default:
@@ -25,12 +31,17 @@ type GetRequestData =
 type GetResponseData =
   paths['/platform/projects/{ref}/content/folders/{id}']['get']['responses']['200']['content']['application/json']
 
-const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetResponseData>) => {
+const handleGetAll = async (
+  req: NextApiRequest,
+  res: NextApiResponse<GetResponseData>,
+  queriesOf: string,
+  seesSql: boolean
+) => {
   const params = req.query as GetRequestData
   const folderId = (req.query.id as string) ?? null
 
-  const folders = await getFolders(folderId)
-  const { cursor, snippets } = await getSnippets({
+  const folders = await getFolders(queriesOf, folderId)
+  const { cursor, snippets } = await getSnippets(queriesOf, {
     searchTerm: params?.name,
     cursor: params?.cursor,
     folderId: folderId,
@@ -39,7 +50,10 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetRespons
     sortOrder: params?.sort_order,
   })
 
-  return res.status(200).json({ data: { folders: folders, contents: snippets }, cursor })
+  return res.status(200).json({
+    data: { folders: folders, contents: seesSql ? snippets : withoutSql(snippets) },
+    cursor,
+  })
 }
 
 type PatchResponseData =
@@ -49,5 +63,3 @@ const handlePatch = async (req: NextApiRequest, res: NextApiResponse<PatchRespon
   // Platform specific endpoint
   return res.status(200).json({} as never)
 }
-
-export default wrappedHandler

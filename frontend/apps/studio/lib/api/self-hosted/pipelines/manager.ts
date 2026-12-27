@@ -82,7 +82,7 @@ async function freeDiskBytes() {
  * The stack of a project. 'gone': the project was deleted. 'paused': its database is stopped.
  * Throws when that cannot be told right now.
  */
-async function stackOf(ref: string): Promise<ProjectStack | 'gone' | 'paused'> {
+export async function stackOf(ref: string): Promise<ProjectStack | 'gone' | 'paused'> {
   if (ref === 'default') return getProjectStack(ref)
   // Asked here and not left to `getProjectStack`: that one falls back to the default project
   // when the question fails, and a pipeline must never read another project's tables

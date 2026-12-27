@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto'
 
+import { CODE_RUNNER_DIR, codeRunnerNames } from '../code-runner.mjs'
 import { envToMap } from '../spec.mjs'
 
 /** A Fernet key: 32 random bytes in URL-safe base64. */
@@ -52,6 +53,7 @@ function serviceEnv(ctx, source) {
   // Files go through the gateway with this project's key, so they land in its storage
   env.set('SUPABASE_URL', ctx.gatewayUrl)
   if (env.get('STORAGE_PUBLIC_URL')) env.set('STORAGE_PUBLIC_URL', ctx.publicUrl)
+  env.set('SOCKET_PUBLIC_URL', ctx.publicUrl)
   env.set('CELERY_BROKER_URL', queue)
   env.set('CELERY_RESULT_BACKEND', queue)
   // Provider keys saved in this project are locked with this project's key
@@ -80,12 +82,18 @@ export default {
   containers(ctx) {
     const api = ctx.base['project-api']
     const worker = ctx.base['project-worker']
-    const indexes = (source) => ({ Binds: [`${ctx.resource('ai-indexes')}:${indexPath(source)}`] })
+    const folders = (source) => ({
+      Binds: [
+        `${ctx.resource('ai-indexes')}:${indexPath(source)}`,
+        // Empty until the project's code runner is switched on, which is a container of its own
+        `${codeRunnerNames(ctx.ref).volume}:${CODE_RUNNER_DIR}:ro`,
+      ],
+    })
     return [
       // A queue of its own: a job of one project is never handed to another project's worker
       queueContainer(ctx),
-      ctx.copy('ai-api', api, serviceEnv(ctx, api), indexes(api)),
-      ctx.copy('ai-worker', worker, serviceEnv(ctx, worker), indexes(worker)),
+      ctx.copy('ai-api', api, serviceEnv(ctx, api), folders(api)),
+      ctx.copy('ai-worker', worker, serviceEnv(ctx, worker), folders(worker)),
     ]
   },
 

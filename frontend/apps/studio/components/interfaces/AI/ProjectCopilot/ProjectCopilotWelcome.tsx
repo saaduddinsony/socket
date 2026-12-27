@@ -37,8 +37,8 @@ export const ProjectCopilotWelcomeBody = ({
 
       <div className="flex flex-col gap-y-1">
         <p className="text-sm text-foreground-light">
-          👋 Welcome to your Socket project. I&apos;m your Project Copilot — I can walk you
-          through the app, write queries, manage tables, and execute actions on your behalf.
+          👋 Welcome to your Socket project. I&apos;m your Project Copilot. I can walk you through
+          the app, list your tables and give you statements to start from.
         </p>
       </div>
 
@@ -91,7 +91,7 @@ export const ProjectCopilotWelcomeBody = ({
       </div>
 
       <p className="text-sm text-foreground-light">
-        Or just ask me anything below — like “how do I add a source to a knowledge base?”
+        Or ask below, for example “list tables” or “how do I connect?”
       </p>
     </div>
   )

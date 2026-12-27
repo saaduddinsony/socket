@@ -283,7 +283,10 @@ describe('AI', () => {
       expect(values.API_KEY_ENCRYPTION_KEY).toBe(aiEncryptionKey)
       expect(values.PROJECT_ID).toBe('acmeshop')
       expect(values.SOCKET_AI_SKIP_BACKUP).toBe('yes')
-      expect(item.body.HostConfig.Binds).toEqual(['socket-acmeshop-ai-indexes:/data/sparse_indexes'])
+      expect(item.body.HostConfig.Binds).toEqual([
+        'socket-acmeshop-ai-indexes:/data/sparse_indexes',
+        'socket-acmeshop-code-runner:/run/code-runner:ro',
+      ])
     }
     expect(worker.body.Cmd).toEqual(['celery'])
   })

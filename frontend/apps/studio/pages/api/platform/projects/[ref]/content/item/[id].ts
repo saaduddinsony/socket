@@ -1,29 +1,44 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
-import apiWrapper from '@/lib/api/apiWrapper'
 import { getSavedContent } from '@/lib/api/self-hosted/saved-content'
+import { savedQueriesRoute } from '@/lib/api/self-hosted/saved-queries'
 import { getSnippet } from '@/lib/api/snippets.utils'
 
-const wrappedHandler = (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
+export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res)
+      return handleGetAll(req, res, queriesOf, seesSql)
     default:
       res.setHeader('Allow', ['GET'])
       res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
   }
 }
 
-const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
+const handleGetAll = async (
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) => {
   try {
     const saved = await getSavedContent(req.query.ref as string, req.query.id as string)
     if (saved) return res.status(200).json(saved)
 
-    const snippet = await getSnippet(req.query.id as string)
+    const snippet = await getSnippet(queriesOf, req.query.id as string)
+    if (!seesSql) {
+      return res
+        .status(403)
+        .json({ message: 'Opening a saved query needs the Developer role for this project.' })
+    }
 
     return res.status(200).json(snippet)
   } catch (error) {
@@ -33,5 +48,3 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(500).json({ data: null, error: { message: 'Internal Server Error' } })
   }
 }
-
-export default wrappedHandler

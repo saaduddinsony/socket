@@ -3,7 +3,6 @@ import { compact } from 'lodash'
 import { NextApiRequest, NextApiResponse } from 'next'
 import { z } from 'zod'
 
-import apiWrapper from '@/lib/api/apiWrapper'
 import { SettingsError } from '@/lib/api/self-hosted/project-settings'
 import {
   deleteSavedContent,
@@ -11,6 +10,8 @@ import {
   listSavedContent,
   saveContent,
 } from '@/lib/api/self-hosted/saved-content'
+import { savedQueriesRoute } from '@/lib/api/self-hosted/saved-queries'
+import { withoutSql } from '@/lib/api/self-hosted/team/withheld'
 import {
   deleteSnippet,
   getSnippets,
@@ -19,19 +20,24 @@ import {
   updateSnippet,
 } from '@/lib/api/snippets.utils'
 
-const wrappedHandler = (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
+export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res)
+      return handleGetAll(req, res, queriesOf, seesSql)
     case 'PUT':
-      return handlePut(req, res)
+      return handlePut(req, res, queriesOf)
 
     case 'DELETE':
-      return handleDelete(req, res)
+      return handleDelete(req, res, queriesOf)
     default:
       res.setHeader('Allow', ['GET', 'PUT', 'DELETE'])
       res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
@@ -56,7 +62,12 @@ const getRequestParamsSchema = z.object({
   sort_order: z.enum(['asc', 'desc']).optional(),
 })
 
-const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetResponseData>) => {
+const handleGetAll = async (
+  req: NextApiRequest,
+  res: NextApiResponse<GetResponseData>,
+  queriesOf: string,
+  seesSql: boolean
+) => {
   const result = getRequestParamsSchema.safeParse(req.query)
 
   if (!result.success) {
@@ -83,7 +94,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetRespons
   }
 
   try {
-    const { cursor, snippets } = await getSnippets({
+    const { cursor, snippets } = await getSnippets(queriesOf, {
       searchTerm: params.name,
       limit: params.limit,
       cursor: params.cursor,
@@ -91,14 +102,14 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse<GetRespons
       sortOrder: params.sort_order,
     })
 
-    return res.status(200).json({ data: snippets, cursor })
+    return res.status(200).json({ data: seesSql ? snippets : withoutSql(snippets), cursor })
   } catch (error) {
     console.error('Error fetching snippets:', error)
     return res.status(500).json({ data: [] })
   }
 }
 
-const handlePut = async (req: NextApiRequest, res: NextApiResponse) => {
+const handlePut = async (req: NextApiRequest, res: NextApiResponse, queriesOf: string) => {
   if (isSavedContentType(req.body?.type)) {
     try {
       return res.status(200).json(await saveContent(req.query.ref as string, req.body))
@@ -109,7 +120,7 @@ const handlePut = async (req: NextApiRequest, res: NextApiResponse) => {
   }
   try {
     const updates = req.body
-    const updatedSnippet = await updateSnippet(updates.id, updates)
+    const updatedSnippet = await updateSnippet(queriesOf, updates.id, updates)
     return res.status(200).json(updatedSnippet)
   } catch (error: any) {
     if (error instanceof Error && error.message.includes('not found')) {
@@ -122,7 +133,7 @@ const handlePut = async (req: NextApiRequest, res: NextApiResponse) => {
       }
 
       try {
-        const savedSnippet = await saveSnippet(data)
+        const savedSnippet = await saveSnippet(queriesOf, data)
         return res.status(200).json(savedSnippet)
       } catch (error) {
         console.error('Error creating snippet:', error)
@@ -138,7 +149,7 @@ const snippetIdsSchema = z
   .transform((val) => compact(val.split(',').map((id) => id.trim())))
   .pipe(z.array(z.string().uuid()).nonempty())
 
-const handleDelete = async (req: NextApiRequest, res: NextApiResponse) => {
+const handleDelete = async (req: NextApiRequest, res: NextApiResponse, queriesOf: string) => {
   const { ids } = req.query
 
   const result = snippetIdsSchema.safeParse(ids)
@@ -151,7 +162,7 @@ const handleDelete = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
     const deleted = await deleteSavedContent(req.query.ref as string, snippetIds)
     for (const id of snippetIds.filter((id) => !deleted.includes(id))) {
-      await deleteSnippet(id)
+      await deleteSnippet(queriesOf, id)
     }
     res.setHeader('Content-Type', 'application/json')
     return res.status(200).send(snippetIds.map((id) => ({ id })))
@@ -160,5 +171,3 @@ const handleDelete = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(500).json({ error: 'Failed to delete snippets' })
   }
 }
-
-export default wrappedHandler

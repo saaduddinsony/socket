@@ -10,6 +10,29 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.3
+
+Fixed:
+
+- Deleting an agent with a database tool failed, because the service is no superuser and had not given
+  itself the rights of the agent's login before it removed that login.
+
+## 0.15.0-socket.2
+
+New:
+
+- `code_execute` runs programs in the project's code runner (`code-runner/`), over a socket file
+  that only this project's AI service has. It takes `files` from the project's storage, read as
+  the caller of the run, and keeps what a program wrote in the private bucket `agent-files`, or in
+  `agent-files-private` when the project has a public one with the first name.
+- An agent asks a person before every program, unless `ask_first` is `false` on the tool.
+- An agent's query reaches Postgres as it was written, with its colons and percent signs.
+
+Different from before:
+
+- `CODE_SANDBOX_URL` and `CODE_SANDBOX_API_KEY` are gone. Socket never set them.
+- A supervisor can no longer be given `code_execute`: it has no way to ask. Give it to an agent.
+
 ## 0.15.0-socket.1
 
 New:

@@ -66,6 +66,30 @@ describe('health checks', () => {
     ).toEqual([])
   })
 
+  it('tells of a pipeline that does not send for minutes, or stopped, without its error', () => {
+    const pipeline = (
+      minutes: number,
+      state: 'failing' | 'locked' | 'ended' = 'failing',
+      project = 'default'
+    ) => ({
+      pipelines: [{ id: 'p1', name: 'Reports', project, state, since: NOW - minutes * 60000 }],
+    })
+    expect(evaluateChecks(pipeline(2), NOW)).toEqual([])
+    expect(evaluateChecks(pipeline(6), NOW)).toMatchObject([
+      { key: 'pipelines:p1:failing', severity: 'warning', projectRef: null },
+    ])
+    expect(evaluateChecks(pipeline(0, 'ended', 'abc'), NOW)).toMatchObject([
+      { key: 'pipelines:p1:ended', severity: 'critical', projectRef: 'abc' },
+    ])
+    expect(evaluateChecks(pipeline(0, 'locked'), NOW)).toMatchObject([
+      { severity: 'warning', detail: expect.stringContaining('enter it again') },
+    ])
+    // Studio restarted in between: the problem goes on
+    const openKeys = new Set(['pipelines:p1:failing'])
+    expect(evaluateChecks({ ...pipeline(0), openKeys }, NOW)).toHaveLength(1)
+    expect(checksThatRan({ pipelines: [] })).toEqual(['pipelines'])
+  })
+
   it('tells of a joined server that is away for minutes, and more loudly when projects are on it', () => {
     const away = (minutes: number, projects: number) => ({
       awayServers: [

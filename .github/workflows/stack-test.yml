@@ -1,9 +1,16 @@
 name: Stack test (x86 and ARM)
 
 # Starts the whole stack on a real x86 machine and a real ARM machine and does what a
-# client does on day one. Started by hand: it takes about 25 minutes per machine.
+# client does on day one. Started by hand: it takes about an hour per machine. The short one
+# takes about 25 minutes, for a small change on top of a commit that passed the whole test.
 on:
   workflow_dispatch:
+    inputs:
+      short:
+        description: 'Short: a new server with projects and people, and the move from the published release'
+        required: false
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -18,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        server: [new, moved]
+        server: ${{ fromJSON(inputs.short && '["new"]' || '["new", "moved"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 100
     steps:
@@ -52,6 +59,10 @@ jobs:
       - name: Build the AI image for this machine
         run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
 
+      # Not part of the stack: a server gets it when someone switches it on
+      - name: Build the code runner for this machine
+        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)" code-runner
+
       - name: Create .env with fresh secrets
         run: |
           cp .env.example .env
@@ -81,11 +92,13 @@ jobs:
         run: tests/stack/check.sh
 
       - name: Use every way to sign in that the dashboard can switch on
+        if: ${{ !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/sign-in.sh
 
       - name: Read everything a read-only login can see
+        if: ${{ !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/read-only.sh
@@ -96,14 +109,14 @@ jobs:
         run: tests/stack/team.sh
 
       - name: Check what used to work on the first project only
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/every-project.sh
 
       # What apps may rely on, on the first project and on another one
       - name: Run the contract tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/contract.sh
@@ -111,10 +124,19 @@ jobs:
       # A stand-in answers for the model provider, so no key is needed
       # Also after a failure above, which says nothing about the AI service
       - name: Ask about a PDF and check the page the answer names
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/ai.sh
+
+      - name: Let an agent run programs, and send programs that try to get out
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: |
+          node --test code-runner/tests/parts.test.mjs
+          tests/stack/code.sh
+
       - name: Move databases with real data from Postgres 15 to 17, and back
         if: matrix.server == 'moved'
         env:
@@ -135,12 +157,14 @@ jobs:
 
       # The same steps as the Update button, with this checkout as the release
       - name: Install an update from the dashboard
+        if: ${{ !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/update.sh
 
       # Against a throwaway S3 server, with the settings volume lost on the way
       - name: Move the stored files to S3 and back
+        if: ${{ !inputs.short }}
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/outside-s3.sh

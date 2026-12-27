@@ -354,6 +354,15 @@ class TestEndUserRuns:
         with pytest.raises(Exception, match="read-only"):
             _raw(_user(USER_A), agent_id, "SELECT nextval('agent_sql_notes_id_seq')")
 
+    def test_colons_and_percent_signs_reach_postgres_as_written(self, agent_id):
+        rows = _query(
+            _user(USER_A),
+            agent_id,
+            r"SELECT ':a \:b 50%s'::text AS x, 7 % 4 AS y",
+            ["agent_sql_notes"],
+        )
+        assert rows == [{"x": r":a \:b 50%s", "y": 3}]
+
     def test_statement_and_lock_timeouts_are_set(self, agent_id):
         rows = _raw(
             _user(USER_A),
@@ -565,6 +574,22 @@ class TestAgentLoginLifecycle:
         _sync(agent, read=["agent_sql_orders"])
         _forget_agent(agent)
         assert not _role_exists(agent_sql.agent_role_name(agent))
+
+    def test_a_service_without_superuser_rights_can_drop_the_login_it_made(self, project_db):
+        # As on a server, where the service signs in as ``postgres``
+        role = agent_sql.agent_role_name(str(uuid.uuid4()))
+        with db.engine.connect() as conn:
+            transaction = conn.begin()
+            conn.execute(text("CREATE ROLE agent_sql_service CREATEROLE"))
+            conn.execute(text("CREATE TABLE public.agent_sql_mine (id int)"))
+            conn.execute(text("ALTER TABLE public.agent_sql_mine OWNER TO agent_sql_service"))
+            conn.execute(text("SET LOCAL ROLE agent_sql_service"))
+            conn.execute(text(f"CREATE ROLE {role} LOGIN"))
+            conn.execute(text(f"GRANT SELECT ON public.agent_sql_mine TO {role}"))
+            agent_sql._drop_role(conn, role)
+            left = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role})
+            assert left.first() is None
+            transaction.rollback()
 
     def test_a_sync_for_a_deleted_agent_does_not_recreate_its_login(self, project_db):
         agent = str(uuid.uuid4())  # no ai.agents row: deleted between tool load and sync

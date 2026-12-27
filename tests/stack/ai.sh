@@ -139,6 +139,49 @@ grep -q 'warranty of 60 months' "$work/dump" || fail "the database does not hold
 ! grep -qF "$run_key" "$work/dump" || fail "the key of the run is in the database"
 echo "the key of the run was used, and is in no answer, log or table"
 
+step "The dashboard passes a run on as it happens"
+# A browser asks for compressed answers. A compressed stream reaches it only when the run is
+# over, so a run that waits for an approval would never show its question. The run itself
+# fails, because the key is made up, but what counts here is how its answer is sent.
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+base=${SOCKET_URL:-http://localhost:8000}
+login=$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
+  "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")
+curl -sSf -o /dev/null -c "$work/cookies" -H 'Content-Type: application/json' -d "$login" "$base/api/self-hosted/sign-in" || fail "sign-in"
+curl -sS -N -m 20 -o /dev/null -D "$work/headers" -b "$work/cookies" -H "Origin: $base" -H 'Accept-Encoding: gzip, br' \
+  -H 'Content-Type: application/json' -d '{"message":"hello","provider_keys":{"openai":"stack-check-made-up-key"}}' \
+  "$base/api/platform/project-api/default/agents/$agent/run/stream" || true
+grep -qi '^content-type: text/event-stream' "$work/headers" || fail "it does not stream a run: $(cat "$work/headers")"
+! grep -qi '^content-encoding' "$work/headers" || fail "it compresses a run, so a question would not show"
+echo "not compressed, and not held back"
+
+step "Deleting an agent that may read tables takes the agent and its login, and nothing else"
+sql() { docker exec default-db psql -X -U postgres -qtAc "$1"; }
+login_of() { echo "powabase_agent_${1//-/}"; }
+has_login() { sql "select count(*) from pg_roles where rolname = '$(login_of "$1")'"; }
+reads() { sql "select has_table_privilege('$(login_of "$1")', 'public.stack_check_shelf', 'select')"; }
+sql "create table public.stack_check_shelf (id int); insert into public.stack_check_shelf values (1), (2), (3)"
+tables=$(sql "select string_agg(oid::text, ',' order by oid) from pg_class where relkind in ('r', 'p', 'v', 'S')")
+for who in reader stays; do
+  made=$(post /agents "{\"name\":\"Reads tables, $who\",\"model\":\"gpt-4o-mini\",\"system_prompt\":\"-\"}" | json 'd["id"]')
+  post "/agents/$made/tools" '{"tool_type":"builtin","tool_name":"database_query","config_override":{"schemas":{"public":["stack_check_shelf"]}}}' >/dev/null
+  [ "$(has_login "$made") $(reads "$made")" = "1 t" ] || fail "the agent has no login for its tables"
+  printf -v "$who" %s "$made"
+done
+# A conversation that somebody had with it
+sql "insert into ai.agent_sessions (id, session_id, agent_id) values (gen_random_uuid(), 'sess_shelf', '$reader');
+  insert into ai.agent_runs (id, run_id, session_id) select gen_random_uuid(), 'run_shelf', id from ai.agent_sessions where session_id = 'sess_shelf'"
+answer=$(ai DELETE "/agents/$reader")
+[ "$(has_login "$reader") $(sql "select count(*) from ai.agents where id = '$reader'")" = "0 0" ] || fail "the agent or its login is still there: $answer"
+[ "$(sql "select count(*) from public.stack_check_shelf")" = 3 ] || fail "rows of its table are gone"
+[ "$(sql "select string_agg(oid::text, ',' order by oid) from pg_class where relkind in ('r', 'p', 'v', 'S')")" = "$tables" ] || fail "a table is gone or new"
+[ "$(has_login "$stays") $(reads "$stays")" = "1 t" ] || fail "another agent can no longer read the table"
+[ "$(sql "select count(*) from ai.agent_runs where run_id = 'run_shelf'")" = 1 ] || fail "its saved run is gone"
+ai DELETE "/agents/$stays" >/dev/null
+[ "$(has_login "$stays")" = 0 ] || fail "the login of the second agent is still there"
+sql "delete from ai.agent_sessions where session_id = 'sess_shelf'; drop table public.stack_check_shelf"
+echo "gone, with its login. The table, the other agent and the saved run are as they were"
+
 step "Clean up"
 ai DELETE "/orchestrations/$orchestration" >/dev/null
 ai DELETE "/agents/$agent" >/dev/null

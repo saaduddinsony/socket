@@ -10,7 +10,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
 
-  const { id } = req.query
+  const { id, ref } = req.query
   const branchId = Array.isArray(id) ? id[0] : id || ''
   const { custom_domain } = req.body || {}
 
@@ -23,7 +23,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    await updateSocketBranchDomain(branchId, custom_domain)
+    if (!(await updateSocketBranchDomain(ref as string, branchId, custom_domain))) {
+      return res.status(404).json({ error: { message: 'Branch not found' } })
+    }
     return res.status(200).json({
       success: true,
       message: 'Custom domain updated',

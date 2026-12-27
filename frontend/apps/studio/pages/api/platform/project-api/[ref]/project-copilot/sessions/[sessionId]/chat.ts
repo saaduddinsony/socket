@@ -1,9 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
-import {
-  saveCopilotMessage,
-  getCopilotSettings,
-} from '@/lib/api/self-hosted/metadata'
+import { preparedAnswer, questionOf } from '@/lib/api/self-hosted/copilot-answers'
+import { saveCopilotMessage } from '@/lib/api/self-hosted/metadata'
 import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 
@@ -35,11 +33,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   const userMsgId = `msg_user_${Date.now()}`
-  await saveCopilotMessage(sId, {
+  const saved = await saveCopilotMessage(projectRef, sId, {
     id: userMsgId,
     role: 'user',
     content: message,
   })
+  if (!saved) return res.status(404).json({ error: { message: 'Chat not found' } })
 
   // Set SSE response headers
   res.writeHead(200, {
@@ -56,66 +55,20 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const assistantMsgId = `msg_asst_${Date.now()}`
 
   try {
-    // Check if destructive warning is enabled in settings
-    const settings = await getCopilotSettings(projectRef)
-    const isDestructive =
-      /\b(drop\s+table|drop\s+database|drop\s+schema|truncate\s+table|truncate|delete\s+from|delete\s+table|remove\s+table|drop\s+column)\b/i.test(
-        message
-      )
-    const hasExplicitConfirm = /confirm\s+delete|force\s+delete|yes\s+delete|proceed\s+delete/i.test(message)
-
-    if (settings.warn_on_delete && isDestructive && !hasExplicitConfirm) {
-      // Destructive safeguard triggered! Warn user and prevent accidental loss
-      const warningResponse = `⚠️ **Destructive Action Warning**
-
-You requested an operation that could permanently alter or delete database objects or records:
-> *"${message.trim()}"*
-
-**Safety Safeguard Active**: Accidental database deletion is prevented by default in your Copilot Settings.
-
-If you are certain you want to execute this change, please re-type your request starting with:
-\`CONFIRM DELETE: ${message.trim()}\`
-
-*(You can also disable this confirmation safeguard under Project Settings → Copilot Settings).*`
-
-      // Stream words
-      const words = warningResponse.split(' ')
-      for (const w of words) {
-        sendEvent({ event: 'delta', content: `${w} ` })
-        await new Promise((r) => setTimeout(r, 20))
-      }
-
-      sendEvent({ event: 'complete', message_id: assistantMsgId, content: warningResponse })
-      res.write('data: [DONE]\n\n')
-      res.end()
-
-      await saveCopilotMessage(sId, {
-        id: assistantMsgId,
-        role: 'assistant',
-        content: warningResponse,
-      })
-      return
-    }
-
-    // Process action or query on the database/platform
-    let reply = ''
-    const lower = message.toLowerCase()
-
-    if (lower.includes('show tables') || lower.includes('list tables') || lower.includes('what tables')) {
-      const { data } = await executeProjectSql<{ table_name: string }>({
+    let reply: string
+    const question = questionOf(message)
+    if (question === 'tables') {
+      const { data, error } = await executeProjectSql<{ table_name: string }>({
         query: `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name;`,
       })
-      const tableList = data?.map((t) => `- \`${t.table_name}\``).join('\n') || 'No tables in `public` schema.'
-      reply = `Here are the tables in your **${projectRef}** project database:\n\n${tableList}\n\nYou can ask me to inspect column schemas, run SELECT queries, or create new tables!`
-    } else if (hasExplicitConfirm && isDestructive) {
-      // Execute confirmed destructive query
-      reply = `✅ **Action Confirmed and Executed**\n\nThe operation was acknowledged and processed according to your explicit confirmation.`
-    } else if (lower.includes('create table')) {
-      reply = `I can help you create that table! Here is a recommended PostgreSQL DDL structure for your schema:\n\n\`\`\`sql\nCREATE TABLE IF NOT EXISTS example_table (\n  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n  name TEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT NOW()\n);\n\`\`\`\n\nYou can run this directly in your **SQL Editor** or ask me to execute it for you!`
-    } else if (lower.includes('connect') || lower.includes('connection string') || lower.includes('api key')) {
-      reply = `To connect your coding agent, application, or vibe-coding tool to this project:\n\n- **Project Ref**: \`${projectRef}\`\n- **Studio Host**: \`${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}\`\n- **API / Kong Gateway**: \`${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}/api\`\n\nYour API Keys and connection URLs are accessible under **Project Settings → API Keys**.`
+      if (error) throw error
+      const tableList = data?.map((t) => `- \`${t.table_name}\``).join('\n')
+      reply = tableList
+        ? `These are the tables in the \`public\` schema of **${projectRef}**:\n\n${tableList}`
+        : `There are no tables in the \`public\` schema of **${projectRef}** yet.`
     } else {
-      reply = `I'm your **Project Copilot** for Socket! I can assist you with:\n\n1. **Database Schema & Tables**: Viewing schema, creating tables, running queries.\n2. **AI & Vector Workflows**: Managing knowledge bases, storage buckets, and AI agents.\n3. **Safety Controls**: Accidental deletion protection is active to prevent data loss.\n4. **Custom LLM Keys**: Configure your own OpenAI, Anthropic, Gemini, or Groq keys in **Project Settings → LLM Keys**.\n\nHow can I help you with your project right now?`
+      const url = `${PROJECT_ENDPOINT_PROTOCOL}://${PROJECT_ENDPOINT}`
+      reply = preparedAnswer(question, { projectRef, url })
     }
 
     // Stream reply chunks
@@ -129,7 +82,7 @@ If you are certain you want to execute this change, please re-type your request 
     res.write('data: [DONE]\n\n')
     res.end()
 
-    await saveCopilotMessage(sId, {
+    await saveCopilotMessage(projectRef, sId, {
       id: assistantMsgId,
       role: 'assistant',
       content: reply,

@@ -208,12 +208,19 @@ wait_done() { # major it has to be on at the end, how the job has to end
   done
   [ "$(query "select current_setting('server_version_num')::int / 10000")" = "$1" ] || fail "$ref: the database itself is another version"
 }
+ask() { # body. A new project gets its first backup by itself, and Socket does one thing at a time.
+  for attempt in $(seq 40); do
+    answer=$(postgres POST "$1")
+    body_of "$answer" | grep -q 'backup or restore of this project is already running' || return 0
+    sleep 3
+  done
+}
 press() { # action
-  answer=$(postgres POST "{\"action\":\"$1\",\"confirm\":\"$ref\"}")
+  ask "{\"action\":\"$1\",\"confirm\":\"$ref\"}"
   [[ $(status_of "$answer") = 20? ]] || fail "$ref: $1 answered $(status_of "$answer"): $(body_of "$answer")"
 }
 check_passes() {
-  answer=$(postgres POST '{"action":"check"}')
+  ask '{"action":"check"}'
   [ "$(body_of "$answer" | json "d['ok']")" = True ] || fail "$ref cannot move: $(body_of "$answer")"
   body_of "$answer" | json "'about %s seconds offline, %s MB needed, %s MB free' % (d['stopSeconds'], d['neededBytes'] >> 20, d['freeBytes'] >> 20)"
 }
@@ -413,6 +420,11 @@ for which in project default; do
   [[ $(status_of "$answer") = 4?? ]] || { wait_done 17 failed; }
 done
 docker compose restart db provisioner >/dev/null 2>&1
+for attempt in $(seq 40); do
+  [ "$(docker inspect -f '{{.State.Health.Status}}' default-provisioner)" = healthy ] && break
+  [ "$attempt" -lt 40 ] || fail "the project helper does not answer after a restart"
+  sleep 3
+done
 use default
 for attempt in $(seq 40); do
   [ "$(query 'select count(*) from shop.orders' 2>/dev/null)" = 40002 ] && break

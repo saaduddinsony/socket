@@ -66,6 +66,11 @@ export function openDestination(
 export class PipelineRunner {
   state: PipelineState = 'starting'
   message: string | null = null
+  /**
+   * When it last stopped getting further, in milliseconds; null while it does. A try that
+   * hands over the same changes again and breaks off at the same place is no way further.
+   */
+  failingSince: number | null = null
   /** Bytes of changes the database keeps for this pipeline, as last seen */
   waitingBytes: number | null = null
   readonly row: PipelineRow
@@ -74,6 +79,10 @@ export class PipelineRunner {
   private finished: Promise<void> | undefined
   private savedAt = 0
   private isDirty = false
+  /** Changes handed over since the last place that need not be sent again */
+  private handedOver = 0
+  /** The most of them that a failed try got to */
+  private failedAfter = 0
 
   constructor(private options: RunnerOptions) {
     this.row = { ...options.row, copied: { ...options.row.copied } }
@@ -96,7 +105,6 @@ export class PipelineRunner {
   private async run() {
     let failures = 0
     while (!this.signal.aborted) {
-      const before = this.row.changes_sent
       try {
         await this.session()
         break
@@ -108,10 +116,12 @@ export class PipelineRunner {
           await this.save({ phase: 'ended', message: this.message }).catch(() => {})
           return
         }
-        // Progress since the last failure means this is a new problem
-        failures = this.row.changes_sent > before ? 1 : failures + 1
+        // Further than at the last failure means this is a new problem
+        failures = this.failingSince === null ? 1 : failures + 1
         this.state = 'retrying'
         this.message = describeError(error)
+        this.failingSince ??= Date.now()
+        this.failedAfter = Math.max(this.failedAfter, this.handedOver)
         await this.saveProgress(true).catch(() => {})
         await this.sleep(Math.min(MAX_WAIT_MS, 1000 * 2 ** Math.min(failures, 6)))
       }
@@ -122,6 +132,7 @@ export class PipelineRunner {
   private async session() {
     const { row, options } = this
     if (this.state !== 'retrying') this.state = 'starting'
+    this.handedOver = 0
     const source = await connectSource(options.stack, this.signal).catch((error) => {
       throw new Error(`The project's own database did not answer: ${error?.message ?? error}`)
     })
@@ -201,7 +212,7 @@ export class PipelineRunner {
         await copyTable(source, table, start, async (changes) => {
           this.throwIfStopped()
           await destination.write(changes)
-          this.succeeded('copying')
+          this.succeeded('copying', changes.length)
           row.copied[key].rows += changes.length
           await this.saveProgress()
         })
@@ -210,6 +221,7 @@ export class PipelineRunner {
         row.copied[key] = { rows: 0, done: false }
       }
       row.copied[key].done = true
+      this.gotFurther()
       this.isDirty = true
       await this.saveProgress(true)
     }
@@ -230,6 +242,7 @@ export class PipelineRunner {
         await advanceSlot(source, row.id, reached)
         done = reached
       }
+      this.gotFurther()
       this.succeeded('running')
       await this.measure(source)
       await this.saveProgress()
@@ -239,15 +252,24 @@ export class PipelineRunner {
 
   private async send(destination: Destination, changes: Change[]) {
     await destination.write(changes)
-    this.succeeded('running')
+    this.succeeded('running', changes.length)
     this.row.changes_sent += changes.length
     const last = changes.at(-1)?.committedAt
     if (last) this.row.last_change_at = last.toISOString()
     this.isDirty = true
   }
 
-  private succeeded(state: 'copying' | 'running') {
+  /** All up to here is done for good: the next try goes on from this place */
+  private gotFurther() {
+    this.failingSince = null
+    this.failedAfter = 0
+    this.handedOver = 0
+  }
+
+  private succeeded(state: 'copying' | 'running', changes = 0) {
     this.state = state
+    this.handedOver += changes
+    if (this.handedOver > this.failedAfter) this.failingSince = null
     if (this.message !== null) {
       this.message = null
       this.isDirty = true
