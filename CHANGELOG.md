@@ -47,6 +47,21 @@ untested; the pins are validated together.
   was, and an update from an older version finished without the log of the service saying
   so. It now reads the helper's own secret. Nothing to do on the server: redeploy once in
   OpenShip after this release, or use **Settings → Updates**, which was not affected.
+
+**Sign in with Socket** · **[image]**
+
+- **Added: Claude and other AI tools connect by signing in, without a key to copy.** Give
+  the tool your project's MCP address. It opens your dashboard, you sign in, and a page
+  shows which app is asking, for which project, where you are sent afterwards and what the
+  app may do. A connection reads only unless the address ends in `?read_only=false` and
+  you choose "Read and write" on that page. It is for one project, its token lasts an
+  hour and is renewed in the background, and it ends after 30 days without use or when the
+  dashboard password changes. **Account, Access Tokens** lists the connected apps and
+  disconnects them. It needs HTTPS (or `http://localhost`); an install on plain HTTP is
+  unchanged. Keys in an `Authorization` header work as before. Adding your server to
+  Claude as a custom connector works today and needs no directory listing. See
+  [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
 **Supabase CLI and AI tools** · **[image]** · **[config]**
 
 - **Added: the Supabase CLI works against Socket.** Studio now answers the part of the
@@ -69,8 +84,6 @@ untested; the pins are validated together.
   `/mcp` unless the address had `?read_only=true`. Now it can only read unless the
   address has `?read_only=false`, and a read-only access token cannot write either way.
   **If an AI tool of yours writes through `/mcp`, add `?read_only=false` to its address.**
-- **Added: an agent skill** in `skills/socket/` that tells AI coding tools how to work
-  with a Socket project.
 - **Added: a Claude plugin**, in its own repository
   ([socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin)): a connection to your own project and
   three skills that tell AI coding tools how to work with a Socket project, review row
