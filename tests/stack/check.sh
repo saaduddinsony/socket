@@ -578,11 +578,12 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during th
 graphql_answers "after the restore"
 tests_kept() { SOCKET_JAR=$jar tests/stack/owner-sql.sh "$@" kept; }
 tests_kept "$ref" "socket-$internal-db"
-for attempt in $(seq 10); do # Storage was restarted by the restore
+# Right after a restore the gateway may still ask at the address Storage had before
+for attempt in $(seq 10); do
   answer=$(studio GET "$versions/versions")
-  [ "$(status_of "$answer")" = 200 ] && [[ $(body_of "$answer") == *'"oldVersions"'* ]] && break
-  [ "$attempt" -lt 10 ] || fail "the versions of a file answered $(status_of "$answer"): $(body_of "$answer")"
-  sleep 2
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 10 ] || fail "old versions after the restore answered $answer"
+  sleep 3
 done
 kept=$(body_of "$answer" | json "(d['status'], d['oldVersions']['count'])")
 [ "$kept" = "('ENABLED', 2)" ] || fail "old versions after the restore: $kept"
