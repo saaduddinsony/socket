@@ -144,6 +144,13 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Not per project yet**: Realtime, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 
+### Project IDs That Can Be Changed
+- **Two IDs**: `_socket_metadata.projects.ref` is the internal ID. It is given once, never changes, and is what containers, volumes, key claims, schemas and backup folders are named with. `slug` is the project ID people see and can change (empty: the same as `ref`); `previous_slugs` holds every ID the project had. Changing the ID is one row update: no data, key or container is touched, on the default project or any other.
+- **Rules** (`lib/api/self-hosted/project-id.ts`, shared by the forms and the API): 3 to 40 characters, lowercase letters, digits and single hyphens, starting with a letter, not a word Socket uses in its own addresses, and not an ID, earlier ID or internal ID of another project. An earlier ID stays reserved for its project.
+- **Where the ID is translated**: `apiWrapper` turns the ID in a request's address into the internal ID (`resolveProjectRef`) before any handler runs, so route code only ever sees the internal one. Going out, the project routes answer with the public ID as `ref` (`withPublicProjectId`), plus `internal_ref` and `previous_refs`.
+- **Old addresses keep working**: the gateway gets every ID of a stack project as another path of the same services (`aliases` in `provisioner/kong.mjs`), and the dashboard resolves earlier IDs the same way. The default project's API address is the root of the API domain and does not carry an ID.
+- **In the forms**: on the create page and under Project Settings, General, the ID follows the name while it is typed, until the ID is typed by hand. Settings shows what changes before saving. `restore-backup.sh --project` accepts any of a project's IDs.
+
 ### The Socket Contract (December 2026)
 - **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.
 - **Capabilities** (`lib/api/self-hosted/contract/capabilities.ts`): `GET /socket/v1/capabilities` reports each feature as `native`, `emulated`, `stored` or `unavailable`, read from the database, the Auth settings and the storage service. A project with its own stack reports Realtime as unavailable.
@@ -178,6 +185,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 
 ## 5. Known Pitfalls & Architectural Rules
 
+0. **Never name anything on the server after a project's public ID**:
+   Containers, volumes, schemas, backup folders and key claims use `projects.ref` only. The ID in an address (`slug`) can change at any time; resolve it with `resolveProjectRef` (API routes get this from `apiWrapper`) and never write `ref` in an `UPDATE`.
 1. **`pg-meta` `500` errors (`failed to get upstream connection details`)**:
    In self-hosted mode, `frontend/apps/studio/lib/api/apiHelpers.ts` **must** strip raw unencrypted `postgres://` `x-connection-encrypted` headers so `pg-meta` uses its configured `PG_META_DB_*` environment connection.
 2. **Self-hosted analytics / Logflare errors**:

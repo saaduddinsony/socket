@@ -43,7 +43,11 @@ const base = {
           Source: '/srv/socket/volumes/db/ai_schema.sql',
           Destination: '/docker-entrypoint-initdb.d/init-scripts/100-ai-schema.sql',
         },
-        { Type: 'volume', Name: 'default_db-data', Destination: '/var/lib/postgresql/data' },
+        {
+          Type: 'volume',
+          Name: 'default_db-data',
+          Destination: '/var/lib/postgresql/data',
+        },
       ],
     }
   ),
@@ -56,7 +60,15 @@ const base = {
       'GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI=https://api.example.com/auth/v1/callback',
       'GOTRUE_SITE_URL=https://app.example.com',
     ],
-    { Mounts: [{ Type: 'volume', Name: 'default_auth-config', Destination: '/etc/auth.d' }] }
+    {
+      Mounts: [
+        {
+          Type: 'volume',
+          Name: 'default_auth-config',
+          Destination: '/etc/auth.d',
+        },
+      ],
+    }
   ),
   rest: container('postgrest/postgrest:v14', [
     'PGRST_DB_URI=postgres://authenticator:default-password@db:5432/postgres',
@@ -125,7 +137,10 @@ describe('buildProjectContainers', () => {
     expect(containers.map((item) => item.role)).toEqual(['db', 'auth', 'rest', 'storage'])
     for (const item of containers) {
       expect(item.name).toBe(`socket-acmeshop-${item.role}`)
-      expect(item.body.Labels).toEqual({ 'socket.project': 'acmeshop', 'socket.role': item.role })
+      expect(item.body.Labels).toEqual({
+        'socket.project': 'acmeshop',
+        'socket.role': item.role,
+      })
       expect(item.body.HostConfig.NetworkMode).toBe('default-network')
       expect(item.body.NetworkingConfig.EndpointsConfig['default-network'].Aliases).toEqual([
         item.name,
@@ -181,7 +196,9 @@ describe('buildProjectContainers', () => {
   it('refuses weak secrets and a database too small to start', () => {
     expect(() => build({ secrets: { ...secrets, dbPassword: 'short' } })).toThrow(/dbPassword/)
     expect(() =>
-      build({ secrets: { ...secrets, jwtSecret: 'has spaces and "quotes" in it' } })
+      build({
+        secrets: { ...secrets, jwtSecret: 'has spaces and "quotes" in it' },
+      })
     ).toThrow(/jwtSecret/)
     expect(() => build({ dbMemoryMb: 64 })).toThrow(/256 MB/)
   })
@@ -213,7 +230,11 @@ services:
 `
 
 describe('mergeKongConfig', () => {
-  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+  const project = {
+    ref: 'acmeshop',
+    anonKey: secrets.anonKey,
+    serviceKey: secrets.serviceKey,
+  }
 
   it('returns the configuration unchanged when there are no projects', () => {
     expect(mergeKongConfig(KONG, [])).toBe(KONG)
@@ -252,6 +273,34 @@ describe('mergeKongConfig', () => {
     expect(mergeKongConfig(KONG, [project])).toContain(
       "            - 'https://app.example.com'\n          methods:"
     )
+  })
+
+  it('answers under the IDs people gave a project too, with the same services and keys', () => {
+    const merged = mergeKongConfig(KONG, [{ ...project, aliases: ['acme-shop', 'old-shop'] }])
+    for (const path of ['/rest/v1', '/auth/v1', '/auth/v1/verify', '/storage/v1']) {
+      expect(merged).toContain(
+        `          - /projects/acmeshop${path}\n          - /projects/acme-shop${path}\n          - /projects/old-shop${path}\n`
+      )
+    }
+    // Nothing on the server is named after an ID that can change
+    expect(merged).not.toMatch(/socket-acme-shop|p-acme-shop|p_acme-shop/)
+    expect(merged.match(/- name: p-acmeshop-rest$/gm)).toHaveLength(1)
+  })
+
+  it('refuses IDs that could change the configuration or lead to two projects', () => {
+    const other = { ...project, ref: 'blogblog' }
+    for (const alias of ['x\n  - evil', 'a b', '../up', 'ab', 'default', 'Shop', 'a/b', 'a--b']) {
+      expect(() => mergeKongConfig(KONG, [{ ...project, aliases: [alias] }])).toThrow()
+    }
+    expect(() => mergeKongConfig(KONG, [project, { ...other, aliases: ['acmeshop'] }])).toThrow(
+      /twice/
+    )
+    expect(() =>
+      mergeKongConfig(KONG, [
+        { ...project, aliases: ['shop'] },
+        { ...other, aliases: ['shop'] },
+      ])
+    ).toThrow(/twice/)
   })
 
   it('refuses refs and keys that could change the configuration', () => {

@@ -13,6 +13,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
+import { projectIdProblem, suggestProjectId } from './project-id'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
@@ -51,6 +52,10 @@ export interface SocketProject {
   stack_kind?: string | null
   db_password?: string | null
   removed_at?: string | null
+  /** The ID people see and may change. Empty: it is the same as `ref`, which never changes. */
+  slug?: string | null
+  /** The IDs this project had before. They keep leading to it. */
+  previous_slugs?: string[] | null
 }
 
 export interface SocketMember {
@@ -175,6 +180,9 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS stack_kind TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS db_password TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS slug TEXT;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
+    CREATE UNIQUE INDEX IF NOT EXISTS projects_slug_key ON _socket_metadata.projects (slug) WHERE slug IS NOT NULL;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
@@ -567,9 +575,11 @@ export async function updateSocketOrganization(
       )
     }
 
-    const { data: taken, error: takenError } = await executeQuery<{ id: number; current: boolean }>(
-      {
-        query: `
+    const { data: taken, error: takenError } = await executeQuery<{
+      id: number
+      current: boolean
+    }>({
+      query: `
           SELECT o.id, o.id = (
             SELECT id FROM _socket_metadata.organizations
             WHERE ${organizationSlugMatch('', '$2')} ORDER BY (slug = $2) DESC LIMIT 1
@@ -577,9 +587,8 @@ export async function updateSocketOrganization(
           FROM _socket_metadata.organizations o
           WHERE ${organizationSlugMatch('o.', '$1')}
         `,
-        parameters: [nextSlug, slug],
-      }
-    )
+      parameters: [nextSlug, slug],
+    })
     if (takenError) throw new Error(takenError.message || 'Failed to update organization')
     if (taken?.some((organization) => !organization.current)) {
       throw new OrganizationSlugTakenError(nextSlug)
@@ -675,7 +684,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
 
   let sql = `
     SELECT p.id, p.ref, p.name, p.organization_id, p.cloud_provider, p.status, p.region, p.inserted_at,
-           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at
+           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.slug, p.previous_slugs
     FROM _socket_metadata.projects p
   `
   const params: unknown[] = []
@@ -737,7 +746,7 @@ export async function getSocketProjectByRef(
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
+             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, slug, previous_slugs
       FROM _socket_metadata.projects
       WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
@@ -789,7 +798,12 @@ export async function getSocketProjectByRef(
     const serviceRoleKey =
       project.service_role_key ||
       signHs256Jwt(
-        { role: 'service_role', iss: 'supabase', iat: now, exp: now + tenYears },
+        {
+          role: 'service_role',
+          iss: 'supabase',
+          iat: now,
+          exp: now + tenYears,
+        },
         jwtSecret
       )
     const dbSchema = project.db_schema || `project_${project.ref.replace(/[^a-zA-Z0-9_]/g, '_')}`
@@ -812,6 +826,121 @@ export async function getSocketProjectByRef(
   return project
 }
 
+// ---------------------------------------------------------------------------
+// Project IDs
+// ---------------------------------------------------------------------------
+
+export class InvalidProjectIdError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidProjectIdError'
+  }
+}
+
+export class ProjectIdTakenError extends Error {
+  constructor(id: string) {
+    super(`The project ID "${id}" is already used by another project, now or before`)
+    this.name = 'ProjectIdTakenError'
+  }
+}
+
+type ProjectIdRow = Pick<SocketProject, 'ref' | 'slug' | 'previous_slugs'>
+
+/** The ID of a project as people see it, in the dashboard's address and in its API address. */
+export const publicProjectId = (project: Pick<SocketProject, 'ref' | 'slug'>) =>
+  project.slug || project.ref
+
+/** Every other ID that leads to a project: the one it shows and the ones it had. */
+export function projectAliases(project: ProjectIdRow): string[] {
+  const previous = Array.isArray(project.previous_slugs) ? project.previous_slugs : []
+  return [...new Set([project.slug, ...previous])].filter(
+    (id): id is string => !!id && id !== project.ref
+  )
+}
+
+/** A project as the dashboard gets it: `ref` is the ID people see. */
+export function withPublicProjectId<T extends SocketProject>(project: T) {
+  const { slug: _slug, previous_slugs: _previous, ...rest } = project
+  return {
+    ...rest,
+    ref: publicProjectId(project),
+    /** What containers, volumes and backups are named with. It never changes. */
+    internal_ref: project.ref,
+    /** Earlier IDs of this project, which still lead to it */
+    previous_refs: projectAliases(project).filter((id) => id !== project.slug),
+  }
+}
+
+const projectRefCache = new Map<string, { ref: string | null; at: number }>()
+
+/**
+ * The internal ID of the project an ID leads to: its current ID, one it had before, or the
+ * internal ID itself. An ID nobody has comes back as it is.
+ */
+export async function resolveProjectRef(id: string): Promise<string> {
+  if (!id || id === 'default') return id
+  const cached = projectRefCache.get(id)
+  // An ID never moves from one project to another, so a hit is good for a long time
+  if (cached && Date.now() - cached.at < (cached.ref ? 60_000 : 5_000)) return cached.ref ?? id
+
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<{ ref: string }>({
+    query: `
+      SELECT ref FROM _socket_metadata.projects
+      WHERE ref = $1 OR slug = $1 OR $1 = ANY(previous_slugs)
+      ORDER BY (ref = $1) DESC, (slug = $1) DESC
+      LIMIT 1
+    `,
+    parameters: [id],
+  })
+  if (error) return id
+  const ref = data?.[0]?.ref ?? null
+  if (projectRefCache.size > 5000) projectRefCache.clear()
+  projectRefCache.set(id, { ref, at: Date.now() })
+  return ref ?? id
+}
+
+/** The ID people see for the project with this internal ID. */
+export async function publicIdOfProjectRef(ref: string): Promise<string> {
+  const { data } = await executeQuery<{ slug: string | null }>({
+    query: `SELECT slug FROM _socket_metadata.projects WHERE ref = $1 LIMIT 1`,
+    parameters: [ref],
+  })
+  return data?.[0]?.slug || ref
+}
+
+/** Whether another project has this ID, had it before, or is named so on the server. */
+async function isProjectIdTaken(id: string, exceptRef?: string): Promise<boolean> {
+  const { data, error } = await executeQuery<{ ref: string }>({
+    query: `
+      SELECT ref FROM _socket_metadata.projects
+      WHERE (ref = $1 OR slug = $1 OR $1 = ANY(previous_slugs)) AND ref IS DISTINCT FROM $2::text
+      LIMIT 1
+    `,
+    parameters: [id, exceptRef ?? null],
+  })
+  if (error) throw new Error(error.message || 'Failed to check the project ID')
+  return !!data && data.length > 0
+}
+
+/** The ID a new project gets: the one asked for, or one made from its name. */
+async function projectIdForNewProject(name: string, wanted?: string): Promise<string> {
+  const asked = wanted?.trim()
+  if (asked) {
+    const problem = projectIdProblem(asked)
+    if (problem) throw new InvalidProjectIdError(problem)
+    if (await isProjectIdTaken(asked)) throw new ProjectIdTakenError(asked)
+    return asked
+  }
+  const base = suggestProjectId(name) || 'project'
+  if (!projectIdProblem(base) && !(await isProjectIdTaken(base))) return base
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = `${base.slice(0, 33).replace(/-+$/, '')}-${crypto.randomBytes(3).toString('hex')}`
+    if (!projectIdProblem(candidate) && !(await isProjectIdTaken(candidate))) return candidate
+  }
+  throw new Error('Could not find a free project ID. Give the project an ID yourself.')
+}
+
 function generateStackRef(): string {
   // Letters only: the ref is part of container names, volume names and gateway paths
   const letters = 'abcdefghijklmnopqrstuvwxyz'
@@ -828,7 +957,7 @@ function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: s
 }
 
 const PROJECT_COLUMNS = `id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at`
+  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, slug, previous_slugs`
 
 /** Where the Auth service of a project reads the settings changed in Studio. */
 export function projectAuthConfigDir(ref: string): string | undefined {
@@ -854,10 +983,13 @@ export async function createSocketProject({
   name,
   organizationSlug,
   dbMemoryMb,
+  slug,
 }: {
   name: string
   organizationSlug?: string
   dbMemoryMb?: number
+  /** The project ID to give it. Left out: one is made from the name. */
+  slug?: string
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
@@ -874,6 +1006,8 @@ export async function createSocketProject({
       orgId = orgData[0].id
     }
   }
+
+  const projectSlug = await projectIdForNewProject(trimmedName, slug)
 
   const ref = generateStackRef()
   const jwtSecret = crypto.randomBytes(32).toString('hex')
@@ -897,19 +1031,30 @@ export async function createSocketProject({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, slug
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8)
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [ref, trimmedName, orgId, jwtSecret, anonKey, serviceRoleKey, dbPassword],
+    parameters: [
+      ref,
+      trimmedName,
+      orgId,
+      jwtSecret,
+      anonKey,
+      serviceRoleKey,
+      dbPassword,
+      projectSlug,
+    ],
   })
 
   if (error || !data || data.length === 0) {
     await callProvisioner('DELETE', `/projects/${ref}?data=delete`).catch(() => {})
+    if (/projects_slug_key/.test(error?.message ?? '')) throw new ProjectIdTakenError(projectSlug)
     throw new Error(error?.message || 'Failed to create project')
   }
 
+  projectRefCache.clear()
   return data[0]
 }
 
@@ -932,7 +1077,9 @@ export async function getProjectStack(ref: string | undefined): Promise<ProjectS
   const cached = stackCache.get(ref)
   if (cached && Date.now() - cached.at < 15_000) return cached.stack
 
-  const project = await getSocketProjectByRef(ref, { includeRemoved: true }).catch(() => null)
+  const project = await getSocketProjectByRef(ref, {
+    includeRemoved: true,
+  }).catch(() => null)
   // A deleted project must never fall back to the default stack and show its data
   if (project?.removed_at) throw new ProjectRemovedError()
   const stack = project ? stackOfProject(project) : defaultStack()
@@ -952,7 +1099,11 @@ export function isProjectStackPaused(ref: string): boolean {
 
 type HelperStatus = {
   containers: Record<string, { state: string; health: string | null } | null>
-  job: { state: 'running' | 'done' | 'failed'; step: string; error?: string } | null
+  job: {
+    state: 'running' | 'done' | 'failed'
+    step: string
+    error?: string
+  } | null
 }
 
 export function statusFromHelper(current: string, helper: HelperStatus): string {
@@ -990,6 +1141,8 @@ async function syncGateway(projects: SocketProject[]) {
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        // The project ID and the ones before it: other addresses of the same services
+        aliases: projectAliases(project),
       })),
   })
 }
@@ -1078,26 +1231,73 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
 
 export async function updateSocketProject(
   ref: string,
-  { name }: { name: string }
+  { name, slug }: { name?: string; slug?: string }
 ): Promise<SocketProject> {
   await ensureMetadataSchema()
 
-  const { data, error } = await executeQuery<SocketProject>({
-    query: `
-      UPDATE _socket_metadata.projects
-      SET name = $1
-      WHERE ref = $2
-      RETURNING id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-                db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at
-    `,
-    parameters: [name.trim(), ref],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to update project')
+  const nextName = name?.trim() || null
+  if (slug === undefined) {
+    const { data, error } = await executeQuery<SocketProject>({
+      query: `
+        UPDATE _socket_metadata.projects
+        SET name = COALESCE($1, name)
+        WHERE ref = $2
+        RETURNING ${PROJECT_COLUMNS}
+      `,
+      parameters: [nextName, ref],
+    })
+    if (error || !data || data.length === 0) {
+      throw new Error(error?.message || 'Failed to update project')
+    }
+    return data[0]
   }
 
-  return data[0]
+  // Only the public ID changes. Containers, volumes, keys and backups are named with `ref`,
+  // which stays, so nothing on the server moves. The ID it had keeps leading to the project.
+  const wanted = slug.trim()
+  // The internal ID is always a valid choice: it takes the project back to where it started
+  const nextSlug = wanted === ref ? null : wanted
+  if (nextSlug) {
+    const problem = projectIdProblem(nextSlug)
+    if (problem) throw new InvalidProjectIdError(problem)
+  }
+
+  const { data, error } = await executeQuery<SocketProject>({
+    query: `
+      UPDATE _socket_metadata.projects p
+      SET name = COALESCE($1, p.name),
+          slug = $3::text,
+          previous_slugs = ARRAY(
+            SELECT DISTINCT old FROM unnest(array_append(p.previous_slugs, p.slug)) AS old
+            WHERE old IS NOT NULL AND old IS DISTINCT FROM $3::text
+            ORDER BY old
+          )
+      WHERE p.ref = $2
+        AND NOT EXISTS (
+          SELECT 1 FROM _socket_metadata.projects o
+          WHERE o.id <> p.id
+            AND (o.ref = $3::text OR o.slug = $3::text OR $3::text = ANY(o.previous_slugs))
+        )
+      RETURNING ${PROJECT_COLUMNS}
+    `,
+    parameters: [nextName, ref, nextSlug],
+  })
+
+  if (error) {
+    if (/projects_slug_key/.test(error.message ?? '')) throw new ProjectIdTakenError(wanted)
+    throw new Error(error.message || 'Failed to update project')
+  }
+  if (!data || data.length === 0) {
+    if (nextSlug && (await isProjectIdTaken(nextSlug, ref))) throw new ProjectIdTakenError(wanted)
+    throw new Error('Failed to update project')
+  }
+
+  const project = data[0]
+  stackCache.delete(ref)
+  projectRefCache.clear()
+  // The gateway learns the new address now. If that fails, the sync that runs every minute does it.
+  if (hasOwnStack(project)) await syncProjectStacks().catch(() => {})
+  return project
 }
 
 export async function deleteSocketProject(ref: string): Promise<boolean> {
@@ -1738,7 +1938,10 @@ export async function getCopilotSettings(
   ref: string = 'default'
 ): Promise<{ warn_on_delete: boolean; model: string }> {
   await ensureMetadataSchema()
-  const { data } = await executeQuery<{ warn_on_delete: boolean; model: string }>({
+  const { data } = await executeQuery<{
+    warn_on_delete: boolean
+    model: string
+  }>({
     query: `SELECT warn_on_delete, model FROM _socket_metadata.copilot_settings WHERE project_ref = $1 LIMIT 1`,
     parameters: [ref],
   })
@@ -1918,6 +2121,17 @@ export async function createSocketBranch({
   const branchId = `branch_${cleanName}_${Math.random().toString(36).substring(2, 8)}`
   const childProjectRef = `${projectRef}-${cleanName.toLowerCase()}`
   const { subdomain: autoSubdomain, apiUrl: autoApiUrl } = getBranchAddress(cleanName)
+
+  // A branch is reached under "<project>-<branch>". That must not be an ID a project answers to.
+  const { data: sameId } = await executeQuery<{ ref: string }>({
+    query: `SELECT ref FROM _socket_metadata.projects WHERE slug = $1 OR $1 = ANY(previous_slugs) LIMIT 1`,
+    parameters: [childProjectRef],
+  })
+  if (sameId && sameId.length > 0) {
+    throw new Error(
+      `A project uses the ID "${childProjectRef}", now or before. Give the branch another name.`
+    )
+  }
 
   // 1. Provision isolated Postgres schema
   await executeQuery({
@@ -2507,7 +2721,10 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
     })
 
     // 3. Query imported tables
-    const { data: tables } = await executeQuery<{ table_name: string; column_count: string }>({
+    const { data: tables } = await executeQuery<{
+      table_name: string
+      column_count: string
+    }>({
       query: `
         SELECT 
           c.relname as table_name,
@@ -2718,7 +2935,9 @@ export async function createSocketMySQLConnector(
   })
 
   if (importError) {
-    await executeQuery({ query: `DROP SERVER IF EXISTS "${serverName}" CASCADE;` })
+    await executeQuery({
+      query: `DROP SERVER IF EXISTS "${serverName}" CASCADE;`,
+    })
     throw new Error(`Failed to import MySQL schema: ${importError.message}`)
   }
 

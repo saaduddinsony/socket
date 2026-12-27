@@ -47,13 +47,16 @@ const Wizard: NextPageWithLayout = () => {
     ''
   )
 
-  const [keyFieldErrors, setKeyFieldErrors] =
-    useState<Partial<Record<keyof AIProviderKeysValue, string>>>({})
+  const [keyFieldErrors, setKeyFieldErrors] = useState<
+    Partial<Record<keyof AIProviderKeysValue, string>>
+  >({})
 
   // Handle no org: redirect to new org route
   if (slug === 'last-visited-org') {
     if (lastVisitedOrganization) {
-      router.replace(`/new/${lastVisitedOrganization}`, undefined, { shallow: true })
+      router.replace(`/new/${lastVisitedOrganization}`, undefined, {
+        shallow: true,
+      })
     } else {
       router.replace(`/new/_`, undefined, { shallow: true })
     }
@@ -71,7 +74,9 @@ const Wizard: NextPageWithLayout = () => {
   // in-page upgrade panel (NewProjectLimitReached) instead. The legacy
   // free-project-limit query is still consulted only to source the panel's
   // member list (its other consumers are untouched).
-  const { data: membersExceededLimit } = useFreeProjectLimitCheckQuery({ slug })
+  const { data: membersExceededLimit } = useFreeProjectLimitCheckQuery({
+    slug,
+  })
   const { data: eligibility } = useProjectCreationEligibilityQuery(slug)
   const isFreePlanLimitReached = eligibility?.allowed_tiers?.length === 0
 
@@ -87,11 +92,7 @@ const Wizard: NextPageWithLayout = () => {
 
   const isSubmitting = isCreatingNewProject || isSuccessNewProject
 
-  function handleCreate({
-    name,
-    aiProviderKeys,
-    computeSizeId,
-  }: NewProjectFormSubmit) {
+  function handleCreate({ name, aiProviderKeys, computeSizeId, projectId }: NewProjectFormSubmit) {
     if (!currentOrg) return toast.error('No organization selected')
     setKeyFieldErrors({})
     createProject(
@@ -101,6 +102,7 @@ const Wizard: NextPageWithLayout = () => {
         dbPass: 'unused',
         aiProviderKeys,
         computeSizeId,
+        projectId,
       },
       {
         onError: (err) => {

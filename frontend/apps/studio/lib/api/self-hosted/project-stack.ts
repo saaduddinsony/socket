@@ -14,7 +14,10 @@ import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } fr
 export type ProjectStackKind = 'default' | 'stack'
 
 export type ProjectStack = {
+  /** The internal ID: what the project's containers and volumes are named with */
   ref: string
+  /** The ID in the project's public address. People can change it; `ref` stays. */
+  publicId: string
   kind: ProjectStackKind
   postgresHost: string
   postgresPort: number
@@ -32,6 +35,7 @@ export type ProjectStack = {
 /** A project row that has a stack of its own */
 export type StackProjectRow = {
   ref: string
+  slug?: string | null
   stack_kind?: string | null
   db_password?: string | null
   jwt_secret?: string | null
@@ -46,6 +50,7 @@ const trimSlash = (value: string) => value.replace(/\/+$/, '')
 export function defaultStack(): ProjectStack {
   return {
     ref: 'default',
+    publicId: 'default',
     kind: 'default',
     postgresHost: POSTGRES_HOST,
     postgresPort: POSTGRES_PORT,
@@ -77,15 +82,17 @@ export function hasOwnStack(project: StackProjectRow | null | undefined): boolea
 export function stackOfProject(project: StackProjectRow): ProjectStack {
   const base = defaultStack()
   if (!hasOwnStack(project)) return base
+  const publicId = project.slug || project.ref
   return {
     ref: project.ref,
+    publicId,
     kind: 'stack',
     postgresHost: projectContainerHost(project.ref, 'db'),
     postgresPort: 5432,
     postgresPassword: project.db_password!,
     postgresDatabase: base.postgresDatabase,
     apiUrl: `${base.apiUrl}/projects/${project.ref}`,
-    publicUrl: `${base.publicUrl}/projects/${project.ref}`,
+    publicUrl: `${base.publicUrl}/projects/${publicId}`,
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
@@ -128,7 +135,7 @@ export function stackEnv() {
 export function stackEndpoint(stack: ProjectStack = currentStack()) {
   const fallback = new URL(process.env.SUPABASE_PUBLIC_URL || 'http://localhost:8000')
   if (stack.kind === 'default') return fallback.host
-  return `${fallback.host}/projects/${stack.ref}`
+  return `${fallback.host}/projects/${stack.publicId}`
 }
 
 export function stackRestUrl(stack: ProjectStack = currentStack()) {

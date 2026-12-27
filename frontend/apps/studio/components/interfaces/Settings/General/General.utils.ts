@@ -107,3 +107,24 @@ export const summarizeProjectAccess = ({
     hasOrganizationWideAccess,
   }
 }
+
+/**
+ * What saving a different project ID changes, for the note shown before saving. Null when the
+ * ID is the one the project has. `apiUrl` is set only for a project whose API address
+ * carries its ID.
+ */
+export function projectIdChange({
+  from,
+  to,
+  restUrl,
+}: {
+  from: string
+  to: string
+  restUrl?: string
+}): { from: string; to: string; apiUrl?: string } | null {
+  if (!from || !to || from === to) return null
+  const marker = `/projects/${from}/`
+  const at = restUrl?.indexOf(marker) ?? -1
+  if (!restUrl || at === -1) return { from, to }
+  return { from, to, apiUrl: `${restUrl.slice(0, at)}/projects/${to}` }
+}
