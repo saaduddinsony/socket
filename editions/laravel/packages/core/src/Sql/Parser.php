@@ -298,7 +298,16 @@ class Parser
                 }
                 if ($op === '[' && $min <= 13) {
                     $this->at++;
-                    $index = $this->parseExpr();
+                    $index = $this->isOp(':') ? null : $this->parseExpr();
+                    if ($this->takeOp(':')) {
+                        $left = ['k' => 'slice', 'e' => $left, 'from' => $index, 'to' => $this->isOp(']') ? null : $this->parseExpr()];
+                        $this->expectOp(']');
+
+                        continue;
+                    }
+                    if ($index === null) {
+                        $this->unexpected('a value');
+                    }
                     $this->expectOp(']');
                     $left = ['k' => 'index', 'e' => $left, 'i' => $index];
                     continue;
@@ -603,6 +612,14 @@ class Parser
                 $this->expectOp(')');
 
                 return ['k' => 'row', 'items' => $items];
+            case 'left':
+            case 'right':
+                if (! $this->isOp('(', 1)) {
+                    return null;
+                }
+                $name = $this->next()[1];
+
+                return $this->parseCall(null, $name);
             case 'cast':
                 $this->at++;
                 $this->expectOp('(');
@@ -1087,7 +1104,8 @@ class Parser
         }
         $item['as'] = null;
         if ($this->takeWord('as')) {
-            $item['as'] = $this->parseName();
+            // A function that gives records may have only its columns named
+            $item['as'] = $this->isOp('(') && $item['k'] === 'fromfunc' ? $item['f']['name'] : $this->parseName();
         } elseif ($this->peek()[0] === 'qid' || ($this->peek()[0] === 'id' && ! $this->isReserved($this->peek())
             && ! in_array($this->peek()[1], ['set', 'loop'], true))) {
             $item['as'] = $this->parseName();
@@ -1120,6 +1138,8 @@ class Parser
                 return $this->parseQuery();
             case 'with':
                 return $this->parseWith();
+            case 'explain':
+                return $this->parseExplain();
             case 'insert':
                 return $this->parseInsert();
             case 'update':
@@ -1129,6 +1149,28 @@ class Parser
         }
 
         return (new DdlParser($this->sql, $this->tokens, $this->at))->run($this->at);
+    }
+
+    private function parseExplain(): array
+    {
+        $this->at++;
+        $runs = false;
+        if ($this->takeOp('(')) {
+            do {
+                $option = $this->next()[1];
+                $value = $this->isOp(',') || $this->isOp(')') ? 'true' : strtolower((string) $this->next()[1]);
+                $runs = $runs || ($option === 'analyze' && ! in_array($value, ['false', 'off', '0'], true));
+                if ($option === 'format' && $value !== 'text') {
+                    throw SqlError::unsupported('EXPLAIN in this format');
+                }
+            } while ($this->takeOp(','));
+            $this->expectOp(')');
+        } else {
+            $runs = $this->takeWord('analyze');
+            $this->takeWord('verbose');
+        }
+
+        return ['k' => 'explain', 'q' => $this->parseStatement(), 'analyze' => $runs];
     }
 
     /** `with ... insert/update/delete` keeps its with list on the statement it belongs to */
@@ -1204,6 +1246,10 @@ class Parser
                 $this->expectOp('=');
                 $row = $this->parseExpr();
                 $values = $row['k'] === 'row' ? $row['items'] : [$row];
+                if ($row['k'] === 'subq' && $row['q']['k'] === 'select' && count($row['q']['items']) === count($names) && count($names) > 1) {
+                    // Each column gets the same query with only its own part of the answer
+                    $values = array_map(fn ($item) => ['k' => 'subq', 'q' => ['items' => [$item]] + $row['q']], $row['q']['items']);
+                }
                 if (count($values) !== count($names)) {
                     throw SqlError::unsupported('SET of several columns from one query');
                 }

@@ -32,6 +32,8 @@
     const own = new Set([...rest.matchAll(/(?:\bwith\b(?:\s+recursive)?|,|\))\s*"?(\w+)"?\s*(?:\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)].map((m) => m[1].toLowerCase()))
     for (const [, schema, name, call] of rest.matchAll(/\b(?:from|join)\s+(?:only\s+|lateral\s+)?(?:"?(\w+)"?\s*\.\s*)?"?(\w+)"?(\s*\()?/gi)) {
       if (call || /^(select|lateral|unnest|generate_series)$/i.test(name)) continue
+      // The buckets are in this tab too, since pages ask for them together with the rules on files
+      if (/^storage$/i.test(schema ?? '') && /^buckets$/i.test(name) && /\bpg_\w+/i.test(rest)) continue
       if (schema ? /^(pg_catalog|information_schema)$/i.test(schema) : /^pg_/i.test(name) || own.has(name.toLowerCase())) continue
       // "extract(epoch from now())" and the like name no table
       if (!schema && !new RegExp(`\\b(from|join)\\s+(only\\s+)?"?${name}"?\\s*(as\\s|\\w|,|;|$|\\))`, 'i').test(rest)) continue
@@ -79,7 +81,7 @@
     /** One at a time: a query never meets a half loaded schema */
     ask(sql) {
       const answer = this.turn.then(async () => {
-        await this.refresh()
+        await this.refresh(/\bstorage\.buckets\b/i.test(sql))
         if (!this.db) return null
         const results = await this.db.exec(sql)
         const last = [...results].reverse().find((result) => result.fields.length > 0)
@@ -89,9 +91,9 @@
       return answer
     }
 
-    async refresh() {
+    async refresh(now = false) {
       const stale = this.version === null || (this.wanted !== null && this.wanted !== this.version)
-      if (!stale && Date.now() - this.checked < 5000) return
+      if (!stale && !now && Date.now() - this.checked < 5000) return
       const known = this.version === null ? '' : `?version=${this.version}`
       const response = await send(`${base}/api/platform/pg-meta/${this.ref}/socket-schema${known}`, { headers: { accept: 'application/json' } })
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? 'The schema could not be read')
@@ -100,7 +102,7 @@
       this.mysql = news.mysql
       if (!news.mysql || news.version === this.version) {
         this.version = this.wanted = news.version
-        if (news.sizes && this.db) await this.sizes(news.sizes)
+        if (this.db) await this.fill(news)
         return
       }
       await this.load(news)
@@ -136,11 +138,21 @@
            create or replace function pg_catalog.pg_table_size(regclass) returns bigint language sql stable as 'select pg_catalog.pg_total_relation_size($1)';`
         )
         .catch((error) => console.debug('[socket]', error.message))
-      await this.sizes(news.sizes ?? {})
+      await this.fill(news)
     }
 
-    async sizes(sizes) {
+    /** The little that is told about what the tables hold: their sizes, and the names of the buckets */
+    async fill({ sizes = {}, buckets = [] }) {
       const rows = Object.entries(sizes)
+      await this.db
+        .query(
+          `with new as (select * from jsonb_to_recordset($1::jsonb) as x(id text, name text, public boolean)),
+           gone as (delete from storage.buckets where id not in (select id from new))
+           insert into storage.buckets (id, name, public) select id, name, public from new
+           on conflict (id) do update set name = excluded.name, public = excluded.public`,
+          [JSON.stringify(buckets)]
+        )
+        .catch((error) => console.debug('[socket]', error.message))
       await this.db.query(
         `insert into pg_catalog.socket_sizes select * from jsonb_to_recordset($1::jsonb) as x(name text, bytes bigint, rows bigint)
          on conflict (name) do update set bytes = excluded.bytes, rows = excluded.rows`,
@@ -193,7 +205,12 @@
     if (url.origin !== location.origin) return send(input, init)
     if (base && /^\/(api|auth\/v1)\//.test(url.pathname)) url.pathname = base + url.pathname
     const path = url.pathname.slice(base.length).match(/^\/api\/platform\/pg-meta\/([\w-]+)\/([\w-]+)$/)
-    if (!path || path[2] === 'socket-schema') return url.href === request.url ? send(input, init) : send(new Request(url, request))
+    if (!path || path[2] === 'socket-schema') {
+      if (url.href === request.url) return send(input, init)
+      // A request cannot be given another address, and its body cannot be handed on as a stream
+      const body = /^(GET|HEAD)$/.test(request.method) ? undefined : await request.arrayBuffer()
+      return send(url, { method: request.method, headers: request.headers, body, signal: request.signal })
+    }
 
     const schema = schemaOf(path[1])
     const post = (body) => send(url, { method: 'POST', headers: request.headers, body, signal: request.signal })

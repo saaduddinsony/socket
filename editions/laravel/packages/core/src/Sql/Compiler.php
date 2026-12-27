@@ -201,6 +201,8 @@ final class Compiler
                 return new X("(select coalesce(".$this->jsonValue("concat('[', group_concat({$json} separator ','), ']')").", ".$this->jsonValue("'[]'").") from ({$query['sql']}) as x)", $type.'[]');
             case 'index':
                 return $this->index($node, $scope);
+            case 'slice':
+                return $this->slice($node, $scope);
             case 'exists':
                 $query = $this->select($node['q'], $scope);
 
@@ -393,7 +395,7 @@ final class Compiler
         return "({$l->sql} {$op} {$r->sql})";
     }
 
-    private function operate(string $op, X $l, X $r, array $node, Scope $scope): X
+    public function operate(string $op, X $l, X $r, array $node, Scope $scope): X
     {
         $constant = $l->constant && $r->constant;
         switch ($op) {
@@ -863,6 +865,27 @@ final class Compiler
         return new X('json_array('.implode(', ', $json).')', $type.'[]', $constant, items: $items);
     }
 
+    /** list[2:4], where both ends belong to it */
+    private function slice(array $node, Scope $scope): X
+    {
+        $list = $this->expr($node['e'], $scope);
+        if ($list->kind() !== 'array') {
+            throw new SqlError("cannot subscript type {$list->type}", '42804');
+        }
+        $ends = [];
+        foreach (['from' => '>=', 'to' => '<='] as $end => $sign) {
+            if ($node[$end] !== null) {
+                $x = $this->as($this->expr($node[$end], $scope), 'integer');
+                $this->number($x, '[]');
+                $ends[] = "n {$sign} {$x->sql}";
+            }
+        }
+        $where = $ends === [] ? '' : ' where '.implode(' and ', $ends);
+        $rows = "select group_concat(json_extract({$list->sql}, concat('$[', n - 1, ']')) order by n separator ',') from json_table({$list->sql}, '$[*]' columns (n for ordinality)) as t{$where}";
+
+        return new X("(case when {$list->sql} is not null then ".$this->jsonValue("concat('[', coalesce(({$rows}), ''), ']')").' end)', $list->type);
+    }
+
     private function index(array $node, Scope $scope): X
     {
         $list = $this->expr($node['e'], $scope);
@@ -1306,6 +1329,10 @@ final class Compiler
             return $this->distinctOn($query, $outer);
         }
         [$items, $columns, $constant] = $this->items($query['items'], $scope);
+        if ($items === []) {
+            // Rows without any column, as in "select from"
+            $items = ['1'];
+        }
         $sql = 'select '.($query['distinct'] ? 'distinct ' : '').implode(', ', $items === [] ? ['1'] : $items);
         if ($from !== []) {
             $sql .= ' from '.implode(', ', $from);
@@ -1487,7 +1514,7 @@ final class Compiler
             'col' => end($node['p']),
             'func' => $node['name'],
             'cast' => $node['e']['k'] === 'lit' ? preg_replace('/\W.*/', '', $node['type']) : self::nameOf($node['e']),
-            'case' => 'case',
+            'case' => $node['else'] !== null && ! in_array($name = self::nameOf($node['else']), ['?column?', 'case'], true) ? $name : 'case',
             'exists' => 'exists',
             'array', 'arrayq' => 'array',
             'subq' => isset($node['q']['items'][0]) ? ($node['q']['items'][0]['as'] ?? self::nameOf($node['q']['items'][0]['e'])) : '?column?',

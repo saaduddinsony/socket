@@ -17,6 +17,12 @@ final class Binds
         return "\x01".(count($this->values) - 1)."\x02";
     }
 
+    /** The value behind a piece of SQL that is nothing but one value */
+    public function valueOf(string $sql): mixed
+    {
+        return preg_match("/\x01(\d+)\x02/", $sql, $m) ? $this->values[(int) $m[1]] : null;
+    }
+
     /** @return array{0:string,1:list<mixed>} */
     public function finish(string $sql): array
     {

@@ -30,14 +30,12 @@ final class HostInfo
             $most = (int) $db->value("select current_setting('max_connections')::int");
             $open = (int) $db->value('select count(*) from pg_stat_activity');
         }
-        $total = (float) (function_exists('disk_total_space') ? @disk_total_space($project->config['data_dir']) : 0);
-        $free = (float) (function_exists('disk_free_space') ? @disk_free_space($project->config['data_dir']) : 0);
         $memory = ini_parse_quantity((string) ini_get('memory_limit'));
 
         return [
             'cpu' => null,
             'memory' => ['usedPercent' => 0, 'usedFormatted' => self::size(memory_get_peak_usage(true)), 'totalFormatted' => $memory > 0 ? self::size($memory) : 'No limit'],
-            'disk' => ['usedPercent' => $total > 0 ? round(($total - $free) / $total * 100, 1) : 0, 'usedFormatted' => self::size($total - $free), 'totalFormatted' => self::size($total)],
+            'disk' => null,
             'database' => ['status' => 'healthy', 'size' => self::size($bytes), 'sizeBytes' => $bytes, 'activeConnections' => $open, 'maxConnections' => $most, 'cacheHitRatio' => 0, 'version' => $db->mysql ? ($db->maria ? 'MariaDB ' : 'MySQL ').$db->version : 'PostgreSQL '.$db->version],
             'host' => ['hostname' => (string) parse_url($project->config['url'] ?? '', PHP_URL_HOST), 'platform' => 'PHP '.PHP_VERSION, 'arch' => php_uname('m'), 'region' => 'This server', 'coordinates' => null, 'locationConfigured' => false, 'locationSource' => 'none'],
             'server' => ['id' => 'main', 'name' => 'This server', 'role' => 'main', 'state' => 'connected'],

@@ -77,6 +77,11 @@ final class Applier
         return ['results' => $this->results] + $done;
     }
 
+    /** The hidden column that tells the rows of a table without a key apart */
+    private const ROW_ADD = ', add column `'.Catalog::ROWID.'` bigint not null auto_increment primary key';
+
+    private const ROW_DROP = ', drop column `'.Catalog::ROWID.'`';
+
     /** @param list<array|\Closure(self):void> $steps */
     public function nodes(array $steps, bool $dry = false, bool $system = false): array
     {
@@ -98,7 +103,7 @@ final class Applier
             $changesRows = $changesTables = false;
             foreach ($steps as $step) {
                 $kind = is_array($step) ? $step['k'] : '';
-                $rows = in_array($kind, ['insert', 'update', 'delete', 'do', 'select', 'truncate', 'set', 'values'], true) || ! is_array($step);
+                $rows = in_array($kind, ['insert', 'update', 'delete', 'do', 'select', 'explain', 'truncate', 'set', 'values'], true) || ! is_array($step);
                 $changesRows = $changesRows || $rows;
                 $changesTables = $changesTables || ! $rows;
             }
@@ -942,11 +947,11 @@ final class Applier
         $column = $this->column($change['column']);
         $table['columns'][$name] = $column;
         if ($column['identity'] !== null) {
-            if ($table['rowid']) {
-                throw SqlError::unsupported('Adding a numbered column to a table without a primary key');
-            }
+            // MySQL counts in one column only, so the new one takes the place of the hidden one
+            [$drop, $add] = $table['rowid'] ? [self::ROW_DROP, self::ROW_ADD] : ['', ''];
+            $table['rowid'] = false;
             $this->put($table);
-            $this->ddl("alter table {$phys} add column ".$this->columnSql($table, $column).', add unique key '.Db::quote('auto_'.substr($name, 0, 50)).' ('.Db::quote($name).')', "alter table {$phys} drop column ".Db::quote($name));
+            $this->ddl("alter table {$phys} add column ".$this->columnSql($table, $column).', add unique key '.Db::quote('auto_'.substr($name, 0, 50)).' ('.Db::quote($name).')'.$drop, "alter table {$phys} drop column ".Db::quote($name).$add);
         } else {
             foreach ($change['constraints'] as $constraint) {
                 // So that the column gets a type that a key can hold
@@ -1044,7 +1049,9 @@ final class Applier
         $table = $this->catalog->tables[$key];
         $phys = Db::quote($table['phys']);
         if ($column['generated'] !== null || $column['identity'] !== null) {
-            $this->ddl("alter table {$phys} drop column ".Db::quote($name), "alter table {$phys} add column ".$this->columnSql($table, $column).($column['identity'] !== null ? ' unique' : ''));
+            [$add, $drop] = $column['identity'] !== null && $table['pk'] === [] ? [self::ROW_ADD, self::ROW_DROP] : ['', ''];
+            $table['rowid'] = $table['rowid'] || $add !== '';
+            $this->ddl("alter table {$phys} drop column ".Db::quote($name).$add, "alter table {$phys} add column ".$this->columnSql($table, $column).($column['identity'] !== null ? ' unique' : '').$drop);
         } else {
             $aside = '_gone_'.bin2hex(random_bytes(5));
             $this->ddl("alter table {$phys} change column ".Db::quote($name).' '.$this->columnSql($table, $column, $aside, true),
@@ -1196,8 +1203,15 @@ final class Applier
         if (Types::kind($column['type']) !== 'int') {
             throw new SqlError('identity column type must be smallint, integer, or bigint', '22023');
         }
-        if ($table['rowid'] && $identity !== null) {
-            throw SqlError::unsupported('Numbering a column of a table without a primary key');
+        [$rows, $back] = ['', ''];
+        if (($column['identity'] === null) !== ($identity === null)) {
+            if ($table['rowid']) {
+                [$rows, $back] = [self::ROW_DROP, self::ROW_ADD];
+                $table['rowid'] = false;
+            } elseif ($identity === null && $table['pk'] === []) {
+                [$rows, $back] = [self::ROW_ADD, self::ROW_DROP];
+                $table['rowid'] = true;
+            }
         }
         $table['columns'][$name] = ['identity' => $identity, 'nullable' => false, 'default' => null] + $column;
         $this->put($table);
@@ -1209,7 +1223,7 @@ final class Applier
         if ($identity !== null && ($table['pk'][0] ?? null) !== $name) {
             $index = ', add unique key '.Db::quote('auto_'.substr($name, 0, 50)).' ('.Db::quote($name).')';
         }
-        $this->ddl("alter table {$phys} modify column ".$this->columnSql($table, $table['columns'][$name]).$index, "alter table {$phys} modify column ".$this->columnSql($table, $column));
+        $this->ddl("alter table {$phys} modify column ".$this->columnSql($table, $table['columns'][$name]).$index.$rows, "alter table {$phys} modify column ".$this->columnSql($table, $column).$back);
     }
 
     private function setType(array $table, array $change): void
@@ -1304,8 +1318,10 @@ final class Applier
                     }
                 }
                 $list = $this->list($constraint['columns']);
-                $this->ddl("alter table {$phys} ".($rowid ? 'drop column '.Db::quote(Catalog::ROWID).', ' : '')."add primary key ({$list})",
-                    "alter table {$phys} drop primary key".($rowid ? ', add column '.Db::quote(Catalog::ROWID).' bigint not null auto_increment primary key' : ''));
+                // The counting column needs no index of its own once the key starts with it
+                $auto = $table['columns'][$constraint['columns'][0]]['identity'] !== null ? Db::quote('auto_'.substr($constraint['columns'][0], 0, 50)) : null;
+                $this->ddl("alter table {$phys} add primary key ({$list})".($rowid ? self::ROW_DROP : '').($auto === null ? '' : ", drop index {$auto}"),
+                    "alter table {$phys} drop primary key".($rowid ? self::ROW_ADD : '').($auto === null ? '' : ", add unique key {$auto} (".Db::quote($constraint['columns'][0]).')'));
 
                 return;
             case 'unique':

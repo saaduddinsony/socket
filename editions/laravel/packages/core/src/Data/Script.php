@@ -29,6 +29,7 @@ final class Script
             'insert' => $this->insert($node, $scope),
             'update' => $this->update($node, $scope),
             'delete' => $this->delete($node, $scope),
+            'explain' => $this->explain($node, $scope),
             'nothing' => ['rows' => [], 'cols' => [], 'count' => 0],
             default => $this->schema($node),
         };
@@ -60,6 +61,33 @@ final class Script
         $rows = $this->rows->db->all($sql, $params);
 
         return ['rows' => $rows, 'cols' => $query['cols'], 'count' => count($rows)];
+    }
+
+    /** How the database will go about a query, in the words of Postgres */
+    private function explain(array $node, Scope $scope): array
+    {
+        $lines = ['Result  (cost=0.00..0.01 rows=1 width=0)'];
+        if (in_array($node['q']['k'], ['select', 'values', 'set'], true)) {
+            $compiler = $this->rows->compiler();
+            [$sql, $params] = $compiler->binds->finish($compiler->select($node['q'], $scope)['sql']);
+            $prefix = $this->rows->project->config['prefix'];
+            $lines = [];
+            foreach ($this->rows->db->all("explain {$sql}", $params) as $step) {
+                $rows = (int) ($step['rows'] ?? 0);
+                $name = str_starts_with((string) ($step['table'] ?? ''), $prefix) ? str_replace('__', '.', substr($step['table'], strlen($prefix))) : ($step['table'] ?? null);
+                $what = $name === null ? 'Result' : (($step['key'] ?? null) !== null && $step['type'] !== 'ALL' ? "Index Scan using {$step['key']} on {$name}" : "Seq Scan on {$name}");
+                $lines[] = ($lines === [] ? '' : str_repeat('      ', count($lines) - 1).'  ->  ').sprintf('%s  (cost=0.00..%.2f rows=%d width=0)', $what, max(0.01, $rows * 0.01), $rows);
+            }
+            if ($node['analyze']) {
+                $began = hrtime(true);
+                $this->select($node['q'], $scope);
+                $lines[] = sprintf('Execution Time: %.3f ms', (hrtime(true) - $began) / 1e6);
+            }
+        } elseif ($node['analyze']) {
+            throw SqlError::unsupported('EXPLAIN ANALYZE of a query that changes something');
+        }
+
+        return ['rows' => array_map(fn ($line) => ['QUERY PLAN' => $line], $lines), 'cols' => ['QUERY PLAN' => 'text'], 'count' => count($lines)];
     }
 
     private function find(array $node): array
@@ -109,7 +137,7 @@ final class Script
             }
             foreach ($result['rows'] as $source) {
                 $row = [];
-                foreach (array_values($source) as $index => $value) {
+                foreach ($types === [] ? [] : array_values($source) as $index => $value) {
                     $type = $table['columns'][$names[$index]]['type'];
                     $row[$names[$index]] = $value === null || Types::kind($type) === Types::kind($types[$index]) && $catalog->enumOf($type) === null
                         ? $value : Values::fromText(Values::toText($value, $types[$index]), $type, $catalog->enumOf($type));

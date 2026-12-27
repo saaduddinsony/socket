@@ -3,6 +3,7 @@
 namespace Socket\Core\Sql;
 
 use Socket\Core\Db\Db;
+use Socket\Core\Schema\Values;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Uuid;
 
@@ -462,6 +463,10 @@ final class Builtins
                 return $make("pow({$a[0]->sql}, {$a[1]->sql})", 'double precision');
             case 'mod':
                 return $make("mod({$a[0]->sql}, {$a[1]->sql})", $a[0]->type);
+            case 'array_ndims':
+                return $make("(case when json_length({$a[0]->sql}) = 0 then null when json_type(json_extract({$a[0]->sql}, '$[0]')) = 'ARRAY' then 2 else 1 end)", 'integer');
+            case 'array_cat':
+                return $c->operate('||', $a[0], $a[1], [], new Scope);
             case 'array_length':
                 return $this->length($a[0], $constant, true);
             case 'cardinality':
@@ -815,6 +820,9 @@ final class Builtins
         if ($own !== null) {
             return $this->ownTable($own, $call, $item, $alias, $scope);
         }
+        if (in_array($name, ['jsonb_populate_recordset', 'json_populate_recordset', 'jsonb_populate_record', 'json_populate_record', 'jsonb_to_recordset', 'json_to_recordset', 'jsonb_to_record', 'json_to_record'], true)) {
+            return $this->fromJson($name, $call, $item, $alias, $scope);
+        }
         $args = array_map(fn ($arg) => $this->c->expr($arg, $scope), $call['args']);
         $column = $item['columns'][0] ?? $item['as'] ?? $name;
         switch ($name) {
@@ -847,6 +855,43 @@ final class Builtins
                 return "json_table({$list->sql}, '\$[*]' columns (".Db::quote($column)." {$kind} path '\$'{$order})) as ".Db::quote($alias);
         }
         throw SqlError::unsupported("Rows from {$name}()");
+    }
+
+    /** JSON as the rows of a table, or as rows with the columns that stand behind AS */
+    private function fromJson(string $name, array $call, array $item, string $alias, Scope $scope): string
+    {
+        $types = [];
+        if (str_contains($name, '_populate_')) {
+            $like = $call['args'][0] ?? null;
+            $table = ($like['k'] ?? '') === 'cast' ? $this->c->catalog->tables[str_contains($like['type'], '.') ? str_replace('"', '', $like['type']) : "public.{$like['type']}"] ?? null : null;
+            if ($table === null) {
+                throw SqlError::unsupported("{$name}() without the type of a table");
+            }
+            $types = array_map(fn ($column) => $column['type'], $table['columns']);
+        } else {
+            if (! isset($item['types']) || count($item['types']) !== count($item['columns'])) {
+                throw new SqlError('a column definition list is required for functions returning "record"', '42601');
+            }
+            $types = array_combine($item['columns'], $item['types']);
+        }
+        $x = $this->c->as($this->c->expr($call['args'][str_contains($name, '_populate_') ? 1 : 0], $scope), 'jsonb');
+        if (! $x->constant || substr_count($x->sql, "\x01") !== 1) {
+            throw SqlError::unsupported("{$name}() of a column");
+        }
+        $value = $this->c->binds->valueOf($x->sql);
+        $data = $value === null ? null : json_decode((string) $value, true, 512, JSON_BIGINT_AS_STRING);
+        $list = str_ends_with($name, 'set') ? ($data ?? []) : [$data];
+        $rows = [];
+        foreach ($list as $one) {
+            $row = [];
+            foreach ($types as $column => $type) {
+                $row[$column] = isset($one[$column]) ? Values::fromJson($one[$column], $type, $this->c->catalog->enumOf($type)) : null;
+            }
+            $rows[] = $row;
+        }
+        $this->c->claim($scope, $alias)->table($alias, $types);
+
+        return '('.$this->c->rowsSql($rows, $types).') as '.Db::quote($alias);
     }
 
     private function ownTable(array $overloads, array $call, array $item, string $alias, Scope $scope): string

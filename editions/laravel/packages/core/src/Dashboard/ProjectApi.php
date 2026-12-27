@@ -318,7 +318,8 @@ final class ProjectApi
         $mysql = $this->project->db->mysql;
         $same = $this->request->param('version') === (string) $catalog->version;
 
-        return Reply::json(['version' => $catalog->version, 'mysql' => $mysql, 'sizes' => $mysql ? $this->sizes() : (object) []] + ($mysql && ! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
+        return Reply::json(['version' => $catalog->version, 'mysql' => $mysql, 'sizes' => $mysql ? $this->sizes() : (object) [],
+            'buckets' => $mysql ? array_map(fn ($row) => ['id' => $row['id'], 'name' => $row['name'], 'public' => (bool) $row['public']], $this->project->db->all($this->project->sql('select id, name, public from {storage.buckets}'))) : []] + ($mysql && ! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
     }
 
     /** About how many rows and bytes each table has, as the database remembers it */
