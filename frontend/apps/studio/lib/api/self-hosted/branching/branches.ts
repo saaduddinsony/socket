@@ -27,6 +27,7 @@ import {
   runWithProjectStack,
   type ProjectStack,
 } from '../project-stack'
+import { executeProjectSql } from '../project-role'
 import { executeQuery as executeProjectQuery } from '../query'
 import { recordIsGenuine, signRecord } from '../server-keys'
 import { buildPlan, type MergePlan, type Resolution } from './plan'
@@ -463,7 +464,8 @@ async function copyFiles({
   for (let at = 0; at < owned.length; at += 500) {
     const chunk = owned.slice(at, at + 500)
     await runWithProjectStack(branchStack, () =>
-      executeProjectQuery({
+      // A trigger that a person put on this table runs with it
+      executeProjectSql({
         query: `
           UPDATE storage.objects o SET owner_id = v.owner_id, owner = v.owner_id::uuid
           FROM jsonb_to_recordset($1::jsonb) AS v(bucket_id text, name text, owner_id text)

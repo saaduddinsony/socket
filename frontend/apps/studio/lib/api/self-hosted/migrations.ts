@@ -1,6 +1,6 @@
 import { source } from 'common-tags'
 
-import { executeQuery } from './query'
+import { executeProjectSql } from './project-role'
 import { PgMetaDatabaseError, WrappedResult } from './types'
 import { assertSelfHosted } from './util'
 import { makeRandomString } from '@/lib/helpers'
@@ -58,7 +58,7 @@ export async function listMigrationVersions({
 }: ListMigrationVersionsOptions): Promise<WrappedResult<ListMigrationsResult[]>> {
   assertSelfHosted()
 
-  const { data, error } = await executeQuery<ListMigrationsResult>({
+  const { data, error } = await executeProjectSql<ListMigrationsResult>({
     query: listMigrationVersionsQuery(),
     headers,
   })
@@ -93,7 +93,7 @@ export async function applyAndTrackMigrations<T = unknown>({
 }: ApplyAndTrackMigrationsOptions): Promise<WrappedResult<T[]>> {
   assertSelfHosted()
 
-  const initializeResponse = await executeQuery<void>({
+  const initializeResponse = await executeProjectSql<void>({
     query: initializeHistoryTableQuery(),
     headers,
   })
@@ -102,7 +102,7 @@ export async function applyAndTrackMigrations<T = unknown>({
     return initializeResponse
   }
 
-  const applyAndTrackResponse = await executeQuery<T>({
+  const applyAndTrackResponse = await executeProjectSql<T>({
     query: applyAndTrackMigrationsQuery(query, name),
     headers,
   })

@@ -32,6 +32,7 @@ import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { executeProjectSql, prepareProjectRoleInBackground } from './project-role'
 import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
 import {
   databaseMark,
@@ -493,11 +494,9 @@ export async function ensureMetadataSchema(): Promise<void> {
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organization_invitations', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organization_invitations;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.personal_access_tokens', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.personal_access_tokens;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.user_profiles', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.user_profiles;
-    -- These tables hold access keys and passwords, only Studio may read them
-    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, service_role;
-    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, service_role;
-    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM anon, authenticated;
-    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM anon, authenticated;
+    -- These tables hold access keys and passwords, only Studio may write to them
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM postgres, service_role, anon, authenticated;
+    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM postgres, service_role, anon, authenticated;
   `
 
   try {
@@ -1911,16 +1910,20 @@ export async function refreshProjectThirdPartyKeys(): Promise<void> {
   }
 }
 
-/** Gets every running project ready for tokens and apps that may only read. */
-export async function prepareReadOnlyAccessOfProjects(): Promise<void> {
+/** Gets every running project ready for SQL of its owner, and of tokens and apps that may only read. */
+export async function prepareProjectDatabases(): Promise<void> {
+  await runWithDefaultStack(() => prepareProjectRoleInBackground('default')).catch((error) =>
+    console.error('Could not prepare the default project:', error)
+  )
   await prepareDefaultProject()
   if (!provisionerConfigured()) return
   await ensureMetadataSchema()
   for (const project of await listStackProjects()) {
     if (project.removed_at || project.status !== 'ACTIVE_HEALTHY') continue
-    await runWithProjectStack(stackOfProject(project), () =>
-      prepareReadOnlyAccessInBackground(project.ref)
-    ).catch((error) => console.error(`Could not prepare project ${project.ref}:`, error))
+    await runWithProjectStack(stackOfProject(project), async () => {
+      await prepareProjectRoleInBackground(project.ref)
+      await prepareReadOnlyAccessInBackground(project.ref)
+    }).catch((error) => console.error(`Could not prepare project ${project.ref}:`, error))
   }
 }
 
@@ -2804,13 +2807,15 @@ export async function createSocketBranch({
   }
 
   // 1. Provision isolated Postgres schema
-  await executeQuery({
-    query: `CREATE SCHEMA IF NOT EXISTS "${branchSchema}";`,
-  })
+  // The tables are a person's own, with defaults and checks that may call their functions, so
+  // they are copied as the owner of the project
+  await runWithDefaultStack(() =>
+    executeProjectSql({ query: `CREATE SCHEMA IF NOT EXISTS "${branchSchema}";` })
+  )
 
   // 2. Clone tables/data if withData is true
   if (withData) {
-    await executeQuery({
+    await runWithDefaultStack(() => executeProjectSql({
       query: `
         DO $$
         DECLARE
@@ -2830,7 +2835,7 @@ export async function createSocketBranch({
           END LOOP;
         END $$;
       `,
-    })
+    }))
   }
 
   // 3. Insert branch record into metadata

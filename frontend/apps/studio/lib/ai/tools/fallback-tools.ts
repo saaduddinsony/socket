@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { getDatabaseFunctions } from '@/data/database-functions/database-functions-query'
 import { getDatabasePolicies } from '@/data/database-policies/database-policies-query'
 import { executeSql } from '@/data/sql/execute-sql-query'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 
 export const getFallbackTools = ({
   projectRef,
@@ -46,7 +46,7 @@ export const getFallbackTools = ({
                 },
                 undefined,
                 headers,
-                IS_PLATFORM ? undefined : executeQuery
+                IS_PLATFORM ? undefined : executeProjectSql
               )
             : { result: [] }
 

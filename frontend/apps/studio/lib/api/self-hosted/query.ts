@@ -9,6 +9,8 @@ export type QueryOptions = {
   query: string
   parameters?: unknown[]
   readOnly?: boolean
+  /** SQL of a person, not of Socket. Use `executeProjectSql`, which gets the database ready first. */
+  asOwner?: boolean
   headers?: HeadersInit
 }
 
@@ -21,11 +23,12 @@ export async function executeQuery<T = unknown>({
   query,
   parameters,
   readOnly = false,
+  asOwner = false,
   headers,
 }: QueryOptions): Promise<WrappedResult<T[]>> {
   assertSelfHosted()
 
-  const connectionString = getConnectionString({ readOnly })
+  const connectionString = getConnectionString({ readOnly, asOwner })
   const connectionStringEncrypted = encryptString(connectionString)
 
   const requestBody: { query: string; parameters?: unknown[] } = { query }
