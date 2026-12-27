@@ -622,6 +622,21 @@ async function removeLocal(dir, name) {
   }
 }
 
+/** The database of a joined server has its key there, so it is asked for through the database. */
+const readRemoteVaultKey = async () =>
+  (await sql(`select pg_read_file('/etc/postgresql-custom/${VAULT_KEY}')`))[0]?.[0] ?? null
+
+/** Where that key is kept beside the backups of such a project, for a restore without it. */
+const keptVaultKey = (ref) => path.join(BACKUPS, backupDirOf(ref), 'vault.key')
+
+async function keepRemoteVaultKey(ref) {
+  const key = await readRemoteVaultKey().catch(() => null)
+  if (!key) return
+  const file = keptVaultKey(ref)
+  await writeFile(`${file}.tmp`, key, { mode: 0o600 })
+  await rename(`${file}.tmp`, file)
+}
+
 /** What is not in the database and not in the files, and a restore on another server needs. */
 async function readSecrets(ref) {
   const secrets = {
@@ -629,7 +644,7 @@ async function readSecrets(ref) {
     anonKey: env.SOCKET_SECRET_ANON || null,
     serviceKey: env.SOCKET_SECRET_SERVICE || null,
     vaultKey: await (REMOTE_STORAGE
-      ? sql(`select pg_read_file('/etc/postgresql-custom/${VAULT_KEY}')`).then((rows) => rows[0]?.[0])
+      ? readRemoteVaultKey()
       : readFile(path.join(DB_CONFIG, VAULT_KEY), 'utf8')
     ).catch(() => null),
     authConfig: {},
@@ -779,6 +794,7 @@ async function runBackup({ ref, kind, report }) {
     // Files first, so that a row in the backup never points at a file that is not kept
     const found = new Map()
     if (hasStorage && !(await filesOutside())) await keepFiles(found, () => {})
+    if (REMOTE_STORAGE) await keepRemoteVaultKey(ref)
 
     // Tables differ in size by orders of magnitude, so the bar follows the data, not the count
     const sizes = new Map(
@@ -1418,9 +1434,9 @@ async function runRestore({
     let secrets = null
     if (!offsite && !inPlace) {
       // Another project of this server has a Vault key of its own
-      const vaultKey = await readFile(path.join(SOURCE_DB_CONFIG, VAULT_KEY), 'utf8').catch(
-        () => null
-      )
+      const vaultKey = await readFile(path.join(SOURCE_DB_CONFIG, VAULT_KEY), 'utf8')
+        .catch(() => readFile(keptVaultKey(fromRef), 'utf8'))
+        .catch(() => null)
       if (vaultKey) secrets = { vaultKey }
     }
     if (offsite) {
