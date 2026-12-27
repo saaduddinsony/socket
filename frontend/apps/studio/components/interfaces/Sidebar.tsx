@@ -39,12 +39,11 @@ import { Route } from '../ui/ui.types'
 import { useIsPlatformWebhooksEnabled } from './App/FeaturePreview/FeaturePreviewContext'
 import {
   generateAIRoutes,
-  generateDataRoutes,
   generateOtherRoutes,
   generateProductRoutes,
   generateSettingsRoutes,
   generateToolRoutes,
-  generateWorkflowRoutes,
+  isAISection,
 } from '@/components/layouts/Navigation/NavigationBar/NavigationBar.utils'
 import { ProjectIndexPageLink } from '@/data/prefetchers/project.$ref'
 import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
@@ -251,9 +250,9 @@ const ProjectLinks = () => {
   const authOverviewPageEnabled = useFlag('authOverviewPage')
 
   const toolRoutes = generateToolRoutes(ref, project)
-  const dataRoutes = generateDataRoutes(ref, project)
   const aiRoutes = generateAIRoutes(ref, project)
-  const workflowRoutes = generateWorkflowRoutes(ref, project)
+  // The project's API docs live under Integrations; light up their own entry there.
+  const isApiDocs = router.pathname.startsWith('/project/[ref]/integrations') && router.query.id === 'data_api' && router.query.pageId === 'docs'
   const productRoutes = generateProductRoutes(ref, project, {
     auth: authEnabled,
     storage: storageEnabled,
@@ -289,32 +288,8 @@ const ProjectLinks = () => {
       </SidebarGroup>
       <Separator className="w-[calc(100%-1rem)] mx-auto" />
       <SidebarGroup className="gap-0.5">
-        {dataRoutes.map((route, i) => (
-          <SideBarNavLink
-            key={`data-routes-${i}`}
-            route={route}
-            active={activeRoute === route.key}
-          />
-        ))}
-      </SidebarGroup>
-      <Separator className="w-[calc(100%-1rem)] mx-auto" />
-      <SidebarGroup className="gap-0.5">
-        {aiRoutes.map((route, i) => (
-          <SideBarNavLink
-            key={`ai-routes-${i}`}
-            route={route}
-            active={activeRoute === route.key}
-          />
-        ))}
-      </SidebarGroup>
-      <Separator className="w-[calc(100%-1rem)] mx-auto" />
-      <SidebarGroup className="gap-0.5">
-        {workflowRoutes.map((route, i) => (
-          <SideBarNavLink
-            key={`workflow-routes-${i}`}
-            route={route}
-            active={activeRoute === route.key}
-          />
+        {aiRoutes.map((route) => (
+          <SideBarNavLink key={route.key} route={route} active={isAISection(activeRoute)} />
         ))}
       </SidebarGroup>
       <Separator className="w-[calc(100%-1rem)] mx-auto" />
@@ -332,7 +307,11 @@ const ProjectLinks = () => {
           <Separator className="w-[calc(100%-1rem)] mx-auto" />
           <SidebarGroup className="gap-0.5">
             {otherRoutes.map((route, i) => (
-              <SideBarNavLink key={route.key} route={route} active={activeRoute === route.key} />
+              <SideBarNavLink
+                key={route.key}
+                route={route}
+                active={activeRoute === route.key && !isApiDocs}
+              />
             ))}
           </SidebarGroup>
         </>
@@ -343,7 +322,11 @@ const ProjectLinks = () => {
           <SideBarNavLink
             key={`settings-routes-${i}`}
             route={route}
-            active={activeRoute === route.key}
+            active={
+              route.key === 'api-docs'
+                ? isApiDocs
+                : activeRoute === route.key || activeRoute === 'infrastructure'
+            }
           />
         ))}
       </SidebarGroup>

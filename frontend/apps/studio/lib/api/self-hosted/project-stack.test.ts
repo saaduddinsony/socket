@@ -1,9 +1,13 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   currentStack,
   defaultStack,
   hasOwnStack,
+  provisionerSecret,
   provisionerToken,
   runWithDefaultStack,
   runWithProjectStack,
@@ -95,6 +99,23 @@ describe('project stacks', () => {
     expect(provisionerToken('secret')).toMatch(/^[0-9a-f]{64}$/)
     expect(provisionerToken('secret')).not.toBe(provisionerToken('other'))
     expect(provisionerToken('secret')).not.toContain('secret')
+  })
+
+  it('shows the helper its own secret when the server has one, never the JWT one', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'socket-helper-'))
+    const file = join(folder, 'token')
+    const env = { SOCKET_PROVISIONER_TOKEN_FILE: file, AUTH_JWT_SECRET: 'secret' }
+    // The helper has not written it yet: nothing to show, and no falling back
+    expect(provisionerSecret(env)).toBeUndefined()
+    writeFileSync(file, `${'ab'.repeat(32)}\n`)
+    expect(provisionerSecret(env)).toBe('ab'.repeat(32))
+    writeFileSync(file, 'something else')
+    expect(provisionerSecret(env)).toBeUndefined()
+  })
+
+  it('keeps the old token on a server whose compose file has no secret volume yet', () => {
+    expect(provisionerSecret({ AUTH_JWT_SECRET: 'secret' })).toBe(provisionerToken('secret'))
+    expect(provisionerSecret({})).toBeUndefined()
   })
 
   it('leaves an unset value undefined, so fallbacks written with ?? still apply', () => {

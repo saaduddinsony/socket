@@ -276,6 +276,34 @@ describe('auth: public signup', () => {
   })
 })
 
+describe('auth: wrong passwords are limited', () => {
+  let user
+  afterAll(async () => {
+    if (user) await deleteUser(user.id)
+  })
+
+  test('repeated wrong passwords are refused with 429, and others can still sign in', async (context) => {
+    await requires(context, 'auth.admin')
+    user = await createUser('guessed')
+    const other = await createUser('bystander')
+    const signIn = (email, password) =>
+      call('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } })
+
+    let status = 0
+    let attempts = 0
+    while (status !== 429 && attempts < 60) {
+      status = (await signIn(user.email, `wrong-${attempts}`)).status
+      attempts += 1
+    }
+    expect(status).toBe(429)
+    // The right password is refused as well while the account is locked from here
+    expect((await signIn(user.email, user.password)).status).toBe(429)
+    // Another account is not affected
+    expect((await signIn(other.email, other.password)).status).toBe(200)
+    await deleteUser(other.id)
+  })
+})
+
 describe('auth: keys', () => {
   test('the service key is a JWT with the service_role role, or a secret key made in the dashboard', () => {
     // A key made in the dashboard is random text that the gateway swaps for the token

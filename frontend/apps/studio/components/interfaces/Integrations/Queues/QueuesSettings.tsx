@@ -278,7 +278,7 @@ export const QueuesSettings = () => {
                           <p className="text-foreground-light">
                             Database functions will be created in the{' '}
                             <code className="text-code-inline">{QUEUES_SCHEMA}</code> schema upon
-                            enabling. Call these functions via any Powabase client library or
+                            enabling. Call these functions via any Socket client library or
                             PostgREST endpoint to manage your queues. Permissions on individual
                             queues can also be further managed through privileges and row level
                             security (RLS).

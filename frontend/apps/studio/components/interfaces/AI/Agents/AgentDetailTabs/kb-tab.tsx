@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
+import { EntityLink, knowledgeBasePreview } from "@/components/interfaces/AI/Shared/EntityLink";
 import { agentKBApi, hasAiAuth, knowledgeBasesApi, type AgentKBAssignment, type KnowledgeBaseListItem } from "@/lib/ai-api";
 
 interface KBTabProps {
@@ -108,9 +109,15 @@ export function KBTab({ agentId }: KBTabProps) {
                 className="flex items-center justify-between p-3 bg-surface-100 border border-muted rounded-lg"
               >
                 <div>
-                  <span className="text-sm font-medium text-foreground">
+                  <EntityLink
+                    href={`/project/${ref}/knowledge-bases/${a.knowledge_base_id}`}
+                    kind="Knowledge base"
+                    description={kb?.description}
+                    preview={kb ? knowledgeBasePreview(kb) : undefined}
+                    className="text-sm font-medium"
+                  >
                     {kb?.name || a.knowledge_base_id}
-                  </span>
+                  </EntityLink>
                   <div className="text-xs text-foreground-muted mt-0.5">
                     Method: {a.retrieval_method || "default"} · top_k: {a.top_k ?? "default"} · max tokens: {a.max_context_tokens ?? "default"}
                   </div>
