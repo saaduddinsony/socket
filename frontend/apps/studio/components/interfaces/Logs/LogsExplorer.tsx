@@ -192,6 +192,11 @@ export const LogsExplorer = () => {
         </div>
       ) : (
         <>
+          {status?.note && (
+            <p className="rounded-xl border border-default bg-surface-100 px-4 py-3 text-sm text-foreground-light">
+              {status.note}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-48 flex-1">
               <Search

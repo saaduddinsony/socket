@@ -50,12 +50,17 @@ export type ContainerHealth = {
   outOfMemory: boolean
 }
 
+/** A joined server, and since when (in milliseconds) it is known to be away. */
+export type AwayServer = { id: string; name: string; since: number; projects: number }
+
 export type CertificateInfo = { host: string; validTo: string }
 export type ErrorCount = { project: string; service: string; errors: number }
 
 /** What the checks look at. A part that could not be read is left out, and its check is skipped. */
 export type HealthInputs = {
   containers?: ContainerHealth[]
+  /** Joined servers that are out of contact now */
+  awayServers?: AwayServer[]
   /** Restart counts some minutes ago, by container name */
   restartsBefore?: Record<string, number>
   sample?: MetricSample
@@ -78,6 +83,8 @@ export const LIMITS = {
   /** How far a value must come back before its problem counts as over */
   margin: 0.05,
   restarts: 3,
+  /** A short break of the link, such as during an update, is no problem yet */
+  awayMinutes: 5,
   certificateWarningDays: 14,
   certificateCriticalDays: 3,
   errors: 20,
@@ -101,6 +108,8 @@ const SERVICE_NAMES: Record<string, string> = {
   logs: 'The log service',
   functions: 'Server functions',
   pooler: 'The connection pooler',
+  cluster: 'The link to other servers',
+  relay: 'The connection to its server',
 }
 
 export const serviceName = (service: string) => SERVICE_NAMES[service] ?? `The service ${service}`
@@ -158,6 +167,25 @@ function checkServices(inputs: HealthInputs): Finding[] {
     }
   }
   return findings
+}
+
+function checkServers({ awayServers, openKeys }: HealthInputs, now: number): Finding[] {
+  return (awayServers ?? [])
+    .map((server) => ({ ...server, key: `services:server:${server.id}:away` }))
+    .filter(({ key, since }) => openKeys?.has(key) || now - since >= LIMITS.awayMinutes * 60000)
+    .map((server) => ({
+      key: server.key,
+      check: 'services' as const,
+      severity: server.projects > 0 ? ('critical' as const) : ('warning' as const),
+      title: `The server ${server.name} is out of contact`,
+      detail: `${
+        server.projects > 0
+          ? `${server.projects === 1 ? 'The project' : `The ${server.projects} projects`} on it cannot be reached until it is back. Their data stays on its disk. `
+          : ''
+      }It connects again by itself. If it does not, look on that server whether its container socket-node runs and whether it can reach this server.`,
+      projectRef: null,
+      link: '/org/:org/servers',
+    }))
 }
 
 function checkDisk({ sample, openKeys }: HealthInputs): Finding[] {
@@ -348,6 +376,7 @@ export function checksThatRan(inputs: HealthInputs): CheckName[] {
 export function evaluateChecks(inputs: HealthInputs, now = Date.now()): Finding[] {
   return [
     ...checkServices(inputs),
+    ...checkServers(inputs, now),
     ...checkDisk(inputs),
     ...checkMemory(inputs),
     ...checkDatabase(inputs),
