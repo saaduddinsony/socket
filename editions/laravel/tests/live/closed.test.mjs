@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -38,10 +39,16 @@ const account = () => {
     servers.push(server)
     const url = `http://127.0.0.1:${port}/socket`
     for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (await fetch(`${url}/index.php`).then(() => true, () => false)) break
-    return async (path, body, headers = {}) => {
-      const answer = await fetch(url + path, { redirect: 'manual', headers: { 'content-type': 'application/json', ...headers }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })
-      return { status: answer.status, text: await answer.text() }
-    }
+    // A connection for each request: PHP's own server may close one that waits, just as the next request takes it
+    return (path, body, headers = {}) =>
+      new Promise((done, fail) => {
+        const sent = request(url + path, { agent: false, method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers } }, async (answer) => {
+          let text = ''
+          for await (const part of answer.setEncoding('utf8')) text += part
+          done({ status: answer.statusCode, text })
+        })
+        sent.on('error', fail).end(body && JSON.stringify(body))
+      })
   }
   const mysql = db.protocol.startsWith('mysql')
   const settings = [mysql ? 'mysql' : 'pgsql', db.hostname, db.port || (mysql ? '3306' : '5432'), db.pathname.slice(1), decodeURIComponent(db.username), decodeURIComponent(db.password)]

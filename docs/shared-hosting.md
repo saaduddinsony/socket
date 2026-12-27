@@ -45,8 +45,8 @@ and works again as soon as it can.
 
 ### Scheduled jobs
 
-The last page of the setup shows the line for the host's cron entry, and the dashboard shows it
-again. It is an address to call every minute, or a command:
+The last page of the setup shows the command for the host's cron entry, to run once a minute. With
+the folder that Socket lies in it is:
 
 ```
 php /home/account/public_html/socket/system/artisan.php socket:cron
@@ -82,7 +82,9 @@ off.
 the same code in the app.
 
 **Functions** in TypeScript run where Deno is there. Elsewhere they are kept and exported unchanged,
-and functions in PHP can be switched on.
+and functions in PHP can be switched on. A function in PHP may do all that your hosting account may,
+in every project. So only an owner switches them on, and a version that somebody else saved, or that
+came with the service key, waits until an owner opens and saves it.
 
 ## What is different
 
