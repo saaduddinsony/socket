@@ -1,10 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 import { cliProfile, handleManagementRequest } from '@/lib/api/self-hosted/management/api'
+import { BodyError, readManagementBody } from '@/lib/api/self-hosted/management/body'
 import { IS_PLATFORM } from '@/lib/constants'
 
-// The files of a server function come in one request, up to 4 MB of them
-export const config = { api: { bodyParser: { sizeLimit: '6mb' } } }
+// Next.js turns every upload into text, which damages files. See readManagementBody.
+export const config = { api: { bodyParser: false } }
 
 /**
  * The management API for the Supabase CLI, reached as /v1/... (see next.config.js).
@@ -27,5 +28,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       .send(cliProfile(process.env.SUPABASE_PUBLIC_URL || 'http://localhost:8000'))
   }
 
+  try {
+    req.body = await readManagementBody(req)
+  } catch (error) {
+    if (!(error instanceof BodyError)) throw error
+    return res.status(error.status).json({ message: error.message })
+  }
   return handleManagementRequest(req, res, segments)
 }
