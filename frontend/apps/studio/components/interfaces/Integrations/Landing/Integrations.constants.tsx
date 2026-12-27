@@ -103,7 +103,7 @@ export type IntegrationDefinition = {
 )
 
 const authorSupabase = {
-  name: 'Powabase',
+  name: 'Socket',
   websiteUrl: 'https://github.com/powabase-ai/powabase',
 }
 

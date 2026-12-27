@@ -55,6 +55,7 @@ import { SystemThemeSync } from '@/components/ui/SystemThemeSync'
 import { CopilotPhysicsOverlay } from '@/components/interfaces/AI/ProjectCopilot/CopilotPhysicsOverlay'
 import { MainScrollContainerProvider } from '@/components/layouts/MainScrollContainerContext'
 import { GlobalErrorBoundaryState } from '@/components/ui/ErrorBoundary/GlobalErrorBoundaryState'
+import { UpstreamDocsHint } from '@/components/ui/UpstreamDocsHint'
 import { useRootQueryClient } from '@/data/query-client'
 import { customFont, sourceCodePro } from '@/fonts'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
@@ -152,6 +153,7 @@ function CustomApp({ Component, pageProps }: AppPropsWithLayout) {
                 getConfigCatFlags={getConfigCatFlags}
               >
                 <ProfileProvider>
+                  <UpstreamDocsHint />
                   <Head>
                     <title>{appTitle ? `${appTitle} | Socket` : 'Socket — Open-Source Backend-as-a-Service'}</title>
                     <meta name="description" content="Socket — Standalone Open-Source Backend-as-a-Service (BaaS) with Native Multi-Tenancy, Autonomous AI Agents, RAG Knowledge Bases, and Bencho Design System." />

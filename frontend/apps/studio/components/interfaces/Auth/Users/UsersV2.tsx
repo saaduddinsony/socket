@@ -906,8 +906,8 @@ export const UsersV2 = () => {
           </li>
           <li className="marker:text-foreground-light">
             You can continue using the Auth Users page while the indexes are being created, but
-            improvements will only take effect once complete. If you encounter any issues, please
-            contact Powabase support for assistance.
+            improvements will only take effect once complete. If you encounter any issues, check
+            the database logs of this server.
           </li>
         </ul>
       </ConfirmationModal>

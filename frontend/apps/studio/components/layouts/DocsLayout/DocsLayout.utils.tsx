@@ -2,7 +2,7 @@ import { ArrowUpRight, Book, BookOpen } from 'lucide-react'
 import SVG from 'react-inlinesvg'
 
 import type { ProductMenuGroup } from '@/components/ui/ProductMenu/ProductMenu.types'
-import { BASE_PATH, DOCS_URL } from '@/lib/constants'
+import { BASE_PATH, DOCS_URL, SOCKET_DOCS_URL } from '@/lib/constants'
 
 export const getActivePage = (params: {
   page?: string
@@ -105,7 +105,7 @@ export const generateDocsMenu = (
         {
           name: 'Guides',
           key: 'guides',
-          url: DOCS_URL,
+          url: SOCKET_DOCS_URL,
           icon: <Book size={14} strokeWidth={2} />,
           items: [],
           isExternal: true,

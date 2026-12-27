@@ -9,40 +9,35 @@ describe('constants/docs', () => {
     vi.unstubAllEnvs()
   })
 
-  describe('getDocsLandingUrl', () => {
-    it('returns the Powabase platform-overview URL when NEXT_PUBLIC_DOCS_URL is not set', async () => {
-      vi.stubEnv('NEXT_PUBLIC_DOCS_URL', '')
-      const { getDocsLandingUrl } = await import('../docs')
-      expect(getDocsLandingUrl()).toBe('https://docs.powabase.ai/concepts/platform-overview')
-    })
-
-    it('respects NEXT_PUBLIC_DOCS_URL override', async () => {
-      vi.stubEnv('NEXT_PUBLIC_DOCS_URL', 'https://my-docs.example.com')
-      const { getDocsLandingUrl } = await import('../docs')
-      expect(getDocsLandingUrl()).toBe('https://my-docs.example.com/concepts/platform-overview')
-    })
-
-    it('ignores any path argument (Powabase docs do not mirror Supabase paths)', async () => {
-      vi.stubEnv('NEXT_PUBLIC_DOCS_URL', '')
-      const { getDocsLandingUrl } = await import('../docs')
-      expect(getDocsLandingUrl('/guides/auth/social-login')).toBe(
-        'https://docs.powabase.ai/concepts/platform-overview'
-      )
-    })
-
-    // Bug pin: helper does not strip a trailing slash from NEXT_PUBLIC_DOCS_URL before
-    // concatenating, producing a double-slash. Acceptable today because production env
-    // is set without a trailing slash, but if a deploy ever sets it with one, every
-    // docs link 404s. When fixed, flip this to `it()` with the corrected expectation
-    // (no double slash) — keeping it `it.todo` here prevents the broken behavior from
-    // being silently re-pinned.
-    it.todo('should normalize trailing slashes in NEXT_PUBLIC_DOCS_URL')
+  it("opens Socket's own documentation from a plain Docs button", async () => {
+    const { getDocsLandingUrl } = await import('../docs')
+    expect(getDocsLandingUrl()).toBe('https://github.com/saaduddinsony/socket#readme')
   })
 
-  describe('DOCS_LANDING_PATH', () => {
-    it('exports the landing path constant', async () => {
-      const { DOCS_LANDING_PATH } = await import('../docs')
-      expect(DOCS_LANDING_PATH).toBe('/concepts/platform-overview')
-    })
+  it("builds guide links on Supabase's documentation when nothing else is set", async () => {
+    vi.stubEnv('NEXT_PUBLIC_DOCS_URL', '')
+    const { DOCS_URL } = await import('../docs')
+    expect(`${DOCS_URL}/guides/auth`).toBe('https://supabase.com/docs/guides/auth')
+  })
+
+  it('respects NEXT_PUBLIC_DOCS_URL and drops its trailing slash', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DOCS_URL', 'https://my-docs.example.com/')
+    const { DOCS_URL } = await import('../docs')
+    expect(`${DOCS_URL}/guides/auth`).toBe('https://my-docs.example.com/guides/auth')
+  })
+
+  it('has no feedback address while the repository has no Issues page', async () => {
+    const { SOCKET_NEW_ISSUE_URL } = await import('../docs')
+    expect(SOCKET_NEW_ISSUE_URL).toBeNull()
+  })
+
+  it("recognises a link to Supabase's documentation", async () => {
+    const { isUpstreamDocsUrl } = await import('../docs')
+    expect(isUpstreamDocsUrl('https://supabase.com/docs/guides/database')).toBe(true)
+    expect(isUpstreamDocsUrl('https://supabase.com/docs')).toBe(true)
+    expect(isUpstreamDocsUrl('https://supabase.com/docs-archive/x')).toBe(false)
+    expect(isUpstreamDocsUrl('https://github.com/saaduddinsony/socket#readme')).toBe(false)
+    expect(isUpstreamDocsUrl('/project/default')).toBe(false)
+    expect(isUpstreamDocsUrl(undefined)).toBe(false)
   })
 })

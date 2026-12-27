@@ -15,7 +15,7 @@ import { useProjectStatusQuery } from '@/data/projects/project-status-query'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL, PROJECT_STATUS } from '@/lib/constants'
+import { PROJECT_STATUS, SOCKET_DOCS_URL } from '@/lib/constants'
 
 const BuildingState = () => {
   const { ref } = useParams()
@@ -93,9 +93,9 @@ const BuildingState = () => {
                 <ChecklistItem
                   description={
                     <p className="text-sm text-foreground-light">
-                      Browse the Powabase{' '}
+                      Browse the Socket{' '}
                       <Link
-                        href={`${DOCS_URL}`}
+                        href={SOCKET_DOCS_URL}
                         className="mb-0 text-brand transition-colors hover:text-brand-600"
                         target="_blank"
                         rel="noreferrer"

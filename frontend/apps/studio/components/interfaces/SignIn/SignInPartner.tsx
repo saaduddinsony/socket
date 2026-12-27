@@ -31,7 +31,7 @@ export const SignInPartner = () => {
   return (
     <div className="relative mx-auto w-full flex flex-col items-center justify-center gap-y-6">
       <Loader2 className="animate-spin" />
-      <h2 className="text-lg text-center">Signing in to Powabase Dashboard</h2>
+      <h2 className="text-lg text-center">Signing in to Socket Dashboard</h2>
     </div>
   )
 }

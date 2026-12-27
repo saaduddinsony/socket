@@ -50,7 +50,7 @@ export const ErrorCodeTooltip = ({ errorCode, service, children }: ErrorCodeTool
   const docsUrl = sharedDocsUrl
 
   const buildPrompt = () => {
-    const servicePart = service ? ` in Supabase ${service}` : ''
+    const servicePart = service ? ` in Socket ${service}` : ''
     const descriptionPart = description ? `\n\nError description: ${description}` : ''
     return `I'm encountering error code \`${errorCode}\`${servicePart}.${descriptionPart}\n\nCan you explain what this error means and suggest steps to fix it?`
   }

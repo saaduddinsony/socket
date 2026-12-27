@@ -46,7 +46,7 @@ describe('APIDocsButton', () => {
     mockSendEvent.mockReset()
   })
 
-  it('opens docs.powabase.ai in a new tab with noopener+noreferrer on click', async () => {
+  it('opens the Socket docs in a new tab with noopener+noreferrer on click', async () => {
     const user = userEvent.setup()
     render(<APIDocsButton source="table_editor" />)
 
@@ -54,7 +54,7 @@ describe('APIDocsButton', () => {
 
     expect(openSpy).toHaveBeenCalledTimes(1)
     expect(openSpy).toHaveBeenCalledWith(
-      'https://docs.powabase.ai/concepts/platform-overview',
+      'https://github.com/saaduddinsony/socket#readme',
       '_blank',
       'noopener,noreferrer'
     )
