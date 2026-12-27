@@ -12,7 +12,7 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.2
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -64,12 +64,17 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
+      # Empty until the code runner is switched on in Project Settings. It has no network, so
+      # the AI service talks to it over a socket file in here.
+      - code-runner:/run/code-runner:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
+      # For links to files that people open, such as a chart an agent made
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -119,7 +124,7 @@ services:
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.2
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -170,12 +175,17 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
+      # Empty until the code runner is switched on in Project Settings. It has no network, so
+      # the AI service talks to it over a socket file in here.
+      - code-runner:/run/code-runner:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
+      # For links to files that people open, such as a chart an agent made
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -796,6 +806,13 @@ services:
       SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
       SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
+      # What a program that an agent wrote may use, where the code runner is switched on
+      SOCKET_CODE_SECONDS: ${SOCKET_CODE_SECONDS:-30}
+      SOCKET_CODE_MEMORY_MB: ${SOCKET_CODE_MEMORY_MB:-640}
+      SOCKET_CODE_AT_ONCE: ${SOCKET_CODE_AT_ONCE:-1}
+      SOCKET_CODE_PER_HOUR: ${SOCKET_CODE_PER_HOUR:-200}
+      # Another image than the one this version names, for a server that uses a mirror
+      SOCKET_CODE_RUNNER_IMAGE: ${SOCKET_CODE_RUNNER_IMAGE:-}
     networks:
       - default
       - logs
@@ -1843,6 +1860,10 @@ volumes:
   # Studio image at every start, and a cache of unpacked functions and packages.
   functions-runtime:
   functions-cache:
+  # Holds only the socket file of the code runner, a container that the project helper starts
+  # when it is switched on. The helper knows this name, so it is a fixed one.
+  code-runner:
+    name: socket-default-code-runner
   # The keys and the list of joined servers. A fixed name for the same reason: a
   # redeploy or a renamed app must find them again, or every server has to join anew.
   cluster-data:

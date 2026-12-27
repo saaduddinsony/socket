@@ -18,7 +18,7 @@ def load_hooks_for_agent(agent_id: str) -> list[HookConfig]:
         .order_by(Hook.position, Hook.created_at)
         .all()
     )
-    return [
+    hooks = [
         HookConfig(
             event=row.event,
             type=row.type,
@@ -29,6 +29,40 @@ def load_hooks_for_agent(agent_id: str) -> list[HookConfig]:
             position=row.position,
         )
         for row in rows
+    ]
+    return hooks + _ask_before_programs(agent_id, hooks)
+
+
+def _ask_before_programs(agent_id: str, hooks: list[HookConfig]) -> list[HookConfig]:
+    """Socket: an agent asks a person before it runs a program, unless that was switched off.
+
+    The question is not a row in ai.hooks: an agent that got the tool in any way (the
+    dashboard, the API, a copy of a project) asks, and only ``ask_first: false`` on the
+    tool itself changes that. It comes last, so nobody is asked about a call that a hook
+    of the agent forbids anyway.
+    """
+    assignments = AgentTool.query.filter_by(
+        agent_id=agent_id, tool_type="builtin", tool_name="code_execute"
+    ).all()
+    if not assignments or all(
+        (a.config_override or {}).get("ask_first") is False for a in assignments
+    ):
+        return []
+    asks_already = any(
+        hook.event == "PreToolUse"
+        and hook.type == "approval"
+        and hook.matcher in (None, "", "code_execute")
+        for hook in hooks
+    )
+    if asks_already:
+        return []
+    return [
+        HookConfig(
+            event="PreToolUse",
+            type="approval",
+            config={"message": "This agent wants to run a program"},
+            matcher="code_execute",
+        )
     ]
 
 

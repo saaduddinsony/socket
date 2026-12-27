@@ -38,6 +38,16 @@ import {
   publishedPorts,
 } from './pooler.mjs'
 import {
+  aiCanReach,
+  assertCodeRunnerRef,
+  buildCodeRunner,
+  CODE_RUNNER_LABEL,
+  codeRunnerIsCurrent,
+  codeRunnerNames,
+  codeRunnerSettings,
+  codeRunnerSettingsOf,
+} from './code-runner.mjs'
+import {
   assertCopyId,
   assertSource,
   buildCopyContainers,
@@ -127,6 +137,9 @@ const serviceJobs = new Map()
 /** Moving a project's own containers to the versions and settings of the installed release */
 /** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
 const updateJobs = new Map()
+/** Starting a project's code runner, which may have to be downloaded first */
+/** @type {Map<string, {state: 'running' | 'failed', step: string, error?: string}>} */
+const codeRunnerJobs = new Map()
 const storageJobs = new Map()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -360,6 +373,9 @@ async function removeContainers(ref) {
       allow: [404],
     }
   )
+  await docker('DELETE', `/containers/${codeRunnerNames(ref).container}?force=true`, undefined, {
+    allow: [404],
+  })
   // Clients first, the database last
   // The optional services first, then the clients, the database last
   for (const role of [...SERVICE_ROLES].reverse()) {
@@ -815,6 +831,9 @@ async function setRunning(ref, running) {
   const pooler = poolerNames(ref, PREFIX).container
   // A project without a pooler has none to stop or start
   if (!running) await docker('POST', `/containers/${pooler}/stop`, undefined, { allow: [304, 404] })
+  // The same for the code runner, whose supervisor ends at once
+  const runner = codeRunnerNames(ref).container
+  if (!running) await docker('POST', `/containers/${runner}/stop?t=2`, undefined, { allow: [304, 404] })
   // The optional services stop before the database they use, and start after it
   if (!running) {
     for (const role of [...SERVICE_ROLES].reverse()) {
@@ -845,6 +864,7 @@ async function setRunning(ref, running) {
     }
   }
   if (running) await docker('POST', `/containers/${pooler}/start`, undefined, { allow: [304, 404] })
+  if (running) await docker('POST', `/containers/${runner}/start`, undefined, { allow: [304, 404] })
 }
 
 async function removeProject(ref, withData) {
@@ -863,6 +883,7 @@ async function removeProject(ref, withData) {
     ...allProjectVolumes(ref),
     ...allServiceVolumes(ref),
     poolerNames(ref, PREFIX).volume,
+    codeRunnerNames(ref).volume,
   ]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
   }
@@ -996,6 +1017,116 @@ async function copyRequest(method, parts, request) {
     return [200, { ref: id, reloaded: true }]
   }
   throw new HttpError(404, 'Not found')
+}
+
+// ---------------------------------------------------------------------------
+// Code runner: runs the programs that agents write (see code-runner.mjs)
+// ---------------------------------------------------------------------------
+
+const aiContainerOf = (ref) =>
+  ref === 'default' ? `${PREFIX}project-api` : projectResource(ref, 'ai-api')
+
+async function codeRunnerStatus(ref) {
+  const settings = codeRunnerSettings(process.env)
+  const info = await inspectContainer(codeRunnerNames(ref).container)
+  const own = info && codeRunnerSettingsOf(info) ? info : null
+  const ai = await inspectContainer(aiContainerOf(ref))
+  const job = codeRunnerJobs.get(ref) ?? null
+  return {
+    ref,
+    enabled: own !== null,
+    state: own ? own.State.Status : 'off',
+    health: own?.State.Health?.Status ?? null,
+    job,
+    // False while an update is still replacing it, or could not
+    current: own ? codeRunnerIsCurrent(own, ref, settings) : true,
+    limits: own ? codeRunnerSettingsOf(own) : settings,
+    ai: ai === null ? 'missing' : aiCanReach(ai, ref) ? 'connected' : 'outdated',
+  }
+}
+
+async function startCodeRunner(ref, job) {
+  const settings = codeRunnerSettings(process.env)
+  const { name, volume, body } = buildCodeRunner(ref, settings)
+  const before = await inspectContainer(name)
+  if (before && !before.Config?.Labels?.[CODE_RUNNER_LABEL]) {
+    throw new HttpError(409, `A container named ${name} exists and is not a code runner`)
+  }
+  job.step = 'Downloading the code runner (about 100 MB)'
+  await ensureImage(settings.image, (percent) => {
+    job.step = `Downloading the code runner, ${percent}%`
+  })
+  job.step = 'Starting the code runner'
+  if (!(await volumeExists(volume))) {
+    await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
+  }
+  await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  try {
+    await docker('POST', `/containers/${name}/start`)
+    await waitHealthy(name, 90)
+  } catch (error) {
+    // Never half on: a runner that does not start is no runner
+    await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] }).catch(() => {})
+    throw error
+  }
+}
+
+/** Answers at once: the download can take minutes. The status says how far it is. */
+async function switchOnCodeRunner(ref) {
+  if (codeRunnerJobs.get(ref)?.state !== 'running') {
+    if ((await inspectContainer(aiContainerOf(ref))) === null) {
+      throw new HttpError(409, 'Switch on the AI service of this project first')
+    }
+    const job = { state: 'running', step: 'Getting ready' }
+    codeRunnerJobs.set(ref, job)
+    startCodeRunner(ref, job)
+      .then(() => codeRunnerJobs.delete(ref))
+      .catch((error) => {
+        console.log(`The code runner of project ${ref} did not start: ${error.message}`)
+        codeRunnerJobs.set(ref, { state: 'failed', step: job.step, error: error.message })
+      })
+  }
+  return codeRunnerStatus(ref)
+}
+
+async function removeCodeRunner(ref) {
+  if (codeRunnerJobs.get(ref)?.state === 'running') {
+    throw new HttpError(409, 'The code runner is still starting. Try again in a moment')
+  }
+  const { container } = codeRunnerNames(ref)
+  const info = await inspectContainer(container)
+  if (info && !info.Config?.Labels?.[CODE_RUNNER_LABEL]) {
+    throw new HttpError(409, `A container named ${container} exists and is not a code runner`)
+  }
+  codeRunnerJobs.delete(ref)
+  await docker('DELETE', `/containers/${container}?force=true`, undefined, { allow: [404] })
+  return codeRunnerStatus(ref)
+}
+
+/** After an update: a code runner that is switched on moves to this version's image and limits. */
+async function refreshCodeRunners() {
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.role=code-runner'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  const settings = codeRunnerSettings(process.env)
+  for (const item of data ?? []) {
+    const info = await inspectContainer(item.Id)
+    const ref = info?.Config?.Labels?.['socket.project']
+    if (!ref || !codeRunnerSettingsOf(info) || codeRunnerIsCurrent(info, ref, settings)) continue
+    try {
+      if (info.State?.Running) {
+        await switchOnCodeRunner(ref)
+        continue
+      }
+      // The project is paused: made ready, and started together with the project
+      const { name, body } = buildCodeRunner(ref, settings)
+      await ensureImage(settings.image)
+      await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+      await docker('POST', `/containers/create?name=${name}`, body)
+    } catch (error) {
+      console.log(`The code runner of project ${ref} could not be moved to this version: ${error.message}`)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1783,6 +1914,19 @@ async function route(request) {
     throw new HttpError(404, 'Not found')
   }
 
+  if (parts[0] === 'code-runner' && parts.length === 2) {
+    let ref
+    try {
+      ref = assertCodeRunnerRef(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    if (method === 'GET') return [200, await codeRunnerStatus(ref)]
+    if (method === 'POST') return [202, await switchOnCodeRunner(ref)]
+    if (method === 'DELETE') return [200, await removeCodeRunner(ref)]
+    throw new HttpError(404, 'Not found')
+  }
+
   // A project on a joined server: this server only works out what its containers are, and
   // runs a small relay that stands in for them on this server's network.
   if (method === 'POST' && url.pathname === '/projects/plan') {
@@ -2036,5 +2180,6 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   existingProjectRefs()
     .then((refs) => Promise.all(refs.map((ref) => tidyStorage(projectNames(ref).storage))))
     .catch((error) => console.log(`Storage containers were not checked: ${error.message}`))
+  refreshCodeRunners().catch((error) => console.log(`Code runners were not checked: ${error.message}`))
   refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }

@@ -646,6 +646,10 @@ def _tool_config_error(config) -> str | None:
     also be one that row level security applies to (a table or a
     security_invoker view); a table that does not exist yet is allowed.
     """
+    # Socket: only a real false switches the question off (see hook_loader.py), and a
+    # value that looks like one must not be stored as if it did.
+    if isinstance(config, dict) and not isinstance(config.get("ask_first", True), bool):
+        return "ask_first must be true or false"
     if not isinstance(config, dict) or "schemas" not in config:
         return None
     from ..routes.database import SYSTEM_SCHEMAS
