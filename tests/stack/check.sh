@@ -807,6 +807,7 @@ answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"se
 echo "pooled connections in both modes; no port published; outside access needs a list"
 
 step "Branch the project, change the branch, merge it back"
+sql "update public.notes set body = 'before the backup' where id = 1" >/dev/null # the steps above changed it
 answer=$(studio POST "/api/v1/projects/$ref/branches" '{"branch_name":"check"}')
 [ "$(status_of "$answer")" = 201 ] || fail "creating a branch answered $(status_of "$answer"): $(body_of "$answer")"
 branch=$(body_of "$answer" | json "d['id']")
@@ -886,8 +887,11 @@ echo "moved there and back with the same address and keys, and the webhook was t
 step "Copy the project into a new one"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 0 1 1 *', 'select 1'); create role stack_check_reader; grant select on public.notes to stack_check_reader; select vault.create_secret('a secret', 'stack-check');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
+# The steps above ended with the first file deleted
+answer=$(project POST /storage/v1/object/files/to-copy/file.bin -H 'Content-Type: application/octet-stream' --data-binary "@$work/file.bin")
+[ "$(status_of "$answer")" = 200 ] || fail "uploading a file to copy answered $(status_of "$answer"): $(body_of "$answer")"
 wait_until_idle
-backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")
+backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")
 answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check copied"}')
 [ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
 for attempt in $(seq 100); do
@@ -911,7 +915,7 @@ body_of "$answer" | json "(d[0]['body'], d[0]['users'], d[0]['job_runs'], d[0]['
   grep -qx "('before the backup', 1, False, True, 'a secret')" || fail "in the copy: $(body_of "$answer")"
 for attempt in $(seq 20); do
   code=$(curl -sS -H "apikey: $copied_key" -H "Authorization: Bearer $copied_key" -o "$work/back.bin" -w '%{http_code}' \
-    "$base/projects/$copied/storage/v1/object/files/folder/file.bin" || true)
+    "$base/projects/$copied/storage/v1/object/files/to-copy/file.bin" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 20 ] || fail "reading the stored file from the copy answered $code"
   sleep 3
@@ -920,7 +924,7 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the co
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $key" -H "Authorization: Bearer $key" "$base/projects/$copied/rest/v1/notes")
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the project's key opened its copy ($code)"
 for attempt in $(seq 20); do # removed after the copy is reported ready
-  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")" = "$backups_before" ] && break
+  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")" = "$backups_before" ] && break
   [ "$attempt" -lt 20 ] || fail "the backup the copy was made of was left behind"
   sleep 2
 done
