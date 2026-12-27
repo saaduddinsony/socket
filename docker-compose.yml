@@ -177,7 +177,10 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "7"
+      KONG_CONFIG_REVISION: "8"
+      # Failed password sign-ins of app users allowed per address and account in 15
+      # minutes before the gateway answers 429. 0 turns the limit off.
+      SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
@@ -261,6 +264,7 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
+      GOTRUE_PASSWORD_MIN_LENGTH: ${GOTRUE_PASSWORD_MIN_LENGTH:-8}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}
       GOTRUE_SMTP_PORT: ${SMTP_PORT}
@@ -463,6 +467,8 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
+      # For new and changed passwords only: existing users keep signing in with theirs
+      GOTRUE_PASSWORD_MIN_LENGTH: ${GOTRUE_PASSWORD_MIN_LENGTH:-8}
 
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}

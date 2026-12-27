@@ -99,6 +99,17 @@ function fileHeaders() {
               kong.response.set_header('X-Content-Type-Options', 'nosniff')`
 }
 
+/**
+ * The plugin that slows password guessing, as the default Auth route has it in the
+ * gateway's own configuration. Empty when that configuration is older.
+ */
+export function readSignInGuard(baseYaml) {
+  const match = /^ *# socket-signin-guard:start\n([\s\S]*?)\n *# socket-signin-guard:end$/m.exec(
+    baseYaml
+  )
+  return match ? match[1] : ''
+}
+
 function service(ref, name, url, path, plugins) {
   return `  - name: p-${ref}-${name}
     url: ${url}
@@ -124,6 +135,7 @@ export function readCorsOrigin(baseYaml) {
 export function mergeKongConfig(baseYaml, projects) {
   if (!projects.length) return baseYaml
   const origin = readCorsOrigin(baseYaml)
+  const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
   const acls = []
   const services = []
@@ -159,7 +171,13 @@ export function mergeKongConfig(baseYaml, projects) {
       service(ref, 'auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [
         authCors,
       ]),
-      service(ref, 'auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref)]),
+      service(
+        ref,
+        'auth',
+        `http://${names.auth}:9999`,
+        '/auth/v1',
+        [authCors, keyAuth(ref), signInGuard].filter(Boolean)
+      ),
       service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // Storage checks the token itself, as it does for the default project
       service(ref, 'storage', `http://${names.storage}:5000`, '/storage/v1', [

@@ -251,6 +251,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
+33. **App users' sign-in attempts are counted in the gateway, not in Auth**:
+   A `pre-function` plugin on the `auth-v1` service in `volumes/api/kong.yml` counts failed password sign-ins in Kong's shared memory (`kong_rate_limiting_counters`) and answers 429 past `SOCKET_SIGNIN_MAX_FAILURES`. The provisioner copies the plugin onto project stack routes from the text between the `socket-signin-guard` marker lines (`readSignInGuard` in `provisioner/kong.mjs`), so keep those lines. The Lua must hold no double quotes, dollar signs or backticks; the one `${SOCKET_SIGNIN_MAX_FAILURES}` is filled in on purpose by the shell that reads the file.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)

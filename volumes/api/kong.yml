@@ -101,6 +101,61 @@ services:
           allow:
             - admin
             - anon
+      # Slows password guessing against app users. Counts failed password sign-ins per
+      # address and account, per account, and per address, for 15 minutes each; the
+      # first limit is SOCKET_SIGNIN_MAX_FAILURES (0 turns it off), the others are 5
+      # and 20 times as much. The helper copies this plugin onto the routes of projects
+      # with their own stack, from the first marker line to the second.
+      # socket-signin-guard:start
+      - name: pre-function
+        config:
+          access:
+            - |
+              if kong.request.get_method() ~= 'POST' then return end
+              if string.sub(kong.request.get_path(), -14) ~= '/auth/v1/token' then return end
+              if kong.request.get_query_arg('grant_type') ~= 'password' then return end
+              local body = kong.request.get_body()
+              local who = ''
+              if type(body) == 'table' then
+                who = body.email or body.phone or ''
+              end
+              if type(who) ~= 'string' then who = '' end
+              who = string.sub(string.gsub(string.lower(who), '%s', ''), 1, 200)
+              local addr = kong.client.get_ip() or ''
+              local forwarded = kong.request.get_header('x-forwarded-for')
+              if forwarded and (string.find(addr, '^10%.') or string.find(addr, '^192%.168%.') or string.find(addr, '^172%.[123]%d%.') or string.find(addr, '^127%.')) then
+                for part in string.gmatch(forwarded, '[^,%s]+') do addr = part end
+              end
+              local scope = 'socket-signin:' .. kong.router.get_service().name
+              local keys = { scope .. ':pair:' .. addr .. ':' .. who, scope .. ':who:' .. who, scope .. ':addr:' .. addr }
+              local most = tonumber('${SOCKET_SIGNIN_MAX_FAILURES}') or 10
+              if most < 1 then return end
+              local limits = { most, most * 5, most * 20 }
+              local counters = ngx.shared.kong_rate_limiting_counters
+              for i = 1, 3 do
+                if (counters:get(keys[i]) or 0) >= limits[i] then
+                  return kong.response.exit(429, {
+                    code = 429,
+                    error_code = 'over_request_rate_limit',
+                    msg = 'Too many failed sign-in attempts. Try again in 15 minutes.',
+                  }, { ['Retry-After'] = '900' })
+                end
+              end
+              kong.ctx.shared.socket_signin_keys = keys
+          header_filter:
+            - |
+              local keys = kong.ctx.shared.socket_signin_keys
+              if not keys then return end
+              local status = kong.response.get_status()
+              local counters = ngx.shared.kong_rate_limiting_counters
+              if status == 200 then
+                counters:delete(keys[1])
+              elseif status == 400 or status == 401 or status == 403 or status == 422 then
+                for i = 1, 3 do
+                  counters:incr(keys[i], 1, 0, 900)
+                end
+              end
+      # socket-signin-guard:end
 
   - name: auth-v1-admin
     url: http://auth:9999/admin

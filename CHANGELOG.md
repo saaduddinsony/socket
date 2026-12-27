@@ -46,6 +46,21 @@ untested; the pins are validated together.
   to them. The update also starts Realtime again, which writes its settings afresh from
   the server's own values. Take the new `volumes/api/kong.yml` and `docker-compose.yml`
   together and run `docker compose up -d`.
+- **Added: failed password sign-ins of app users are limited.** The gateway counts wrong
+  passwords at `/auth/v1/token?grant_type=password`, for the default project and for
+  projects with their own stack. After 10 failures from one address for one account in 15
+  minutes it answers 429 with `Retry-After`, without asking Auth; an account stops at 50
+  failures from all addresses, and an address at 200 for all accounts. A sign-in that
+  works clears the count for that address and account. `SOCKET_SIGNIN_MAX_FAILURES` in
+  `.env` changes the first number (the other two follow at 5 and 20 times), `0` turns the
+  limit off. Behind a proxy the gateway takes the address the proxy saw (the last entry of
+  `X-Forwarded-For`); behind a second proxy or a CDN every visitor shares that address, so
+  the limit per account is the one that still tells people apart. Counts live in the
+  gateway's memory and start at zero when it restarts.
+- **Changed: new passwords of app users need 8 characters** (`GOTRUE_PASSWORD_MIN_LENGTH`,
+  was 6). This applies when a user signs up or changes a password. Existing users keep
+  signing in with the password they have; Auth adds a `weak_password` note to the answer.
+  A value saved under Authentication in the dashboard, or set in `.env`, still wins.
 - **Changed: files from Storage cannot run scripts in a browser.** Every Storage answer
   now carries `Content-Security-Policy: script-src 'none'; form-action 'none';
   object-src 'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff`, for the
