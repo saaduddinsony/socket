@@ -85,13 +85,11 @@ export async function ensureOAuthSchema(): Promise<void> {
       ALTER TABLE _socket_metadata.app_connection_codes ADD COLUMN IF NOT EXISTS signature TEXT;
       ALTER TABLE _socket_metadata.app_connection_tokens ADD COLUMN IF NOT EXISTS signature TEXT;
 
-      GRANT ALL ON _socket_metadata.app_clients, _socket_metadata.app_connections,
-        _socket_metadata.app_connection_codes, _socket_metadata.app_connection_tokens
-        TO postgres, service_role;
-      GRANT ALL ON SEQUENCE _socket_metadata.app_connections_id_seq TO postgres, service_role;
+      -- Only Studio reads and writes these
       REVOKE ALL ON _socket_metadata.app_clients, _socket_metadata.app_connections,
         _socket_metadata.app_connection_codes, _socket_metadata.app_connection_tokens
-        FROM anon, authenticated;
+        FROM postgres, service_role, anon, authenticated;
+      REVOKE ALL ON SEQUENCE _socket_metadata.app_connections_id_seq FROM postgres, service_role;
     `,
   })
   if (error) throw new Error(`Could not prepare the tables for connected apps: ${error.message}`)
