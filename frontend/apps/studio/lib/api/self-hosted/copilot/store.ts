@@ -102,6 +102,12 @@ export async function deleteSession(owner: Owner, sessionId: string): Promise<vo
   await sql(`DELETE FROM _socket_metadata.copilot_sessions WHERE id = $1`, [sessionId])
 }
 
+/** Everything of a project that is deleted for good. Messages and changes go with their chat. */
+export async function deleteCopilotOf(projectRef: string): Promise<void> {
+  await sql(`DELETE FROM _socket_metadata.copilot_sessions WHERE project_ref = $1`, [projectRef])
+  await sql(`DELETE FROM _socket_metadata.copilot_settings WHERE project_ref = $1`, [projectRef])
+}
+
 // --- Messages ------------------------------------------------------------------------------
 
 type ChangeRow = Omit<Change, 'title' | 'explanation' | 'sql' | 'result'> & {

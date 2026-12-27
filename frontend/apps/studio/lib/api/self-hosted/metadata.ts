@@ -1807,10 +1807,12 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   // Loaded here, because those files need this one
   const { deleteFunctionsOf } = await import('./functions/store')
   const { deleteSavedContentOf } = await import('./saved-content')
+  const { deleteCopilotOf } = await import('./copilot/store')
   const forget = {
     functions: () => deleteFunctionsOf(ref),
     settings: () => deleteProjectSettingsOf(ref),
     reports: () => deleteSavedContentOf(ref),
+    'chats with Copilot': () => deleteCopilotOf(ref),
     'MySQL connections': async () => {
       const { error } = await executeQuery({
         query: `DELETE FROM _socket_metadata.remote_mysql_servers WHERE project_ref = $1`,

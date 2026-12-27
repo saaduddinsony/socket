@@ -1,14 +1,18 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
+import { currentStack } from '../project-stack'
 import { requireCaller } from '../team/request'
 import { TeamError } from '../team/team-error'
 import { CopilotError } from './copilot-error'
 import type { Owner } from './store'
 
-/** Who asks, in which project. `ref` was checked against the person's role by the proxy. */
+/**
+ * Who asks, in which project. The proxy checked the project of the address against the person's
+ * role. Its ref is used and not the ID in the address, which people can change.
+ */
 export async function ownerOf(req: NextApiRequest): Promise<Owner> {
   const caller = await requireCaller(req)
-  return { projectRef: one(req.query.ref) || 'default', member: caller.id }
+  return { projectRef: currentStack().ref, member: caller.id }
 }
 
 export const one = (value: string | string[] | undefined) =>

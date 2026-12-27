@@ -2,15 +2,16 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { CopilotError } from '@/lib/api/self-hosted/copilot/copilot-error'
-import { failureOf, one, refuseMethod, sendFailure } from '@/lib/api/self-hosted/copilot/http'
+import { failureOf, refuseMethod, sendFailure } from '@/lib/api/self-hosted/copilot/http'
 import { getModels, type Models } from '@/lib/api/self-hosted/copilot/model'
 import { getSettings, saveSettings } from '@/lib/api/self-hosted/copilot/store'
+import { currentStack } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 /** Which model answers, and whether it may read rows. Changing it is for administrators. */
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const ref = one(req.query.ref) || 'default'
+  const { ref } = currentStack()
   try {
     if (req.method === 'GET') {
       const settings = await getSettings(ref)

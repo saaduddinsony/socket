@@ -155,11 +155,14 @@ const REMOVES =
 const updatesAll = (sql: string) =>
   sql.split(';').some((part) => /\bupdate\b[\s\S]*\bset\b/i.test(part) && !/\bwhere\b/i.test(part))
 
+/** Texts, quoted names, bodies of functions, and comments, in the order they start */
+const PIECES =
+  /\be'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|\$(\w*)\$[\s\S]*?\$\1\$|--[^\n]*|\/\*[\s\S]*?\*\//gi
 const withoutComments = (sql: string) =>
-  sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
-/** Without the bodies of functions, where BEGIN is no transaction */
+  sql.replace(PIECES, (piece) => (/^(--|\/\*)/.test(piece) ? ' ' : piece))
+/** Without texts and the bodies of functions, where a BEGIN is no transaction */
 const withoutBodies = (sql: string) =>
-  withoutComments(sql).replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, "''")
+  sql.replace(PIECES, (piece) => (piece.startsWith('"') ? piece : ' '))
 
 export const removesSomething = (sql: string) =>
   REMOVES.test(withoutComments(sql)) || updatesAll(withoutBodies(sql))

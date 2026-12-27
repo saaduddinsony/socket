@@ -146,6 +146,9 @@ describe('reading rows', () => {
     ['provider keys', 'select * from ai.ai_provider_keys'],
     ['settings', "select current_setting('x')"],
     ['another server', "select * from dblink('host=db', 'select 1') as t(a int)"],
+    ['records behind a text that looks like a comment', "select '--', * from vault.secrets"],
+    ['a function behind a comment', "select dblink/**/('host=db', 'select 1')"],
+    ['a function in quotes', `select "pg_read_file" ('/etc/passwd')`],
     ['nothing', '   '],
     ['no text', { sql: 1 }],
   ])('refuses %s', (_name, sql) => {
@@ -188,6 +191,8 @@ describe('a proposed change', () => {
     'grant select on a to anon',
     'create policy p on a using (true)',
     'alter table a drop column b',
+    "select '--'; drop table a",
+    "select E'\\'--'; drop table a",
   ])('is marked when something goes or opens: %s', (sql) => {
     expect(removesSomething(sql)).toBe(true)
   })
@@ -209,7 +214,7 @@ describe('a proposed change', () => {
     await expect(propose.run({ title: 'f', sql: body }, context)).resolves.toMatchObject({
       ran: false,
     })
-    for (const sql of ['begin; drop table a; commit', 'select 1;\nCOMMIT;']) {
+    for (const sql of ['begin; drop table a; commit', 'select 1;\nCOMMIT;', "select '--'; commit"]) {
       await expect(propose.run({ title: 'x', sql }, context)).rejects.toThrow('Leave out BEGIN')
     }
     expect(context.propose).toHaveBeenCalledTimes(1)
