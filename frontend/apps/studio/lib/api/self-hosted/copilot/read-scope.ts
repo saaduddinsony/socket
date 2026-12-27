@@ -1,7 +1,7 @@
 // What a query of Project Copilot may read, decided by Postgres from where a value comes from.
 //
-// Columns that hold secrets by their name stay out of what goes to a model, whatever a query
-// calls them: under another name, inside a row or a JSON object, joined, compared or sorted by.
+// Columns that hold secrets by their name, and those that an administrator keeps from Copilot, stay
+// out of what goes to a model, whatever a query calls them: under another name, inside a row or a JSON object, joined, compared or sorted by.
 // So the query runs as a login of its own that has no right to those columns, and Postgres
 // refuses. That login has rights only while a query runs, and only to the tables it names.
 //
@@ -15,6 +15,7 @@ import { executeQuery } from '../query'
 import { assertReadOnlyAccess } from '../read-only-access'
 import { CopilotError } from './copilot-error'
 import { SECRET_COLUMN } from './safe-text'
+import type { KeptColumn } from './store'
 
 export const READER = 'socket_copilot_reader'
 const SEARCH_PATH = 'public,extensions'
@@ -42,8 +43,61 @@ const OPEN_VOLATILE = `'random', 'clock_timestamp', 'timeofday', 'gen_random_uui
 
 const SECRET = SECRET_COLUMN.source.replaceAll("'", "''")
 
-/** Whether the column `a` holds a secret, going by its name */
-const isSecret = `(a.attname ~* '${SECRET}')`
+/** Any text as a value in SQL, also inside the text of a DO block */
+const value = (text: string) =>
+  `convert_from(decode('${Buffer.from(text, 'utf8').toString('hex')}', 'hex'), 'UTF8')`
+
+/** The column `a` of the relation `c` in the schema `n`, by its names */
+const named = ({ schema, table, column }: KeptColumn) =>
+  `(n.nspname = ${value(schema)} AND c.relname = ${value(table)} AND a.attname = ${value(column)})`
+
+/**
+ * The columns that an administrator keeps from Copilot, and every column that holds the same
+ * values: the one of a partition or of the table it belongs to, and those that Postgres
+ * computes from one that is kept or that has the name of a secret.
+ */
+const keptColumns = (kept: KeptColumn[]) => `
+  WITH RECURSIVE kept (relation, col, name) AS (
+    SELECT a.attrelid, a.attnum, a.attname FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE a.attnum > 0 AND NOT a.attisdropped AND (${[
+      `(a.attname ~* '${SECRET}' AND a.attrelid IN
+        (SELECT g.attrelid FROM pg_catalog.pg_attribute g WHERE g.attgenerated <> ''))`,
+      ...kept.map(named),
+    ].join('\n      OR ')})
+    UNION
+    SELECT same.relation, same.col, same.name FROM kept CROSS JOIN LATERAL (
+      SELECT a.attrelid AS relation, a.attnum AS col, a.attname AS name FROM pg_catalog.pg_inherits i
+        JOIN pg_catalog.pg_attribute a ON a.attname = kept.name AND a.attnum > 0 AND NOT a.attisdropped
+          AND a.attrelid = CASE WHEN i.inhrelid = kept.relation THEN i.inhparent ELSE i.inhrelid END
+      WHERE kept.relation IN (i.inhrelid, i.inhparent)
+      UNION ALL
+      SELECT a.attrelid, a.attnum, a.attname FROM pg_catalog.pg_depend d
+        JOIN pg_catalog.pg_attrdef f ON f.oid = d.objid
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum AND a.attgenerated <> ''
+      WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.refobjid = kept.relation AND d.refobjsubid = kept.col
+    ) AS same
+  )
+  SELECT relation, col FROM kept`
+
+/** Whether the column `a` is kept from Copilot: by its name, or by an administrator */
+const isKept = (kept: KeptColumn[]) =>
+  `(a.attname ~* '${SECRET}' OR (a.attrelid, a.attnum) IN (${keptColumns(kept)}))`
+
+/** Which columns on the list of an administrator are not there, as numbers of the list */
+const missing = (kept: KeptColumn[]) => `
+  SELECT w.number FROM (VALUES ${[
+    '(-1, true)',
+    ...kept.map(
+      (column, index) => `(${index}, EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE a.attnum > 0 AND NOT a.attisdropped AND ${named(column)}))`
+    ),
+  ].join(', ')}) AS w (number, there)
+  WHERE NOT w.there`
 
 const ofExtension = (classid: string, objid: string) => `EXISTS (
   SELECT 1 FROM pg_catalog.pg_depend e JOIN pg_catalog.pg_extension x ON x.oid = e.refobjid
@@ -93,7 +147,7 @@ const READS = `
 const CHECKED = 'socket_copilot_check'
 
 /** Everything one query uses, as the view made from it says */
-const LOOK = `
+const LOOK = (kept: KeptColumn[]) => `
   WITH RECURSIVE reached (relation) AS (
     SELECT 'pg_temp.${CHECKED}'::regclass::oid
     UNION
@@ -109,7 +163,7 @@ const LOOK = `
   ), secrets AS (
     SELECT a.attrelid AS relation, a.attnum AS col, a.attname::text AS name
     FROM pg_catalog.pg_attribute a JOIN reached ON reached.relation = a.attrelid
-    WHERE a.attnum > 0 AND NOT a.attisdropped AND ${isSecret}
+    WHERE a.attnum > 0 AND NOT a.attisdropped AND ${isKept(kept)}
   ), views AS (
     -- Views run as their owner. One is closed when it reads a secret, or a whole row with one,
     -- or calls something that is closed
@@ -129,6 +183,7 @@ const LOOK = `
   )
   SELECT
     (SELECT coalesce(json_agg(name ORDER BY name), '[]') FROM calls WHERE view = 'pg_temp.${CHECKED}'::regclass) AS calls,
+    (SELECT coalesce(json_agg(number ORDER BY number), '[]') FROM (${missing(kept)}) AS gone) AS missing,
     (SELECT coalesce(json_agg(json_build_object(
         'oid', c.oid::text, 'schema', n.nspname, 'name', c.relname,
         'direct', EXISTS (SELECT 1 FROM reads WHERE view = 'pg_temp.${CHECKED}'::regclass AND relation = c.oid),
@@ -138,7 +193,8 @@ const LOOK = `
                   WHERE s.relation = c.oid AND reads.view = 'pg_temp.${CHECKED}'::regclass),
         'secret', (SELECT coalesce(json_agg(s.name ORDER BY s.name), '[]') FROM secrets s WHERE s.relation = c.oid),
         'open', (SELECT coalesce(json_agg(a.attname ORDER BY a.attnum), '[]') FROM pg_catalog.pg_attribute a
-                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND NOT ${isSecret})
+                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                   AND NOT EXISTS (SELECT 1 FROM secrets s WHERE s.relation = a.attrelid AND s.col = a.attnum))
       ) ORDER BY n.nspname, c.relname), '[]')
      FROM reached JOIN pg_catalog.pg_class c ON c.oid = reached.relation
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -149,7 +205,7 @@ const LOOK = `
  * Gives the login the right to these relations and nothing else, for one query. Columns are
  * picked here once more, so nothing that was found out before is taken on trust.
  */
-const open = (oids: string[]) => `
+const open = (oids: string[], kept: KeptColumn[]) => `
   DO $socket$
   DECLARE
     hash text := (SELECT rolpassword FROM pg_catalog.pg_authid WHERE rolname = 'supabase_read_only_user');
@@ -157,6 +213,9 @@ const open = (oids: string[]) => `
     item record;
   BEGIN
     SET LOCAL search_path = pg_catalog;
+    IF EXISTS (${missing(kept)}) THEN
+      RAISE EXCEPTION 'A column that is kept from Copilot was renamed or removed just now. Try again.';
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_authid WHERE rolname = '${READER}') THEN
       CREATE ROLE ${READER};
     END IF;
@@ -181,22 +240,24 @@ const open = (oids: string[]) => `
       EXECUTE format('GRANT USAGE ON SCHEMA %s TO ${READER}', item.name);
     END LOOP;
     FOR item IN
-      SELECT c.oid, c.oid::regclass AS name, n.nspname AS schema, bool_or(${isSecret}) AS partly,
-             string_agg(quote_ident(a.attname), ', ') FILTER (WHERE NOT ${isSecret}) AS columns
+      SELECT c.oid, c.oid::regclass AS name, n.nspname AS schema,
+             coalesce(array_agg(a.attnum) FILTER (WHERE a.kept), '{}') AS kept,
+             string_agg(quote_ident(a.attname), ', ') FILTER (WHERE NOT a.kept) AS columns
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      JOIN (SELECT a.attrelid, a.attnum, a.attname, ${isKept(kept)} AS kept FROM pg_attribute a
+            WHERE a.attnum > 0 AND NOT a.attisdropped) AS a ON a.attrelid = c.oid
       WHERE c.oid IN (${oids.map(Number).join(', ') || 'NULL'}) AND NOT (${CLOSED_SCHEMA} OR ${CLOSED_TABLE})
       GROUP BY 1, 2, 3
     LOOP
       EXECUTE format('GRANT USAGE ON SCHEMA %I TO ${READER}', item.schema);
-      IF NOT item.partly THEN
+      IF item.kept = '{}' THEN
         EXECUTE format('GRANT SELECT ON %s TO ${READER}', item.name);
       ELSIF item.columns IS NOT NULL THEN
         EXECUTE format('GRANT SELECT (%s) ON %s TO ${READER}', item.columns, item.name);
       END IF;
-      IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = item.oid AND a.attnum > 0 AND NOT a.attisdropped
-          AND ${isSecret} AND has_column_privilege('${READER}', item.oid, a.attnum, 'SELECT')) THEN
-        RAISE EXCEPTION 'Everybody (PUBLIC) may read the secrets in %, so Copilot cannot read it. Take that right away first.', item.name
+      IF EXISTS (SELECT 1 FROM unnest(item.kept) AS k (attnum)
+          WHERE has_column_privilege('${READER}', item.oid, k.attnum, 'SELECT')) THEN
+        RAISE EXCEPTION 'Everybody (PUBLIC) may read the columns of % that are kept from Copilot, so Copilot cannot read it. Take that right away first.', item.name
           USING ERRCODE = '42501';
       END IF;
     END LOOP;
@@ -215,7 +276,7 @@ type Relation = {
   secret: string[]
   open: string[]
 }
-type Look = { calls: string[]; relations: Relation[] }
+type Look = { calls: string[]; missing: number[]; relations: Relation[] }
 
 export type LeftOut = { table: string; columns: string[] }
 
@@ -223,7 +284,7 @@ const refuse = (message: string) => new CopilotError(400, 'refused', message)
 const list = (names: string[]) => names.join(', ')
 
 /** What `query` uses. Nothing of it runs here, not even a function that Postgres calls early. */
-async function lookAt(query: string): Promise<Look> {
+async function lookAt(query: string, kept: KeptColumn[]): Promise<Look> {
   // With a parameter Postgres takes one statement only, so `query` cannot end this one and
   // begin another. After that the same text is safe inside the statements below.
   const asReadOnly = { login: POSTGRES_USER_READ_ONLY, searchPath: SEARCH_PATH }
@@ -239,7 +300,7 @@ async function lookAt(query: string): Promise<Look> {
     query: `BEGIN READ WRITE;
       CREATE TEMP VIEW ${CHECKED} AS SELECT 1 AS one FROM (\n${query}\n) AS asked;
       SET LOCAL search_path = pg_catalog;
-      ${LOOK}`,
+      ${LOOK(kept)}`,
   })
   if (error) throw error
   if (!data[0]) throw new Error('The database did not say what this query reads.')
@@ -247,7 +308,16 @@ async function lookAt(query: string): Promise<Look> {
 }
 
 /** Refuses with words that the model can act on. Postgres would refuse the same without them. */
-function check({ calls, relations }: Look) {
+function check({ calls, missing, relations }: Look, kept: KeptColumn[]) {
+  if (missing.length > 0) {
+    // Renamed, it would no longer be kept. So nothing is read until somebody has looked.
+    const gone = missing
+      .map((number) => kept[number])
+      .map((k) => `${k.schema}.${k.table}.${k.column}`)
+    throw refuse(
+      `No rows can be read now: ${list(gone)} is kept from you and is not there any more, so it may have another name. An administrator has to correct the list under Project Settings, Project Copilot. Say so.`
+    )
+  }
   if (calls.length > 0) {
     throw refuse(
       `Functions that are not a plain calculation cannot be used here: ${list(calls)}. Read the tables themselves.`
@@ -263,7 +333,7 @@ function check({ calls, relations }: Look) {
     }
     if (asked.length > 0) {
       throw refuse(
-        `${table}: ${list(asked)} may hold secrets, going by the name, so you cannot read, compare or sort by that. Name the columns you need. These are open: ${list(columns)}`
+        `${table}: ${list(asked)} is kept from you because it may hold a secret, so you cannot read, compare or sort by that. Name the columns you need. These are open: ${list(columns)}`
       )
     }
   }
@@ -287,18 +357,24 @@ function inTurn<T>(run: () => Promise<T>): Promise<T> {
 /** Runs one SELECT and gives at most `limit` rows, and what it could have read but for its name. */
 export async function readWithoutSecrets(
   query: string,
-  limit: number
+  limit: number,
+  kept: KeptColumn[]
 ): Promise<{ rows: Record<string, unknown>[]; leftOut: LeftOut[] }> {
   await assertReadOnlyAccess()
-  const look = await lookAt(query)
-  check(look)
+  const look = await lookAt(query, kept)
+  check(look, kept)
   const wanted = look.relations.filter(({ closed }) => !closed)
   const leftOut = look.relations
     .filter(({ direct, secret }) => direct && secret.length > 0)
     .map(({ schema, name, secret }) => ({ table: `${schema}.${name}`, columns: secret }))
 
   return inTurn(async () => {
-    const opened = await executeQuery({ query: open(wanted.map(({ oid }) => oid)) })
+    const opened = await executeQuery({
+      query: open(
+        wanted.map(({ oid }) => oid),
+        kept
+      ),
+    })
     if (opened.error) throw opened.error
     try {
       const { data, error } = await executeQuery<Record<string, unknown>>({
@@ -311,7 +387,7 @@ export async function readWithoutSecrets(
       if (leftOut.length > 0 && /^permission denied/.test(error.message)) {
         const open = look.relations.filter(({ direct, secret }) => direct && secret.length > 0)
         throw refuse(
-          `A whole row cannot be read where a column may hold a secret. Name the columns you need. These are open: ${open
+          `A whole row cannot be read where a column is kept from you. Name the columns you need. These are open: ${open
             .map(({ schema, name, open }) => `${schema}.${name} (${list(open)})`)
             .join('; ')}`
         )
@@ -321,4 +397,41 @@ export async function readWithoutSecrets(
       await executeQuery({ query: CLOSE }).catch(() => undefined)
     }
   })
+}
+
+export type ColumnList = {
+  tables: {
+    schema: string
+    name: string
+    /** 'name': it has the name of a secret. 'list': an administrator put it there. 'same': it holds the values of such a column. */
+    columns: { name: string; kept: 'name' | 'list' | 'same' | null }[]
+  }[]
+  /** On the list of an administrator, and not in the database */
+  missing: KeptColumn[]
+}
+
+/** Every column of the project that a query could name, and which of them are kept from Copilot */
+export async function listColumns(kept: KeptColumn[]): Promise<ColumnList> {
+  const { data, error } = await executeQuery<{ tables: ColumnList['tables']; missing: number[] }>({
+    query: `BEGIN;
+      SET LOCAL search_path = pg_catalog;
+      SELECT (SELECT coalesce(json_agg(json_build_object('schema', t.schema, 'name', t.name, 'columns', t.columns)
+                ORDER BY t.schema, t.name), '[]')
+        FROM (
+          SELECT n.nspname AS schema, c.relname AS name, json_agg(json_build_object('name', a.attname, 'kept', CASE
+              WHEN a.attname ~* '${SECRET}' THEN 'name'
+              WHEN ${kept.length > 0 ? kept.map(named).join(' OR ') : 'false'} THEN 'list'
+              WHEN (a.attrelid, a.attnum) IN (${keptColumns(kept)}) THEN 'same' END) ORDER BY a.attnum) AS columns
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+          WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT (${CLOSED_SCHEMA} OR ${CLOSED_TABLE})
+            AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+          GROUP BY c.oid, n.nspname, c.relname
+        ) AS t) AS tables,
+        (SELECT coalesce(json_agg(number ORDER BY number), '[]') FROM (${missing(kept)}) AS gone) AS missing;
+      COMMIT`,
+  })
+  if (error) throw error
+  if (!data[0]) throw new Error('The database did not say which columns there are.')
+  return { tables: data[0].tables, missing: data[0].missing.map((number) => kept[number]) }
 }

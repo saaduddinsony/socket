@@ -49,10 +49,22 @@ export type Message = {
   created_at: string
   /** Whether the answer was written while Copilot could read rows, so that it may hold some */
   saw_rows?: boolean | null
+  /** `kept_version` of the settings it was written under */
+  kept_version?: number | null
   changes: Change[]
 }
 
-export type Settings = { model: string; read_rows: boolean }
+/** A column of the project, by its names */
+export type KeptColumn = { schema: string; table: string; column: string }
+
+export type Settings = {
+  model: string
+  read_rows: boolean
+  /** Columns that an administrator keeps from Copilot, besides those with the name of a secret */
+  kept_columns: KeptColumn[]
+  /** Goes up with every column that is added, so that older answers can be told apart */
+  kept_version: number
+}
 
 async function sql<T>(query: string, parameters: unknown[]): Promise<T[]> {
   return runWithDefaultStack(async () => {
@@ -151,7 +163,7 @@ export async function listMessages(owner: Owner, sessionId: string): Promise<Mes
   await assertSession(owner, sessionId)
   const [messages, changes] = await Promise.all([
     sql<Omit<Message, 'changes'>>(
-      `SELECT id, session_id, role, content, guide_event, saw_rows, created_at
+      `SELECT id, session_id, role, content, guide_event, saw_rows, kept_version, created_at
        FROM _socket_metadata.copilot_messages WHERE session_id = $1 ORDER BY created_at, id`,
       [sessionId]
     ),
@@ -175,6 +187,7 @@ export async function saveMessage(
     id?: string
     guide?: string | null
     sawRows?: boolean
+    keptVersion?: number
   }
 ): Promise<string> {
   const id = message.id ?? newId('message')
@@ -182,8 +195,8 @@ export async function saveMessage(
     `WITH touched AS (
        UPDATE _socket_metadata.copilot_sessions SET updated_at = now() WHERE id = $2
      )
-     INSERT INTO _socket_metadata.copilot_messages (id, session_id, role, content, guide_event, saw_rows, created_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6::boolean, clock_timestamp())`,
+     INSERT INTO _socket_metadata.copilot_messages (id, session_id, role, content, guide_event, saw_rows, kept_version, created_at)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6::boolean, $7::integer, clock_timestamp())`,
     [
       id,
       sessionId,
@@ -191,6 +204,7 @@ export async function saveMessage(
       seal(message.content, id),
       message.guide ? JSON.stringify({ sequence_id: message.guide }) : null,
       message.sawRows ?? false,
+      message.keptVersion ?? 0,
     ]
   )
   return id
@@ -268,16 +282,48 @@ export async function finishChange(
 // --- Settings ------------------------------------------------------------------------------
 
 export async function getSettings(projectRef: string): Promise<Settings> {
-  const [row] = await sql<{ model: string | null; read_rows: boolean | null }>(
-    `SELECT model, read_rows FROM _socket_metadata.copilot_settings WHERE project_ref = $1`,
+  const [row] = await sql<{ [name in keyof Settings]: Settings[name] | null }>(
+    `SELECT model, read_rows, kept_columns, kept_version
+     FROM _socket_metadata.copilot_settings WHERE project_ref = $1`,
     [projectRef]
   )
-  return { model: row?.model ?? 'auto', read_rows: row?.read_rows === true }
+  return {
+    model: row?.model ?? 'auto',
+    read_rows: row?.read_rows === true,
+    kept_columns: row?.kept_columns ?? [],
+    kept_version: row?.kept_version ?? 0,
+  }
+}
+
+/** Keeps a column from Copilot. Answers written before may hold values of it. */
+export async function keepColumn(projectRef: string, column: KeptColumn): Promise<void> {
+  await sql(
+    `INSERT INTO _socket_metadata.copilot_settings (project_ref, kept_columns, kept_version, updated_at)
+     VALUES ($1, jsonb_build_array($2::jsonb), 1, now())
+     ON CONFLICT (project_ref) DO UPDATE
+     SET kept_columns = CASE WHEN copilot_settings.kept_columns @> excluded.kept_columns
+           THEN copilot_settings.kept_columns
+           ELSE copilot_settings.kept_columns || excluded.kept_columns END,
+         kept_version = copilot_settings.kept_version + 1,
+         updated_at = now()`,
+    [projectRef, JSON.stringify(column)]
+  )
+}
+
+export async function releaseColumn(projectRef: string, column: KeptColumn): Promise<void> {
+  await sql(
+    `UPDATE _socket_metadata.copilot_settings
+     SET kept_columns = coalesce((SELECT jsonb_agg(kept) FROM jsonb_array_elements(kept_columns) AS kept
+           WHERE kept <> $2::jsonb), '[]'),
+         updated_at = now()
+     WHERE project_ref = $1`,
+    [projectRef, JSON.stringify(column)]
+  )
 }
 
 export async function saveSettings(
   projectRef: string,
-  wanted: Partial<Settings>
+  wanted: Partial<Pick<Settings, 'model' | 'read_rows'>>
 ): Promise<Settings> {
   await sql(
     `INSERT INTO _socket_metadata.copilot_settings (project_ref, model, read_rows, updated_at)

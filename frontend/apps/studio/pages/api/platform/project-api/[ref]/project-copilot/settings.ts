@@ -14,7 +14,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { ref } = currentStack()
   try {
     if (req.method === 'GET') {
-      const settings = await getSettings(ref)
+      const { model, read_rows } = await getSettings(ref)
       let known: Models = { models: [], auto: null }
       let problem: { code: string; message: string } | null = null
       try {
@@ -23,7 +23,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         const { code, message } = failureOf(error)
         problem = { code, message }
       }
-      return res.status(200).json({ ...settings, ...known, problem })
+      return res.status(200).json({ model, read_rows, ...known, problem })
     }
     if (req.method === 'PATCH') {
       const { model, read_rows } = req.body ?? {}
@@ -36,7 +36,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           throw new CopilotError(400, 'refused', 'This model is not in the list')
         }
       }
-      return res.status(200).json(await saveSettings(ref, { model, read_rows }))
+      const saved = await saveSettings(ref, { model, read_rows })
+      return res.status(200).json({ model: saved.model, read_rows: saved.read_rows })
     }
     return refuseMethod(req, res, ['GET', 'PATCH'])
   } catch (error) {

@@ -308,6 +308,60 @@ sql "drop view public.${table}_calls, public.${table}_open, public.${table}_twic
      drop materialized view public.${table}_kept; drop function public.${table}_get(), public.${table}_fails()" >/dev/null
 echo "rows are read, never changed, and $tried ways to a secret or past the login are refused"
 
+step "A column that an administrator keeps from Copilot stays out"
+# Partitions, a computed column and a view hold the same values, and the name needs quotes everywhere
+sql "create table public.${table}_box (id int, \"it's \\ \$socket\$\" text, size int generated always as (length(\"it's \\ \$socket\$\")) stored, day int) partition by range (day);
+     create table public.${table}_part partition of public.${table}_box for values from (0) to (9);
+     insert into public.${table}_box values (1, 'boxed $mark', default, 1);
+     create view public.${table}_peek as select id, \"it's \\ \$socket\$\" as shown from public.${table}_box" >/dev/null
+of_column() { python3 -c 'import json,sys; print(json.dumps({"schema": "public", "table": sys.argv[1], "column": sys.argv[2]}))' "$1" "$2"; }
+odd="it's \\ \$socket\$"
+kept_in() { json "[c['name'] for t in d['tables'] if t['name'] == '$1' for c in t['columns'] if c['kept']]" <<<"$body"; }
+expect 200 owner GET "$copilot/columns"
+[ "$(kept_in "$table")" = "['api_token']" ] || fail "the list does not show the column with the name of a secret: $(kept_in "$table")"
+[ "$(kept_in "${table}_box")" = "[]" ] || fail "the list keeps a column nobody named: $(kept_in "${table}_box")"
+read_rows owner "select * from ${table}_box"
+told | grep -q "boxed $mark" || fail "it did not read the column before it was kept: $(told | tail -c 600)"
+expect 404 owner POST "$copilot/columns" "$(of_column "${table}_box" nothing)"
+expect 400 owner POST "$copilot/columns" '{"schema":"public"}'
+# On one partition only, which must not leave a way round
+expect 200 owner POST "$copilot/columns" "$(of_column "${table}_part" "$odd")"
+[ "$(json "sum(1 for t in d['tables'] if t['name'].startswith('${table}_') for c in t['columns'] if c['kept'])" <<<"$body")" = 4 ] ||
+  fail "the table, its partition and the computed columns are not all kept: $(kept_in "${table}_box") $(kept_in "${table}_part")"
+ask owner "and now"
+! told | grep -q "boxed $mark" || fail "an answer from before still carries the value"
+read_rows owner "select id, day from ${table}_box"
+[ "$(failed)" = False ] || fail "the other columns cannot be read any more: $(told | tail -c 500)"
+kept=0
+while IFS= read -r query; do
+  read_rows owner "$query"
+  [ "$(failed)" = True ] || fail "this was not refused ($(failed)): $query"
+  ! told | grep -q "boxed $mark" || fail "a value that is kept went to the model with: $query"
+  kept=$((kept + 1))
+done <<SQL
+select * from ${table}_box
+select * from ${table}_part
+select "$odd" as fine from ${table}_box
+select "$odd" as fine from ${table}_part
+select size from ${table}_box
+select size from ${table}_part
+select b from ${table}_box b
+select to_jsonb(p) from ${table}_part p
+select id from ${table}_box order by "$odd"
+select shown from ${table}_peek
+SQL
+# Under another name nobody keeps it any more, so nothing is read until somebody has looked
+sql "alter table public.${table}_box rename column \"$odd\" to plain" >/dev/null
+read_rows owner "select id from $table"
+[ "$(failed)" = True ] || fail "rows are read although a column that is kept has another name"
+expect 200 owner GET "$copilot/columns"
+[ "$(json 'len(d["missing"])' <<<"$body")" = 1 ] || fail "nobody sees that a column of the list is gone: $(json 'd["missing"]' <<<"$body")"
+expect 200 owner DELETE "$copilot/columns" "$(of_column "${table}_part" "$odd")"
+read_rows owner "select id from $table"
+[ "$(failed)" = False ] || fail "rows cannot be read after the list was put right: $(told | tail -c 500)"
+sql "drop view public.${table}_peek; drop table public.${table}_box" >/dev/null
+echo "$kept ways to it are refused, and a new name stops reading"
+
 step "A change waits for the press"
 propose owner "Add a column" "alter table public.$table add column extra int"
 [ "$(event change 'd[0]["change"]["status"]')" = waiting ] || fail "it does not wait"
@@ -359,6 +413,10 @@ for person in developer reader; do # Both only read on the first project
   press 403 "$person" "$change" run
 done
 expect 403 developer PATCH "$other/settings" '{"read_rows":true}'
+expect 200 developer GET "$other/columns"
+expect 403 developer POST "$other/columns" "$(of_column a b)"
+expect 403 developer DELETE "$other/columns" "$(of_column a b)"
+expect 403 reader GET "$other/columns"
 expect 403 reader GET "$other/sessions"
 [ "$(session_of developer "$other")" != "$(session_of owner "$other")" ] || fail "two people share a chat of a project"
 [ "$(sql "select count(*) from information_schema.columns where table_name = '$table' and column_name = 'stolen'")" = 0 ] ||

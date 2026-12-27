@@ -15,7 +15,7 @@ import { CopilotError } from './copilot-error'
 import type { LeftOut } from './read-scope'
 import { MAX_ROWS, readRows } from './read-sql'
 import { rowsForModel } from './safe-text'
-import type { Change, Proposal } from './store'
+import { type Change, getSettings, type Proposal } from './store'
 import { LEFT_OUT, logMessagesWithoutValues } from './without-values'
 
 export const WALKTHROUGHS = [
@@ -304,15 +304,18 @@ export const TOOLS: readonly Tool[] = [
   },
   {
     name: 'read_rows',
-    description: `Runs one SELECT that can only read, and returns at most ${MAX_ROWS} rows. Name the columns: one that holds a secret by its name cannot be read, compared or sorted by, and neither can a whole row with it. Views that read one and functions of the project are closed too. Prefer counts and sums over single rows of people.`,
+    description: `Runs one SELECT that can only read, and returns at most ${MAX_ROWS} rows. Name the columns: one that holds a secret by its name, or that an administrator keeps from you, cannot be read, compared or sorted by, and neither can a whole row with it. Views that read one and functions of the project are closed too. Prefer counts and sums over single rows of people.`,
     parameters: object({ sql: { type: 'string', description: 'One SELECT statement' } }, ['sql']),
     like: ['POST', (ref) => `/api/platform/pg-meta/${ref}/query`],
     label: 'Reading rows…',
     only: ({ readRows: allowed }) => allowed,
-    run: async ({ sql }, { readRows: allowed, leftOut }) => {
+    run: async ({ sql }, { projectRef, readRows: allowed, leftOut }) => {
       if (!allowed)
         throw new CopilotError(403, 'refused', 'This project does not let you read rows.')
-      const { rows, leftOut: columns } = await readRows(sql)
+      const { rows, leftOut: columns } = await readRows(
+        sql,
+        (await getSettings(projectRef)).kept_columns
+      )
       leftOut(columns)
       return {
         rows: rowsForModel(rows, MAX_ROWS),

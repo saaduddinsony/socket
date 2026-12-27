@@ -324,6 +324,10 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS saw_rows BOOLEAN;
     ALTER TABLE _socket_metadata.copilot_sessions ADD COLUMN IF NOT EXISTS member TEXT;
     ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS read_rows BOOLEAN NOT NULL DEFAULT FALSE;
+    -- Columns that an administrator keeps from it, and how often one was added
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_columns JSONB NOT NULL DEFAULT '[]';
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS kept_version INTEGER;
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_changes (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES _socket_metadata.copilot_sessions(id) ON DELETE CASCADE,

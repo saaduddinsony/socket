@@ -15,6 +15,7 @@ import {
   type Owner,
   saveChange,
   saveMessage,
+  type Settings,
 } from './store'
 import type { LeftOut } from './read-scope'
 import { definitionOf, type ToolContext, toolsFor } from './tools'
@@ -97,11 +98,15 @@ export function outcomeOf(change: Change, error = LEFT_OUT): string {
 }
 
 const LEFT_OUT_ANSWER =
-  '(This answer was written while you could read rows, and may hold some. You cannot read rows any more, so it is left out. Look again if you need it.)'
+  '(This answer was written while you could read more than now, and may hold values that are kept from you today. So it is left out. Look again if you need it.)'
+
+/** What decides whether an earlier answer may be seen again */
+type Sight = Pick<Settings, 'read_rows' | 'kept_version'>
 
 /** An answer and its changes, as the model may see them now. */
-async function said(message: Message, readRows: boolean): Promise<string> {
-  if (!readRows && message.saw_rows) return LEFT_OUT_ANSWER
+async function said(message: Message, now: Sight): Promise<string> {
+  const seesLess = !now.read_rows || (message.kept_version ?? 0) < now.kept_version
+  if (message.saw_rows && seesLess) return LEFT_OUT_ANSWER
   const notes: string[] = []
   for (const change of message.changes) {
     const error = change.result?.error
@@ -113,11 +118,11 @@ async function said(message: Message, readRows: boolean): Promise<string> {
 }
 
 /** The conversation so far, with what became of every change in it. */
-export async function historyFor(messages: Message[], readRows: boolean): Promise<ModelMessage[]> {
+export async function historyFor(messages: Message[], now: Sight): Promise<ModelMessage[]> {
   const history: ModelMessage[] = []
   let length = 0
   for (const message of messages.slice(-HISTORY).reverse()) {
-    const content = await said(message, readRows)
+    const content = await said(message, now)
     length += content.length
     if (length > MAX_HISTORY_CHARS && history.length > 0) break
     history.unshift({ role: message.role, content })
@@ -129,7 +134,7 @@ export async function historyFor(messages: Message[], readRows: boolean): Promis
 
 /** Written by Socket under an answer, so that it does not depend on the model to say it */
 export const leftOutNote = (columns: LeftOut[]) =>
-  `Not read, because the names say that they may hold secrets: ${columns
+  `Not read, because they are kept from Copilot: ${columns
     .map(({ table, columns }) => `${columns.join(', ')} in ${table}`)
     .join('; ')}.`
 
@@ -204,7 +209,7 @@ async function answerInTurn(question: Question): Promise<void> {
       role: 'system',
       content: instructions({ role, readRows: settings.read_rows }),
     },
-    ...(await historyFor(earlier, settings.read_rows)),
+    ...(await historyFor(earlier, settings)),
     { role: 'user', content: message },
   ]
 
@@ -227,6 +232,7 @@ async function answerInTurn(question: Question): Promise<void> {
       content: written.trim(),
       guide,
       sawRows: settings.read_rows,
+      keptVersion: settings.kept_version,
     })
   }
 

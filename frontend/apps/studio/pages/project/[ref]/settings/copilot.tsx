@@ -13,12 +13,12 @@ import {
   SelectItem_Shadcn_,
   SelectTrigger_Shadcn_,
   SelectValue_Shadcn_,
-  Switch,
 } from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
 import { InteractiveCopilotAvatar } from '@/components/interfaces/AI/ProjectCopilot/InteractiveCopilotAvatar'
+import { RowReading } from '@/components/interfaces/AI/ProjectCopilot/RowReading'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import { SIDEBAR_KEYS } from '@/components/layouts/ProjectLayout/LayoutSidebar/LayoutSidebarProvider'
 import { SettingsLayout } from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
@@ -158,25 +158,12 @@ function CopilotSettings({ projectRef }: { projectRef: string }) {
             </SelectContent_Shadcn_>
           </Select_Shadcn_>
         </CardContent>
-        <CardContent className="flex items-center justify-between gap-6">
-          <div className="space-y-0.5">
-            <label htmlFor={`${id}-rows`} className="text-sm text-foreground">
-              Copilot may read rows
-            </label>
-            <p id={`${id}-rows-about`} className="text-sm text-foreground-light">
-              Rows of your tables then go to the provider of the model when a question needs them,
-              up to 50 at a time. Columns that hold passwords, keys or tokens by their name stay
-              out. When this is off, Copilot sees only how your tables are built.
-            </p>
-          </div>
-          <Switch
-            id={`${id}-rows`}
-            aria-describedby={`${id}-rows-about`}
-            checked={read_rows}
-            disabled={isSaving}
-            onCheckedChange={(checked) => save({ read_rows: checked })}
-          />
-        </CardContent>
+        <RowReading
+          projectRef={projectRef}
+          checked={read_rows}
+          isSaving={isSaving}
+          onChange={(checked) => save({ read_rows: checked })}
+        />
       </Card>
       <p className="text-sm text-foreground-lighter">
         Only administrators and owners can change this page. Lines of your logs also go to the

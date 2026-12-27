@@ -17,6 +17,7 @@ const store = vi.hoisted(() => ({
   takeChange: vi.fn(),
   finishChange: vi.fn(),
 }))
+const plain = { model: 'auto', kept_columns: [], kept_version: 0 }
 vi.mock('./model', () => ({
   runStep: (...args: unknown[]) => runStep(...args),
 }))
@@ -72,7 +73,7 @@ const message = (role: Message['role'], content: string, changes: Change[] = [])
 
 beforeEach(() => {
   vi.resetAllMocks()
-  store.getSettings.mockResolvedValue({ model: 'auto', read_rows: false })
+  store.getSettings.mockResolvedValue({ ...plain, read_rows: false })
   store.listMessages.mockResolvedValue([])
   store.saveChange.mockImplementation(async (_o, _s, _m, proposal) => change(proposal))
   executeProjectSql.mockResolvedValue({ data: [], error: undefined })
@@ -138,10 +139,10 @@ describe('reading rows', () => {
     secret: ['api_token'],
     open: ['id', 'email'],
   }
-  const look = (more: object = {}, calls: string[] = []) =>
+  const look = (more: object = {}, calls: string[] = [], gone: number[] = []) =>
     executeQuery.mockImplementation(async ({ query }) => ({
       data: /CREATE TEMP VIEW/.test(query)
-        ? [{ calls, relations: [{ ...orders, ...more }] }]
+        ? [{ calls, missing: gone, relations: [{ ...orders, ...more }] }]
         : [{ id: 1 }],
       error: undefined,
     }))
@@ -161,7 +162,7 @@ describe('reading rows', () => {
       data: undefined,
       error: new Error('cannot insert multiple commands into a prepared statement'),
     })
-    await expect(readRows('select 1) as a; drop table orders; select (1')).rejects.toThrow(
+    await expect(readRows('select 1) as a; drop table orders; select (1', [])).rejects.toThrow(
       'multiple'
     )
     expect(executeQuery).toHaveBeenCalledTimes(1)
@@ -172,7 +173,7 @@ describe('reading rows', () => {
   })
 
   it('gives its login a right for the query, runs it as that login, and takes the right away', async () => {
-    await expect(readRows('select id from orders;  ')).resolves.toEqual({
+    await expect(readRows('select id from orders;  ', [])).resolves.toEqual({
       rows: [{ id: 1 }],
       leftOut: [{ table: 'public.orders', columns: ['api_token'] }],
     })
@@ -191,24 +192,48 @@ describe('reading rows', () => {
         ? { data: undefined, error: new Error('permission denied for table orders') }
         : answers(options)
     )
-    await expect(readRows('select to_jsonb(orders) from orders')).rejects.toThrow(
+    await expect(readRows('select to_jsonb(orders) from orders', [])).rejects.toThrow(
       'public.orders (id, email)'
     )
     expect(steps().at(-1)).toBe(`DROP OWNED BY ${READER}`)
   })
 
   it.each([
-    ['a column that holds a secret', { asked: ['api_token'] }, [], 'api_token may hold secrets'],
+    ['a column that holds a secret', { asked: ['api_token'] }, [], 'api_token is kept from you'],
     ['a closed view', { closed: true }, [], 'is closed to you'],
     ['a function of the project', {}, ['get_token'], 'get_token'],
   ])('refuses %s before anything is opened', async (_name, more, calls, words) => {
     look(more, calls)
-    await expect(readRows('select 1 from orders')).rejects.toThrow(words)
+    await expect(readRows('select 1 from orders', [])).rejects.toThrow(words)
+    expect(steps()).toEqual(['one statement', 'look'])
+  })
+
+  it('keeps a column of the list out too, whatever its name is', async () => {
+    const odd = "no'tes \\ $socket$"
+    const kept = [{ schema: 'public', table: 'orders', column: odd }]
+    await readRows('select id from orders', kept)
+    expect(steps()).toEqual(whole)
+    const [, looked, opened] = executeQuery.mock.calls.map(([{ query }]) => query)
+    for (const text of [looked, opened]) {
+      expect(text).toContain(Buffer.from(odd).toString('hex'))
+      expect(text).not.toContain(odd)
+    }
+  })
+
+  it('reads nothing when a column of the list is not there, since it may have another name', async () => {
+    look({}, [], [1])
+    const kept = [
+      { schema: 'public', table: 'orders', column: 'note' },
+      { schema: 'public', table: 'orders', column: 'gone' },
+    ]
+    await expect(readRows('select id from orders', kept)).rejects.toThrow(
+      'public.orders.gone is kept from you and is not there any more'
+    )
     expect(steps()).toEqual(['one statement', 'look'])
   })
 
   it('reads one after the other, so that no query has the rights of another', async () => {
-    await Promise.all([readRows('select 1'), readRows('select 2')])
+    await Promise.all([readRows('select 1', []), readRows('select 2', [])])
     const rights = steps().filter((step) => !['one statement', 'look'].includes(step))
     expect(rights).toEqual([...whole.slice(2), ...whole.slice(2)])
   })
@@ -218,7 +243,7 @@ describe('reading rows', () => {
     ['nothing', '   '],
     ['no text', { sql: 1 }],
   ])('refuses %s', async (_name, sql) => {
-    await expect(readRows(sql)).rejects.toThrow(CopilotError)
+    await expect(readRows(sql, [])).rejects.toThrow(CopilotError)
     expect(executeQuery).not.toHaveBeenCalled()
   })
 
@@ -548,10 +573,28 @@ describe('what the model is told about earlier changes', () => {
   it('starts with the person and holds the SQL with its outcome', async () => {
     const history = await historyFor(
       [message('assistant', 'old'), message('user', 'add b'), message('assistant', 'Here.', [ran])],
-      false
+      { read_rows: false, kept_version: 0 }
     )
     expect(history.map(({ role }) => role)).toEqual(['user', 'assistant'])
     expect(history[1].content).toContain('alter table a add b int')
+  })
+
+  it('leaves out an answer from before a column was kept from it', async () => {
+    const answers = [
+      message('user', 'q'),
+      { ...message('assistant', 'before'), saw_rows: true, kept_version: 1 },
+      { ...message('assistant', 'without rows'), saw_rows: false, kept_version: 1 },
+      { ...message('assistant', 'after'), saw_rows: true, kept_version: 2 },
+    ]
+    const seen = async (kept_version: number) =>
+      (await historyFor(answers, { read_rows: true, kept_version })).map(({ content }) => content)
+    expect(await seen(1)).toEqual(['q', 'before', 'without rows', 'after'])
+    expect(await seen(2)).toEqual([
+      'q',
+      expect.stringContaining('left out'),
+      'without rows',
+      'after',
+    ])
   })
 
   it('says which role asks and that rows are off', () => {
@@ -782,18 +825,19 @@ it('leaves values out of logs and changes even where rows may be read, since the
         change({ status: 'done', result: { rowCount: 1, rows: [{ shown: secret }] } }),
       ]),
     ],
-    true
+    { read_rows: true, kept_version: 0 }
   )
   expect(JSON.stringify(history)).not.toContain(secret)
 })
 
 it('tells the person which columns were left out', async () => {
-  store.getSettings.mockResolvedValue({ model: 'auto', read_rows: true })
+  store.getSettings.mockResolvedValue({ ...plain, read_rows: true })
   executeQuery.mockImplementation(async ({ query }) => ({
     data: /CREATE TEMP VIEW/.test(query)
       ? [
           {
             calls: [],
+            missing: [],
             relations: [
               {
                 oid: '1',
@@ -827,8 +871,11 @@ it('tells the person which columns were left out', async () => {
     onStart: () => {},
     send: (event) => events.push(event),
   })
-  const note =
-    'One row.\n\nNot read, because the names say that they may hold secrets: pin in public.a.'
+  const note = 'One row.\n\nNot read, because they are kept from Copilot: pin in public.a.'
   expect(events.at(-1)).toMatchObject({ event: 'complete', content: note })
-  expect(store.saveMessage.mock.calls.at(-1)![1]).toMatchObject({ content: note, sawRows: true })
+  expect(store.saveMessage.mock.calls.at(-1)![1]).toMatchObject({
+    content: note,
+    sawRows: true,
+    keptVersion: 0,
+  })
 })

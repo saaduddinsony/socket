@@ -1681,6 +1681,26 @@ export interface ProjectCopilotSettings {
   problem: { code: string; message: string } | null
 }
 
+export interface ProjectCopilotColumn {
+  schema: string
+  table: string
+  column: string
+}
+
+export interface ProjectCopilotColumns {
+  tables: {
+    schema: string
+    name: string
+    /**
+     * Why Copilot cannot read it: it has the name of a secret, an administrator put it on the
+     * list, or it holds the same values as such a column.
+     */
+    columns: { name: string; kept: 'name' | 'list' | 'same' | null }[]
+  }[]
+  /** On the list and not in the database any more. No rows are read while there is one. */
+  missing: ProjectCopilotColumn[]
+}
+
 export type ProjectCopilotStreamEvent =
   | { event: 'delta'; text: string }
   | { event: 'tool'; label: string }
@@ -1727,6 +1747,15 @@ export const projectCopilotApi = {
       '/project-copilot/settings',
       { method: 'PATCH', body: settings }
     ),
+
+  getColumns: (token: string, ref: string) =>
+    projectApi<ProjectCopilotColumns>(token, ref, '/project-copilot/columns'),
+
+  setColumn: (token: string, ref: string, column: ProjectCopilotColumn, keep: boolean) =>
+    projectApi<ProjectCopilotColumns>(token, ref, '/project-copilot/columns', {
+      method: keep ? 'POST' : 'DELETE',
+      body: column,
+    }),
 }
 
 /**

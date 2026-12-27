@@ -10,7 +10,8 @@ with a press.
 2. Add a key of Anthropic, OpenAI or Google under **Project Settings, LLM provider keys**.
 3. Open Copilot with the button at the top right, or with Cmd/Ctrl + I.
 
-**Project Settings, Project Copilot** has the model and one switch. With **Automatic**, Copilot
+**Project Settings, Project Copilot** has the model, one switch for reading rows, and the list of
+columns that Copilot never reads. With **Automatic**, Copilot
 takes the first model that has a key, in this order: Claude Sonnet 5.5, GPT-5.2, Gemini 2.5 Pro.
 Without a model it gives no answers and says why.
 
@@ -67,9 +68,22 @@ Views and functions run with the rights of the person who made them. So a view t
 secret column is closed to Copilot as a whole, and it cannot call functions of your project. It
 cannot read Vault, sessions, keys of model providers or Socket's own records either.
 
-Under its answer you read which columns were left out. This goes by names, so a secret in a
-column called `notes` is not recognized, unless it has the shape of a known key. Leave the
-switch for rows off in a project where that matters.
+Under its answer you read which columns were left out.
+
+This goes by names, so a secret in a column called `notes` is not recognized, unless it has the
+shape of a known key. **Project Settings, Project Copilot** lists the columns that are kept from
+Copilot in your project. Look at it before you switch on reading rows, and add what has to stay
+out. Only administrators and owners can change the list.
+
+- A column on the list is closed like one with the name of a secret. So are the same column of a
+  partitioned table and its partitions, columns that Postgres computes from it, and views that
+  read it.
+- Copies are not found: a value that your app also writes to another column or table goes out
+  from there.
+- If a column on the list gets another name, or is removed, Copilot reads no rows at all until you
+  have corrected the list. The page then says which one it is.
+- Answers from before you added a column are no longer sent along, because they can hold values
+  of it. What was sent before that stays with the provider.
 
 ### Values in logs and errors
 
