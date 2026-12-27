@@ -8,6 +8,7 @@ import {
   currentStack,
   type ProjectStack,
   provisionerConfigured,
+  runWithProjectStack,
 } from './project-stack'
 import { executeQuery } from './query'
 
@@ -225,7 +226,12 @@ export function toBackupName(date: Date, kind: BackupKind) {
 
 type Manifest = {
   database?: { postgres?: number }
-  files?: { included: boolean; outside?: boolean; count?: number; bytes?: number }
+  files?: {
+    included: boolean
+    outside?: boolean
+    count?: number
+    bytes?: number
+  }
   offsite?: { state: 'done' | 'failed'; error?: string } | null
 }
 type OffsiteIndex = { backups: { name: string; sizeBytes: number }[] }
@@ -501,7 +507,11 @@ export async function startJob(request: JobRequest) {
   const ref = ('ref' in request && request.ref) || currentRef()
   starting().add(ref)
   try {
-    await callProvisioner('POST', '/backup-jobs', { ...request, ref, ...remoteSecrets() })
+    await callProvisioner('POST', '/backup-jobs', {
+      ...request,
+      ref,
+      ...remoteSecrets(),
+    })
   } catch (error) {
     starting().delete(ref)
     throw error
@@ -549,7 +559,11 @@ export async function whenFree<T>(start: () => Promise<T>, minutes = 60): Promis
 /** Starts a backup of everything: database, uploaded files and, when set up, the off-server copy. */
 export async function startBackup(kind: BackupKind, { offsite = true } = {}) {
   assertAvailable(await getBackupStatus())
-  await startJob({ type: 'backup', kind, ...(offsite ? {} : { offsite: false }) })
+  await startJob({
+    type: 'backup',
+    kind,
+    ...(offsite ? {} : { offsite: false }),
+  })
 }
 
 /** Makes a backup and waits for it. The updater uses this before it changes anything. */
@@ -607,7 +621,11 @@ export async function restoreBackup(name: string) {
   assertAvailable(status)
   const backup = status.backups.find((item) => item.name === name)
   if (!backup) throw new Error('Backup not found')
-  await startJob({ type: 'restore', backup: name, source: backup.local ? 'local' : 'offsite' })
+  await startJob({
+    type: 'restore',
+    backup: name,
+    source: backup.local ? 'local' : 'offsite',
+  })
 }
 
 export async function undoRestore() {
@@ -724,7 +742,17 @@ export async function postgresMajorOf(ref: string): Promise<number | undefined> 
   const state = await callProvisioner<{ major: number | null }>('GET', `/postgres/${ref}`).catch(
     () => null
   )
-  return state?.major ?? undefined
+  if (state?.major) return state.major
+  // The helper knows the containers of this server. On a joined server the database says it.
+  const { getProjectStack } = await import('./metadata')
+  const stack = await getProjectStack(ref).catch(() => null)
+  if (!stack?.serverId) return undefined
+  const { data } = await runWithProjectStack(stack, () =>
+    executeQuery<{ major: number }>({
+      query: `SELECT current_setting('server_version_num')::int / 10000 AS major`,
+    })
+  )
+  return data?.[0]?.major
 }
 
 /**
@@ -777,7 +805,10 @@ export async function restoreToNewProject(
           ...remote,
           ...(moment
             ? { moment }
-            : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
+            : {
+                backup: backup!.name,
+                source: backup!.local ? 'local' : 'offsite',
+              }),
         })
       )
       const end = await waitForWorker(project.ref, 6 * 60 * 60)
@@ -843,7 +874,11 @@ function assertBackupKey(key: string) {
 }
 
 async function runOffsiteJob(type: 'offsite-test' | 'offsite-list') {
-  await callProvisioner('POST', '/backup-jobs', { type, ref: currentRef(), ...remoteSecrets() })
+  await callProvisioner('POST', '/backup-jobs', {
+    type,
+    ref: currentRef(),
+    ...remoteSecrets(),
+  })
   return waitForWorker(currentRef(), 120)
 }
 

@@ -256,6 +256,8 @@ The move needs free disk space of about twice the database, plus 1 GB, and 2 GB 
 
 A backup made on 15 can be restored on 17, but not the other way round.
 
+A read copy only follows a database of its own version, so delete the copies of a project before it moves, and make them again afterwards. A branch keeps the version it has. Pipelines of the project stop and ask to start over. Projects on a joined server cannot move yet: restore a backup of one into a new project on the main server, and move that one.
+
 ---
 
 ## Multi-Tenancy

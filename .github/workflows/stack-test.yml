@@ -108,6 +108,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/postgres-17.sh
 
+      - name: Move a project with a branch, a pipeline, a read copy and every service
+        if: matrix.server == 'moved'
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/postgres-17-around.sh
+
       - name: Read everything a read-only login can see after the move
         if: matrix.server == 'moved'
         env:

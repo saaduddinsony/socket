@@ -490,8 +490,18 @@ export function createMoves(tools) {
     const slots = await list(
       `select slot_name from pg_replication_slots where slot_type = 'logical' and not temporary and slot_name !~ '^supabase_realtime'`
     )
-    if (slots.length) {
-      notes.push(`Programs that follow changes of this database have to start over afterwards: ${slots.join(', ')}.`)
+    // Socket's own pipelines, see lib/api/self-hosted/pipelines/source.ts
+    const pipelines = slots.filter((name) => /^socket_[0-9a-f]{32}$/.test(name))
+    const others = slots.filter((name) => !pipelines.includes(name))
+    if (pipelines.length) {
+      const [some, them] =
+        pipelines.length === 1 ? ['A pipeline', 'it'] : [`${pipelines.length} pipelines`, 'them']
+      notes.push(
+        `${some} of this project will stop. Start ${them} over afterwards, which copies the tables again.`
+      )
+    }
+    if (others.length) {
+      notes.push(`Programs that follow changes of this database have to start over afterwards: ${others.join(', ')}.`)
     }
     const [[subscriptions]] = await sql('select count(*) from pg_subscription', { database: 'template1' })
     if (Number(subscriptions)) {

@@ -115,7 +115,8 @@ ClickHouse and HTTP destinations, because services that ask for no password stan
 - An update of Socket or a restart of the server needs nothing from you. Pipelines go on where
   they were.
 - After restoring a backup of a project, its pipelines stop and ask to start over, because the
-  changes since the backup are not in the restored database.
+  changes since the backup are not in the restored database. The same goes for moving a project to
+  a newer Postgres, and for going back.
 - Passwords and keys of destinations are kept encrypted with `PG_META_CRYPTO_KEY` from `.env`.
   With another key, for example after moving to a new server, a pipeline asks for them again.
 - Deleting a pipeline leaves what it sent at the destination.
