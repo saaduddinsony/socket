@@ -56,6 +56,8 @@ export const storageKeys = {
     warehouse?: string
     namespace?: string
   }) => [projectRef, 'warehouse', warehouse, 'namespaces', namespace, 'tables'] as const,
+  // Not below the key of the namespace: that one is asked again after a table is deleted,
+  // and would ask for the deleted table too
   icebergNamespaceTable: ({
     projectRef,
     warehouse,
@@ -66,5 +68,5 @@ export const storageKeys = {
     warehouse?: string
     namespace: string
     table: string
-  }) => [projectRef, 'warehouse', warehouse, 'namespaces', namespace, 'table', table] as const,
+  }) => [projectRef, 'warehouse', warehouse, 'table', namespace, table] as const,
 }

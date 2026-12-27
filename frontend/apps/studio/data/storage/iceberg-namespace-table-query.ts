@@ -49,6 +49,8 @@ export const useIcebergNamespaceTableQuery = (
     queryKey: storageKeys.icebergNamespaceTable(variables),
     queryFn: ({ signal }) => getIcebergTable(variables, signal),
     enabled: enabled && typeof projectRef !== 'undefined' && typeof warehouse !== 'undefined',
+    // Other programs write to these tables, so the page asks each time it opens
+    staleTime: 0,
     ...options,
   })
 }

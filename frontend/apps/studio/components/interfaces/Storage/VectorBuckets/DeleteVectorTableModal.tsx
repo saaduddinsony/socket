@@ -65,6 +65,8 @@ export const DeleteVectorTableModal = () => {
       loading={isDeleting}
       variant="destructive"
       title={`Delete table “${table?.indexName}”`}
+      confirmLabel="Delete table"
+      confirmLabelLoading="Deleting table"
       onConfirm={onConfirmDelete}
       onCancel={() => setSelectedTableIdToDelete(null)}
     >
