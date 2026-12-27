@@ -23,7 +23,7 @@ vi.mock('@/lib/api/self-hosted/branching/branches', () => {
   }
 })
 
-import handler from './merge'
+import handler from '@/pages/api/platform/projects/[ref]/branches/[id]/merge'
 import {
   applyMerge,
   BranchError,
