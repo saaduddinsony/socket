@@ -39,8 +39,10 @@ made=$(studio POST /api/platform/profile/access-tokens '{"name":"owner check","a
 token=$(json 'd["token"]' <<<"$made")
 token_id=$(json 'd["id"]' <<<"$made")
 trap 'studio DELETE "/api/platform/profile/access-tokens/$token_id" >/dev/null' EXIT
+internal=default
+if [ "$ref" != default ]; then internal=${db#socket-}; internal=${internal%-db}; fi
 cli_ref=$(curl -sS -H "Authorization: Bearer $token" "$base/v1/projects" |
-  REF="$ref" json 'next(p["ref"] for p in d if os.environ["REF"] in (p["socket_ref"], p.get("socket_id"), p["ref"]))')
+  REF="$internal" json 'next(p["ref"] for p in d if p["socket_ref"] == os.environ["REF"])')
 prefix=/projects/$ref; [ "$ref" = default ] && prefix=
 v1() { curl -sS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$(as_json "$1")" "$base/v1/projects/$cli_ref/database/query"; }
 migration() { curl -sS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$(as_json "$1")" "$base/v1/projects/$cli_ref/database/migrations"; }
