@@ -405,6 +405,9 @@ answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":
 echo "the project went back to $moment: the row of that second is there, the later table is gone"
 
 step "Turn on the new kinds of bucket for a project of an older version"
+# The file was deleted before the moment the project went back to
+answer=$(project POST /storage/v1/object/files/folder/file.bin -H 'Content-Type: application/octet-stream' --data-binary "@$work/file.bin")
+[ "$(status_of "$answer")" = 200 ] || fail "upload answered $(status_of "$answer"): $(body_of "$answer")"
 # Its Storage as releases before these buckets made it: without their settings
 docker inspect "socket-$internal-storage" | python3 -c '
 import json, sys
