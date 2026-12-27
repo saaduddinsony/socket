@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs a started Socket stack through what a client does on day one, on whatever
-# processor this machine has: sign in, create a project, store a file, back up, restore.
+# processor this machine has: sign in, create a project, store a file, back up, restore,
+# branch and merge.
 #
 #   tests/stack/check.sh            in the folder with docker-compose.yml and .env
 #
@@ -197,6 +198,47 @@ done
 answer=$(studio GET "/api/platform/projects/$ref/status")
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 echo "default project restored; the new project is still listed"
+
+step "Branch the project, change the branch, merge it back"
+answer=$(studio POST "/api/v1/projects/$ref/branches" '{"branch_name":"check"}')
+[ "$(status_of "$answer")" = 201 ] || fail "creating a branch answered $(status_of "$answer"): $(body_of "$answer")"
+branch=$(body_of "$answer" | json "d['id']")
+branch_ref=$(body_of "$answer" | json "d['project_ref']")
+for attempt in $(seq 60); do
+  state=$(body_of "$(studio GET "/api/v1/projects/$ref/branches")" |
+    BRANCH="$branch" json "next((b['status'] for b in d if b['id'] == os.environ['BRANCH']), '')" || true)
+  [ "$state" = MIGRATIONS_PASSED ] && break
+  [ "$state" != MIGRATIONS_FAILED ] || fail "the branch could not be made: $(body_of "$(studio GET "/api/v1/projects/$ref/branches")")"
+  [ "$attempt" -lt 60 ] || fail "the branch is $state after 5 minutes"
+  sleep 5
+done
+branch_sql() {
+  studio POST "/api/platform/pg-meta/$branch_ref/query" \
+    "$(python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1]}))' "$1")"
+}
+# A branch starts with the project's tables and none of its rows or users
+answer=$(branch_sql "select (select count(*) from public.notes) as notes, (select count(*) from auth.users) as users")
+body_of "$answer" | json "(d[0]['notes'], d[0]['users'])" | grep -qx "(0, 0)" || fail "the branch is not empty: $(body_of "$answer")"
+answer=$(branch_sql "alter table public.notes add column checked boolean not null default false; create table public.from_branch (id int primary key);")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL on the branch answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(studio GET "/api/platform/projects/$ref/branches/$branch/merge")
+[ "$(status_of "$answer")" = 200 ] || fail "the merge preview answered $(status_of "$answer"): $(body_of "$answer")"
+plan=$(body_of "$answer" | json "d['plan']['hash']")
+# The new table, its key and permissions, and the new column: nothing in conflict, and the
+# script already ran once against the project and was rolled back
+body_of "$answer" | json "(len(d['plan']['steps']) >= 2, len(d['plan']['conflicts']), d['check']['state'])" | grep -qx "(True, 0, 'passed')" ||
+  fail "unexpected merge plan: $(body_of "$answer")"
+# A plan that is not the one that was looked at is refused
+answer=$(studio POST "/api/platform/projects/$ref/branches/$branch/merge" '{"hash":"not-the-plan"}')
+[ "$(status_of "$answer")" = 409 ] || fail "a merge with another plan answered $(status_of "$answer")"
+answer=$(studio POST "/api/platform/projects/$ref/branches/$branch/merge" "{\"hash\":\"$plan\"}")
+[ "$(status_of "$answer")" = 200 ] || fail "the merge answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(sql "select (select body from public.notes where id = 1) as body, (select checked from public.notes where id = 1) as checked, to_regclass('public.from_branch') is not null as made")
+body_of "$answer" | json "(d[0]['body'], d[0]['checked'], d[0]['made'])" | grep -qx "('before the backup', False, True)" ||
+  fail "after the merge: $(body_of "$answer")"
+[ "$(status_of "$(studio DELETE "/api/v1/branches/$branch")")" = 200 ] || fail "deleting the branch failed"
+[ -z "$(docker ps -q --filter "name=socket-$branch_ref")" ] || fail "containers of the deleted branch still run"
+echo "branch made without rows or users, its changes merged with a backup first, the row kept, branch deleted"
 
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
