@@ -130,6 +130,23 @@ export function filterToc(toc) {
   }
 }
 
+/**
+ * What brings pg_graphql to work in a restored database. The extension makes its functions
+ * when it is created, and that has to be last. The right to use its public schema counts as
+ * part of the extension, so a backup leaves it out, unless a person changed it.
+ */
+export function graphqlTail(toc) {
+  const create =
+    'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
+  if (/ ACL - SCHEMA graphql_public /.test(toc)) return create
+  return `${create}
+do $$ begin
+  if to_regnamespace('graphql_public') is not null then
+    grant usage on schema graphql_public to anon, authenticated, service_role;
+  end if;
+end $$;`
+}
+
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */
 export const UNKNOWN_TO_OLDER_SERVERS = /^(SET transaction_timeout = |\\(un)?restrict )/
 

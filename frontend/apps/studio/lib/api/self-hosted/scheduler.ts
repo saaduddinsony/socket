@@ -1,11 +1,18 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
-import { runProjectBackupsIfDue, syncGatewayKeys, syncProjectStacks } from './metadata'
+import {
+  prepareReadOnlyAccessOfProjects,
+  runProjectBackupsIfDue,
+  syncGatewayKeys,
+  syncProjectStacks,
+} from './metadata'
 import { recordSample } from './metrics'
 import { protectRecordsIfDue } from './protect-records'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 
 const TICK = 60 * 1000
+/** How often the databases are looked at for settings that a read-only login must not see, in ticks */
+const READ_ONLY_EVERY = 5
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -32,9 +39,19 @@ export function startScheduler() {
     )
   protectRecords()
 
+  let ticks = 0
+  const prepareReadOnly = () => {
+    if (ticks++ % READ_ONLY_EVERY !== 0) return
+    prepareReadOnlyAccessOfProjects().catch((error) =>
+      console.error('Could not prepare the databases for read-only SQL:', error)
+    )
+  }
+  prepareReadOnly()
+
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
     protectRecords()
+    prepareReadOnly()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))

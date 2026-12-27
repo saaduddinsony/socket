@@ -209,6 +209,20 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
 echo "300 KB uploaded and read back unchanged"
 
+step "GraphQL"
+graphql_answers() {
+  local attempt
+  # The Data API reads the restored database again on its own, which takes a moment
+  for attempt in $(seq 20); do
+    answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+    [ "$(body_of "$answer" | json "d['data']['__typename']" 2>/dev/null)" = Query ] && return 0
+    sleep 2
+  done
+  fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
+echo "GraphQL answers an app"
+
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
@@ -243,7 +257,7 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
@@ -256,6 +270,7 @@ answer=$(sql "select to_regclass('public.made_later') is null as gone, (select c
 body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" || fail "after the restore: $(body_of "$answer")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
+graphql_answers "after the restore"
 echo "row, table list and user are as they were at the backup; the stored file is still there"
 
 step "Restore the same backup from the dashboard, then undo it"
@@ -280,7 +295,7 @@ notes_body() {
   fail "Data API answered $(status_of "$answer")"
 }
 answer=$(sql "update public.notes set body = 'after the backup'")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 # Storage was restarted by the restore above and may need a moment
 for attempt in $(seq 20); do
   answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
@@ -298,6 +313,7 @@ wait_for_job restore
 [ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+graphql_answers "after the restore from the dashboard"
 answer=$(studio GET "/api/platform/database/$ref/backups")
 [ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
 answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')

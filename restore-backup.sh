@@ -128,6 +128,10 @@ rm $toc.all
 pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
 if grep -q ' EXTENSION - pg_graphql ' $toc; then
   echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
+  # The right to use its schema counts as part of the extension, so a backup leaves it
+  # out, unless a person changed it (graphqlTail in provisioner/backup/lib.mjs)
+  grep -q ' ACL - SCHEMA graphql_public ' $toc ||
+    echo 'grant usage on schema graphql_public to anon, authenticated, service_role;'
 fi
 SH
 [ -s "$work_dir/restore.sql" ] || fail "This is not a readable backup. Nothing was changed."
