@@ -65,6 +65,14 @@ untested; the pins are validated together.
   the end.
 - **Fixed: a second question in the same run** stayed hidden after the first was answered.
 
+**Project Copilot** · **[image]**
+
+- **Fixed: Project Copilot said "Action Confirmed and Executed"** when it was told to delete
+  something, although it never ran anything. It now says that nothing was deleted, and where
+  to do it. Its texts and its settings page no longer promise more than it does: its answers
+  are prepared, it uses no AI model yet, and the only thing it reads is the list of tables. The
+  switch for a warning before a deletion is gone, because there was nothing to warn about.
+
 **Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
 
 - **New: Copy project** (Project Settings, General). Makes a second project with the same tables
