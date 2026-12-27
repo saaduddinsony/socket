@@ -2,7 +2,7 @@ import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
-  prepareReadOnlyAccessOfProjects,
+  prepareProjectDatabases,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
   syncGatewayKeys,
@@ -18,8 +18,9 @@ const TICK = 60 * 1000
 /** How often the keys of third-party auth providers are looked at, in ticks */
 const KEYS_EVERY = 10
 const LOG_DRAIN_TICK = 15 * 1000
-/** How often the databases are looked at for settings that a read-only login must not see, in ticks */
-const READ_ONLY_EVERY = 5
+/** How often every project's database is looked at, for SQL of its owner and of read-only logins, in ticks */
+const DATABASES_EVERY = 5
+const DATABASES_RETRY = 10 * 1000
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -51,14 +52,16 @@ export function startScheduler() {
   protectRecords()
 
   let ticks = 0
-  let readOnlyTicks = 0
-  const prepareReadOnly = () => {
-    if (readOnlyTicks++ % READ_ONLY_EVERY !== 0) return
-    prepareReadOnlyAccessOfProjects().catch((error) =>
-      console.error('Could not prepare the databases for read-only SQL:', error)
-    )
+  let databaseTicks = 0
+  const prepareDatabases = () => {
+    prepareProjectDatabases().catch((error) => {
+      console.error('Could not prepare the databases yet:', error)
+      // After an update the database tools can still be starting
+      databaseTicks = 1
+      setTimeout(prepareDatabases, DATABASES_RETRY).unref()
+    })
   }
-  prepareReadOnly()
+  prepareDatabases()
 
   shared.__socketScheduler = setInterval(() => {
     if (ticks++ % KEYS_EVERY === 0) {
@@ -71,7 +74,7 @@ export function startScheduler() {
     }
     loadSignedOut()
     protectRecords()
-    prepareReadOnly()
+    if (++databaseTicks % DATABASES_EVERY === 0) prepareDatabases()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))
