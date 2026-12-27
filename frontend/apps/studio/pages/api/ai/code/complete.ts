@@ -18,7 +18,7 @@ import {
   SECURITY_PROMPT,
 } from '@/lib/ai/prompts'
 import { getTools } from '@/lib/ai/tools'
-import apiWrapper from '@/lib/api/apiWrapper'
+import { assistantRoute } from '@/lib/api/self-hosted/assistant-route'
 import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 
 export const maxDuration = 60
@@ -169,7 +169,4 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 }
 
-const wrapper = (req: NextApiRequest, res: NextApiResponse) =>
-  apiWrapper(req, res, handler, { withAuth: true })
-
-export default wrapper
+export default assistantRoute(handler)
