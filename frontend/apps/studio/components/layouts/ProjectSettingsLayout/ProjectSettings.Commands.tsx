@@ -144,19 +144,19 @@ export function useProjectSettingsGotoCommands(options?: CommandOptions) {
       {
         id: 'nav-project-settings-connection-pooling',
         name: 'Connection pooling',
-        route: `/project/${ref}/database/settings#connection-pooler`,
+        route: `/project/${ref}/database/pooler`,
         defaultHidden: true,
       },
       {
         id: 'nav-project-settings-ssl-configuration',
         name: 'SSL configuration',
-        route: `/project/${ref}/database/settings#ssl-configuration`,
+        route: `/project/${ref}/database/pooler`,
         defaultHidden: true,
       },
       {
         id: 'nav-project-settings-network-restrictions',
         name: 'Network restrictions',
-        route: `/project/${ref}/database/settings#network-restrictions`,
+        route: `/project/${ref}/database/pooler`,
         defaultHidden: true,
       },
       {

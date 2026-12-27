@@ -93,6 +93,12 @@ for attempt in $(seq 20); do
   [ "$attempt" -lt 20 ] || fail "the new API key answered $(with_made) before the update"
   sleep 2
 done
+step "A pooler that is on before the update"
+answer=$(studio PATCH /api/platform/database/default/pooling '{"enabled":true,"settings":{}}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning the pooler on answered $(status_of "$answer"): $(body_of "$answer")"
+[ -z "$(docker port socket-default-pooler)" ] || fail "the pooler publishes a port"
+
+step "Studio still offers the release"
 answer=$(studio GET '/api/self-hosted/updates?refresh=true')
 [ "$(status_of "$answer")" = 200 ] || fail "update status answered $(status_of "$answer")"
 offered=$(body_of "$answer" | json "(d.get('latest') or {}).get('version')")
@@ -149,5 +155,16 @@ for attempt in $(seq 30); do
   sleep 2
 done
 echo "the row, the saved setting and the API key made before the update are all there"
+# The pooler moves to the new version by itself, and an update opens no port
+for attempt in $(seq 30); do
+  [ "$(docker inspect -f '{{.Image}}' socket-default-pooler 2>/dev/null)" = "$(docker inspect -f '{{.Image}}' default-provisioner)" ] && break
+  [ "$attempt" -lt 30 ] || fail "the pooler still runs the old image"
+  sleep 3
+done
+[ -z "$(docker port socket-default-pooler)" ] || fail "the update opened a pooler port"
+got=$(docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
+  psql "host=socket-default-pooler port=6543 user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1')
+[ "$got" = 1 ] || fail "no answer through the pooler after the update"
+echo "the pooler runs the new version, with no port published"
 
 printf '\nUpdate with the button works on %s.\n' "$(uname -m)"

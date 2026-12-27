@@ -259,6 +259,29 @@ answer=$(studio GET "/api/platform/projects/$ref/status")
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 echo "default project restored; the new project is still listed"
 
+step "Connection pooler: on from the dashboard, nothing published, the project's own password"
+answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{}}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning the pooler on answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['socket']['state']")" = running ] || fail "the pooler is not running: $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['socket']['outside']")" = None ] || fail "outside access is on without being asked for"
+pooler="socket-$internal-pooler"
+[ -z "$(docker port "$pooler")" ] || fail "the pooler publishes a port: $(docker port "$pooler")"
+project_password=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "socket-$internal-db" | sed -n 's/^POSTGRES_PASSWORD=//p')
+for port in 6543 5432; do
+  got=$(docker exec -e PGPASSWORD="$project_password" "socket-$internal-db" \
+    psql "host=$pooler port=$port user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1')
+  [ "$got" = 1 ] || fail "no answer through the pooler on port $port"
+done
+# Another project's password must not get in
+if docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
+  psql "host=$pooler port=6543 user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1' >/dev/null 2>&1; then
+  fail "the project's pooler accepted the default project's password"
+fi
+answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{"outside":true}}')
+[ "$(status_of "$answer")" = 400 ] || fail "outside access with no allowed address answered $(status_of "$answer"), expected 400"
+[ -z "$(docker port "$pooler")" ] || fail "a refused change opened a port"
+echo "pooled connections in both modes; no port published; outside access needs a list"
+
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/restore")")" = 200 ] || fail "resume failed"
@@ -268,6 +291,7 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "Data API answered $(status_of "$answer") after resume"
   sleep 3
 done
+[ "$(docker inspect -f '{{.State.Running}}' "$pooler")" = true ] || fail "the pooler did not come back after resume"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 echo "paused, resumed with its data, deleted"

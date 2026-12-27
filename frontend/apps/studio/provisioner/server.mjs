@@ -10,6 +10,16 @@ import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from 
 import { mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
+  assertPoolerRef,
+  buildPoolerContainer,
+  normalizePoolerSettings,
+  POOLER_CERT_DIR,
+  POOLER_LABEL,
+  poolerNames,
+  poolerSettingsOf,
+  publishedPorts,
+} from './pooler.mjs'
+import {
   assertBackupName,
   assertRepo,
   assertVersion,
@@ -85,6 +95,14 @@ async function volumeExists(name) {
 
 async function removeContainers(ref) {
   const names = projectNames(ref)
+  await docker(
+    'DELETE',
+    `/containers/${poolerNames(ref, PREFIX).container}?force=true`,
+    undefined,
+    {
+      allow: [404],
+    }
+  )
   // Clients first, the database last
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
@@ -152,6 +170,9 @@ async function projectStatus(ref) {
 async function setRunning(ref, running) {
   const names = projectNames(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
+  const pooler = poolerNames(ref, PREFIX).container
+  // A project without a pooler has none to stop or start
+  if (!running) await docker('POST', `/containers/${pooler}/stop`, undefined, { allow: [304, 404] })
   for (const role of order) {
     const { status } = await docker(
       'POST',
@@ -164,13 +185,164 @@ async function setRunning(ref, running) {
     if (status === 404) throw new HttpError(404, `Project ${ref} has no ${role} container`)
     if (running) await waitHealthy(names[role], role === 'db' ? 240 : 120)
   }
+  if (running) await docker('POST', `/containers/${pooler}/start`, undefined, { allow: [304, 404] })
 }
 
 async function removeProject(ref, withData) {
   await removeContainers(ref)
   if (!withData) return
-  for (const volume of projectVolumes(ref)) {
+  for (const volume of [...projectVolumes(ref), poolerNames(ref, PREFIX).volume]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Connection pooler
+// ---------------------------------------------------------------------------
+
+async function poolerStatus(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (!info || !info.Config?.Labels?.[POOLER_LABEL]) {
+    return { ref, enabled: false, state: 'off', health: null, settings: null, published: null }
+  }
+  return {
+    ref,
+    enabled: true,
+    state: info.State.Status,
+    health: info.State.Health?.Status ?? null,
+    settings: poolerSettingsOf(info),
+    // What Docker really publishes, whatever the settings say
+    published: publishedPorts(info),
+    host: names.container,
+    memoryLimit: info.HostConfig.Memory || 0,
+  }
+}
+
+async function poolerParts(ref, settings) {
+  const names = poolerNames(ref, PREFIX)
+  const db = await inspectContainer(names.db)
+  if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
+  const networks = db.NetworkSettings?.Networks || {}
+  const networkName =
+    Object.keys(networks).find((name) => (networks[name].Aliases || []).includes('db')) ||
+    Object.keys(networks)[0]
+  if (!networkName) throw new HttpError(503, 'The network of the database was not found')
+  const { data: network } = await docker('GET', `/networks/${encodeURIComponent(networkName)}`)
+  const self = await inspectContainer(SELF)
+  if (!self) throw new HttpError(503, `The helper's own container (${SELF}) was not found`)
+  return buildPoolerContainer({
+    ref,
+    image: self.Image,
+    db,
+    networkName,
+    network,
+    settings,
+    defaultPrefix: PREFIX,
+  })
+}
+
+async function startPooler({ name, volume, body }, ref) {
+  if (!(await volumeExists(volume))) {
+    await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
+  }
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+  await waitHealthy(name, 60)
+}
+
+/**
+ * Turns the pooler on, or replaces it with one that has other settings. If the new one
+ * does not start (most often: a port that something else already uses), the one that
+ * ran before is put back, so a failed change never leaves a project without its pooler.
+ */
+async function applyPooler(ref, input) {
+  let settings
+  try {
+    settings = normalizePoolerSettings(input)
+  } catch (error) {
+    throw new HttpError(400, error.message)
+  }
+  const names = poolerNames(ref, PREFIX)
+  const before = await inspectContainer(names.container)
+  if (before && !before.Config?.Labels?.[POOLER_LABEL]) {
+    throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
+  }
+  const previous = before ? poolerSettingsOf(before) : null
+  const next = await poolerParts(ref, settings)
+  await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
+  try {
+    await startPooler(next, ref)
+  } catch (error) {
+    await docker('DELETE', `/containers/${names.container}?force=true`, undefined, {
+      allow: [404],
+    }).catch(() => {})
+    let restored = false
+    if (previous) {
+      // Never with more open than before: the old container's real ports decide
+      const ports = publishedPorts(before)
+      const safe = { ...previous, outside: previous.outside && ports.transaction !== null }
+      restored = await poolerParts(ref, safe)
+        .then((parts) => startPooler(parts, ref))
+        .then(() => true)
+        .catch(() => false)
+    }
+    const reason = /port is already allocated|address already in use/i.test(error.message)
+      ? 'One of the chosen ports is already in use on this server. Choose another port.'
+      : error.message
+    throw new HttpError(
+      409,
+      `The pooler did not start: ${reason}${previous ? (restored ? ' The earlier settings are back in place.' : ' The earlier pooler could not be started again either, so the pooler is off.') : ''}`
+    )
+  }
+  return poolerStatus(ref)
+}
+
+async function removePooler(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (info && !info.Config?.Labels?.[POOLER_LABEL]) {
+    throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
+  }
+  await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
+  // The certificate volume stays: clients that trust it keep working when the pooler returns
+  return poolerStatus(ref)
+}
+
+async function poolerCertificate(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (!info?.State?.Running) throw new HttpError(409, 'The pooler is not running')
+  const read = await execIn(names.container, ['cat', `${POOLER_CERT_DIR}/ca.crt`])
+  if (read.exitCode !== 0 || !read.output.includes('BEGIN CERTIFICATE')) {
+    throw new HttpError(502, 'The certificate could not be read')
+  }
+  return { ref, certificate: read.output }
+}
+
+/**
+ * After an update this helper runs from a new image. Poolers started from the old one are
+ * replaced, with the settings they had and with no more published than Docker shows now.
+ */
+async function refreshPoolers() {
+  const self = await inspectContainer(SELF)
+  if (!self) return
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.role=pooler'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  for (const item of data ?? []) {
+    const info = await inspectContainer(item.Id)
+    const ref = info?.Config?.Labels?.['socket.project']
+    const settings = poolerSettingsOf(info)
+    if (!info || !ref || !settings || info.Image === self.Image) continue
+    if (!info.State?.Running) continue
+    const ports = publishedPorts(info)
+    const outside = settings.outside && ports.transaction !== null && ports.session !== null
+    try {
+      await applyPooler(ref, { ...settings, outside })
+      console.log(`Pooler of project ${ref} moved to this version`)
+    } catch (error) {
+      console.log(`Pooler of project ${ref} could not be moved to this version: ${error.message}`)
+    }
   }
 }
 
@@ -390,6 +562,25 @@ async function route(request) {
     return [200, { service, restarted: true }]
   }
 
+  if (parts[0] === 'pooler' && parts.length >= 2) {
+    let ref
+    try {
+      ref = assertPoolerRef(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    if (parts.length === 2) {
+      if (method === 'GET') return [200, await poolerStatus(ref)]
+      if (method === 'POST')
+        return [200, await applyPooler(ref, (await readBody(request)).settings)]
+      if (method === 'DELETE') return [200, await removePooler(ref)]
+    }
+    if (method === 'GET' && parts.length === 3 && parts[2] === 'certificate') {
+      return [200, await poolerCertificate(ref)]
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
 
   if (method === 'POST' && parts.length === 1) {
@@ -469,4 +660,5 @@ export function startProvisioner({
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   startProvisioner()
   console.log(`Socket project helper listening on ${PORT}`)
+  refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }
