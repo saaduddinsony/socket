@@ -29,6 +29,10 @@ kept() {
     fail "what the owner made does not belong to the owner"
   [ "$(admin "select count(*) from pg_event_trigger where evtname in ('owner_check_watch', 'socket_guard')")" = 2 ] ||
     fail "an event trigger is missing"
+  # An app or a migration tool that signs in to the database itself, also right after a restore
+  docker exec "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -qtAc \
+    "create table public.owner_check_direct (id int); drop table public.owner_check_direct" ||
+    fail "the owner cannot make a table in public"
 }
 if [ "${3:-}" = kept ]; then kept; echo "the owner's tables, event triggers and publications are there"; exit 0; fi
 
