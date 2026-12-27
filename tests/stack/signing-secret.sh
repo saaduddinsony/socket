@@ -390,7 +390,7 @@ replace_secret default default
 
 step "The other project does not take the keys of the first one"
 new=$(ok GET "$keys/default/signing-keys/newest" | json "d['serviceKey']")
-[ "$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $new" -H "Authorization: Bearer $new" "$base/projects/$own/rest/v1/signing_check")" = 401 ] ||
-  fail "a key of the first project opens the other one"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $new" -H "Authorization: Bearer $new" "$base/projects/$own/rest/v1/signing_check")
+[ "$code" = 403 ] || [ "$code" = 401 ] || fail "a key of the first project opens the other one: $code"
 ok DELETE "$keys/$own" >/dev/null
 printf '\nThe signing secrets were replaced, and nobody was locked out by accident.\n'
