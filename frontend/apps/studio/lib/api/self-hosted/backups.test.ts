@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   BackupUnavailableError,
+  copyBackupInto,
   createBackup,
   deleteBackup,
   disablePitr,
@@ -288,6 +289,20 @@ describe('starting work', () => {
         source: 'local',
       },
     ])
+  })
+
+  it('waits for the first backup of a new project before it is filled', async () => {
+    await put(nameOf(1), 'x')
+    let refused = 0
+    callProvisioner.mockImplementation(async (method: string) => {
+      if (method === 'POST' && refused++ === 0)
+        throw new Error('A backup or restore of this project is already running.')
+      return { running: false, exitCode: 0 }
+    })
+    await copyBackupInto('newprojectref', nameOf(1), [])
+    expect(jobsStarted()).toHaveLength(2)
+    callProvisioner.mockRejectedValueOnce(new Error('No such project'))
+    await expect(copyBackupInto('newprojectref', nameOf(1), [])).rejects.toThrow('No such project')
   })
 
   it('shows why a restore into a new project failed', async () => {
