@@ -1,17 +1,13 @@
-# powabase-ai
+# Socket's AI service
 
-The AI backend service of the [Powabase](https://github.com/powabase-ai) OSS
-edition — the per-project service for AI features: sources, knowledge bases,
-agents, workflows, and background task processing. It is published as the
-container image `ghcr.io/powabase-ai/powabase-ai` and builds on the
-[`powabase-agentic`](https://pypi.org/project/powabase-agentic/) library
-(import module `agentic`).
+The service behind sources, knowledge bases, agents, orchestrations and workflows, published
+as `ghcr.io/saaduddinsony/socket-ai`. It started as
+[powabase-ai](https://github.com/powabase-ai/powabase-ai) 0.15.0, Apache License 2.0, and is
+built on the [`powabase-agentic`](https://pypi.org/project/powabase-agentic/) library (import
+module `agentic`). `CHANGES.md` lists what Socket changed. What follows is the original text
+where it still holds.
 
-> **Running the self-hosted stack?** You don't deploy this service on its own.
-> The [Powabase stack](https://github.com/powabase-ai/powabase) pulls this image
-> automatically alongside Postgres, Auth, Storage, and Studio — see its
-> [architecture overview](https://github.com/powabase-ai/powabase#architecture)
-> for how the pieces fit. This repo is for **developing the backend service itself**.
+> You don't run this service on its own: Socket's `docker-compose.yml` starts it.
 
 ## Overview
 

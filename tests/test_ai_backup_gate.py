@@ -55,8 +55,14 @@ def test_the_wait_can_be_turned_off_and_is_off_by_default_nowhere():
 
 
 def test_ai_service_stays_on_an_apache_licensed_version():
-    """powabase-ai is Apache 2.0 up to 0.15.0. Later versions are noncommercial only."""
-    tag = _services()["project-api"]["image"].rsplit(":", 1)[1]
-    version = tuple(int(part) for part in tag.split("."))
-    assert version <= (0, 15, 0), f"powabase-ai {tag} is past the last Apache 2.0 version"
-    assert _services()["project-worker"]["image"] == _services()["project-api"]["image"]
+    """It started from powabase-ai 0.15.0, the last Apache 2.0 version, and must stay on it."""
+    image = _services()["project-api"]["image"]
+    assert image.startswith("ghcr.io/saaduddinsony/socket-ai:0.15.0-socket."), image
+    assert _services()["project-worker"]["image"] == image
+    assert "Apache License" in (OSS / "ai/LICENSE").read_text()
+    assert 'version = "0.15.0"' in (OSS / "ai/pyproject.toml").read_text()
+
+
+def test_the_table_version_is_the_newest_migration():
+    newest = max(path.name[:4] for path in (OSS / "ai/migrations/versions").glob("[0-9]*.py"))
+    assert _services()["project-api"]["environment"]["AI_SCHEMA_HEAD"] == newest

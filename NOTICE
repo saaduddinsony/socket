@@ -16,9 +16,9 @@ Powabase
   Powabase Studio, taken while they were published under the Apache License,
   Version 2.0. Socket has changed them since: organizations and projects with
   their own stacks, updates from the dashboard, backups, a new design, and more.
-  The AI service image that Socket runs (ghcr.io/powabase-ai/powabase-ai) is
-  Powabase's work and is used at a version published under the Apache License,
-  Version 2.0.
+  The AI service in ai/ (ghcr.io/saaduddinsony/socket-ai) is powabase-ai 0.15.0,
+  the last version published under the Apache License, Version 2.0, with changes
+  by Socket. ai/CHANGES.md lists them.
 
 Supabase
   Copyright (c) Supabase, Inc.

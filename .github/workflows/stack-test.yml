@@ -49,6 +49,10 @@ jobs:
             NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
             SOCKET_VERSION=${{ steps.version.outputs.version }}
 
+      # The AI service of this commit, too: a tag that is not released yet exists nowhere
+      - name: Build the AI image for this machine
+        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
+
       - name: Create .env with fresh secrets
         run: |
           cp .env.example .env
@@ -59,7 +63,7 @@ jobs:
 
       - name: Pull every other image for this machine
         run: |
-          docker compose config --services | grep -vxE 'studio|provisioner' | xargs docker compose pull --quiet
+          docker compose config --services | grep -vxE 'studio|provisioner|project-api|project-worker' | xargs docker compose pull --quiet
 
       - name: Start the stack
         run: docker compose up -d --quiet-pull

@@ -1,14 +1,12 @@
-# powabase-ai — the OSS AI backend service. Installs the powabase-agentic
-# library from PyPI (the import module is `agentic`) and ships no billing or
-# charging logic of any kind.
-#   docker build -t powabase-ai .
+# Socket's AI service: powabase-ai 0.15.0 (Apache License 2.0) with Socket's
+# changes, listed in CHANGES.md. Installs the powabase-agentic library from PyPI
+# (the import module is `agentic`).
+#   docker build -t ghcr.io/saaduddinsony/socket-ai:$(cat VERSION) .
 FROM python:3.13-slim AS builder
 WORKDIR /app
 
-# uv 0.8.19, pinned. A floating tag would reintroduce exactly the kind of
-# outside version channel this change exists to remove, and every uv behaviour
-# relied on below was verified against this version.
-COPY --from=ghcr.io/astral-sh/uv:0.8.19 /uv /uvx /bin/
+# Pinned: every uv behaviour relied on below was verified against this version.
+RUN pip install --no-cache-dir uv==0.8.19
 
 # uv IGNORES VIRTUAL_ENV for project environments — it warns and creates
 # ./.venv instead:
@@ -62,10 +60,19 @@ ENV MALLOC_MMAP_THRESHOLD_=1048576
 RUN apt-get update && apt-get install -y --no-install-recommends curl git \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/venv /opt/venv
+# The tokenizer files that litellm ships. Without this, the first document a
+# server indexes downloads them, and a server that cannot reach that address
+# cannot index anything.
+ENV TIKTOKEN_CACHE_DIR=/opt/venv/lib/python3.13/site-packages/litellm/litellm_core_utils/tokenizers
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base'); tiktoken.get_encoding('o200k_base')"
 # No `COPY src/ src/` here: `--no-editable` installs the package INTO /opt/venv,
 # which the line above already carries. `migrations/` stays — alembic.ini lives
 # there and is read at runtime.
 COPY migrations/ migrations/
+COPY LICENSE CHANGES.md VERSION ./
+LABEL org.opencontainers.image.title="Socket AI service" \
+      org.opencontainers.image.source="https://github.com/saaduddinsony/socket" \
+      org.opencontainers.image.licenses="Apache-2.0"
 EXPOSE 5000
 HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
   CMD curl -f http://localhost:5000/health || exit 1

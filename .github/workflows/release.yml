@@ -22,6 +22,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/powabase-studio
+  AI_IMAGE: ghcr.io/${{ github.repository_owner }}/socket-ai
 
 jobs:
   # Its own job: the builds and the release all need the same number.
@@ -118,9 +119,159 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The AI service (ai/) has a tag of its own, in ai/VERSION, and is built only when that
+  # tag is new. A release without changes to it costs a server no second download.
+  plan-ai:
+    name: Is the AI image new?
+    needs: version
+    runs-on: ubuntu-latest
+    outputs:
+      TAG: ${{ steps.plan.outputs.TAG }}
+      NAME: ${{ steps.plan.outputs.NAME }}
+      BUILD: ${{ steps.plan.outputs.BUILD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Look for the tag
+        id: plan
+        run: |
+          set -euo pipefail
+          TAG=$(tr -d '[:space:]' < ai/VERSION)
+          NAME=$(echo "$AI_IMAGE" | tr '[:upper:]' '[:lower:]')
+          echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-socket\.[0-9]+$' || { echo "::error::ai/VERSION holds '$TAG'"; exit 1; }
+          [ "$(grep -cF "image: $NAME:$TAG" docker-compose.yml)" -eq 2 ] || {
+            echo "::error::docker-compose.yml does not name $NAME:$TAG for both AI services"; exit 1; }
+          # A published tag never changes. The label says which files it was built from.
+          source=$(git rev-parse "HEAD:ai")
+          if docker buildx imagetools inspect "$NAME:$TAG" >/dev/null 2>&1; then
+            built=$(docker buildx imagetools inspect "$NAME:$TAG" --format '{{index (index .Image "linux/amd64").Config.Labels "socket.ai.source"}}')
+            [ "$built" = "$source" ] || { echo "::error::ai/ changed since $TAG was published. Raise ai/VERSION and docker-compose.yml."; exit 1; }
+            build=false
+          else
+            build=true
+          fi
+          printf 'TAG=%s\nNAME=%s\nBUILD=%s\n' "$TAG" "$NAME" "$build" | tee -a "$GITHUB_OUTPUT"
+
+  build-ai:
+    name: Build the AI service (${{ matrix.arch }})
+    needs: plan-ai
+    if: ${{ needs.plan-ai.outputs.BUILD == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Name the files it is built from
+        id: source
+        run: echo "TREE=$(git rev-parse HEAD:ai)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ai
+          platforms: ${{ matrix.platform }}
+          labels: socket.ai.source=${{ steps.source.outputs.TREE }}
+          outputs: type=image,name=${{ needs.plan-ai.outputs.NAME }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          test -n "$digest" || { echo "::error::build produced no digest"; exit 1; }
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-ai:
+    name: Publish the AI image
+    needs: [plan-ai, build-ai]
+    # Also when nothing had to be built: the tag must be there and open to everyone
+    if: ${{ !cancelled() && needs.plan-ai.result == 'success' && (needs.build-ai.result == 'success' || needs.build-ai.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      NAME: ${{ needs.plan-ai.outputs.NAME }}
+      TAG: ${{ needs.plan-ai.outputs.TAG }}
+    steps:
+      - name: Download digests
+        if: ${{ needs.plan-ai.outputs.BUILD == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: ai-digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        if: ${{ needs.plan-ai.outputs.BUILD == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish both architectures under the tag
+        if: ${{ needs.plan-ai.outputs.BUILD == 'true' }}
+        working-directory: /tmp/digests
+        run: |
+          set -euo pipefail
+          test "$(ls -1 | wc -l)" -eq 2 || { echo "::error::expected 2 digests, found: $(ls -1 | tr '\n' ' ')"; exit 1; }
+          docker buildx imagetools create -t "$NAME:$TAG" $(printf "$NAME@sha256:%s " *)
+
+      # Servers pull without a login. A new package on ghcr.io can start out private, and
+      # then every update would stop at the download.
+      - name: Check that a server can pull it
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          platforms=$(docker buildx imagetools inspect "$NAME:$TAG" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}') || {
+            echo "::error::$NAME:$TAG cannot be pulled without a login. Open the package's settings on GitHub, set its visibility to public, and run this workflow again."; exit 1; }
+          echo "$TAG: $platforms"
+          for platform in linux/amd64 linux/arm64; do
+            case " $platforms " in *" $platform "*) ;; *) echo "::error::$TAG has no $platform image"; exit 1 ;; esac
+          done
+
   release:
     name: Publish image and release
-    needs: [version, build]
+    needs: [version, build, publish-ai]
+    # publish-ai runs after a skipped build, which would otherwise skip this job too
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.publish-ai.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
