@@ -2,7 +2,8 @@
 
     python memory.py [path of the runner's socket file] [seconds]
 
-Every one of them has to be stopped with an answer, and the runner has to stay up.
+Every one of them has to be stopped with an answer, and the runner has to stay up. A runner
+that takes two programs at once gets good ones next to them, and each of those keeps its answer.
 """
 
 import collections
@@ -15,7 +16,6 @@ import time
 
 SOCKET = sys.argv[1] if len(sys.argv) > 1 else "/run/code-runner/runner.sock"
 SECONDS = float(sys.argv[2]) if len(sys.argv) > 2 else 60
-PROGRAM = "const x = []; while (true) x.push(new Uint8Array(1e7).fill(1))"
 over = False
 
 
@@ -41,17 +41,49 @@ def health():
         time.sleep(0.005)
 
 
+def neighbour():
+    """Holds 200 MB for a second and gives it back in one piece."""
+    code = """const mine = new Uint8Array(2e8).fill(7)
+await new Promise((resolve) => setTimeout(resolve, 1000))
+console.log(mine.reduce((sum, value) => sum + value, 0))"""
+    while not over:
+        try:
+            answer = ask("POST", "/run", {"language": "javascript", "code": code})
+            good = answer.get("status") == "ok" and answer["stdout"].strip() == "1400000000"
+            beside["good" if good else str(answer)[:300]] += 1
+        except (OSError, http.client.HTTPException) as error:
+            beside[f"no answer ({type(error).__name__})"] += 1
+            time.sleep(2)
+
+
+beside = collections.Counter()
 for _ in range(4):
     threading.Thread(target=health, daemon=True).start()
+if ask("GET", "/health")["limits"]["at_once"] > 1:
+    threading.Thread(target=neighbour, daemon=True).start()
+PROGRAMS = {
+    "bytes": ("javascript", "const x = []; while (true) x.push(new Uint8Array(1e7).fill(1))"),
+    "objects": ("javascript", "const x = []; while (true) x.push({ a: new Array(100).fill(x.length) })"),
+    "workers": (
+        "javascript",
+        "const eat = 'const x = []; while (true) x.push(new Uint8Array(1e7).fill(1))'\n"
+        "for (let i = 0; i < 4; i++) new Worker('data:text/javascript,' + encodeURIComponent(eat), { type: 'module' })\n"
+        "await new Promise(() => {})",
+    ),
+    "python": ("python", "import numpy\nx = []\nwhile True: x.append(numpy.ones(2_000_000))"),
+}
 seen = collections.Counter()
 end = time.time() + SECONDS
 while time.time() < end:
-    try:
-        answer = ask("POST", "/run", {"language": "javascript", "code": PROGRAM})
-        seen[answer.get("status") or answer.get("error")] += 1
-    except (OSError, http.client.HTTPException) as error:
-        seen[f"no answer ({type(error).__name__})"] += 1
-        time.sleep(2)
+    for name, (language, code) in PROGRAMS.items():
+        try:
+            answer = ask("POST", "/run", {"language": language, "code": code})
+            seen[f"{name}: {answer.get('status')} {(answer.get('error') or '')[-60:]!r}"] += 1
+        except (OSError, http.client.HTTPException) as error:
+            seen[f"{name}: no answer ({type(error).__name__})"] += 1
+            time.sleep(2)
 over = True
-print(dict(seen))
-sys.exit(0 if set(seen) == {"memory"} else 1)
+time.sleep(2)
+print(json.dumps(seen, indent=1), "beside them:", dict(beside))
+lost = [key for key in seen if "no answer" in key or ": ok" in key]
+sys.exit(1 if lost or set(beside) - {"good"} else 0)
