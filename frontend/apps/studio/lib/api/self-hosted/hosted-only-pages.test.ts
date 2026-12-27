@@ -20,6 +20,8 @@ describe("isHostedOnlyPage", () => {
     "/org/default-org-slug/private-apps",
     "/admin",
     "/admin/users/42",
+    "/account/tokens/scoped",
+    "/cli/login",
   ])("sends %s home", (pathname) => {
     expect(isHostedOnlyPage(pathname)).toBe(true);
   });
@@ -36,6 +38,7 @@ describe("isHostedOnlyPage", () => {
     "/api/platform/organizations/default-org-slug/billing",
     "/sign-up-later",
     "/administrator",
+    "/account/tokens",
     "/org/default-org-slug/apps",
   ])("leaves %s alone", (pathname) => {
     expect(isHostedOnlyPage(pathname)).toBe(false);
