@@ -7,10 +7,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { executeQuery } from './query'
 
 vi.mock('./query', () => ({ executeQuery: vi.fn() }))
-vi.mock('../apiWrapper', () => {
-  const wrap = (req: any, res: any, handler: any) => handler(req, res)
+// As the real one does it: the project comes from the address of the request
+vi.mock('../apiWrapper', async () => {
+  const { defaultStack, runWithProjectStack } = await import('./project-stack')
+  const wrap = (req: any, res: any, handler: any) =>
+    runWithProjectStack({ ...defaultStack(), ref: req.query.ref }, () => handler(req, res))
   return { default: wrap, apiWrapper: wrap }
 })
+vi.mock('./team/request', async (original) => ({
+  ...(await original<typeof import('./team/request')>()),
+  requireCaller: vi.fn(async () => ({ id: 'member' })),
+}))
 
 const run = vi.mocked(executeQuery)
 const fetched = vi.fn()

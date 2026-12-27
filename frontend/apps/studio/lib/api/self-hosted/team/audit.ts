@@ -154,6 +154,8 @@ const NOT_RECORDED = [
   /^\/api\/platform\/pg-meta\/[^/]+\/query$/, // recorded by the route, which sees the SQL
   /^\/api\/platform\/storage\/[^/]+\/buckets\/[^/]+\/objects\/(list|sign|sign-multi|download|public-url)$/,
   /^\/api\/platform\/projects\/[^/]+\/api-keys\/temporary$/,
+  // A change that Project Copilot proposed is recorded by the route, with its SQL
+  /^\/api\/platform\/project-api\/[^/]+\/project-copilot\/(sessions|changes)(\/|$)/,
   /^\/api\/ai\//,
   /^\/api\/self-hosted\/sign-(in|out)$/, // recorded by the routes, with the outcome
   // Members, invitations, passwords and two-step sign-in: recorded by the routes, by name

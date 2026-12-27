@@ -10,6 +10,16 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.4
+
+New:
+
+- `GET /api/copilot/assistant/models` and `POST /api/copilot/assistant/step`, for Project
+  Copilot in Socket's dashboard: one call of a model with the project's own provider key, as
+  server-sent events. The dashboard keeps the conversation and runs the tools, because only it
+  knows who asks and what that person may do. Service role only. An error names its kind and
+  never repeats the provider's text, which can hold a key.
+
 ## 0.15.0-socket.3
 
 Fixed:

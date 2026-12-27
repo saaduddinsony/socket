@@ -1,27 +1,17 @@
-import { NextApiRequest, NextApiResponse } from 'next'
+import type { NextApiRequest, NextApiResponse } from 'next'
+
 import apiWrapper from '@/lib/api/apiWrapper'
-import { getCopilotMessages } from '@/lib/api/self-hosted/metadata'
+import { one, ownerOf, refuseMethod, sendFailure } from '@/lib/api/self-hosted/copilot/http'
+import { listMessages } from '@/lib/api/self-hosted/copilot/store'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const { ref, sessionId } = req.query
-  const sId = Array.isArray(sessionId) ? sessionId[0] : sessionId
-
-  if (!sId) {
-    return res.status(400).json({ error: { message: 'Missing sessionId' } })
-  }
-
+  if (req.method !== 'GET') return refuseMethod(req, res, ['GET'])
   try {
-    if (req.method === 'GET') {
-      const messages = await getCopilotMessages(ref as string, sId)
-      return res.status(200).json({ messages })
-    }
-
-    res.setHeader('Allow', ['GET'])
-    return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
-  } catch (error: any) {
-    console.error('[project-copilot] get messages error:', error)
-    return res.status(500).json({ error: { message: error.message || 'Get messages failed' } })
+    const messages = await listMessages(await ownerOf(req), one(req.query.sessionId))
+    return res.status(200).json({ messages })
+  } catch (error) {
+    return sendFailure(res, error)
   }
 }

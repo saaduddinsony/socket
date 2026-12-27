@@ -4,6 +4,7 @@ import { projectApi } from '@/lib/ai-api'
 import { useProjectSupabaseClient } from '@/hooks/ai/useProjectSupabaseClient'
 import { llmProviderKeysKeys } from './keys'
 import type { LLMProviderKey } from './llm-provider-keys-query'
+import { copilotSettingsKey } from '@/data/project-copilot/copilot-settings-query'
 
 interface CreateKeyVariables {
   provider: LLMProviderKey['provider']
@@ -25,6 +26,8 @@ export function useLLMProviderKeyCreateMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: llmProviderKeysKeys.list(ref as string) })
+      // Project Copilot may have a model now, or none any more
+      queryClient.invalidateQueries({ queryKey: copilotSettingsKey(ref as string) })
     },
   })
 }
