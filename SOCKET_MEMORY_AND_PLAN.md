@@ -679,6 +679,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 
 - **0.27.2 (role visibility)**: a Read-only member (and a Developer on the first project) now sees saved queries by name only, running queries and database webhooks without their text, address and headers, and cannot search the logs chart.
 
+- **SQL/code assistants fix**: route generate-v4, policy and code/complete to the project named in the body (members only), not whichever project the address held. Own pull request.
+
 ### Phase 1 — Build & Deploy Hygiene
 - Ensure HEAD (`f83aa72`) and subsequent commits are built and published into `ghcr.io/saaduddinsony/powabase-studio:latest` via `build-studio.yml` or local/host builds.
 - Keep `pytest tests/` passing across all 8 test files.
