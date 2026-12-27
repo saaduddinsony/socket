@@ -73,6 +73,8 @@ untested; the pins are validated together.
 - **New: Authentication, Audit log** lists sign-ins, sign-ups and account changes, with search.
 - **Fixed: the S3 address** shown under Storage, S3 left out the project for every project but
   the first.
+- **Fixed: copying a project** waits for a backup that is running. It could refuse or fail when the
+  automatic backup started in the same moment.
 - **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
 - **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
 
