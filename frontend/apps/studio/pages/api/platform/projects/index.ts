@@ -1,7 +1,9 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { ClusterError } from '@/lib/api/self-hosted/cluster'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
+import { postgresMajorFrom } from '@/lib/postgres-versions'
 import {
   createSocketProject,
   getSocketProjects,
@@ -11,6 +13,14 @@ import {
   withPublicProjectId,
 } from '@/lib/api/self-hosted/metadata'
 import { PROJECT_REST_URL } from '@/lib/constants/api'
+
+import {
+  getSocketOrganizationBySlug,
+  DEFAULT_ORGANIZATION_SLUG,
+} from '@/lib/api/self-hosted/metadata'
+import { roleIn } from '@/lib/api/self-hosted/team/directory'
+import { requireCaller } from '@/lib/api/self-hosted/team/request'
+import { atLeast, ROLE } from '@/lib/api/self-hosted/team/roles'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -33,7 +43,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
-    const rawProjects = await getSocketProjects()
+    const caller = await requireCaller(req)
+    // Only the projects of organizations this person belongs to
+    const rawProjects = (await getSocketProjects()).filter(
+      (project) => roleIn(caller, project.organization_id) !== null
+    )
     const projects = rawProjects.map((p) => ({
       id: p.id,
       ref: publicProjectId(p),
@@ -69,17 +83,30 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, organization_slug, organizationSlug, ref } = req.body || {}
+  const { name, organization_slug, organizationSlug, ref, server_id, postgres_engine } =
+    req.body || {}
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
   }
 
   try {
+    // The proxy only knows that the caller administers some organization. It must be this one.
+    const caller = await requireCaller(req)
+    const organization = await getSocketOrganizationBySlug(
+      organization_slug || organizationSlug || DEFAULT_ORGANIZATION_SLUG
+    )
+    if (!organization || !atLeast(roleIn(caller, organization.id), ROLE.ADMINISTRATOR)) {
+      const message = 'Only owners and administrators of an organization create projects in it'
+      return res.status(403).json({ message, error: { message } })
+    }
+
     const project = await createSocketProject({
       name: name.trim(),
       organizationSlug: organization_slug || organizationSlug,
       // The project ID. Left out, one is made from the name.
       slug: typeof ref === 'string' && ref.trim() ? ref : undefined,
+      serverId: typeof server_id === 'string' && /^srv_[a-f0-9]{12}$/.test(server_id) ? server_id : null,
+      postgres: postgresMajorFrom(postgres_engine),
     })
 
     const { db_password: _dbPassword, ...publicProject } = withPublicProjectId(project)
@@ -90,7 +117,7 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
     })
   } catch (error: any) {
     const status =
-      error instanceof ProvisionerError
+      error instanceof ProvisionerError || error instanceof ClusterError
         ? error.status
         : error instanceof InvalidProjectIdError
           ? 400

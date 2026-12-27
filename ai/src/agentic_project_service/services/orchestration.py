@@ -1,0 +1,409 @@
+"""Orchestration execution service."""
+
+import json
+import logging
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import text
+
+from agentic.orchestration.orchestration import Orchestration
+
+from ..db import AI_SCHEMA, db
+from ..models.tenant import (
+    Agent as AgentModel,
+    OrchestrationEntityModel,
+    OrchestrationModel,
+    OrchestrationRunModel,
+    OrchestrationSessionModel,
+)
+from ..services.ai_provider_keys_resolver import (
+    get_user_provider_keys_with_dropped,
+    resolve_api_key_or_raise_for_drop_using,
+)
+from ..services.hook_loader import load_hooks_for_agent, load_tool_rules_for_agent
+from ..services.session import SessionNotAccessible, same_uuid
+from ..services.settings_registry import get_setting
+from ..services.sub_agents import SubAgent
+from ..services.tool_caller import ToolCaller
+from ..services.tool_registry import load_all_tools_for_agent, load_tools_for_supervisor
+
+logger = logging.getLogger(__name__)
+
+
+def _runtime_kbs_for_agent(configs: list[dict] | None, agent_id: str) -> list[dict] | None:
+    """The runtime KB entries a sub-agent gets: those naming no agent, plus
+    those whose ``agent_ids`` include it. ``agent_ids`` is routing only and
+    never reaches the tool builder."""
+    if configs is None:
+        return None
+    scoped = [
+        {k: v for k, v in c.items() if k != "agent_ids"}
+        for c in configs
+        if not c.get("agent_ids") or agent_id in c["agent_ids"]
+    ]
+    return scoped or None
+
+
+def build_orchestration(
+    orch_id: str,
+    runtime_kb_configs: list[dict] | None = None,
+    *,
+    caller: ToolCaller,
+    agent_instruction: str | None = None,
+    supervisor_instruction: str | None = None,
+    owner_user_id: str | None = None,
+) -> tuple[OrchestrationModel, Orchestration]:
+    """Build a core Orchestration object from DB models.
+
+    ``caller`` is who the run acts for; sub-agents' data tools act as it.
+    Required, so a new call site cannot leave the tools acting for nobody.
+
+    Socket: ``agent_instruction`` and ``supervisor_instruction`` are added to the
+    prompts of the members and of the supervisor for this run (citations), and
+    ``owner_user_id`` is the end user who may answer a member's approval request.
+
+    Returns (orm_model, core_orchestration).
+    """
+    orch_row = db.session.get(OrchestrationModel, orch_id)
+    if not orch_row:
+        raise ValueError(f"Orchestration {orch_id} not found")
+
+    entities = (
+        OrchestrationEntityModel.query.filter_by(orchestration_id=orch_id)
+        .order_by(OrchestrationEntityModel.position)
+        .all()
+    )
+
+    raw_settings = orch_row.settings or {}
+
+    # Frontend stores orchestrator_config nested inside settings;
+    # fall back to the top-level column for API-written data.
+    orchestrator_config = (
+        raw_settings.get("orchestrator_config") or orch_row.orchestrator_config or {}
+    )
+
+    # Pass settings without the nested orchestrator_config to avoid duplication,
+    # but use a copy to avoid mutating the ORM object (which could be flushed).
+    settings = {k: v for k, v in raw_settings.items() if k != "orchestrator_config"}
+
+    # Resolve provider keys ONCE for the orchestrator + every sub-agent.
+    # Fixes issue #246's adjacent bug: the previous _resolve_api_key_for_model
+    # read provider keys from x-provider-key-* HTTP headers that nothing
+    # upstream sets anymore. For Anthropic / Google / OpenRouter (no env-var
+    # fallback on per-project pods) every orchestration run silently passed
+    # api_key=None to litellm. The canonical DB-based resolver in
+    # services.ai_provider_keys_resolver is what routes/agents.py uses.
+    provider_keys, dropped = get_user_provider_keys_with_dropped()
+
+    orchestrator_config = dict(orchestrator_config)
+    orchestrator_model = orchestrator_config.get("model") or settings.get("model")
+    if orchestrator_model and not orchestrator_config.get("api_key"):
+        # Raises ProviderKeyDecryptDropped if the orchestrator's provider was
+        # just self-healed for an undecryptable row — caller's SSE generator
+        # surfaces it as a clear "please re-add" error event.
+        resolved_key = resolve_api_key_or_raise_for_drop_using(
+            orchestrator_model, provider_keys, dropped
+        )
+        if resolved_key:
+            orchestrator_config["api_key"] = resolved_key
+    if supervisor_instruction:
+        orchestrator_config["additional_instructions"] = "\n\n".join(
+            part
+            for part in (
+                orchestrator_config.get("additional_instructions"),
+                supervisor_instruction,
+            )
+            if part
+        )
+
+    orchestration = Orchestration(
+        name=orch_row.name,
+        description=orch_row.description or "",
+        strategy=orch_row.strategy,
+        orchestrator_config=orchestrator_config,
+        settings=settings,
+    )
+
+    supervisor_tools: list[str] = []
+    for entity in entities:
+        if entity.entity_type == "agent":
+            agent_row = db.session.get(AgentModel, entity.entity_ref_id)
+            if not agent_row:
+                logger.warning(
+                    "Agent %s not found for entity %s",
+                    entity.entity_ref_id,
+                    entity.id,
+                )
+                continue
+            member_id = str(agent_row.id)
+            entity_config = entity.config or {}
+            # Socket: a member runs with its own settings, tool rules and hooks.
+            agent = SubAgent(
+                agent_id=member_id,
+                settings=agent_row.settings,
+                entity_config=entity_config,
+                tool_rules=load_tool_rules_for_agent(member_id),
+                hooks=load_hooks_for_agent(member_id),
+                owner_user_id=owner_user_id,
+                model=agent_row.model,
+                system_prompt="\n\n".join(
+                    part for part in (agent_row.system_prompt, agent_instruction) if part
+                ),
+                name=agent_row.name,
+                api_key=resolve_api_key_or_raise_for_drop_using(
+                    agent_row.model, provider_keys, dropped
+                ),
+            )
+            # Load tools for this sub-agent
+            agent_tools = load_all_tools_for_agent(
+                str(agent_row.id),
+                db.session,
+                max_tool_output_length=get_setting("MAX_TOOL_OUTPUT_LENGTH"),
+                default_max_result_chars=get_setting("DEFAULT_MAX_RESULT_CHARS"),
+                runtime_kb_configs=_runtime_kbs_for_agent(runtime_kb_configs, str(agent_row.id)),
+                caller=caller,
+            )
+
+            orchestration.add_entity(
+                entity_type="agent",
+                agent=agent,
+                role_description=entity.role_description,
+                config=entity_config,
+                position=entity.position or 0,
+                agent_tools=agent_tools,
+                # Pass through the registered agent's UUID so DelegateTool
+                # can echo it back via on_run_complete; without this, child
+                # agent_runs persist with agent_id NULL, the per-agent
+                # dashboard breakdown under-counts, and the
+                # idx_agent_runs_agent_created index sits on NULLs.
+                agent_id=str(agent_row.id),
+            )
+        elif entity.entity_type == "tool":
+            # Socket: a tool the supervisor calls itself.
+            for tool in load_tools_for_supervisor(
+                orch_id,
+                entity,
+                db.session,
+                max_tool_output_length=get_setting("MAX_TOOL_OUTPUT_LENGTH"),
+                default_max_result_chars=get_setting("DEFAULT_MAX_RESULT_CHARS"),
+                caller=caller,
+            ):
+                orchestration.add_entity(
+                    entity_type="tool", tool=tool, position=entity.position or 0
+                )
+                supervisor_tools.append(tool.name)
+
+    if supervisor_tools:
+        # The engine's prompt speaks of the specialists only.
+        orchestration.orchestrator_config["additional_instructions"] = (
+            "You also have tools of your own, to use directly: "
+            f"{', '.join(supervisor_tools)}.\n\n"
+            f"{orchestrator_config.get('additional_instructions') or ''}"
+        ).strip()
+
+    return orch_row, orchestration
+
+
+def get_or_create_orchestration_session(
+    orchestration_id: str,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    *,
+    end_user_id: str | None = None,
+    metadata: dict | None = None,
+) -> tuple[str, str, bool]:
+    """Get or create an orchestration session.
+
+    ``end_user_id`` is the end user a run acts for, or None for the service
+    role. When set, a named session must already exist and be this user's own
+    session of this orchestration, and without a name a new one is created
+    owned by this user; anything else raises :class:`SessionNotAccessible`.
+    End users never name a new session (see ``session_accessible_to`` in
+    services/session.py for why).
+
+    ``metadata`` is stored on a newly created session only.
+
+    Returns (db_session_uuid, session_id, is_new).
+    """
+    if end_user_id is not None:
+        if session_id:
+            return _end_user_existing_session(orchestration_id, session_id, end_user_id)
+        return _bind_end_user_session(
+            orchestration_id, f"orch_sess_{uuid.uuid4().hex[:12]}", end_user_id
+        )
+
+    if session_id:
+        existing = OrchestrationSessionModel.query.filter_by(session_id=session_id).first()
+        if existing:
+            return str(existing.id), existing.session_id, False
+
+    new_session_id = session_id or f"orch_sess_{uuid.uuid4().hex[:12]}"
+    session = OrchestrationSessionModel(
+        session_id=new_session_id,
+        orchestration_id=orchestration_id,
+        user_id=user_id,
+        metadata_=metadata or {},
+    )
+    db.session.add(session)
+    db.session.flush()
+    return str(session.id), new_session_id, True
+
+
+def _end_user_existing_session(
+    orchestration_id: str, session_id: str, end_user_id: str
+) -> tuple[str, str, bool]:
+    """The end user's own existing session of this orchestration, or SessionNotAccessible."""
+    existing = db.session.execute(
+        text(
+            f"""
+            SELECT id, orchestration_id, user_id FROM "{AI_SCHEMA}".orchestration_sessions
+            WHERE session_id = :session_id
+            """
+        ),
+        {"session_id": session_id},
+    ).fetchone()
+    if (
+        existing is None
+        or not same_uuid(existing[2], end_user_id)
+        or not same_uuid(existing[1], orchestration_id)
+    ):
+        raise SessionNotAccessible(session_id)
+    return str(existing[0]), session_id, False
+
+
+def _bind_end_user_session(
+    orchestration_id: str, session_id: str, end_user_id: str
+) -> tuple[str, str, bool]:
+    """Create ``session_id`` for the end user, or return it if it is theirs.
+
+    Atomic for the same reason as the agent sessions' bind in
+    services/session.py: the route's ownership check runs before the
+    orchestration is built, and another caller can create the id meanwhile.
+    ``session_id`` is unique, so of two concurrent creators exactly one
+    inserts, and the other is refused unless it is the same user and
+    orchestration.
+    """
+    inserted = db.session.execute(
+        text(
+            f"""
+            INSERT INTO "{AI_SCHEMA}".orchestration_sessions
+                (session_id, orchestration_id, user_id)
+            VALUES (:session_id, :orchestration_id, :user_id)
+            ON CONFLICT (session_id) DO NOTHING
+            RETURNING id
+            """
+        ),
+        {
+            "session_id": session_id,
+            "orchestration_id": orchestration_id,
+            "user_id": end_user_id,
+        },
+    ).fetchone()
+    if inserted is not None:
+        return str(inserted[0]), session_id, True
+
+    existing = db.session.execute(
+        text(
+            f"""
+            SELECT id, orchestration_id, user_id FROM "{AI_SCHEMA}".orchestration_sessions
+            WHERE session_id = :session_id
+            """
+        ),
+        {"session_id": session_id},
+    ).fetchone()
+    if (
+        existing is None
+        or not same_uuid(existing[2], end_user_id)
+        or not same_uuid(existing[1], orchestration_id)
+    ):
+        raise SessionNotAccessible(session_id)
+    return str(existing[0]), session_id, False
+
+
+def create_orchestration_run(
+    session_uuid: str,
+    orchestration_id: str,
+    message: str,
+    reasoning_requested: bool = False,
+) -> tuple[str, str]:
+    """Create an orchestration run record.
+
+    Returns (db_run_uuid, run_id).
+    """
+    run_id = f"orch_run_{uuid.uuid4().hex[:12]}"
+    run = OrchestrationRunModel(
+        session_id=session_uuid,
+        run_id=run_id,
+        orchestration_id=orchestration_id,
+        status="running",
+        input_messages=[{"role": "user", "content": message}],
+        started_at=datetime.now(UTC),
+        reasoning_requested=reasoning_requested,
+    )
+    db.session.add(run)
+    db.session.flush()
+    return str(run.id), run_id
+
+
+def update_orchestration_run(
+    run_id: str,
+    status: str | None = None,
+    content: str | None = None,
+    events: list[dict] | None = None,
+    usage: dict | None = None,
+    error: str | None = None,
+    model: str | None = None,
+) -> None:
+    """Update an orchestration run by run_id.
+
+    `usage` is unpacked into typed columns (the `usage` JSONB column was
+    dropped in migration 0019). `model` is optional; orchestrations often
+    don't have a single model (supervisor + entities mix), in which case
+    the caller may omit it and the column stays NULL.
+    """
+    from .session import _unpack_usage  # local import avoids cycle
+
+    updates = []
+    params: dict[str, Any] = {"run_id": run_id}
+
+    if status is not None:
+        updates.append("status = :status")
+        params["status"] = status
+    if content is not None:
+        updates.append("content = :content")
+        params["content"] = content
+    if events is not None:
+        updates.append("events = CAST(:events AS jsonb)")
+        params["events"] = json.dumps(events)
+    if usage is not None:
+        tokens = _unpack_usage(usage)
+        updates.append("prompt_tokens = :prompt_tokens")
+        updates.append("completion_tokens = :completion_tokens")
+        updates.append("reasoning_tokens = :reasoning_tokens")
+        updates.append("cached_tokens = :cached_tokens")
+        updates.append("cache_creation_tokens = :cache_creation_tokens")
+        updates.append("total_tokens = :total_tokens")
+        params.update(tokens)
+    if error is not None:
+        updates.append("error = :error")
+        params["error"] = error
+    elif status == "completed":
+        # A completed run has no error, including one the stale-run cleanup
+        # may have written while the run was in fact still going.
+        updates.append("error = NULL")
+    if model is not None:
+        updates.append("model = :model")
+        params["model"] = model
+
+    updates.append("completed_at = NOW()")
+
+    if updates:
+        set_clause = ", ".join(updates)
+        db.session.execute(
+            text(
+                f'UPDATE "{AI_SCHEMA}".orchestration_runs SET {set_clause} WHERE run_id = :run_id'
+            ),
+            params,
+        )

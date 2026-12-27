@@ -2,8 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createSocketBranch,
+  createSocketOrganization,
+  getSocketOrganizationBySlug,
+  InvalidOrganizationSlugError,
+  OrganizationSlugTakenError,
+  updateSocketOrganization,
   deleteSocketBranch,
   foreignSchemaGrants,
+  getSocketBranches,
   InvalidProjectIdError,
   ProjectIdTakenError,
   projectAliases,
@@ -72,6 +78,40 @@ describe('self-hosted metadata', () => {
     expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([])
   })
 
+  it('never looks among branches that have a database of their own', async () => {
+    expect(await deleteSocketBranch('br_abc')).toBe(false)
+    expect(queries().find((query) => query.includes('is_default, db_schema'))).toContain(
+      "kind IS DISTINCT FROM 'stack'"
+    )
+    expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([])
+  })
+
+  it('lists both kinds of branch and says which is which', async () => {
+    answers['FROM _socket_metadata.branches'] = {
+      data: [
+        { id: 'm', project_ref: 'default', name: 'main', is_default: true, db_schema: 'public' },
+        { id: 'old', project_ref: 'default', name: 'dev', is_default: false, db_schema: 'b_dev' },
+        {
+          id: 'br_abc',
+          project_ref: 'default',
+          name: 'feature',
+          is_default: false,
+          kind: 'stack',
+          stack_ref: 'abc',
+          status_detail: 'Copying tables',
+        },
+      ],
+    }
+    const list = await getSocketBranches('default')
+    expect(list.map((b: any) => [b.kind, b.project_ref])).toEqual([
+      ['main', 'default'],
+      ['schema', 'default-dev'],
+      ['stack', 'abc'],
+    ])
+    expect((list[2] as any).api_url).toMatch(/\/projects\/abc$/)
+    expect((list[2] as any).status_detail).toBe('Copying tables')
+  })
+
   describe('project IDs', () => {
     const row = {
       id: 7,
@@ -133,7 +173,7 @@ describe('self-hosted metadata', () => {
       })
       expect(updated.ref).toBe('abcdefghij')
       const [update] = updates()
-      expect(update.parameters).toEqual(['Store', 'abcdefghij', 'store'])
+      expect(update.parameters?.slice(0, 3)).toEqual(['Store', 'abcdefghij', 'store'])
       // The ID it had is kept, and an ID of another project is never taken over
       expect(update.query).toContain('array_append(p.previous_slugs, p.slug)')
       expect(update.query).toContain('NOT EXISTS')
@@ -145,7 +185,7 @@ describe('self-hosted metadata', () => {
         data: [{ ...row, slug: null }],
       }
       await updateSocketProject('default', { slug: 'default' })
-      expect(updates()[0].parameters).toEqual([null, 'default', null])
+      expect(updates()[0].parameters?.slice(0, 3)).toEqual([null, 'default', null])
     })
 
     it('refuses an ID that is malformed or a word of Socket, before touching anything', async () => {
@@ -180,6 +220,65 @@ describe('self-hosted metadata', () => {
         createSocketBranch({ projectRef: 'default', branchName: 'dev' })
       ).rejects.toThrow(/Give the branch another name/)
       expect(queries().some((query) => query.includes('CREATE SCHEMA'))).toBe(false)
+    })
+  })
+
+  describe('organization slugs', () => {
+    const organization = {
+      id: 2,
+      name: 'Acme',
+      slug: 'acme',
+      previous_slugs: ['acme-shop'],
+      billing_email: 'admin@socket.dev',
+      plan_id: 'enterprise',
+    }
+
+    it('finds an organization by a slug it had before', async () => {
+      answers['FROM _socket_metadata.organizations WHERE'] = { data: [organization] }
+      const found = await getSocketOrganizationBySlug('acme-shop')
+      expect(found).toMatchObject({ slug: 'acme', previous_slugs: ['acme-shop'] })
+      expect(queries().find((query) => query.includes('WHERE'))).toContain(
+        '$1 = ANY(previous_slugs)'
+      )
+    })
+
+    it('keeps the old slug when an organization gets a new one', async () => {
+      answers['UPDATE _socket_metadata.organizations'] = {
+        data: [{ ...organization, slug: 'acme-group', previous_slugs: ['acme-shop', 'acme'] }],
+      }
+      const updated = await updateSocketOrganization('acme', { slug: 'acme-group' })
+      expect(updated).toMatchObject({ slug: 'acme-group', previous_slugs: ['acme-shop', 'acme'] })
+      const update = queries().find((query) => query.includes('UPDATE'))
+      expect(update).toContain('array_append(')
+      expect(update).toContain('previous_slugs')
+    })
+
+    it('refuses a slug another organization has or had', async () => {
+      answers['AS current'] = { data: [{ id: 1, current: false }] }
+      await expect(updateSocketOrganization('acme', { slug: 'first-team' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
+      expect(queries().filter((query) => query.includes('UPDATE'))).toEqual([])
+    })
+
+    it('creates an organization with the slug that was asked for, or refuses', async () => {
+      answers['INSERT INTO _socket_metadata.organizations (name, slug'] = {
+        data: [{ ...organization, slug: 'blue-harbor', previous_slugs: [] }],
+      }
+      expect(
+        await createSocketOrganization({ name: 'Blue Harbor', slug: 'blue-harbor' })
+      ).toMatchObject({ slug: 'blue-harbor' })
+
+      await expect(createSocketOrganization({ name: 'Bad', slug: 'Bad Slug' })).rejects.toThrow(
+        InvalidOrganizationSlugError
+      )
+      await expect(createSocketOrganization({ name: 'First', slug: 'default' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
+      answers['organizations WHERE (slug = $1'] = { data: [{ id: 1 }] }
+      await expect(createSocketOrganization({ name: 'Acme', slug: 'acme-shop' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
     })
   })
 

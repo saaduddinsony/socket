@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from 'ui'
-import { TimestampInfo } from 'ui-patterns'
+import { Admonition, TimestampInfo } from 'ui-patterns'
 import { Input } from 'ui-patterns/DataInputs/Input'
 import { TanStackTableHeadSort } from 'ui-patterns/Table'
 
@@ -49,6 +49,8 @@ const DetailItem = ({ label, children, ddClassName = 'text-sm' }: DetailItemProp
 interface PlatformWebhooksEndpointDetailsProps {
   deliverySearch: string
   filteredDeliveries: WebhookDelivery[]
+  isLoadingDeliveries?: boolean
+  deliveriesError?: Error | null
   selectedEndpoint: WebhookEndpoint
   onDeliverySearchChange: (value: string) => void
   onOpenDelivery: (deliveryId: string) => void
@@ -149,6 +151,8 @@ const DELIVERY_COLUMNS: ColumnDef<WebhookDelivery>[] = [
 export const PlatformWebhooksEndpointDetails = ({
   deliverySearch,
   filteredDeliveries,
+  isLoadingDeliveries = false,
+  deliveriesError,
   selectedEndpoint,
   onDeliverySearchChange,
   onOpenDelivery,
@@ -191,6 +195,13 @@ export const PlatformWebhooksEndpointDetails = ({
 
   return (
     <div className="space-y-16">
+      {!selectedEndpoint.enabled && selectedEndpoint.disabledReason && (
+        <Admonition
+          type="warning"
+          title="Socket turned this endpoint off"
+          description={`${selectedEndpoint.disabledReason} Edit the endpoint to turn it on again.`}
+        />
+      )}
       <div className="space-y-4">
         <h2 className="text-foreground text-xl">Overview</h2>
         <Card className="overflow-hidden">
@@ -320,9 +331,23 @@ export const PlatformWebhooksEndpointDetails = ({
               ) : (
                 <TableRow className="[&>td]:hover:bg-inherit">
                   <TableCell colSpan={DELIVERY_COLUMNS.length}>
-                    <p className="text-sm text-foreground">No deliveries found</p>
+                    <p className="text-sm text-foreground">
+                      {deliveriesError
+                        ? 'The deliveries could not be loaded'
+                        : isLoadingDeliveries
+                          ? 'Loading deliveries'
+                          : deliverySearch
+                            ? 'No deliveries found'
+                            : 'Nothing sent yet'}
+                    </p>
                     <p className="text-sm text-foreground-lighter">
-                      Try adjusting your search to see more webhook attempts.
+                      {deliveriesError
+                        ? deliveriesError.message
+                        : isLoadingDeliveries
+                          ? 'This takes a moment.'
+                          : deliverySearch
+                            ? 'Try adjusting your search to see more webhook attempts.'
+                            : 'Messages show up here when one of the events happens, or when you send a test. They are kept for 30 days.'}
                     </p>
                   </TableCell>
                 </TableRow>

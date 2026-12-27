@@ -8,6 +8,7 @@ import {
   ApiKeysCreateCallout,
   ApiKeysFeedbackBanner,
 } from '@/components/interfaces/APIKeys/ApiKeysIllustrations'
+import { IS_PLATFORM } from '@/lib/constants'
 import { PublishableAPIKeys } from '@/components/interfaces/APIKeys/PublishableAPIKeys'
 import { SecretAPIKeys } from '@/components/interfaces/APIKeys/SecretAPIKeys'
 import ApiKeysLayout from '@/components/layouts/APIKeys/APIKeysLayout'
@@ -50,7 +51,8 @@ const ApiKeysNewPage: NextPageWithLayout = () => {
   return (
     <>
       {canReadAPIKeys && !hasNewApiKeys && <ApiKeysCreateCallout />}
-      {hasNewApiKeys && <ApiKeysFeedbackBanner />}
+      {/* The banner links to the hosted product's discussion and support */}
+      {hasNewApiKeys && IS_PLATFORM && <ApiKeysFeedbackBanner />}
       <DisableInteraction disabled={!hasNewApiKeys} className="flex flex-col gap-8">
         <PublishableAPIKeys />
         <Separator />

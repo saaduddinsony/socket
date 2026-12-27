@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 import {
+  CALLER_HEADER,
+  callerHeaderValue,
   DASHBOARD_SESSION_COOKIE,
   FOREIGN_WRITE_MESSAGE,
-  hasValidDashboardCredentials,
-  hasValidDashboardSession,
   isDashboardAuthEnabled,
   isForeignWrite,
   isOAuthDiscoveryRoute,
@@ -12,7 +12,17 @@ import {
   writeSourceOf,
 } from '@/lib/api/self-hosted/dashboard-auth'
 import { isHostedOnlyPage } from '@/lib/api/self-hosted/hosted-only-pages'
-import { callerAddresses, guardedLogin, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
+import { callerAddresses, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
+import { decide, isPlainPath, needOf } from '@/lib/api/self-hosted/team/access-rules'
+import {
+  actionName,
+  isKeyViewToRecord,
+  isRecordedRefusal,
+  isRecordedRequest,
+  recordAudit,
+} from '@/lib/api/self-hosted/team/audit'
+import { resolveCaller } from '@/lib/api/self-hosted/team/resolve'
+import { ROLE_HEADER, roleName } from '@/lib/api/self-hosted/team/roles'
 import { IS_PLATFORM } from '@/lib/constants'
 
 export const config = {
@@ -42,7 +52,6 @@ const HOSTED_SUPPORTED_API_URLS = [
   '/incident-status',
   '/incident-banner',
   '/status-override',
-  '/api/integrations/stripe-sync',
   '/content/graphql',
 ]
 
@@ -67,8 +76,16 @@ let hasWarnedAboutMissingCredentials = false
  * Kong asks for one, but a domain can be pointed directly at the Studio container (easy to do in
  * Dokploy or Coolify), which skips Kong. So Studio checks the same credentials itself.
  */
-function selfHostedProxy(request: NextRequest) {
+async function selfHostedProxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+
+  // The rules read addresses as text, so an address must be written the plain way
+  if (!isPlainPath(pathname) || !isPlainPath(new URL(request.url).pathname)) {
+    return Response.json(
+      { message: 'Bad request', error: { message: 'Bad request' } },
+      { status: 400 }
+    )
+  }
 
   if (isOAuthDiscoveryRoute(pathname)) {
     return Response.json({ error: 'not_found' }, { status: 404 })
@@ -81,7 +98,25 @@ function selfHostedProxy(request: NextRequest) {
     return NextResponse.redirect(home)
   }
 
-  if (isPublicRoute(pathname)) return
+  if (isPublicRoute(pathname)) {
+    // These routes check the caller themselves. They are told who is signed in, if anyone is,
+    // and can never be handed a made-up identity. Their own Authorization header stays.
+    const hasSession = isDashboardAuthEnabled() && request.cookies.has(DASHBOARD_SESSION_COOKIE)
+    const claimsSomeone = request.headers.has(CALLER_HEADER) || request.headers.has(ROLE_HEADER)
+    if (!hasSession && !claimsSomeone) return
+
+    const headers = new Headers(request.headers)
+    headers.delete(CALLER_HEADER)
+    headers.delete(ROLE_HEADER)
+    if (hasSession) {
+      const resolved = await resolveCaller({
+        session: request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value,
+      })
+      const callerHeader = resolved.kind === 'caller' ? callerHeaderValue(resolved.caller.id) : null
+      if (callerHeader) headers.set(CALLER_HEADER, callerHeader)
+    }
+    return NextResponse.next({ request: { headers } })
+  }
 
   if (!isDashboardAuthEnabled()) {
     if (!hasWarnedAboutMissingCredentials) {
@@ -93,28 +128,33 @@ function selfHostedProxy(request: NextRequest) {
     return
   }
 
-  const hasSession = hasValidDashboardSession(request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value)
-  let isSignedIn = hasSession
-
-  // Scripts and older gateways can still send the login with each request. Wrong ones count
-  // as failed sign-ins, so this is no way around the limit of the sign-in page.
-  const authorization = request.headers.get('authorization')
-  if (!isSignedIn && /^Basic\s/i.test(authorization ?? '')) {
-    const check = guardedLogin(callerAddresses(request.headers.get('x-forwarded-for')), () =>
-      hasValidDashboardCredentials(authorization)
+  const resolved = await resolveCaller({
+    session: request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value,
+    authorization: request.headers.get('authorization'),
+    addresses: callerAddresses(request.headers.get('x-forwarded-for')),
+  })
+  if (resolved.kind === 'locked') {
+    return Response.json({ message: LOCKED_MESSAGE }, { status: 429 })
+  }
+  if (resolved.kind === 'unavailable') {
+    return Response.json(
+      {
+        message: 'The database is not answering, so sign-ins cannot be checked. Try again shortly.',
+      },
+      { status: 503 }
     )
-    if (check === 'locked') return Response.json({ message: LOCKED_MESSAGE }, { status: 429 })
-    isSignedIn = check === 'ok'
   }
 
-  if (!isSignedIn) {
+  if (resolved.kind === 'none') {
     const isPageRequest =
       request.method === 'GET' &&
       !pathname.startsWith('/api/') &&
       !pathname.startsWith('/_next/') &&
       (request.headers.get('accept') ?? '').includes('text/html')
 
-    if (!isPageRequest) return Response.json({ message: 'Unauthorized' }, { status: 401 })
+    if (!isPageRequest) {
+      return Response.json({ message: resolved.reason ?? 'Unauthorized' }, { status: 401 })
+    }
 
     const signIn = request.nextUrl.clone()
     signIn.pathname = '/sign-in'
@@ -139,15 +179,56 @@ function selfHostedProxy(request: NextRequest) {
     return Response.json({ message: FOREIGN_WRITE_MESSAGE }, { status: 403 })
   }
 
-  // API routes forward some request headers upstream, so don't let them see the dashboard login
-  // or the session
+  // What this person's role allows, for every route
+  const { caller, directory } = resolved
+  const decision = decide(caller, needOf(request.method, pathname), directory)
+  const keyView = decision.allowed && isKeyViewToRecord(request.method, pathname, caller.id)
+  const recorded = keyView || isRecordedRequest(request.method, pathname)
+  if (decision.allowed ? recorded : isRecordedRefusal(request.method, pathname)) {
+    recordAudit({
+      actorId: caller.id,
+      actorEmail: caller.email || null,
+      actorRole: decision.role ? roleName(decision.role) : null,
+      action: keyView ? 'keys.view' : actionName(request.method, pathname),
+      method: request.method,
+      path: pathname,
+      status: decision.allowed ? null : decision.status,
+      organizationId: decision.organizationId ?? null,
+      projectRef: decision.projectRef ?? null,
+      ip: callerAddresses(request.headers.get('x-forwarded-for')).claimed,
+      detail: decision.allowed ? {} : { refused: decision.message },
+    })
+  }
+  if (!decision.allowed) {
+    return Response.json(
+      { message: decision.message, error: { message: decision.message } },
+      { status: decision.status }
+    )
+  }
+
+  return NextResponse.next({
+    request: { headers: forwardedHeaders(request, caller.id, decision.role) },
+  })
+}
+
+/**
+ * The headers an API route gets. Routes forward some request headers upstream, so they never
+ * see the dashboard login or the session, and they are told who is asking by the proxy alone.
+ */
+function forwardedHeaders(request: NextRequest, callerId?: string, role?: number | null) {
   const headers = new Headers(request.headers)
   headers.delete('authorization')
+  headers.delete(CALLER_HEADER)
+  headers.delete(ROLE_HEADER)
   const otherCookies = request.cookies
     .getAll()
     .filter((cookie) => cookie.name !== DASHBOARD_SESSION_COOKIE)
     .map((cookie) => `${cookie.name}=${cookie.value}`)
   if (otherCookies.length > 0) headers.set('cookie', otherCookies.join('; '))
   else headers.delete('cookie')
-  return NextResponse.next({ request: { headers } })
+
+  const callerHeader = callerId ? callerHeaderValue(callerId) : null
+  if (callerHeader) headers.set(CALLER_HEADER, callerHeader)
+  if (role) headers.set(ROLE_HEADER, String(role))
+  return headers
 }

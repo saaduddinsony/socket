@@ -31,6 +31,13 @@ export type ProjectStack = {
   anonKey: string
   serviceKey: string
   jwtSecret: string
+  /**
+   * The optional services switched on for this project (Realtime, image resizing, AI).
+   * The default project has them from the server itself, so it lists none.
+   */
+  services: Record<string, boolean>
+  /** The joined server this project's containers run on. Null: this server. */
+  serverId: string | null
 }
 
 /** A project row that has a stack of its own */
@@ -42,7 +49,13 @@ export type StackProjectRow = {
   jwt_secret?: string | null
   anon_key?: string | null
   service_role_key?: string | null
+  services?: Record<string, boolean> | null
+  server_id?: string | null
 }
+
+/** The joined server a project runs on, or null when it runs on this one. */
+export const remoteServerOf = (project: { server_id?: string | null } | null | undefined) =>
+  project?.server_id && project.server_id !== 'main' ? project.server_id : null
 
 const storage = new AsyncLocalStorage<ProjectStack>()
 
@@ -62,6 +75,8 @@ export function defaultStack(): ProjectStack {
     anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
     jwtSecret: process.env.AUTH_JWT_SECRET || '',
+    services: {},
+    serverId: null,
   }
 }
 
@@ -97,12 +112,21 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
+    services: project.services ?? {},
+    // The address stays the same: a relay on this server answers under the project's names
+    serverId: remoteServerOf(project),
   }
 }
 
 /** The stack of the project this request is about. Outside a request: the default stack. */
 export function currentStack(): ProjectStack {
   return storage.getStore() ?? defaultStack()
+}
+
+/** The ref of the project this request is about when it has its own stack, otherwise nothing. */
+export function ownStackRef(): string | undefined {
+  const stack = currentStack()
+  return stack.kind === 'stack' ? stack.ref : undefined
 }
 
 export function runWithProjectStack<T>(stack: ProjectStack, fn: () => T): T {
@@ -149,8 +173,8 @@ export function stackConnectionString(user: string, stack: ProjectStack = curren
 }
 
 /**
- * Headers for a request to the shared database tools service. For a project with its own
- * stack they name that project's database; without them the service uses the default one.
+ * Headers for a request to the shared database tools service. They name the project's database
+ * and the role to work as.
  */
 export function constructPgMetaHeaders(
   headers: { [prop: string]: any },
@@ -158,7 +182,6 @@ export function constructPgMetaHeaders(
   user: string
 ) {
   const stack = currentStack()
-  if (stack.kind === 'default') return constructHeaders(headers)
   return constructHeaders({
     ...headers,
     'x-connection-encrypted': encrypt(stackConnectionString(user, stack)),

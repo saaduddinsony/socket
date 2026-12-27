@@ -1,11 +1,13 @@
 import { useParams } from 'common'
 
+import { useIsPlatformWebhooksEnabled } from '@/components/interfaces/App/FeaturePreview/FeaturePreviewContext'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { PROJECT_STATUS } from '@/lib/constants'
 
 export const useGenerateSettingsMenu = () => {
   const { ref } = useParams()
   const { data: project } = useSelectedProjectQuery()
+  const webhooksEnabled = useIsPlatformWebhooksEnabled()
 
   const isProjectActive = project?.status === PROJECT_STATUS.ACTIVE_HEALTHY
 
@@ -32,6 +34,16 @@ export const useGenerateSettingsMenu = () => {
           url: `/project/${ref}/settings/compute-and-disk`,
           items: [],
         },
+        ...(webhooksEnabled
+          ? [
+              {
+                name: 'Webhooks',
+                key: 'webhooks',
+                url: `/project/${ref}/settings/webhooks`,
+                items: [],
+              },
+            ]
+          : []),
         {
           name: 'Infrastructure',
           key: 'infrastructure',

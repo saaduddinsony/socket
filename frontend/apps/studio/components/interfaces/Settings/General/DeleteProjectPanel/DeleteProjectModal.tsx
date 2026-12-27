@@ -147,7 +147,7 @@ export const DeleteProjectModal = ({
       }}
       text={
         isFree
-          ? `This will permanently delete the ${project?.name} project and all of its data.`
+          ? `This will permanently delete the ${project?.name} project with all of its data, its branches and its read copies.`
           : undefined
       }
       confirmPlaceholder="Type the project name in here"

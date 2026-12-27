@@ -45,6 +45,7 @@ describe('socket: capabilities', () => {
       'storage.signed_urls', 'realtime.broadcast', 'realtime.postgres_changes',
       'database.sql_functions', 'database.triggers', 'functions.typescript',
       'admin.schema_apply', 'admin.export', 'admin.import', 'admin.rows', 'admin.users',
+      'backups', 'backups.restore', 'backups.offsite', 'backups.point_in_time',
     ]) {
       expect(json.features[id], id).toBeDefined()
     }

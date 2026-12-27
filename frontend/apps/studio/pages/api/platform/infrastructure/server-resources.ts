@@ -2,31 +2,22 @@ import fs from 'fs'
 import os from 'os'
 import { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
+import { callCluster, listServers, MAIN_SERVER_ID } from '@/lib/api/self-hosted/cluster'
+import { allCopies } from '@/lib/api/self-hosted/copies'
+import { getSocketProjectByRef } from '@/lib/api/self-hosted/metadata'
+import {
+  describeJoinedServer,
+  describeServices,
+  formatBytes,
+  formatUptime,
+  placeServers,
+} from '@/lib/api/self-hosted/project-servers'
+import { remoteServerOf, runWithDefaultStack } from '@/lib/api/self-hosted/project-stack'
 import { executeQuery } from '@/lib/api/self-hosted/query'
 import { resolveServerLocation } from '@/lib/api/self-hosted/server-location-store'
 import { PROJECT_ENDPOINT } from '@/lib/constants/api'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
-
-function formatBytes(bytes: number, decimals = 2) {
-  if (!bytes || bytes <= 0) return '0 B'
-  const k = 1024
-  const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`
-}
-
-function formatUptime(seconds: number) {
-  const d = Math.floor(seconds / (3600 * 24))
-  const h = Math.floor((seconds % (3600 * 24)) / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const parts = []
-  if (d > 0) parts.push(`${d}d`)
-  if (h > 0 || d > 0) parts.push(`${h}h`)
-  parts.push(`${m}m`)
-  return parts.join(' ')
-}
 
 function getCpuUsage(): Promise<number> {
   return new Promise((resolve) => {
@@ -196,6 +187,28 @@ function checkTcpService(
   })
 }
 
+/**
+ * The server a project is on, and every server of this Socket for the globe. Socket's own
+ * lists are in the first project's database and the cluster service, not in the project's.
+ */
+async function serversOf(ref: string) {
+  return runWithDefaultStack(async () => {
+    const project = ref === 'default' ? null : await getSocketProjectByRef(ref)
+    const home = remoteServerOf(project) ?? MAIN_SERVER_ID
+    const { servers } = await listServers()
+    const copies = servers.length > 1 ? await allCopies().catch(() => []) : []
+    return {
+      home,
+      server: servers.find((server) => server.id === home) ?? null,
+      servers: placeServers(servers, home, copies.filter((copy) => copy.ref === ref)),
+    }
+  })
+}
+
+/**
+ * GET: the readings of the server that runs Socket. With `?ref=`, of the server that project
+ * is on, and with that project's database.
+ */
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET'])
@@ -203,7 +216,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    const [cpuPercent] = await Promise.all([getCpuUsage()])
+    const ref = typeof req.query.ref === 'string' ? req.query.ref : 'default'
+    const [cpuPercent, place] = await Promise.all([getCpuUsage(), serversOf(ref)])
     const memory = getMemoryStats()
     const disk = getDiskStats()
 
@@ -251,11 +265,33 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           activeConnections: Number(row.active_connections) || 0,
           maxConnections: Number(row.max_connections) || 100,
           cacheHitRatio: Number(row.cache_hit_ratio) || 0,
-          version: row.pg_version || 'PostgreSQL 15',
+          version: row.pg_version || 'PostgreSQL',
         }
       }
     } catch {
       databaseStats = null
+    }
+
+    if (place.home !== MAIN_SERVER_ID) {
+      // Nothing of the main server's own may stand in for a server that is out of contact
+      if (!place.server) throw new Error('The server this project is on was removed.')
+      const status = await callCluster<{ containers: Parameters<typeof describeServices>[0] }>(
+        'GET',
+        `/servers/${place.home}/projects/${ref}`
+      ).catch(() => null)
+      return res.status(200).json({
+        ...describeJoinedServer(place.server),
+        server: {
+          id: place.home,
+          name: place.server.name,
+          role: 'joined',
+          state: place.server.state,
+          delayMs: place.server.delayMs,
+        },
+        servers: place.servers,
+        database: databaseStats,
+        services: status ? describeServices(status.containers, place.server.delayMs) : [],
+      })
     }
 
     // Check Socket stack services via real TCP connections to internal containers
@@ -266,7 +302,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         category: 'Data Storage',
         host: 'db',
         port: 5432,
-        description: 'Postgres 15 relational engine with pgvector, pg_graphql, and cron support',
+        description: 'Relational engine with pgvector, pg_graphql, and cron support',
       },
       {
         name: 'Kong API Gateway',
@@ -304,7 +340,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         name: 'Postgres Meta',
         role: 'Database Management API',
         category: 'Management Plane',
-        host: 'meta',
+        host: 'meta-internal',
         port: 8080,
         description: 'Inspects schemas, executes queries, and manages table migrations',
       },
@@ -336,7 +372,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         name: 'Redis Cache',
         role: 'In-Memory Cache & Lock Store',
         category: 'In-Memory Store',
-        host: 'redis',
+        host: 'redis-internal',
         port: 6379,
         description: 'In-memory data store for caching, queues, and distributed locks',
       },
@@ -379,6 +415,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     return res.status(200).json({
       host,
+      server: { id: MAIN_SERVER_ID, name: 'Main server', role: 'main', state: 'connected' },
+      servers: place.servers,
       cpu,
       memory,
       disk,

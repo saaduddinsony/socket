@@ -96,6 +96,13 @@ export function useDatabaseGotoCommands(options?: CommandOptions) {
         route: `/project/${ref}/database/backups/scheduled`,
         defaultHidden: true,
       },
+      {
+        id: 'nav-database-postgres-version',
+        name: 'Postgres version',
+        value: 'Database: Postgres version',
+        route: `/project/${ref}/database/postgres-version`,
+        defaultHidden: true,
+      },
       ...(integrationsWrappers
         ? [
             {

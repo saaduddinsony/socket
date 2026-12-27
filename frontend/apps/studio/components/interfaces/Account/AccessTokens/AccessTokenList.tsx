@@ -20,10 +20,16 @@ import {
 import { filterAndSortTokens, handleSortChange } from './AccessToken.utils'
 import { RowLoading } from './AccessTokenTable/RowLoading'
 import { TableContainer } from './AccessTokenTable/TableContainer'
-import { ExpiresCell, LastUsedCell, TokenNameCell } from './AccessTokenTable/TokenCells'
+import { AccessCell, ExpiresCell, LastUsedCell, TokenNameCell } from './AccessTokenTable/TokenCells'
 import AlertError from '@/components/ui/AlertError'
 import { useAccessTokenDeleteMutation } from '@/data/access-tokens/access-tokens-delete-mutation'
 import { AccessToken, useAccessTokensQuery } from '@/data/access-tokens/access-tokens-query'
+import { IS_PLATFORM } from '@/lib/constants'
+
+// What a self-hosted server adds to each token
+type SelfHostedToken = AccessToken & { access?: string; project_refs?: string[] | null }
+
+const COLUMNS = IS_PLATFORM ? 4 : 5
 
 export interface AccessTokenListProps {
   searchString?: string
@@ -66,7 +72,7 @@ export const AccessTokenList = ({ searchString = '', onDeleteSuccess }: AccessTo
     return (
       <TableContainer sort={sort} onSortChange={onSortChange}>
         <TableRow>
-          <TableCell colSpan={4} className="p-0">
+          <TableCell colSpan={COLUMNS} className="p-0">
             <AlertError
               error={error}
               subject="Failed to retrieve access tokens"
@@ -91,7 +97,7 @@ export const AccessTokenList = ({ searchString = '', onDeleteSuccess }: AccessTo
     return (
       <TableContainer sort={sort} onSortChange={onSortChange}>
         <TableRow>
-          <TableCell colSpan={4} className="py-12">
+          <TableCell colSpan={COLUMNS} className="py-12">
             <p className="text-sm text-center text-foreground">No access tokens found</p>
             <p className="text-sm text-center text-foreground-light">
               You do not have any tokens created yet
@@ -108,6 +114,12 @@ export const AccessTokenList = ({ searchString = '', onDeleteSuccess }: AccessTo
         {filteredTokens?.map((x) => (
           <TableRow key={x.token_alias}>
             <TokenNameCell name={x.name} tokenAlias={x.token_alias} />
+            {!IS_PLATFORM && (
+              <AccessCell
+                access={(x as SelfHostedToken).access}
+                projectRefs={(x as SelfHostedToken).project_refs}
+              />
+            )}
             <LastUsedCell lastUsedAt={x.last_used_at} />
             <ExpiresCell expiresAt={x.expires_at} />
             <TableCell>
@@ -153,6 +165,7 @@ export const AccessTokenList = ({ searchString = '', onDeleteSuccess }: AccessTo
       >
         <p className="py-4 text-sm text-foreground-light">
           This action cannot be undone. Are you sure you want to delete "{token?.name}" token?
+          {!IS_PLATFORM && ' Tools that use it stop working at once.'}
         </p>
       </ConfirmationModal>
     </>

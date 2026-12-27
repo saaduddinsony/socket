@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
-OPERATOR_SCRIPTS = ["restore-backup.sh", "repair-storage-files.sh"]
+OPERATOR_SCRIPTS = ["restore-backup.sh", "repair-storage-files.sh", "reset-dashboard-login.sh"]
 
 
 def bundle_files(root=ROOT):
@@ -62,9 +62,10 @@ def build(version, out_dir, notes="", url=None, requires=None, moved_mounts=None
         "notes": notes,
         "url": url,
         "bundle": {"name": bundle_name, "sha256": hashlib.sha256(raw.getvalue()).hexdigest()},
-        # 1: what the updater of every version with the Updates page can install. Raise it,
+        # 2: an updater that also puts the AI service's tables back when an update fails, which
+        # every version since 0.9.2 has. The AI service changes them from 0.16.0 on. Raise it,
         # or set "manual": true, for a release that needs steps the updater does not know.
-        "requires": requires or {"updater": 1},
+        "requires": requires or {"updater": 2},
         # "service:/path/in/container" for every data mount this release moves on purpose.
         # The updater stops on any other mount that would change.
         "moved_mounts": moved_mounts or [],

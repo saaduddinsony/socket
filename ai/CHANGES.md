@@ -1,0 +1,42 @@
+# What Socket changed in the AI service
+
+This folder started as powabase-ai 0.15.0 by Powabase AI, published under the Apache
+License, Version 2.0 (`LICENSE`). Later versions of powabase-ai have another licence: no
+code of them is here, and none may be added. Socket's additions were written from public
+documentation and release notes. The original code came in one commit of its own, so
+`git log -- ai` shows every change since.
+
+`VERSION` is the tag of the image: the version it started from, then Socket's own count.
+Raise the count with every change to this folder, together with the two places in
+`docker-compose.yml`. A released tag never changes.
+
+## 0.15.0-socket.1
+
+New:
+
+- Citations name the page of a PDF: `page`, `pages`, `page_exact` and one entry in
+  `page_mentions` for every mark in the answer, with the sentence found there in
+  `page_excerpts`. When a passage covers several pages and it
+  is not clear which one supports the sentence, `page` is empty and `pages` has the range.
+- `context_mode: "auto"` sends the picture of a page only when its text is not enough. A run
+  can choose `text`, `image` or `auto` for a knowledge base it brings along.
+- Orchestration runs take `citations_enabled`. Agents and the supervisor share one set of
+  numbers, and the citations are stored with the run.
+- An answer can cite again what earlier answers of the same conversation cited.
+- `provider_keys` on a run: OpenAI, Anthropic, Google and OpenRouter keys for that run only.
+  Service role only. Never stored, logged or sent back.
+- One orchestration session can be read and deleted.
+- One knowledge base can go to several agents of an orchestration with different filters.
+- A supervisor can have tools of its own (an entity of type `tool`).
+- Events of an orchestration say which agent caused them.
+
+Different from before:
+
+- Inside an orchestration an agent keeps its own temperature, token limit, fallback model,
+  step and time limits, **and its own tool rules and hooks**. A rule that forbids a call
+  forbids it there too, and an approval hook waits for an answer.
+- The answer of an orchestration is the supervisor's last one. Before, a streamed run also
+  stored what it said before asking its agents.
+- When two passages of one page were found, the second one's text went missing. Fixed.
+- A document keeps its page numbers when Storage is busy while it is indexed.
+- Better questions for the search are written with the reasoning effort of the knowledge base.

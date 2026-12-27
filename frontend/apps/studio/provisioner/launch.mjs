@@ -25,7 +25,9 @@ import {
   backupName,
   buildEnvFile,
   buildSecrets,
+  helperTokenFile,
   ignoredSecrets,
+  isHelperSecret,
   isPortConflict,
   knownSettings,
   nextGatewayPorts,
@@ -317,9 +319,28 @@ async function backupBeforeUpdate() {
   }
 }
 
-async function provisioner(method, route, body) {
+/**
+ * What the project helper wants to see with a request. From the release that gave it a
+ * secret of its own, that secret is in a file inside its container; before, it was made
+ * from the JWT secret. Asked again for every request: an update replaces the helper.
+ */
+async function helperToken() {
+  const helper = await inspectContainer(`${PREFIX}provisioner`).catch(() => null)
+  const file = helperTokenFile(helper?.Config?.Env)
+  if (file) {
+    const result = await execIn(`${PREFIX}provisioner`, ['cat', file])
+    const secret = result.output.trim()
+    if (result.exitCode !== 0 || !isHelperSecret(secret)) {
+      throw new Error('the project helper has not written its secret yet')
+    }
+    return secret
+  }
   const secret = parseEnv(await readFile(ENV_FILE, 'utf8')).JWT_SECRET
-  const token = crypto.createHash('sha256').update(`socket-provisioner:${secret}`).digest('hex')
+  return crypto.createHash('sha256').update(`socket-provisioner:${secret}`).digest('hex')
+}
+
+async function provisioner(method, route, body) {
+  const token = await helperToken()
   const response = await fetch(`http://${PREFIX}provisioner:3002${route}`, {
     method,
     headers: {

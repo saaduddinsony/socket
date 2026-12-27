@@ -57,6 +57,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           key: 'publications',
           url: getDatabaseURL('publications'),
         },
+        { name: 'Pipelines', key: 'pipelines', url: getDatabaseURL('pipelines') },
         { name: 'Cron Jobs', key: 'cron', url: getDatabaseURL('cron') },
         { name: 'Queues', key: 'queues', url: getDatabaseURL('queues') },
         {
@@ -102,7 +103,22 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           url: `/project/${ref}/auth/policies`,
           rightIcon: ExternalLinkIcon,
         },
-        // Settings — gated: needs Supabase cloud infra (pooling, SSL, network, disk)
+        {
+          name: 'Connection pooler',
+          key: 'pooler',
+          url: getDatabaseURL('pooler'),
+        },
+        {
+          name: 'Read copies',
+          key: 'copies',
+          url: getDatabaseURL('copies'),
+        },
+        {
+          name: 'Postgres version',
+          key: 'postgres-version',
+          url: getDatabaseURL('postgres-version'),
+        },
+        // Settings — gated: needs Supabase cloud infra (disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },
     // Platform section — gated: Replication, Migrations, Wrappers, Webhooks

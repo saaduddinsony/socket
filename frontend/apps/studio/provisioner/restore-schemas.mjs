@@ -28,6 +28,8 @@ function tool(command, args, { input } = {}) {
         PGPASSWORD: process.env.POSTGRES_PASSWORD,
         PGDATABASE: process.env.POSTGRES_DB || 'postgres',
         PGCONNECT_TIMEOUT: '15',
+        // Never a function that somebody made in the database by the name of one of PostgreSQL
+        PGOPTIONS: '-c search_path=pg_catalog',
       },
       stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     })

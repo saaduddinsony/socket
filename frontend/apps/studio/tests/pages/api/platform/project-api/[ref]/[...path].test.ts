@@ -114,7 +114,7 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
     expect(url).toBe('http://kong:8000/api/knowledge-bases/kb-1/sources?limit=50&offset=0')
   })
 
-  it('[ref] is accepted for URL-shape parity but ignored — a different ref still targets the single local stack', async () => {
+  it('a project that shares the default stack (the old kind) uses the default AI service', async () => {
     for (const [k, v] of Object.entries(SELF_HOST_ENV)) vi.stubEnv(k, v)
     ;(global.fetch as any).mockResolvedValueOnce({
       status: 200,
@@ -122,7 +122,18 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
       body: null,
       arrayBuffer: async () => new TextEncoder().encode('{}').buffer,
     })
+    // What the project list answers for such a project: the default stack
+    vi.doMock('@/lib/api/self-hosted/metadata', async () => {
+      const { defaultStack } = await import('@/lib/api/self-hosted/project-stack')
+      return {
+        getProjectStack: async () => defaultStack(),
+        isProjectStackPaused: () => false,
+        resolveProjectRef: async (id: string) => id,
+        ProjectRemovedError: class extends Error {},
+      }
+    })
     const handler = await loadHandler()
+    vi.doUnmock('@/lib/api/self-hosted/metadata')
     const { req, res } = createMocks({
       method: 'GET',
       url: '/api/platform/project-api/some-other-ref/agents',
@@ -218,6 +229,74 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
       // it too. Pins the current, intentionally strict behavior rather than
       // silently narrowing to "reject only if it provably escapes" — no
       // legitimate ai-api.ts caller ever builds a path with `.`/`..` in it.
+      expect(res._getStatusCode()).toBe(400)
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a project with a stack of its own', () => {
+    const stack = {
+      ref: 'acmeshopxy',
+      kind: 'stack',
+      apiUrl: 'http://kong:8000/projects/acmeshopxy',
+      publicUrl: 'https://api.example.com/projects/acmeshopxy',
+      anonKey: 'anon-key-of-acmeshop',
+      serviceKey: 'service-key-of-acmeshop',
+      jwtSecret: 'jwt-secret-of-acmeshop',
+      postgresHost: 'socket-acmeshopxy-db',
+      postgresPort: 5432,
+      postgresPassword: 'password-of-acmeshop',
+      postgresDatabase: 'postgres',
+      services: { ai: true },
+    }
+    const loadForStack = async () => {
+      for (const [k, v] of Object.entries(SELF_HOST_ENV)) vi.stubEnv(k, v)
+      vi.doMock('@/lib/api/self-hosted/metadata', () => ({
+        getProjectStack: async () => stack,
+        isProjectStackPaused: () => false,
+        resolveProjectRef: async (id: string) => id,
+        ProjectRemovedError: class extends Error {},
+      }))
+      const handler = await loadHandler()
+      vi.doUnmock('@/lib/api/self-hosted/metadata')
+      return handler
+    }
+
+    it("goes to that project's own AI service with that project's own service key", async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        status: 200,
+        headers: { get: () => 'application/json' },
+        body: null,
+        arrayBuffer: async () => new TextEncoder().encode('{}').buffer,
+      })
+      const handler = await loadForStack()
+      const { req, res } = createMocks({
+        method: 'GET',
+        url: '/api/platform/project-api/acmeshopxy/agents?limit=5',
+        query: { ref: 'acmeshopxy', path: ['agents'], limit: '5' },
+      })
+
+      await handler(req as any, res as any)
+
+      expect(res._getStatusCode()).toBe(200)
+      const [url, init] = (global.fetch as any).mock.calls[0]
+      expect(url).toBe('http://kong:8000/projects/acmeshopxy/api/agents?limit=5')
+      expect(init.headers.apikey).toBe('service-key-of-acmeshop')
+      expect(init.headers.Authorization).toBe('Bearer service-key-of-acmeshop')
+      // The default project's key goes nowhere near another project
+      expect(JSON.stringify(init.headers)).not.toContain('test-service-role-key')
+    })
+
+    it("cannot be steered out of that project's AI routes with a backslash", async () => {
+      const handler = await loadForStack()
+      const { req, res } = createMocks({
+        method: 'GET',
+        url: '/api/platform/project-api/acmeshopxy/x',
+        query: { ref: 'acmeshopxy', path: ['..\\auth', 'v1', 'admin', 'users'] },
+      })
+
+      await handler(req as any, res as any)
+
       expect(res._getStatusCode()).toBe(400)
       expect(global.fetch).not.toHaveBeenCalled()
     })

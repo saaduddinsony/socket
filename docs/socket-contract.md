@@ -71,6 +71,16 @@ A tool reads this before it acts, so that it can hide or warn about what an inst
 instead of failing. The feature names are listed in
 `frontend/apps/studio/lib/api/self-hosted/contract/capabilities.ts`.
 
+Two features are for the people who run the install, not for its apps: `tools.supabase_cli`
+(the management API at `/v1` that the Supabase CLI calls) and `tools.mcp` (an MCP server
+for AI coding tools at `/mcp` or `/projects/<id>/mcp`). Both take an access token made in
+the dashboard, refuse the anon key and user tokens, and only read unless they are asked
+for more. See [supabase-cli.md](supabase-cli.md).
+
+`tools.mcp_sign_in` says that an app can connect to the MCP address by sending a person to
+the dashboard to approve it, instead of being given a key. See
+[sign-in-with-socket.md](sign-in-with-socket.md).
+
 ## Admin API
 
 Every route needs the service key. The anon key is answered with 403.
@@ -85,6 +95,13 @@ Every route needs the service key. The anon key is answered with 403.
 | `POST /socket/v1/admin/rows` | Inserts `{ "table": "...", "rows": [...], "on_conflict": "error" \| "skip" }`. |
 | `GET /socket/v1/admin/users` | One page of users with their password hashes: `?limit=500&after=<next>`. |
 | `POST /socket/v1/admin/users` | Adds `{ "users": [...] }`. A user whose id, email or phone is taken is skipped. |
+| `GET /socket/v1/admin/functions` | The project's server functions, without their files. |
+| `GET /socket/v1/admin/functions/<name>` | One function with its files. |
+| `PUT /socket/v1/admin/functions/<name>` | Creates or replaces a function: `{ "files": { "index.ts": "..." }, "entrypoint": "index.ts", "verify_jwt": true }`. It answers requests about two seconds later. |
+| `DELETE /socket/v1/admin/functions/<name>` | Removes a function and its schedules. |
+| `GET /socket/v1/admin/functions/secrets` | The names of the secrets functions can read. Values are never given back. |
+| `POST /socket/v1/admin/functions/secrets` | Sets `{ "secrets": [{ "name": "NAME", "value": "..." }] }`. |
+| `DELETE /socket/v1/admin/functions/secrets` | Removes `{ "names": ["NAME"] }`. |
 
 Notes:
 
@@ -99,8 +116,14 @@ Notes:
 - **Users.** A user arrives with the bcrypt hash of their password, so they sign in on the
   new install with the password they have. This is the most sensitive answer the admin API
   gives: treat an export of users like the database itself.
+- **Server functions** are called at `/functions/v1/<name>`, as `supabase.functions.invoke()`
+  does. A function requires a token signed for the project (the anon key, the service key or
+  a signed-in user's token) unless `verify_jwt` is false. Inside, `SUPABASE_URL`,
+  `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are set. A name is a letter followed
+  by letters, digits, `-` or `_`. The features are `functions.typescript`,
+  `functions.secrets` and `functions.schedules`.
 - **Files** are copied bucket by bucket with the Storage API. The bundle carries the bucket
-  definitions and the policies on files.
+  definitions and the policies on files. Vector buckets and analytics buckets are not in it.
 
 ## The project bundle
 
@@ -175,8 +198,9 @@ The folder can be committed to git. `pull` again later to see what changed in a 
 
 ## What is not in the contract yet
 
-- Server functions. `functions/functions.json` is there so the format does not change when
-  they arrive.
+- Server functions inside the bundle. The admin API reads and writes them, and
+  `functions/functions.json` is there so the format does not change when the bundle
+  carries them.
 - Applying `auth/settings.json` on import. Sign-in settings are exported for reference and
   are set per install.
 - A diff between a bundle and an install. `import` with `dry_run` says whether a bundle

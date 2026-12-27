@@ -1,11 +1,8 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import {
-  BackupUnavailableError,
-  createBackup,
-  getBackupStatus,
-} from '@/lib/api/self-hosted/backups'
+import { getBackupStatus, startBackup } from '@/lib/api/self-hosted/backups'
+import { sendBackupError } from '@/lib/api/self-hosted/backups-http'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -45,20 +42,10 @@ async function handleGet(res: NextApiResponse) {
 
 /** Starts a backup and answers at once: a large database outlasts any proxy timeout. */
 async function handlePost(res: NextApiResponse) {
-  const { enabled, running } = await getBackupStatus()
-  if (!enabled || running) {
-    return res.status(409).json({
-      error: {
-        message: running
-          ? 'A backup is already running.'
-          : 'Backups need the backups volume from the current docker-compose.yml.',
-      },
-    })
+  try {
+    await startBackup('manual')
+    return res.status(202).json({ started: true })
+  } catch (error) {
+    return sendBackupError(res, error)
   }
-
-  createBackup('manual').catch((error) => {
-    // Kept in the backups folder too, where the Backups page reads it
-    if (!(error instanceof BackupUnavailableError)) console.error('Manual backup failed:', error)
-  })
-  return res.status(202).json({ started: true })
 }

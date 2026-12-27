@@ -30,6 +30,297 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Postgres 17** · **[config]** · **[image]**
+
+- **New: new servers and new projects start with Postgres 17.** The version of a new project can
+  be chosen in its form. Existing databases stay on 15: no update moves them.
+- **New: Database, Postgres version** moves a project from 15 to 17 with all its data when you
+  press the button. It first checks and says what stands in the way, makes a backup, compares
+  every table, and goes back by itself when anything fails. The project does not answer for
+  about a minute, longer for large databases. The old database is kept until you remove it,
+  and **Go back** returns to it. Free disk space of about twice the database is needed.
+- **Do not set `SOCKET_POSTGRES` on a server that has data.** It is for new servers only. If it
+  does not fit the data, Socket does not start and says why, and nothing is changed.
+- Postgres 17 has no `timescaledb` and no `plv8`. A project that uses one of them stays on 15,
+  and the check says so.
+- **Fixed: backups left out message queues** (`pgmq`). A backup now holds the queues and their
+  messages. A restore of an older backup makes its queues again, empty.
+- **Fixed: going back to an exact minute** could land after that minute, or fail while a
+  project had an unlogged queue.
+- **Changed: `restore-backup.sh`** follows the same rules as a restore from the dashboard, and
+  refuses a backup from a newer Postgres version before it changes anything.
+
+**Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
+
+- **New: Copy project** (Project Settings, General). Makes a second project with the same tables
+  and rows, users, files, Vault secrets, roles, server functions and sign-in settings. It has
+  an address and keys of its own. Its scheduled jobs start switched off, and roles you made
+  have no password in it. The project you copy keeps running. A copy needs as much disk space
+  as the project and about 250 MB of memory, and counts toward `SOCKET_MAX_PROJECTS`.
+  The default project cannot be copied while its files are in an outside S3 bucket.
+- **New: Transfer project** moves a project to another organization of the same server. Its
+  address, keys and data stay the same. The default project cannot move.
+- **New: a domain for each project** (Project Settings, General). Type the name, set the DNS
+  record the page shows, and use it once it works. Where ports 80 and 443 are free, Socket
+  starts a small Caddy container (`default-domains`) that gets the certificates. On servers with
+  the Traefik of Dokploy or Coolify it stands behind that. On any other server the page
+  shows what to add to your own proxy. A domain leads to the API of its project only, never to
+  the dashboard. Nothing is started, and no port is opened, on a server without a domain.
+  `SOCKET_DOMAINS_ACME_EMAIL`, `SOCKET_DOMAINS_ACME_CA` and `SOCKET_DOMAINS_ACME_CA_ROOT` in
+  `.env` are for another certificate authority than Let's Encrypt. The Supabase CLI's
+  `domains` commands work too.
+- **New: webhooks** for a project and for an organization (Settings, Webhooks). Socket tells your
+  address when a project is made, changed, moved, paused, resumed or deleted, when a branch is
+  made or deleted, and when a member joins or leaves. Messages are signed as the Standard
+  Webhooks specification says and are sent again for up to ten hours. They only go to public
+  addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
+- **Fixed: links in the emails of a project with its own stack** led to the default project, and
+  such a project sent the email texts of the default project instead of its own.
+- **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
+  Auth service uses when the project's ID had been chosen or changed.
+- **Fixed: a restore into a new project** brings the roles and the Vault key of the project
+  the backup is from, so Vault secrets can be read there.
+**AI service** `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` · **[image]**
+
+- **New image name.** The AI service is now built from `ai/` in this repository, for Intel/AMD
+  and ARM, instead of being Powabase's image. It is the same 0.15.0 with Socket's changes, on
+  the same tables: nothing is migrated, and going back works. `docker compose pull` fetches it
+  once (about 0.4 GB). Nothing in `.env` changes. If your firewall lists images by name, add
+  this one.
+- **New: an answer names the page.** Citations of a PDF carry the exact page, and the
+  dashboard shows it and opens the source there. Documents do not have to be indexed again.
+- **New: citations in orchestrations**, also for what earlier answers of the conversation cited.
+- **New: provider keys for one run**, from your own server. They are never stored or logged.
+- **New: context mode "Automatic"** sends the picture of a page only where its text is not enough.
+- **New: tools for the supervisor itself.** The dashboard had this button before, but the tools
+  were ignored. They now work, and there are three built-in ones.
+- **Changed: agents keep their own rules inside an orchestration.** Their temperature, limits,
+  tool rules and hooks used to be ignored there. If an agent of an orchestration has a rule or
+  an approval hook, it now applies: check that nobody is left waiting for an approval.
+- **Changed: the answer of an orchestration is the supervisor's last one**, without what it
+  said before it asked its agents.
+- **Fixed:** the second passage of one page went missing from what the model read, and a
+  document lost its page numbers when Storage was busy while it was indexed.
+- See [docs/ai-runs.md](docs/ai-runs.md).
+**Several servers** · **[config]** **[image]**
+
+- **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
+  project's database on the same server or on a joined one. It has an address of its own that
+  only reads, and the page shows how far behind it is. Off until you make one. While a copy
+  is away the database keeps at most 1 GB of changes for it (`SOCKET_COPY_KEEP_MB`), then the
+  copy is given up and made anew, so it cannot fill the disk. The first project can have
+  copies on the main server only.
+- **Added: backups of a project on a joined server hold its uploaded files**, and can be
+  restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
+- **Fixed: the project home and the globe show the server a project is on.** They named the
+  main server for every project.
+- Update the main server as usual. Joined servers follow by themselves, and a joined server
+  on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
+
+**Services for every project** · **[image]**
+
+- **New: Realtime, image resizing and AI for each project with a stack of its own.** Each one
+  is a switch under Project Settings, General, Services. A new project starts with Realtime
+  and image resizing on. A project made before this release has them off until you switch
+  them on. AI takes about 1 GB of memory per project and is always off at first.
+- **New: a project can follow the server's versions.** After an update of Socket, a project
+  whose own services are older says so, and **Update services** moves them. It backs up the
+  project's database first, and a version that does not start is taken back.
+- **Kept apart:** image resizers are on a network of their own that no database is on, and
+  each project's AI queue asks for a password.
+**Storage in an S3 bucket** · **[config]** **[image]**
+
+- **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
+  MinIO and others) instead of on this server: Storage, Settings, "Where files are kept".
+  The dashboard tries the connection, copies every file and old version while Storage goes
+  on working, stops Storage for a moment to copy the rest and to check each file, and only
+  then switches. The files on this server stay until someone removes them, and the same page
+  moves everything back. Nothing changes until someone uses it.
+- **Backups made while the files are in a bucket hold the database only**, and say so on the
+  Backups page. The bucket has to be protected at the S3 service. Older backups keep the
+  files they hold: a restore puts them back, and into the bucket.
+- **After a lost server**, a new one can take over its bucket: restore the database first, then
+  turn on "Take over the files of a lost server" in the same form.
+- **Added: signed links can have a key of their own**, which can be changed (same page).
+  Changing it stops every link made with the key before it. Links from before the first key
+  are signed with the JWT secret and work until they expire.
+- **Changed: the gateway asks for a service's address again after one second**
+  (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
+  had been started again.
+**Studio** · **[image]**
+
+- **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
+  to run again. Queries only read unless you allow changes. Notebooks download and import
+  as Markdown files. See `docs/notebooks.md`.
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
+**Terraform, Stripe and Vercel** · **[image]**
+
+- **Added: Terraform works with your server, using Supabase's own provider.** It creates, renames
+  and deletes projects, makes API keys, and keeps the settings of Auth, the Data API and storage
+  in files. It needs an access token of the new level **Manage projects**, which runs no SQL.
+  Tokens you already have gained nothing. What Socket does not have is refused with a message.
+  See [docs/terraform.md](docs/terraform.md), above all before you import a project that exists.
+- **Added: your Stripe data in a project's database.** Integrations, Stripe Sync Engine used to
+  lead nowhere on a server of your own. It now copies your Stripe account into the project's
+  `stripe` schema and keeps it current. Off until you enter a key. No new container. See
+  [docs/stripe.md](docs/stripe.md).
+- **Added: send a project's address and keys to an app on Vercel** as environment variables, under
+  Integrations, Vercel. See [docs/vercel.md](docs/vercel.md).
+- **Changed: `/v1` shows the settings a project really runs with** for the Data API and storage.
+  Until now it repeated what `docker-compose.yml` starts them with.
+- **Fixed: two API keys made at the same moment** could leave the gateway without either of them.
+- The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
+  (`default_studio-snippets`), not in the database and not in backups. After a restore on another
+  server, enter them again.
+**Several servers** · **[config]** **[image]**
+
+- **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
+  project's database on the same server or on a joined one. It has an address of its own that
+  only reads, and the page shows how far behind it is. Off until you make one. While a copy
+  is away the database keeps at most 1 GB of changes for it (`SOCKET_COPY_KEEP_MB`), then the
+  copy is given up and made anew, so it cannot fill the disk. The first project can have
+  copies on the main server only.
+- **Added: backups of a project on a joined server hold its uploaded files**, and can be
+  restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
+- **Fixed: the project home and the globe show the server a project is on.** They named the
+  main server for every project.
+- Update the main server as usual. Joined servers follow by themselves, and a joined server
+  on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
+
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
+
+**Stack** · **[config]** **[image]**
+
+- **Changed: the table service, image resizing and redis listen on an internal network only.**
+  They bind to names on a new network, `default-internal`, shared only with the gateway,
+  Studio, Storage and the AI service. Compose creates the network on the next
+  `docker compose up -d`; nothing in `.env` changes. If you added a service of your own that
+  calls `http://meta:8080`, `http://imgproxy:5001` or `redis:6379`, put it on
+  `default-internal` and use `meta-internal`, `imgproxy-internal` and `redis-internal`.
+
+**OpenShip** · **[image]**
+
+- **Fixed: a redeploy on OpenShip did not update a server that is on 0.10.0.** The small
+  service that OpenShip starts still showed the project helper the older token, which the
+  helper of 0.10.0 refuses. A redeploy kept everything running but left the version as it
+  was, and an update from an older version finished without the log of the service saying
+  so. It now reads the helper's own secret. Nothing to do on the server: redeploy once in
+  OpenShip after this release, or use **Settings → Updates**, which was not affected.
+
+**Sign in with Socket** · **[image]**
+
+- **Added: Claude and other AI tools connect by signing in, without a key to copy.** Give
+  the tool your project's MCP address. It opens your dashboard, you sign in, and a page
+  shows which app is asking, for which project, where you are sent afterwards and what the
+  app may do. A connection reads only unless the address ends in `?read_only=false` and
+  you choose "Read and write" on that page. It is for one project, its token lasts an
+  hour and is renewed in the background, and it ends after 30 days without use or when the
+  dashboard password changes. **Account, Access Tokens** lists the connected apps and
+  disconnects them. It needs HTTPS (or `http://localhost`); an install on plain HTTP is
+  unchanged. Keys in an `Authorization` header work as before. Adding your server to
+  Claude as a custom connector works today and needs no directory listing. See
+  [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**Supabase CLI and AI tools** · **[image]** · **[config]**
+
+- **Added: the Supabase CLI works against Socket.** Studio now answers the part of the
+  Supabase management API that the CLI uses, at `/v1` on your Socket address: `projects
+  list`, `link`, `gen types`, `db query`, `migration list`, and `db push`, `db pull` and
+  `db diff`. The dashboard shows the three setup commands under Account, Access Tokens.
+  `db push`, `db pull` and `db diff` connect to Postgres directly, so they also need the
+  database reachable from your computer: set the new `SOCKET_DB_PUBLIC_HOST` in `.env`
+  once it is (first project only for now), or use an SSH tunnel with `--db-url`. Functions
+  and secrets commands answer that Socket does not offer them yet. See
+  [docs/supabase-cli.md](docs/supabase-cli.md).
+- **Changed: access tokens are limited.** A new token is given one of three levels (read
+  only, read and write, full access) and can be limited to chosen projects. Read only is
+  the default. Tokens now look like `sbp_...`, which the Supabase CLI requires. Only a
+  hash is stored, and deleting a token also removes the temporary database logins it
+  made. Tokens made before this release keep working with the access they had.
+- **Added: MCP for every project.** A project with its own stack has its MCP server at
+  `/projects/<id>/mcp`. The first project stays at `/mcp`.
+- **Changed: MCP only reads unless you ask for more.** Until now a key could write through
+  `/mcp` unless the address had `?read_only=true`. Now it can only read unless the
+  address has `?read_only=false`, and a read-only access token cannot write either way.
+  **If an AI tool of yours writes through `/mcp`, add `?read_only=false` to its address.**
+- **Added: a Claude plugin**, in its own repository
+  ([socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin)): a connection to your own project and
+  three skills that tell AI coding tools how to work with a Socket project, review row
+  level security and set up the connection. In Claude Code:
+  `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
+- **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
+  through the gateway landed on a connection Studio was closing.
+
+**Realtime Replay** · **[image]**
+
+- **Added: a Replay page under Realtime.** An app that was offline can be sent the messages
+  it missed when it joins a private channel again. Realtime 2.190.20 stores the messages an
+  app sends with `persist` for up to 72 hours, and every message sent from the database.
+  The page sets who may join and replay, who may store, and on which channels, as row
+  security policies on `realtime.messages`. It has a switch that stops apps from storing
+  whatever other policies allow, lists the stored messages, and gives the code for an app.
+  Nothing can be stored by an app until you save the page. The app needs
+  `@supabase/supabase-js` 2.119.0 or newer. For now it covers the default project, as the
+  other Realtime pages do.
+
+**AI service** · **[config]**
+
+- **Updated: the AI service from 0.4.0 to 0.15.0**, the last version under Apache 2.0.
+  On first start it updates its own tables in the `ai` schema (about 20 seconds on a small
+  install). Agents, tools, knowledge bases, sources, workflows, orchestrations, sessions
+  and stored provider keys are kept.
+- **New: the AI tables are saved before they change.** A new one-off service,
+  `ai-backup`, writes the `ai` schema into the backups volume (folder `ai`, newest 5 kept)
+  whenever a start is about to change these tables: an update from the dashboard, a
+  redeploy or a plain `docker compose up -d`. The AI service and its worker wait for it.
+  If the backup cannot be made they keep waiting and change nothing, and the rest of the
+  server runs; the reason is in `docker logs default-ai-backup`.
+  `SOCKET_AI_SKIP_BACKUP=yes` turns the wait off.
+- 0.15.0 takes the service key only on its routes, and the SQL tool of an agent no
+  longer reads outside the tables it was given.
+- The first document indexed after the update downloads a tokenizer file from
+  `openaipublic.blob.core.windows.net`. A server without outbound access needs that
+  address allowed.
+- The worker's health check has more time, for slow servers.
+- **Going back.** The dashboard's updater puts the `ai` schema back by itself when an
+  update fails. By hand, 0.4.0 does not start on the updated tables. Either undo the
+  table changes with the newer image, which keeps what was added since:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker compose run --rm --no-deps --entrypoint flask project-api db downgrade 0026
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
+  or put the saved tables back, which returns them to the moment before the update:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker exec default-studio sh -c 'ls /app/backups/ai'
+  docker exec default-studio node apps/studio/provisioner/restore-schemas.mjs /app/backups/ai/<file> ai
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to
@@ -42,13 +333,101 @@ untested; the pins are validated together.
   creates the volume. A server that keeps an older compose file keeps the old token and
   the helper says so in its log.
 
+**Storage** · **[config]** **[image]**
+
+- **Added: old versions of files.** A bucket can keep the copy that was there when a file
+  is replaced or deleted. It is off until someone turns it on for a bucket: open the
+  bucket, then Edit bucket, Old versions and clean-up. Old copies are listed in the
+  preview of a file, deleted files in the same panel, and both can be brought back.
+  Old versions take room on the disk like any other file.
+- **Added: clean-up rules.** A bucket can remove old versions a number of days after they
+  were replaced, and always keep the newest few. There is no rule until someone saves
+  one, the dashboard shows first what it would remove, and the current copy of a file is
+  never removed.
+- Take the new `docker-compose.yml` together with the image. It adds the one-time service
+  `storage-prepare` and turns on Storage's background jobs, which it lists in the new
+  database schema `pgboss_v12`. Stored files are not touched. Projects that have a stack
+  of their own get this when they are created on this release or their containers are
+  replaced; until then the panel says that it is not available for them.
+
 **Studio** · **[image]**
 
+- **Added: data pipelines** (Database, Pipelines). A pipeline copies tables to another
+  Postgres, to ClickHouse or to a web address, and then sends every change moments after
+  it happens. It goes on by itself after a restart or a lost connection. Changes that wait
+  for a destination stay on the disk of your database, up to a limit you pick per pipeline.
+  To send to a place inside a private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`
+  and take the new `docker-compose.yml` **[config]**. See `docs/pipelines.md`.
 - **Changed: tables imported from a remote MySQL server belong to the service role only.**
   Importing used to give `anon` and `authenticated` full rights on the imported tables,
   which have no row security. New imports no longer do, and the next sync of an existing
   connector takes those rights away. To offer such a table to app users, publish a view
   or a function of your own with the checks you need.
+
+**Logs** · **[config]** and **[image]**: take the new `docker-compose.yml` together with
+the Studio image and run `docker compose up -d`. The update button does both.
+
+- **New: Observability > Logs shows what every service wrote.** Search the text, filter by
+  service (API gateway, database, Auth, Data API, Storage, Realtime, AI, dashboard) and by
+  level, see errors over time, watch live, and open a line to see its fields. A project
+  with a stack of its own sees its own services and its own gateway requests.
+- **A new service, `logs`** (VictoriaLogs, about 15 MB of memory, plus about 60 MB for the
+  collector inside the project helper). Lines are deleted after `SOCKET_LOG_RETENTION_DAYS`
+  (default 7) and never take more disk than `SOCKET_LOG_MAX_DISK` (default 2 GiB). They
+  live in the new `default_logs-data` volume and are not part of a backup.
+- **Keys, tokens and passwords are removed before a line is kept**, including every secret
+  from the server's own settings. Email and IP addresses stay readable unless
+  `SOCKET_LOG_HIDE_PERSONAL_DATA=true`. Only signed-in dashboard users can read logs; the
+  log service has no address outside the server.
+- **New: a metrics address for Grafana and Prometheus.** `GET /socket/v1/metrics` on the
+  API address answers in Prometheus format: processor, memory, disk, database size and
+  connections, and requests, errors and response time per service. It takes the service
+  key only, as `Authorization: Bearer <service key>`.
+- **New: send logs on to other tools.** Observability > Logs > "Send to other tools" takes
+  an address, a format (a JSON list over HTTP, or Grafana Loki) and the headers or user
+  name and password the tool wants. New lines follow every few seconds, without keys in
+  them; a tool that was down gets what it missed, up to a day back. Each destination can
+  be tested, paused and removed. Up to 10 per project.
+- **New: Observability > Issues, with alerts.** Every minute Socket checks its services
+  (stopped, unhealthy, restarting), disk, memory, database connections, backups,
+  certificates, waiting updates and errors in the logs, and lists what is wrong until it is
+  over. Alerts go to a webhook (Slack and Discord work as they are) or by email through the
+  server's mail service: one when a problem begins, one when it ends. Without either, the
+  page says that no alert can be sent. `SOCKET_HEALTH_CHECKS=off` turns the checks off.
+- The MCP `get_logs` tool now answers from the same logs. `SOCKET_LOGS=off` turns
+  collecting off.
+
+**Team logins** · **[image]**
+
+- **New: a login for each person.** An owner or administrator creates an invitation on
+  the organization's Team page and passes the link on; no email service is needed. The
+  invited person chooses a password and signs in with their email. Roles are Owner,
+  Administrator, Developer and Read-only, per organization, and the server checks them
+  on every request, whatever the page shows.
+- **The login in `.env` keeps working** and is the first owner. It cannot be removed or
+  demoted in the dashboard, so there is always a way in. Nobody is signed out by the
+  update. Scripts that send it as a `Basic` header work as before, unless you turn on
+  two-step sign-in for it.
+- **New: two-step sign-in** with an authenticator app, per login, under Account >
+  Security, with ten recovery codes. The form that was there before could not work and
+  is replaced.
+- **New: audit log.** Sign-ins, failed sign-ins, every change made through the dashboard,
+  refused requests, views of a project's keys, and SQL that changes something are
+  recorded with who, when and from which address, kept for 365 days. Organization
+  settings > Audit Logs (owners and administrators) and Account > Audit Logs (your own).
+- **New: `reset-dashboard-login.sh`** on the server lists the logins, turns two-step
+  sign-in off for one, or ends sessions, for when somebody is locked out. A forgotten
+  password of another person is replaced with a link from the Team page.
+- **Restoring a backup keeps today's logins.** Somebody you removed after the backup stays
+  out, and roles, passwords, two-step sign-in and access tokens stay as they are now. Open
+  invitation links end.
+- **Know the limits.** The first project shares its database with Socket itself. On it a
+  Developer reads along, and changing something, running SQL or seeing keys needs
+  Administrator. Projects with a stack of their own are open to their Developers. Give
+  Administrator in the organization that runs the server only to people you trust with the
+  server. Read-only members cannot run SQL or open rows, files and logs. Access tokens and
+  "Sign in with Socket" connections carry full rights and are for owners of the first
+  organization only. Roles apply to a whole organization, not to single projects.
 
 **Gateway** · **[config]**
 

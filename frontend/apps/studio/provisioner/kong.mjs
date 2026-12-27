@@ -1,6 +1,7 @@
 // Adds the routes and keys of project stacks to the gateway's configuration.
 // Pure functions: the text goes in, the text comes out.
 
+import { enabledServices } from './services/index.mjs'
 import { assertProjectAlias, assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
@@ -57,6 +58,40 @@ function assertKey(name, value) {
   return value
 }
 
+/** A key made in the dashboard: its text and the role of the token it stands for. */
+function assertDashboardKey(entry) {
+  const key = entry?.key
+  if (typeof key !== 'string' || !/^sb_(publishable|secret)_[A-Za-z0-9_-]{16,}$/.test(key)) {
+    throw new Error('A dashboard API key is not valid')
+  }
+  if (entry.role !== 'anon' && entry.role !== 'service') {
+    throw new Error('A dashboard API key has no valid role')
+  }
+  return { key, role: entry.role }
+}
+
+function credentials(keys) {
+  return keys.map((key) => `      - key: ${key}`).join('\n')
+}
+
+const KEYS_BEGIN = '-- socket-keys-begin'
+const KEYS_END = '-- socket-keys-end'
+
+/**
+ * The table the gateway's last plugin works from (volumes/api/kong.yml): per project the
+ * two signed tokens, whether they are still accepted as keys, and the dashboard keys.
+ * Every value was checked to hold no quote, so it is safe inside a Lua string.
+ */
+function keyTable(indent, entries) {
+  const lines = entries.map(({ ref, aliases, anon, service, legacy, keys }) => {
+    const known = keys.map(({ key, role }) => `['${key}'] = '${role}'`).join(', ')
+    const own = `${indent}P['${ref}'] = { anon = '${anon}', service = '${service}', legacy = ${legacy ? 'true' : 'false'}, keys = { ${known} } }`
+    // The IDs people gave the project are other addresses of the same project
+    return [own, ...(aliases ?? []).map((alias) => `${indent}P['${alias}'] = P['${ref}']`)].join('\n')
+  })
+  return [`${indent}local P = {}`, ...lines].join('\n')
+}
+
 function cors(origin, headers, exposed) {
   return `      - name: cors
         config:
@@ -72,16 +107,36 @@ ${list('            ', exposed)}
           max_age: 3600`
 }
 
-function keyAuth(ref) {
+const GRAPHQL_PROFILE = `      - name: request-transformer
+        config:
+          add:
+            headers:
+              - 'Content-Profile: graphql_public'`
+
+/**
+ * Lets a request through only with one of this project's own API keys.
+ * @param {string} ref
+ * @param {{serviceKeyOnly?: boolean, hideKey?: boolean}} [options]
+ */
+function keyAuth(ref, { serviceKeyOnly = false, hideKey = true } = {}) {
   return `      - name: key-auth
         config:
-          hide_credentials: true
+          hide_credentials: ${hideKey ? 'true' : 'false'}
       - name: acl
         config:
           hide_groups_header: true
           allow:
-            - p_${ref}_admin
-            - p_${ref}_anon`
+            - p_${ref}_admin${serviceKeyOnly ? '' : `\n            - p_${ref}_anon`}`
+}
+
+/** Sends the request on under another host name, for a service that reads the project from it. */
+function hostHeader(host) {
+  if (!/^[a-z0-9.-]+$/.test(host)) throw new Error('Not a host name')
+  return `      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - ${quote(`Host:${host}`)}`
 }
 
 /** What a browser may do with a file it opens from Storage. Same as the default route in kong.yml. */
@@ -110,22 +165,45 @@ export function readSignInGuard(baseYaml) {
   return match ? match[1] : ''
 }
 
-function service(ref, aliases, name, url, path, plugins) {
+/** Auth addresses that answer without an API key: [route name, path in Auth, path after /auth/v1]. */
+export const OPEN_AUTH_PATHS = [
+  ['jwks', '/.well-known/jwks.json', '/.well-known/jwks.json'],
+  [
+    'well-known-oauth',
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/oauth-authorization-server',
+  ],
+  ['well-known-openid', '/.well-known/openid-configuration', '/.well-known/openid-configuration'],
+  ['sso-acs', '/sso/saml/acs', '/sso/saml/acs'],
+  ['sso-metadata', '/sso/saml/metadata', '/sso/saml/metadata'],
+  // The consent addresses (/oauth/authorizations/...) stay behind the key
+  ['oauth-authorize', '/oauth/authorize', '/oauth/authorize$'],
+  ['oauth-token', '/oauth/token', '/oauth/token$'],
+  ['oauth-userinfo', '/oauth/userinfo', '/oauth/userinfo$'],
+  ['oauth-register', '/oauth/clients/register', '/oauth/clients/register$'],
+]
+
+/** One route of a project. `options.readTimeoutSeconds` lets it wait longer than Kong's 60 seconds. */
+export function service(ref, aliases, name, url, path, plugins, options = {}) {
   // The project's own ID first, then the IDs people gave it: all lead to the same service.
   // A path that ends in a dollar sign is a pattern and must be quoted.
   const paths = [ref, ...aliases]
     .map((id) => `/projects/${id}${path}`)
     .map((full) => `          - ${path.endsWith('$') ? quote(full) : full}`)
     .join('\n')
+  // Kong waits 60 seconds for an answer unless a route asks for longer
+  const seconds = Number(options.readTimeoutSeconds)
+  const timeout =
+    Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
+      ? `    read_timeout: ${seconds * 1000}\n`
+      : ''
   return `  - name: p-${ref}-${name}
     url: ${url}
-    routes:
+${timeout}    routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
-${paths}
-    plugins:
-${plugins.join('\n')}`
+${paths}${plugins.length ? `\n    plugins:\n${plugins.join('\n')}` : ''}`
 }
 
 /** Lets only the service key of the project through. */
@@ -140,6 +218,22 @@ function serviceKeyOnly(ref) {
             - p_${ref}_admin`
 }
 
+/**
+ * A read copy's own address. It answers what the project's Data API answers, with the same
+ * keys, and says where writes go instead of passing on one that can only fail.
+ */
+function readsOnly(target) {
+  return `      - name: pre-function
+        config:
+          access:
+            - |
+              local method = kong.request.get_method()
+              local path = kong.request.get_path()
+              if method == 'GET' or method == 'HEAD' or method == 'OPTIONS' then return end
+              if method == 'POST' and string.find(path, '/rest/v1/rpc/', 1, true) then return end
+              return kong.response.exit(405, { code = 'read_copy', message = 'This is a read copy. It answers reads only: send this request to ${target} instead.' })`
+}
+
 /** The cross-origin setting the default routes were started with. */
 export function readCorsOrigin(baseYaml) {
   const match = /^\s+origins:\s*\n\s+-\s*['"]?([^'"\n]+)['"]?\s*$/m.exec(baseYaml)
@@ -148,16 +242,30 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[]}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[], services?: Record<string, boolean>}[]} projects
+ * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
+ * @param {{ref: string, of: string}[]} [copies]  read copies and the project each is a copy of
  */
-export function mergeKongConfig(baseYaml, projects) {
-  if (!projects.length) return baseYaml
+export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
+  const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
+  const defaultLegacy = defaults.legacy !== false
+  if (!projects.length && !copies.length && !defaultKeys.length && defaultLegacy) return baseYaml
   const origin = readCorsOrigin(baseYaml)
   const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
   const acls = []
   const services = []
   const seen = new Set()
+  const table = []
+
+  // The default project's dashboard keys join the groups of its first two keys, so every
+  // route's own key check and access list keep deciding who gets in.
+  for (const role of ['anon', 'service']) {
+    const keys = defaultKeys.filter((entry) => entry.role === role).map((entry) => entry.key)
+    if (!keys.length) continue
+    consumers.push(`  - username: socket_keys_${role}\n    keyauth_credentials:\n${credentials(keys)}`)
+    acls.push(`  - consumer: socket_keys_${role}\n    group: ${role === 'service' ? 'admin' : 'anon'}`)
+  }
 
   for (const project of projects) {
     const ref = assertProjectRef(project.ref)
@@ -169,10 +277,22 @@ export function mergeKongConfig(baseYaml, projects) {
       seen.add(alias)
     }
     const names = projectNames(ref)
+    const anon = assertKey('anonKey', project.anonKey)
+    const serviceKey = assertKey('serviceKey', project.serviceKey)
+    const keys = (project.keys ?? []).map(assertDashboardKey)
+    const keysOf = (role) => keys.filter((entry) => entry.role === role).map((entry) => entry.key)
     consumers.push(
-      `  - username: p_${ref}_anon\n    keyauth_credentials:\n      - key: ${assertKey('anonKey', project.anonKey)}`,
-      `  - username: p_${ref}_service\n    keyauth_credentials:\n      - key: ${assertKey('serviceKey', project.serviceKey)}`
+      `  - username: p_${ref}_anon\n    keyauth_credentials:\n${credentials([anon, ...keysOf('anon')])}`,
+      `  - username: p_${ref}_service\n    keyauth_credentials:\n${credentials([serviceKey, ...keysOf('service')])}`
     )
+    table.push({
+      ref,
+      aliases,
+      anon,
+      service: serviceKey,
+      legacy: project.legacy !== false,
+      keys,
+    })
     acls.push(
       `  - consumer: p_${ref}_anon\n    group: p_${ref}_anon`,
       `  - consumer: p_${ref}_service\n    group: p_${ref}_admin`
@@ -221,15 +341,96 @@ export function mergeKongConfig(baseYaml, projects) {
         restCors,
         keyAuth(ref),
       ]),
+      // GraphQL is PostgREST's graphql function in the graphql_public schema. It answers once
+      // that schema is among the project's exposed schemas (Data API settings).
+      service(ref, aliases, 'graphql', `http://${names.rest}:3000/rpc/graphql`, '/graphql/v1', [
+        GRAPHQL_PROFILE,
+        restCors,
+        keyAuth(ref),
+      ]),
+      // Company SSO, public keys and the OAuth server are called by identity providers and
+      // other apps, which have no API key either. The same list as in volumes/api/kong.yml.
+      ...OPEN_AUTH_PATHS.map(([name, upstream, path]) =>
+        service(ref, aliases, `auth-${name}`, `http://${names.auth}:9999${upstream}`, `/auth/v1${path}`, [
+          authCors,
+        ])
+      ),
       // Storage checks the token itself, as it does for the default project
       service(ref, aliases, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),
         fileHeaders(),
       ])
     )
+    // The services switched on for this project add their own routes
+    const toolkit = {
+      ref,
+      route: (name, url, path, plugins, options) => service(ref, aliases, name, url, path, plugins, options),
+      cors: (headers = REST_HEADERS, exposed = ['Content-Length', 'Content-Range']) =>
+        cors(origin, headers, exposed),
+      keyAuth: (options) => keyAuth(ref, options),
+      hostHeader,
+    }
+    for (const item of enabledServices(project.services)) {
+      if (item.gateway) services.push(...item.gateway(toolkit))
+    }
+  }
+
+  // A copy is another address for reads of the same project: same keys, same groups
+  const publicId = (ref) => table.find((entry) => entry.ref === ref)?.aliases[0] ?? ref
+  const copiesOf = (ref) => copies.filter((copy) => copy.of === ref).map((copy) => assertProjectRef(copy.ref))
+  for (const { ref: copy, of } of copies) {
+    assertProjectRef(copy)
+    if (seen.has(copy)) throw new Error(`${copy} is listed twice`)
+    if (of !== 'default' && !seen.has(assertProjectRef(of))) throw new Error(`There is no project ${of} for the copy ${copy}`)
+    seen.add(copy)
+    const { rest } = projectNames(copy)
+    const group = (kind) => (of === 'default' ? kind : `p_${of}_${kind}`)
+    const plugins = (groups) => [
+      readsOnly(of === 'default' ? '/rest/v1' : `/projects/${publicId(of)}/rest/v1`),
+      cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range', 'Content-Profile']),
+      `      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+${groups.map((kind) => `            - ${group(kind)}`).join('\n')}`,
+    ]
+    services.push(
+      service(copy, [], 'rest-root', `http://${rest}:3000`, '/rest/v1/?$', plugins(['admin'])),
+      service(copy, [], 'rest', `http://${rest}:3000`, '/rest/v1', plugins(['admin', 'anon']))
+    )
   }
 
   let merged = baseYaml
+
+  // The key table of the last plugin. A gateway file from before that plugin has no
+  // markers: project routes still work there, dashboard keys cannot.
+  const begin = merged.indexOf(KEYS_BEGIN)
+  const end = merged.indexOf(KEYS_END)
+  if (begin !== -1 && end > begin) {
+    const lineStart = merged.lastIndexOf('\n', begin) + 1
+    const indent = merged.slice(lineStart, begin)
+    const current = merged.slice(begin, end)
+    const read = (name) => new RegExp(`${name} = '([A-Za-z0-9._-]*)'`).exec(current)?.[1] ?? ''
+    const entries = [
+      {
+        ref: 'default',
+        anon: read('anon'),
+        service: read('service'),
+        legacy: defaultLegacy,
+        keys: defaultKeys,
+        aliases: copiesOf('default'),
+      },
+      ...table.map((entry) => ({ ...entry, aliases: [...entry.aliases, ...copiesOf(entry.ref)] })),
+    ]
+    merged = `${merged.slice(0, begin)}${KEYS_BEGIN}\n${keyTable(indent, entries)}\n${indent}${merged.slice(end)}`
+  } else if (defaultKeys.length || !defaultLegacy || table.some((entry) => entry.keys.length || !entry.legacy)) {
+    throw new Error(
+      'The gateway configuration is from before API keys could be made in the dashboard. Update volumes/api/kong.yml to the current release.'
+    )
+  }
   for (const [key, items] of [
     ['consumers', consumers],
     ['acls', acls],
@@ -238,7 +439,7 @@ export function mergeKongConfig(baseYaml, projects) {
     const pattern = new RegExp(`^${key}:[ \\t]*$`, 'm')
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
     // A function, so that a dollar sign in the new text is not read as a replacement pattern
-    merged = merged.replace(pattern, () => `${key}:\n${items.join('\n')}`)
+    if (items.length) merged = merged.replace(pattern, () => `${key}:\n${items.join('\n')}`)
   }
   return merged
 }

@@ -11,14 +11,16 @@ import { explainImportError } from '@/lib/api/self-hosted/import-error'
 import {
   DASHBOARD_SESSION_COOKIE,
   FOREIGN_WRITE_MESSAGE,
-  hasValidDashboardCredentials,
-  hasValidDashboardSession,
   isDashboardAuthEnabled,
   isForeignWrite,
   writeSourceOf,
 } from '@/lib/api/self-hosted/dashboard-auth'
-import { callerAddresses, guardedLogin, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
+import { callerAddresses, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
 import { restoreFile } from '@/lib/api/self-hosted/pg-tools'
+import { decide, needOf } from '@/lib/api/self-hosted/team/access-rules'
+import { recordAudit } from '@/lib/api/self-hosted/team/audit'
+import { resolveCaller } from '@/lib/api/self-hosted/team/resolve'
+import { roleName } from '@/lib/api/self-hosted/team/roles'
 
 // The body is the file itself, streamed to disk
 export const config = { api: { bodyParser: false } }
@@ -28,17 +30,22 @@ export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, re
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   // proxy.ts does this for all other routes, but it cannot pass on large bodies
   if (isDashboardAuthEnabled()) {
-    let isSignedIn = hasValidDashboardSession(req.cookies[DASHBOARD_SESSION_COOKIE])
-    const authorization = String(req.headers.authorization ?? '')
-    if (!isSignedIn && /^Basic\s/i.test(authorization)) {
-      const check = guardedLogin(
-        callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress),
-        () => hasValidDashboardCredentials(authorization)
-      )
-      if (check === 'locked') return res.status(429).json({ error: { message: LOCKED_MESSAGE } })
-      isSignedIn = check === 'ok'
+    const pathname = (req.url ?? '').split('?')[0]
+    const addresses = callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress)
+    const resolved = await resolveCaller({
+      session: req.cookies[DASHBOARD_SESSION_COOKIE],
+      authorization: String(req.headers.authorization ?? ''),
+      addresses,
+    })
+    if (resolved.kind === 'locked') {
+      return res.status(429).json({ error: { message: LOCKED_MESSAGE } })
     }
-    if (!isSignedIn) return res.status(401).json({ error: { message: 'Unauthorized' } })
+    if (resolved.kind === 'unavailable') {
+      return res.status(503).json({ error: { message: 'The database is not answering' } })
+    }
+    if (resolved.kind === 'none') {
+      return res.status(401).json({ error: { message: resolved.reason ?? 'Unauthorized' } })
+    }
 
     const header = (name: string) => {
       const value = req.headers[name]
@@ -46,6 +53,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
     if (isForeignWrite(writeSourceOf(req.method, header))) {
       return res.status(403).json({ error: { message: FOREIGN_WRITE_MESSAGE } })
+    }
+
+    // The same role check the proxy makes for every other route
+    const { caller, directory } = resolved
+    const decision = decide(caller, needOf(req.method ?? 'POST', pathname), directory)
+    recordAudit({
+      actorId: caller.id,
+      actorEmail: caller.email || null,
+      actorRole: decision.role ? roleName(decision.role) : null,
+      action: 'database.import',
+      method: req.method,
+      path: pathname,
+      status: decision.allowed ? null : decision.status,
+      organizationId: decision.organizationId ?? null,
+      projectRef: decision.projectRef ?? null,
+      ip: addresses.claimed,
+      detail: decision.allowed ? {} : { refused: decision.message },
+    })
+    if (!decision.allowed) {
+      return res.status(decision.status).json({ error: { message: decision.message } })
     }
   }
 

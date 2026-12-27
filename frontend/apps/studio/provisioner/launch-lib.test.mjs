@@ -5,7 +5,9 @@ import {
   backupName,
   buildEnvFile,
   buildSecrets,
+  helperTokenFile,
   ignoredSecrets,
+  isHelperSecret,
   isPortConflict,
   knownSettings,
   nextGatewayPorts,
@@ -158,6 +160,12 @@ describe('an install that exists', () => {
     expect(changes).toEqual({ SMTP_HOST: 'mail.example.com' })
   })
 
+  it('never changes the Postgres version of a server that has data', () => {
+    const exampleText = `${EXAMPLE}SOCKET_POSTGRES=17\n`
+    const environment = { SOCKET_POSTGRES: '17' }
+    expect(settingsToApply({ exampleText, envText, environment })).toEqual({})
+  })
+
   it('reports the secrets it did not use', () => {
     expect(
       ignoredSecrets({
@@ -212,5 +220,25 @@ describe('small helpers', () => {
     const [head, body] = response.split('\r\n\r\n')
     expect(head).toContain(`Content-Length: ${Buffer.byteLength(body)}`)
     expect(waitingResponse({ error: 'no' })).toContain('Socket could not start')
+  })
+})
+
+describe('the secret of the project helper', () => {
+  it('finds the file of a helper that has a secret of its own', () => {
+    const containerEnv = ['PATH=/usr/bin', 'SOCKET_PROVISIONER_TOKEN_FILE=/run/socket-helper/token']
+    expect(helperTokenFile(containerEnv)).toBe('/run/socket-helper/token')
+  })
+
+  it('falls back to the older token when the helper names no file', () => {
+    expect(helperTokenFile(['PATH=/usr/bin', 'JWT_SECRET=x'])).toBeNull()
+    expect(helperTokenFile(['SOCKET_PROVISIONER_TOKEN_FILE='])).toBeNull()
+    expect(helperTokenFile(['SOCKET_PROVISIONER_TOKEN_FILE=token'])).toBeNull()
+    expect(helperTokenFile(undefined)).toBeNull()
+  })
+
+  it('accepts only what the helper writes', () => {
+    expect(isHelperSecret('a'.repeat(64))).toBe(true)
+    expect(isHelperSecret('cat: /run/socket-helper/token: No such file or directory')).toBe(false)
+    expect(isHelperSecret('')).toBe(false)
   })
 })

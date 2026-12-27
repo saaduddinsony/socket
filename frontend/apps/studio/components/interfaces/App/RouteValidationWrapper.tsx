@@ -71,9 +71,13 @@ export const RouteValidationWrapper = ({ children }: PropsWithChildren<{}>) => {
 
       // Self-hosted: every install starts with the slug default-org-slug, and old links keep using it
       // after the first organization was given another one. Send those to the current address.
-      const firstOrg = organizations.find((org) => org.id === 1)
-      if (!isValidOrg && !IS_PLATFORM && slug === 'default-org-slug' && firstOrg) {
-        router.replace(router.asPath.replace(`/org/${slug}`, `/org/${firstOrg.slug}`))
+      // The same goes for any slug an organization had before.
+      const movedOrg =
+        organizations.find((org) =>
+          (org as { previous_slugs?: string[] }).previous_slugs?.includes(slug)
+        ) ?? (slug === 'default-org-slug' ? organizations.find((org) => org.id === 1) : undefined)
+      if (!isValidOrg && !IS_PLATFORM && movedOrg) {
+        router.replace(router.asPath.replace(`/org/${slug}`, `/org/${movedOrg.slug}`))
         return
       }
 

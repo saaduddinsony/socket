@@ -29,6 +29,7 @@ import z from 'zod'
 
 import { useProfileIdentitiesQuery } from '@/data/profile/profile-identities-query'
 import { useProfileUpdateMutation } from '@/data/profile/profile-update-mutation'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useProfile } from '@/lib/profile'
 import type { FormSchema } from '@/types'
 
@@ -133,9 +134,11 @@ export const ProfileInformation = () => {
                     <FormItemLayout
                       label="Primary email"
                       description={
-                        profile?.is_sso_user
-                          ? 'Managed by your SSO provider and cannot be changed here'
-                          : 'Used for account notifications'
+                        !IS_PLATFORM
+                          ? 'The address you sign in with. It cannot be changed here.'
+                          : profile?.is_sso_user
+                            ? 'Managed by your SSO provider and cannot be changed here'
+                            : 'Used for account notifications'
                       }
                       layout="flex-row-reverse"
                     >
@@ -144,7 +147,7 @@ export const ProfileInformation = () => {
                           <Select_Shadcn_
                             value={field.value}
                             onValueChange={field.onChange}
-                            disabled={profile?.is_sso_user}
+                            disabled={profile?.is_sso_user || !IS_PLATFORM}
                           >
                             <SelectTrigger_Shadcn_ className="col-span-8 w-full">
                               <SelectValue_Shadcn_ placeholder="Select primary email" />

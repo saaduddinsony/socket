@@ -41,7 +41,8 @@ export function McpConfigPanel({
   isPlatform,
   apiUrl,
 }: McpConfigPanelProps) {
-  const [readonly, setReadonly] = useState(false)
+  // Self-hosted starts read only: the server does too, and writing has to be asked for
+  const [readonly, setReadonly] = useState(!isPlatform)
   const [selectedFeatures, setSelectedFeatures] = useState<string[]>([])
   const [selectedClient, setSelectedClient] = useState(initialSelectedClient ?? MCP_CLIENTS[0])
 
@@ -113,13 +114,24 @@ export function McpConfigPanel({
           <Separator />
           <div className={cn(innerPanelSpacing, 'space-y-2 text-sm text-foreground-light')}>
             <p>
-              Send your service role key, or a personal access token from your account settings, as{' '}
-              <code>Authorization: Bearer</code>. Replace <code>{MCP_KEY_PLACEHOLDER}</code> below
-              with it. The key gives full access to your database, so do not commit it.
+              <strong>By signing in.</strong> Give the tool the server URL above and nothing else:
+              remove the <code>Authorization</code> header from the configuration below. The tool
+              opens this dashboard, you sign in, and a page asks whether to let it into this
+              project. In Claude on the web or desktop, add a custom connector with the server URL
+              and leave the other fields empty. This needs an <code>https://</code> address.
+              Connected apps are listed under Account, Access Tokens.
             </p>
             <p>
-              In Claude on the web or desktop, add a custom connector with the server URL above,
-              choose <strong>API key</strong> as the sign-in method and paste the key.
+              <strong>With a key.</strong> Send an access token as{' '}
+              <code>Authorization: Bearer</code>. Create one under Account, Access Tokens: it can be
+              limited to this project and to reading, and you can revoke it at any time. Replace{' '}
+              <code>{MCP_KEY_PLACEHOLDER}</code> below with it, and do not commit it. The service
+              role key of this project also works, with full access to its database.
+            </p>
+            <p>
+              Either way the server only reads unless you turn Read-only off above. Then a token
+              must be one that may write, and an app that signs in writes only if you choose
+              <strong>Read and write</strong> when you approve it.
             </p>
           </div>
         </div>

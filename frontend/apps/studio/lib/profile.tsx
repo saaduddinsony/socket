@@ -43,7 +43,8 @@ export const ProfileProvider = ({ children }: PropsWithChildren<{}>) => {
   const { hasAccepted } = useConsentState()
   const router = useRouter()
   const signOut = useSignOut()
-  const isSelfHostedSignIn = !IS_PLATFORM && router.pathname === '/sign-in'
+  // ...and an invitation is opened by someone who has no login yet
+  const isSelfHostedSignIn = !IS_PLATFORM && ['/sign-in', '/join'].includes(router.pathname)
 
   const { mutate: sendEvent } = useSendEventMutation()
   const { mutate: createProfile, isPending: isCreatingProfile } = useProfileCreateMutation({

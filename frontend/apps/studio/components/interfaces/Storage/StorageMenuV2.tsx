@@ -1,31 +1,25 @@
 import { IS_PLATFORM, useParams } from 'common'
 import Link from 'next/link'
+import { useRouter } from 'next/router'
 import { Badge, Menu } from 'ui'
 
 import { BUCKET_TYPES } from './Storage.constants'
 import { useStorageV2Page } from './Storage.utils'
-import {
-  useIsAnalyticsBucketsEnabled,
-  useIsVectorBucketsEnabled,
-} from '@/data/config/project-storage-config-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 
 export const StorageMenuV2 = () => {
   const { ref } = useParams()
   const page = useStorageV2Page()
+  const isSettingsPage = useRouter().pathname.endsWith('/storage/files/settings')
 
   const { storageAnalytics, storageVectors } = useIsFeatureEnabled([
     'storage:analytics',
     'storage:vectors',
   ])
 
-  const isAnalyticsBucketsEnabled = useIsAnalyticsBucketsEnabled({ projectRef: ref })
-  const isVectorBucketsEnabled = useIsVectorBucketsEnabled({ projectRef: ref })
-
   const bucketTypes = Object.entries(BUCKET_TYPES).filter(([key]) => {
-    // Analytics and Vectors — gated: needs Supabase cloud features
-    if (key === 'analytics') return false
-    if (key === 'vectors') return false
+    if (key === 'analytics') return storageAnalytics
+    if (key === 'vectors') return storageVectors
     return true
   })
 
@@ -36,18 +30,11 @@ export const StorageMenuV2 = () => {
           <Menu.Group title={<span className="uppercase font-mono">Manage</span>} />
 
           {bucketTypes.map(([type, config]) => {
-            const isSelected = page === type
-            const isAlphaEnabled =
-              (type === 'analytics' && isAnalyticsBucketsEnabled) ||
-              (type === 'vectors' && isVectorBucketsEnabled)
-
+            const isSelected = page === type && !isSettingsPage
             return (
               <Link key={type} href={`/project/${ref}/storage/${type}`}>
                 <Menu.Item rounded active={isSelected}>
-                  <div className="flex items-center justify-between">
-                    <p className="truncate">{config.displayName}</p>
-                    {isAlphaEnabled && <Badge variant="success">New</Badge>}
-                  </div>
+                  <p className="truncate">{config.displayName}</p>
                 </Menu.Item>
               </Link>
             )
@@ -56,6 +43,11 @@ export const StorageMenuV2 = () => {
 
         <div className="md:mx-3">
           <Menu.Group title={<span className="uppercase font-mono">Configuration</span>} />
+          <Link href={`/project/${ref}/storage/files/settings`}>
+            <Menu.Item rounded active={isSettingsPage}>
+              <p className="truncate">Settings</p>
+            </Menu.Item>
+          </Link>
           <Link href={`/project/${ref}/storage/s3`}>
             <Menu.Item rounded active={page === 's3'}>
               <div className="flex items-center justify-between">

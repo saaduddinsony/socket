@@ -2,14 +2,22 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, readSignInGuard } from './kong.mjs'
+import { acceptPlan, PlanError } from '../cluster/projects.mjs'
+
+import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, readSignInGuard, service } from './kong.mjs'
 import {
+  assertRestartableService,
   assertProjectRef,
   buildProjectContainers,
+  initScriptsCommand,
+  buildRelayContainer,
   maxProjects,
   projectNames,
   projectRefsFromContainerNames,
   projectVolumes,
+  STORAGE_INIT_FILE,
+  STORAGE_PREPARE_SQL,
+  storageInitScript,
 } from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
@@ -59,6 +67,8 @@ const base = {
       'API_EXTERNAL_URL=https://api.example.com',
       'GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:default-password@db:5432/postgres',
       'GOTRUE_JWT_SECRET=default-secret',
+      'GOTRUE_JWT_ISSUER=https://api.example.com/auth/v1',
+      'GOTRUE_SAML_EXTERNAL_URL=https://api.example.com/auth/v1',
       'GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI=https://api.example.com/auth/v1/callback',
       'GOTRUE_SITE_URL=https://app.example.com',
     ],
@@ -87,6 +97,9 @@ const base = {
     'DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres',
     'ENABLE_IMAGE_TRANSFORMATION=true',
     'FILE_STORAGE_BACKEND_PATH=/var/lib/storage',
+    'VECTOR_ENABLED=true',
+    'VECTOR_DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public',
+    'ICEBERG_ENABLED=true',
   ]),
 }
 
@@ -178,6 +191,14 @@ describe('buildProjectContainers', () => {
       `postgres://supabase_auth_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`
     )
     expect(env(auth).API_EXTERNAL_URL).toBe('https://api.example.com/projects/acmeshop')
+    // even when the default Auth names its own address in them
+    for (const key of [
+      'GOTRUE_JWT_ISSUER',
+      'GOTRUE_SAML_EXTERNAL_URL',
+      'GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL',
+    ]) {
+      expect(env(auth)[key], key).toBe('https://api.example.com/projects/acmeshop/auth/v1')
+    }
     expect(env(auth).GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI).toBe(
       'https://api.example.com/projects/acmeshop/auth/v1/callback'
     )
@@ -193,6 +214,48 @@ describe('buildProjectContainers', () => {
     expect(env(storage).AUTH_JWT_SECRET).toBe(secrets.jwtSecret)
     expect(env(storage).ENABLE_IMAGE_TRANSFORMATION).toBe('false')
     expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
+  })
+
+  it("keeps vector buckets in the project's own database", () => {
+    const storage = build()[3]
+    expect(env(storage).VECTOR_DATABASE_URL).toBe(
+      `postgres://supabase_storage_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public`
+    )
+    expect(JSON.stringify(storage.body)).not.toContain('default-password')
+  })
+
+  it('gives Storage the catalog of analytics buckets to read, and the start command that loads it', () => {
+    const cmd = ['node', '--import', 'data:text/javascript,1', 'dist/start/server.js']
+    const storage = build({
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Config: { ...base.storage.Config, Cmd: cmd },
+          Mounts: [
+            {
+              Type: 'volume',
+              Name: 'socket-storage',
+              Destination: '/var/lib/storage',
+            },
+            {
+              Type: 'volume',
+              Name: 'default_default_storage-catalog',
+              Destination: '/opt/socket',
+            },
+          ],
+        },
+      },
+    })[3]
+    expect(storage.body.HostConfig.Binds).toEqual([
+      'socket-acmeshop-storage-data:/var/lib/storage',
+      'default_default_storage-catalog:/opt/socket:ro',
+    ])
+    expect(storage.body.Cmd).toEqual(cmd)
+  })
+
+  it('prepares a database for Storage with statements that can run again', () => {
+    for (const sql of STORAGE_PREPARE_SQL) expect(sql).toMatch(/^CREATE \w+ IF NOT EXISTS |^GRANT |GRANT CREATE ON DATABASE %I/)
   })
 
   it('refuses weak secrets and a database too small to start', () => {
@@ -234,6 +297,22 @@ services:
             - 'https://app.example.com'
 `
 
+describe('a route of a project', () => {
+  it('waits as long as Kong does unless it asks for longer', () => {
+    const plain = service('abcdefghijklmnopqrst', [], 'rest', 'http://x:3000', '/rest/v1', [])
+    expect(plain).not.toContain('read_timeout')
+    const slow = service('abcdefghijklmnopqrst', [], 'functions', 'http://x:9000', '/functions/v1/', [], {
+      readTimeoutSeconds: 160,
+    })
+    expect(slow).toContain('    url: http://x:9000\n    read_timeout: 160000\n    routes:')
+    for (const bad of [0, -5, 1.5, 'abc', 99999]) {
+      expect(
+        service('abcdefghijklmnopqrst', [], 'x', 'http://x', '/x', [], { readTimeoutSeconds: bad })
+      ).not.toContain('read_timeout')
+    }
+  })
+})
+
 describe('mergeKongConfig', () => {
   const project = {
     ref: 'acmeshop',
@@ -257,6 +336,11 @@ describe('mergeKongConfig', () => {
     expect(merged).toContain('          - /projects/acmeshop/rest/v1\n')
     expect(merged).toContain('          - /projects/acmeshop/auth/v1/verify\n')
     expect(merged).toContain('          - /projects/acmeshop/storage/v1\n')
+    // GraphQL goes to the project's own PostgREST, with the schema header and the key check
+    const graphql = merged.slice(merged.indexOf('- name: p-acmeshop-graphql'))
+    expect(graphql).toContain('    url: http://socket-acmeshop-rest:3000/rpc/graphql\n')
+    expect(graphql).toContain('          - /projects/acmeshop/graphql/v1\n')
+    expect(graphql.slice(0, graphql.indexOf('- name: p-acmeshop-storage'))).toContain('name: key-auth')
     // each top-level section still appears once
     for (const key of ['consumers', 'acls', 'services']) {
       expect(merged.match(new RegExp(`^${key}:`, 'gm'))).toHaveLength(1)
@@ -314,6 +398,26 @@ describe('mergeKongConfig', () => {
     expect(FILE_CONTENT_POLICY).toContain("form-action 'none'")
     // only the storage route gets them
     expect(merged.match(/Content-Security-Policy/g)).toHaveLength(1)
+  })
+
+  it('opens the Auth addresses that providers and other apps call without a key', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    for (const [name, path] of [
+      ['callback', '/auth/v1/callback'],
+      ['sso-acs', '/auth/v1/sso/saml/acs'],
+      ['well-known-oauth', '/auth/v1/.well-known/oauth-authorization-server'],
+      ['oauth-token', '/auth/v1/oauth/token$'],
+    ]) {
+      const start = merged.indexOf(`- name: p-acmeshop-auth-${name}\n`)
+      expect(start, name).toBeGreaterThan(-1)
+      const route = merged.slice(start, merged.indexOf('\n  - name: p-acmeshop-', start + 1))
+      // A path that ends in a dollar sign is a pattern, and is quoted
+      const full = `/projects/acmeshop${path}`
+      expect(route).toContain(`- ${full.endsWith('$') ? `'${full}'` : full}\n`)
+      expect(route).not.toContain('key-auth')
+    }
+    // Consent is given by a signed-in user, so it stays behind the key
+    expect(merged).not.toContain('/oauth/authorizations')
   })
 
   it('uses the cross-origin setting of the default routes', () => {
@@ -386,5 +490,216 @@ describe('the limit on the number of projects', () => {
         '/socket-UPPER-db',
       ])
     ).toEqual(['aaaaaaaa', 'bbbbbbbb'])
+  })
+})
+
+describe('starting a service again', () => {
+  it('takes a service of the default stack from a fixed list', () => {
+    expect(assertRestartableService('storage')).toBe('storage')
+    expect(assertRestartableService('realtime')).toBe('realtime')
+  })
+
+  it('refuses everything else, so a request can never name a container', () => {
+    for (const name of ['db', 'provisioner', 'default-storage', '../storage', '', undefined]) {
+      expect(() => assertRestartableService(name), String(name)).toThrow(/Only these services/)
+    }
+  })
+})
+
+describe('mergeKongConfig with API keys made in the dashboard', () => {
+  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+  const publishable = `sb_publishable_${'a'.repeat(32)}`
+  const secret = `sb_secret_${'b'.repeat(32)}`
+  const WITH_PLUGIN = `${KONG}
+plugins:
+  - name: post-function
+    config:
+      access:
+        - |
+          -- socket-keys-begin
+          local P = { default = { anon = 'default-anon-key.x', service = 'default-service-key.y', legacy = ('' ~= 'off'), keys = {} } }
+          -- socket-keys-end
+          local p = P['default']
+  - name: prometheus
+`
+
+  it('lets a default project key into the group of the key it stands for', () => {
+    const merged = mergeKongConfig(WITH_PLUGIN, [], {
+      keys: [
+        { key: publishable, role: 'anon' },
+        { key: secret, role: 'service' },
+      ],
+    })
+    expect(merged).toContain(
+      `  - username: socket_keys_anon\n    keyauth_credentials:\n      - key: ${publishable}\n`
+    )
+    expect(merged).toContain('  - consumer: socket_keys_anon\n    group: anon')
+    // Only the secret key reaches the routes that take the service key only
+    expect(merged).toContain('  - consumer: socket_keys_service\n    group: admin')
+    expect(merged).not.toContain(`socket_keys_anon\n    group: admin`)
+  })
+
+  it('writes the key table between the markers and keeps the code after it', () => {
+    const merged = mergeKongConfig(
+      WITH_PLUGIN,
+      [{ ...project, legacy: false, keys: [{ key: secret, role: 'service' }] }],
+      { legacy: true, keys: [{ key: publishable, role: 'anon' }] }
+    )
+    const table = merged.slice(
+      merged.indexOf('-- socket-keys-begin'),
+      merged.indexOf('-- socket-keys-end')
+    )
+    expect(table).toContain(
+      `P['default'] = { anon = 'default-anon-key.x', service = 'default-service-key.y', legacy = true, keys = { ['${publishable}'] = 'anon' } }`
+    )
+    expect(table).toContain(
+      `P['acmeshop'] = { anon = '${secrets.anonKey}', service = '${secrets.serviceKey}', legacy = false, keys = { ['${secret}'] = 'service' } }`
+    )
+    expect(merged).toContain("          -- socket-keys-end\n          local p = P['default']\n")
+    expect(merged.trimEnd().endsWith('- name: prometheus')).toBe(true)
+    // The project's own key joins the project's own consumer, never a default one
+    expect(merged).toContain(`      - key: ${secrets.serviceKey}\n      - key: ${secret}\n`)
+    expect(merged).not.toContain('socket_keys_service')
+  })
+
+  it('records that the first keys of the default project were turned off', () => {
+    const merged = mergeKongConfig(WITH_PLUGIN, [], {
+      legacy: false,
+      keys: [{ key: publishable, role: 'anon' }],
+    })
+    expect(merged).toContain("P['default'] = { anon = 'default-anon-key.x'")
+    expect(merged).toContain('legacy = false')
+  })
+
+  it('refuses a key that could break out of the configuration', () => {
+    for (const key of ["sb_secret_abc' or 1", 'sb_secret_short', 'header.payload.signature-of-a-signed-token']) {
+      expect(() => mergeKongConfig(WITH_PLUGIN, [], { keys: [{ key, role: 'service' }] })).toThrow()
+    }
+    expect(() =>
+      mergeKongConfig(WITH_PLUGIN, [], { keys: [{ key: secret, role: 'admin' }] })
+    ).toThrow()
+  })
+
+  it('knows a project by the IDs people gave it too', () => {
+    const merged = mergeKongConfig(
+      WITH_PLUGIN,
+      [{ ...project, aliases: ['acme-shop'], keys: [{ key: publishable, role: 'anon' }] }],
+      {}
+    )
+    expect(merged).toContain("P['acme-shop'] = P['acmeshop']")
+    expect(merged).toContain('/projects/acme-shop/graphql/v1')
+  })
+
+  it('says so when the gateway file is from before dashboard keys', () => {
+    expect(() =>
+      mergeKongConfig(KONG, [], { keys: [{ key: publishable, role: 'anon' }] })
+    ).toThrow(/before API keys/)
+    // Project routes alone still work on such a file
+    expect(mergeKongConfig(KONG, [project])).toContain('/projects/acmeshop/rest/v1')
+  })
+})
+
+describe('a plan for a joined server', () => {
+  const initFiles = Buffer.from('tar').toString('base64')
+
+  it('is accepted by the joined server as built', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    const accepted = acceptPlan({ ref: 'acmeshop', containers, initFiles })
+    expect(accepted.containers.map((item) => item.role).sort()).toEqual(['auth', 'db', 'rest', 'storage'])
+  })
+
+  it('names no folder of the main server', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    for (const item of containers) {
+      for (const bind of item.body.HostConfig?.Binds ?? []) {
+        expect(bind.startsWith('socket-acmeshop-')).toBe(true)
+      }
+    }
+    expect(JSON.stringify(containers)).not.toContain('/srv/socket')
+  })
+
+  it('runs Storage without the catalog of analytics buckets, which is on the main server', () => {
+    const storage = build({
+      remote: true,
+      network: 'unused',
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Mounts: [
+            ...(base.storage.Mounts ?? []),
+            { Type: 'volume', Name: 'default_storage-catalog', Destination: '/opt/socket' },
+          ],
+        },
+      },
+    }).find((item) => item.role === 'storage')
+    expect(storage.body.HostConfig.Binds.join()).not.toContain('/opt/socket')
+    expect(storage.body.Env).toContain('ICEBERG_ENABLED=false')
+  })
+
+  it('prepares the database for Storage with statements that cannot stop its start', () => {
+    const [first, ...rest] = storageInitScript().trim().split('\n')
+    expect(first).toBe('\\set ON_ERROR_STOP off')
+    expect(rest).toEqual(STORAGE_PREPARE_SQL.map((sql) => `${sql};`))
+    expect(STORAGE_INIT_FILE).toMatch(/^migrations\/[^/]+\.sql$/)
+  })
+
+  it('is refused when a host folder is added to it', () => {
+    const containers = build({ remote: true, network: 'unused' })
+    containers[0].body.HostConfig.Binds = [...(containers[0].body.HostConfig.Binds ?? []), '/:/host']
+    expect(() => acceptPlan({ ref: 'acmeshop', containers, initFiles })).toThrow(PlanError)
+  })
+})
+
+describe('the stand-in for a project on a joined server', () => {
+  const relay = () =>
+    buildRelayContainer({
+      ref: 'acmeshop',
+      serverId: 'srv_0123456789ab',
+      token: 'a'.repeat(64),
+      image: 'studio:1',
+      network: 'default-network',
+    })
+
+  it('answers under the names of the project services and holds no privileges', () => {
+    const { name, body } = relay()
+    expect(name).toBe('socket-acmeshop-relay')
+    expect(body.NetworkingConfig.EndpointsConfig['default-network'].Aliases).toEqual([
+      'socket-acmeshop-db',
+      'socket-acmeshop-auth',
+      'socket-acmeshop-rest',
+      'socket-acmeshop-storage',
+    ])
+    expect(body.HostConfig.CapDrop).toEqual(['ALL'])
+    expect(body.HostConfig.ReadonlyRootfs).toBe(true)
+    expect(body.HostConfig.Binds).toBeUndefined()
+  })
+
+  it('refuses a server id or token of the wrong shape', () => {
+    expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'main; rm', token: 'a'.repeat(64) })).toThrow()
+    expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'srv_0123456789ab', token: 'x' })).toThrow()
+  })
+})
+
+describe('the start scripts of a database on a joined server', () => {
+  const bind = (Destination, Type = 'bind') => ({ Type, Source: '/somewhere', Destination })
+  const folder = '/docker-entrypoint-initdb.d'
+  const db = {
+    Mounts: [
+      bind(`${folder}/init-scripts/099-jwt.sql`),
+      bind(`${folder}/init-scripts/100-ai-schema.sql`),
+      bind(`${folder}/migrations/99-realtime.sql`),
+      bind('/var/lib/postgresql/data', 'volume'),
+    ],
+  }
+
+  it("are Socket's own only: the others come with the image, which can be another version", () => {
+    const [, , command] = initScriptsCommand(db)
+    expect(command).toContain(
+      'tar -c -C /docker-entrypoint-initdb.d/ init-scripts/099-jwt.sql migrations/99-realtime.sql |'
+    )
+    expect(() => initScriptsCommand({ Mounts: [] })).toThrow('no start scripts')
+    const odd = { Mounts: [bind(`${folder}/a b;c.sql`)] }
+    expect(() => initScriptsCommand(odd)).toThrow('Not a start script')
   })
 })

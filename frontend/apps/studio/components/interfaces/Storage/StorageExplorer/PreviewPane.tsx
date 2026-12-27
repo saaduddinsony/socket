@@ -11,13 +11,14 @@ import {
   DropdownMenuTrigger,
 } from 'ui'
 
+import { FileVersionList } from '../FileVersions/FileVersionList'
 import { URL_EXPIRY_DURATION } from '../Storage.constants'
 import { StorageItem } from '../Storage.types'
 import { useCopyUrl } from './useCopyUrl'
 import { useFetchFileUrlQuery } from './useFetchFileUrlQuery'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
-import { BASE_PATH } from '@/lib/constants'
+import { BASE_PATH, IS_PLATFORM } from '@/lib/constants'
 import { formatBytes } from '@/lib/helpers'
 import { useStorageExplorerStateSnapshot } from '@/state/storage-explorer'
 
@@ -275,6 +276,8 @@ export const PreviewPane = () => {
           >
             Delete file
           </ButtonTooltip>
+
+          {!IS_PLATFORM && file.path && !file.isCorrupted && <FileVersionList path={file.path} />}
         </div>
       </div>
     </Transition>

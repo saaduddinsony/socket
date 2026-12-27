@@ -5,6 +5,7 @@ import { useForm, type SubmitHandler } from 'react-hook-form'
 import { toast } from 'sonner'
 import {
   Button,
+  Checkbox_Shadcn_,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -34,20 +35,66 @@ import {
 } from '../AccessToken.constants'
 import { getExpirationDate } from '../AccessToken.utils'
 import { DatePicker } from '@/components/ui/DatePicker'
+import { useAccessTokenProjectsQuery } from '@/data/access-tokens/access-token-projects-query'
 import {
   useAccessTokenCreateMutation,
   type NewAccessToken,
 } from '@/data/access-tokens/access-tokens-create-mutation'
+import { IS_PLATFORM } from '@/lib/constants'
 
 const formId = 'new-access-token-form'
 
-const TokenSchema = z.object({
-  tokenName: z.string().min(1, 'Please enter a name for the token'),
-  expiresAt: z.preprocess(
-    (val) => (val === NON_EXPIRING_TOKEN_VALUE ? undefined : val),
-    z.string().optional()
-  ),
-})
+const ALL_PROJECTS = 'all'
+const CHOSEN_PROJECTS = 'chosen'
+
+/** What a self-hosted token may do, least first. Read only is where the form starts. */
+export const ACCESS_OPTIONS = [
+  {
+    value: 'read',
+    label: 'Read only',
+    description: 'See the project, read its schema and data, generate types.',
+  },
+  {
+    value: 'write',
+    label: 'Read and write',
+    description: 'Also run SQL that changes things and apply migrations (supabase db push).',
+  },
+  {
+    value: 'full',
+    label: 'Read, write and secret keys',
+    description: 'Also read the service role key, which passes every security policy.',
+  },
+  {
+    value: 'manage',
+    label: 'Manage projects',
+    description:
+      'For Terraform: create and delete projects, change settings, make and read API keys. Runs no SQL itself.',
+  },
+] as const
+
+const TokenSchema = z
+  .object({
+    tokenName: z.string().min(1, 'Please enter a name for the token'),
+    expiresAt: z.preprocess(
+      (val) => (val === NON_EXPIRING_TOKEN_VALUE ? undefined : val),
+      z.string().optional()
+    ),
+    access: z.enum(['read', 'write', 'full', 'manage']),
+    projects: z.enum([ALL_PROJECTS, CHOSEN_PROJECTS]),
+    projectRefs: z.array(z.string()),
+  })
+  .refine((values) => values.projects === ALL_PROJECTS || values.projectRefs.length > 0, {
+    path: ['projectRefs'],
+    message: 'Choose at least one project',
+  })
+
+const DEFAULT_VALUES = {
+  tokenName: '',
+  expiresAt: EXPIRES_AT_OPTIONS['month'].value as string,
+  access: 'read' as const,
+  projects: ALL_PROJECTS as typeof ALL_PROJECTS | typeof CHOSEN_PROJECTS,
+  projectRefs: [] as string[],
+}
 
 export interface NewAccessTokenDialogProps {
   open: boolean
@@ -67,9 +114,12 @@ export const NewTokenDialog = ({
 
   const form = useForm<z.infer<typeof TokenSchema>>({
     resolver: zodResolver(TokenSchema),
-    defaultValues: { tokenName: '', expiresAt: EXPIRES_AT_OPTIONS['month'].value },
+    defaultValues: DEFAULT_VALUES,
     mode: 'onChange',
   })
+  const { data: projects = [] } = useAccessTokenProjectsQuery({ enabled: !IS_PLATFORM && open })
+  const limitedToProjects = form.watch('projects') === CHOSEN_PROJECTS
+  const access = form.watch('access')
   const { mutate: createAccessToken, isPending } = useAccessTokenCreateMutation()
 
   const onSubmit: SubmitHandler<z.infer<typeof TokenSchema>> = async (values) => {
@@ -82,7 +132,15 @@ export const NewTokenDialog = ({
     }
 
     createAccessToken(
-      { name: values.tokenName, scope: tokenScope, expires_at: expiresAt },
+      {
+        name: values.tokenName,
+        scope: tokenScope,
+        expires_at: expiresAt,
+        ...(!IS_PLATFORM && {
+          access: values.access,
+          project_refs: values.projects === CHOSEN_PROJECTS ? values.projectRefs : undefined,
+        }),
+      },
       {
         onSuccess: (data) => {
           toast.success('Access token created successfully')
@@ -94,7 +152,7 @@ export const NewTokenDialog = ({
   }
 
   const handleClose = () => {
-    form.reset({ tokenName: '' })
+    form.reset(DEFAULT_VALUES)
     setCustomExpiryDate(undefined)
     setIsCustomExpiry(false)
     onOpenChange(false)
@@ -125,7 +183,7 @@ export const NewTokenDialog = ({
       open={open}
       onOpenChange={(open) => {
         if (!open) {
-          form.reset()
+          form.reset(DEFAULT_VALUES)
           setCustomExpiryDate(undefined)
           setIsCustomExpiry(false)
         }
@@ -150,6 +208,13 @@ export const NewTokenDialog = ({
                 be very careful when using this API.
               </p>
             }
+          />
+        ) : !IS_PLATFORM ? (
+          <Admonition
+            type="default"
+            className="rounded-none border-t-0 border-x-0"
+            title="For the Supabase CLI and AI coding tools"
+            description="A token only reaches the projects and does the things you choose here. It is shown once, stored as a hash, and stops working the moment you delete it."
           />
         ) : (
           <Admonition
@@ -182,6 +247,100 @@ export const NewTokenDialog = ({
                   </FormItemLayout>
                 )}
               />
+              {!IS_PLATFORM && (
+                <>
+                  <FormField_Shadcn_
+                    key="access"
+                    name="access"
+                    control={form.control}
+                    render={({ field }) => (
+                      <FormItemLayout
+                        name="access"
+                        label="Access"
+                        description={
+                          ACCESS_OPTIONS.find((option) => option.value === access)?.description
+                        }
+                      >
+                        <FormControl_Shadcn_>
+                          <Select_Shadcn_ value={field.value} onValueChange={field.onChange}>
+                            <SelectTrigger_Shadcn_ id="access">
+                              <SelectValue_Shadcn_ />
+                            </SelectTrigger_Shadcn_>
+                            <SelectContent_Shadcn_>
+                              {ACCESS_OPTIONS.map((option) => (
+                                <SelectItem_Shadcn_ key={option.value} value={option.value}>
+                                  {option.label}
+                                </SelectItem_Shadcn_>
+                              ))}
+                            </SelectContent_Shadcn_>
+                          </Select_Shadcn_>
+                        </FormControl_Shadcn_>
+                      </FormItemLayout>
+                    )}
+                  />
+                  <FormField_Shadcn_
+                    key="projects"
+                    name="projects"
+                    control={form.control}
+                    render={({ field }) => (
+                      <FormItemLayout name="projects" label="Projects">
+                        <FormControl_Shadcn_>
+                          <Select_Shadcn_ value={field.value} onValueChange={field.onChange}>
+                            <SelectTrigger_Shadcn_ id="projects">
+                              <SelectValue_Shadcn_ />
+                            </SelectTrigger_Shadcn_>
+                            <SelectContent_Shadcn_>
+                              <SelectItem_Shadcn_ value={ALL_PROJECTS}>
+                                All projects, including new ones
+                              </SelectItem_Shadcn_>
+                              <SelectItem_Shadcn_ value={CHOSEN_PROJECTS}>
+                                Only the projects I choose
+                              </SelectItem_Shadcn_>
+                            </SelectContent_Shadcn_>
+                          </Select_Shadcn_>
+                        </FormControl_Shadcn_>
+                      </FormItemLayout>
+                    )}
+                  />
+                  {limitedToProjects && (
+                    <FormField_Shadcn_
+                      key="projectRefs"
+                      name="projectRefs"
+                      control={form.control}
+                      render={({ field }) => (
+                        <FormItemLayout name="projectRefs">
+                          <div className="flex flex-col gap-2 rounded-md border px-3 py-3 max-h-48 overflow-y-auto">
+                            {projects.map((project) => {
+                              const checked = field.value.includes(project.ref)
+                              return (
+                                <label
+                                  key={project.ref}
+                                  className="flex items-center gap-x-2 text-sm cursor-pointer"
+                                >
+                                  <Checkbox_Shadcn_
+                                    checked={checked}
+                                    onCheckedChange={(next) =>
+                                      field.onChange(
+                                        next === true
+                                          ? [...field.value, project.ref]
+                                          : field.value.filter((ref: string) => ref !== project.ref)
+                                      )
+                                    }
+                                  />
+                                  <span className="truncate text-foreground">{project.name}</span>
+                                  <span className="font-mono text-xs text-foreground-lighter truncate">
+                                    {project.ref}
+                                  </span>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </FormItemLayout>
+                      )}
+                    />
+                  )}
+                </>
+              )}
               <FormField_Shadcn_
                 key="expiresAt"
                 name="expiresAt"
@@ -238,7 +397,7 @@ export const NewTokenDialog = ({
             type="default"
             disabled={isPending}
             onClick={() => {
-              form.reset()
+              form.reset(DEFAULT_VALUES)
               setCustomExpiryDate(undefined)
               setIsCustomExpiry(false)
               onOpenChange(false)

@@ -35,6 +35,7 @@ import * as z from 'zod'
 
 import { DiscardChangesConfirmationDialog } from '@/components/ui-patterns/Dialogs/DiscardChangesConfirmationDialog'
 import { FormSectionLabel } from '@/components/ui/Forms/FormSection'
+import { useAuthCallbackUrl } from '@/data/config/auth-callback-url'
 import { useProjectApiUrl } from '@/data/config/project-endpoint-query'
 import { useOAuthCustomProviderCreateMutation } from '@/data/oauth-custom-providers/oauth-custom-provider-create-mutation'
 import {
@@ -115,6 +116,7 @@ export const CreateOrUpdateCustomProviderSheet = ({
   const isEditMode = !!providerToEdit
   const { ref: projectRef } = useParams()
   const { hostEndpoint: endpointData } = useProjectApiUrl({ projectRef })
+  const callbackUrl = useAuthCallbackUrl({ projectRef }) ?? ''
   const form = useForm<z.infer<typeof FormSchema>>({
     resolver: zodResolver(FormSchema),
     defaultValues: initialValues,
@@ -524,8 +526,8 @@ export const CreateOrUpdateCustomProviderSheet = ({
                   copy
                   readOnly
                   disabled
-                  value={`${endpointData}/auth/v1/callback`}
-                  placeholder={`${endpointData}/auth/v1/callback`}
+                  value={callbackUrl}
+                  placeholder={callbackUrl}
                 />
               </FormItemLayout>
             </SheetSection>

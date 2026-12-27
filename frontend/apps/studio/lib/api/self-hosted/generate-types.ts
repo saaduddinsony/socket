@@ -5,6 +5,8 @@ import type { ResponseError } from '@/types'
 
 export type GenerateTypescriptTypesOptions = {
   headers?: HeadersInit
+  /** The schemas to describe. Left out: public, graphql_public and storage. */
+  includedSchemas?: string[]
 }
 
 type GenerateTypescriptTypesResult = {
@@ -18,8 +20,16 @@ type GenerateTypescriptTypesResult = {
  */
 export async function generateTypescriptTypes({
   headers,
+  includedSchemas,
 }: GenerateTypescriptTypesOptions): Promise<GenerateTypescriptTypesResult | ResponseError> {
   assertSelfHosted()
+
+  if (includedSchemas && includedSchemas.length > 0) {
+    return await fetchGet<GenerateTypescriptTypesResult>(
+      `${PG_META_URL}/generators/typescript?included_schemas=${encodeURIComponent(includedSchemas.join(','))}`,
+      { headers }
+    )
+  }
 
   const includedSchema = ['public', 'graphql_public', 'storage'].join(',')
 
@@ -29,6 +39,7 @@ export async function generateTypescriptTypes({
     'extensions',
     'graphql',
     'net',
+    'pgboss_v12',
     'pgsodium',
     'pgsodium_masks',
     'realtime',

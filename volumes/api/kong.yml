@@ -61,6 +61,409 @@ services:
           credentials: true
           max_age: 3600
 
+  # Where a sign-in provider sends the browser back to. The browser has no API key.
+  - name: auth-v1-open-callback
+    url: http://auth:9999/callback
+    routes:
+      - name: auth-v1-open-callback-route
+        paths:
+          - /auth/v1/callback
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  # Where an app sends the browser to start a provider sign-in.
+  - name: auth-v1-open-authorize
+    url: http://auth:9999/authorize
+    routes:
+      - name: auth-v1-open-authorize-route
+        paths:
+          - /auth/v1/authorize
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  # Public keys, for services that check tokens themselves.
+  - name: auth-v1-open-jwks
+    url: http://auth:9999/.well-known/jwks.json
+    routes:
+      - name: auth-v1-open-jwks-route
+        paths:
+          - /auth/v1/.well-known/jwks.json
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  # OAuth server: how other apps find the addresses below.
+  - name: auth-v1-open-well-known-oauth
+    url: http://auth:9999/.well-known/oauth-authorization-server
+    routes:
+      - name: auth-v1-open-well-known-oauth-route
+        paths:
+          - /auth/v1/.well-known/oauth-authorization-server
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  - name: auth-v1-open-well-known-openid
+    url: http://auth:9999/.well-known/openid-configuration
+    routes:
+      - name: auth-v1-open-well-known-openid-route
+        paths:
+          - /auth/v1/.well-known/openid-configuration
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  # Company SSO (SAML): the identity provider posts the sign-in here and reads the metadata.
+  - name: auth-v1-open-sso-acs
+    url: http://auth:9999/sso/saml/acs
+    routes:
+      - name: auth-v1-open-sso-acs-route
+        paths:
+          - /auth/v1/sso/saml/acs
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  - name: auth-v1-open-sso-metadata
+    url: http://auth:9999/sso/saml/metadata
+    routes:
+      - name: auth-v1-open-sso-metadata-route
+        paths:
+          - /auth/v1/sso/saml/metadata
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  # OAuth server: called by other apps, which have no API key. The consent addresses
+  # (/oauth/authorizations/...) stay behind the key on the auth-v1 route.
+  - name: auth-v1-open-oauth-authorize
+    url: http://auth:9999/oauth/authorize
+    routes:
+      - name: auth-v1-open-oauth-authorize-route
+        paths:
+          - /auth/v1/oauth/authorize$
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  - name: auth-v1-open-oauth-token
+    url: http://auth:9999/oauth/token
+    routes:
+      - name: auth-v1-open-oauth-token-route
+        paths:
+          - /auth/v1/oauth/token$
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  - name: auth-v1-open-oauth-userinfo
+    url: http://auth:9999/oauth/userinfo
+    routes:
+      - name: auth-v1-open-oauth-userinfo-route
+        paths:
+          - /auth/v1/oauth/userinfo$
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
+  - name: auth-v1-open-oauth-register
+    url: http://auth:9999/oauth/clients/register
+    routes:
+      - name: auth-v1-open-oauth-register-route
+        paths:
+          - /auth/v1/oauth/clients/register$
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+          credentials: true
+          max_age: 3600
+
   - name: auth-v1
     url: http://auth:9999
     routes:
@@ -194,6 +597,20 @@ services:
           allow:
             - admin
 
+  # Server functions. No key is asked for here, as on Supabase: a function that wants a
+  # token has it checked by the functions service, and one that does not is a public
+  # address (a webhook). No cors plugin either: a function answers a browser's preflight
+  # itself, with the headers it accepts.
+  - name: functions-v1
+    url: http://functions:9000/
+    read_timeout: 160000
+    write_timeout: 160000
+    routes:
+      - name: functions-v1-route
+        strip_path: true
+        paths:
+          - /functions/v1/
+
   # REST (PostgREST) service routes
   # The address /rest/v1/ itself answers with the list of every table, column and function
   # that the caller's role can use. Apps never ask for it, so only the service key gets
@@ -253,6 +670,59 @@ services:
         paths:
           - /rest/v1
     plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+            - Content-Profile
+          credentials: true
+          max_age: 3600
+      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
+            - anon
+
+  # GraphQL: the pg_graphql extension answers through the Data API. It works once the
+  # extension is on and graphql_public is among the exposed schemas (API settings in Studio).
+  - name: graphql-v1
+    url: http://rest:3000/rpc/graphql
+    routes:
+      - name: graphql-v1-route
+        paths:
+          - /graphql/v1
+    plugins:
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - 'Content-Profile: graphql_public'
       - name: cors
         config:
           origins:
@@ -361,7 +831,7 @@ services:
 
   # pg-meta service routes (for dashboard database management)
   - name: meta
-    url: http://meta:8080
+    url: http://meta-internal:8080
     routes:
       - name: meta-route
         paths:
@@ -1142,6 +1612,20 @@ services:
           - /api/v1/projects/[^/]+/compute/tasks/[^/]+/result$
           - /download/socket-worker.sh
 
+  # Links from joined servers. No key is checked here: the cluster service accepts a
+  # link only from a server that proves, inside the connection, a key of its own.
+  # Nothing but a link is answered on this port, and the service cannot reach Docker
+  # or the database. There is no rate limit here on purpose: behind a proxy every caller
+  # has the same address, so a limit would let one stranger shut every server out. The
+  # cluster service bounds unproven connections itself.
+  - name: socket-link
+    url: http://cluster:3003/link
+    routes:
+      - name: socket-link-route
+        strip_path: true
+        paths:
+          - /socket-link/v1$
+
   # Studio dashboard - catch-all route for everything not matched above.
   # Kong does not ask for a login here. Studio does, on its own sign-in page
   # (frontend/apps/studio/proxy.ts), so this route needs a Studio image that
@@ -1185,3 +1669,75 @@ services:
                 })
               end
       - name: cors
+
+# Runs on every route, after the key check. It knows the API keys made in the dashboard
+# (Settings > API Keys) and whether a project's first two keys were turned off.
+#   - A new key (sb_publishable_..., sb_secret_...) is swapped for the matching signed
+#     token before the request goes on, so the services behind need no change.
+#   - A first key that was turned off is refused, as apikey and as bearer token.
+# The helper service writes the lines between the two markers when it loads keys and
+# project routes into the gateway; as written here the block only knows the default
+# project's first two keys. Requests on port 8002 come from Socket's own services (the
+# port is not published) and may keep using the first keys.
+# This must stay the last section: the gateway's start command appends one more plugin.
+# No double quotes, dollar signs (other than the variables), backticks or backslashes.
+plugins:
+  - name: post-function
+    config:
+      access:
+        - |
+          -- socket-keys-begin
+          local P = { default = { anon = '${SUPABASE_ANON_KEY}', service = '${SUPABASE_SERVICE_KEY}', legacy = ('${SOCKET_LEGACY_API_KEYS}' ~= 'off'), keys = {} } }
+          -- socket-keys-end
+          local ref = string.match(kong.request.get_path(), '^/projects/([a-z0-9-]+)/') or 'default'
+          local p = P[ref]
+          if not p then
+            return
+          end
+          local header_key = kong.request.get_header('apikey')
+          local query_key = kong.request.get_query_arg('apikey')
+          if type(query_key) ~= 'string' then
+            query_key = nil
+          end
+          local credential = kong.client.get_credential()
+          local key = header_key or query_key or (credential and credential.key)
+          local authorization = kong.request.get_header('authorization')
+          local bearer = authorization and string.match(authorization, '^[Bb]earer%s+(.+)')
+          local function refuse(message)
+            return kong.response.exit(401, { message = message })
+          end
+          if not p.legacy and kong.request.get_port() ~= 8002 then
+            if key == p.anon or key == p.service or bearer == p.anon or bearer == p.service then
+              return refuse('This API key was turned off for this project. Use one of its current keys.')
+            end
+          end
+          local function role_of(value)
+            if value and string.sub(value, 1, 3) == 'sb_' then
+              return p.keys[value] or false
+            end
+            return nil
+          end
+          local key_role = role_of(key)
+          local bearer_role = role_of(bearer)
+          if key_role == false or bearer_role == false then
+            return refuse('Invalid API key')
+          end
+          if key_role == 'service' or bearer_role == 'service' then
+            local agent = kong.request.get_header('user-agent')
+            if agent and string.find(agent, 'Mozilla/', 1, true) then
+              return refuse('Secret API keys are for servers. A browser may only use a publishable key.')
+            end
+          end
+          if key_role and header_key then
+            kong.service.request.set_header('apikey', p[key_role])
+          end
+          if key_role and query_key then
+            local query = kong.request.get_query()
+            query.apikey = p[key_role]
+            kong.service.request.set_query(query)
+          end
+          if bearer_role then
+            kong.service.request.set_header('authorization', 'Bearer ' .. p[bearer_role])
+          elseif key_role and not bearer then
+            kong.service.request.set_header('authorization', 'Bearer ' .. p[key_role])
+          end

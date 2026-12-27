@@ -12,9 +12,11 @@ import {
 import { DEFAULT_EXPOSED_SCHEMAS } from './constants'
 import { generateTypescriptTypes } from './generate-types'
 import { getLints } from './lints'
+import { logStoreUrl, mcpLogServices, queryLogs } from './log-store'
 import { getLogQuery, retrieveAnalyticsData } from './logs'
 import { applyAndTrackMigrations, listMigrationVersions } from './migrations'
-import { executeQuery } from './query'
+import { executeProjectSql } from './project-role'
+import { assertReadOnlyAccess } from './read-only-access'
 import { getProjectSettings } from './settings'
 import { ResponseError } from '@/types'
 
@@ -36,8 +38,9 @@ export function getDatabaseOperations({
   return {
     async executeSql<T>(_projectRef: string, options: ExecuteSqlOptions) {
       const { query, parameters, read_only: readOnly } = options
+      if (readOnly) await assertReadOnlyAccess()
 
-      const { data, error } = await executeQuery<T>({ query, parameters, headers, readOnly })
+      const { data, error } = await executeProjectSql<T>({ query, parameters, headers, readOnly })
 
       if (error) {
         throw error
@@ -111,6 +114,26 @@ export function getDebuggingOperations({
 }: GetDebuggingOperationsOptions): DebuggingOperations {
   return {
     async getLogs(projectRef: string, options: GetLogsOptions) {
+      // Socket's own log service, when the server has it
+      if (logStoreUrl()) {
+        const services = mcpLogServices(options.service)
+        if (services.length === 0) return { result: [] }
+        const to = options.iso_timestamp_end ?? new Date().toISOString()
+        const from =
+          options.iso_timestamp_start ??
+          new Date(Date.parse(to) - 24 * 60 * 60 * 1000).toISOString()
+        const lines = await queryLogs({ projectRef, services, from, to }, 100)
+        return {
+          result: lines.map(({ time, service, level, message, fields }) => ({
+            timestamp: time,
+            service,
+            level,
+            event_message: message,
+            ...fields,
+          })),
+        }
+      }
+
       const sql = getLogQuery(options.service)
 
       const { data, error } = await retrieveAnalyticsData({

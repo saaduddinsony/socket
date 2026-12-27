@@ -123,7 +123,7 @@ export const orchestrationsApi = {
     orchId: string,
     data: {
       entity_type: string
-      entity_ref_id: string
+      entity_ref_id?: string
       role_description?: string
       position?: number
       config?: Record<string, unknown>

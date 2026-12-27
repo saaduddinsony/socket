@@ -20,6 +20,12 @@ export const SECRET_KEYS = [
 /** Settings the launcher or the updater owns. The platform's variables never change them. */
 const OWN_KEYS = ['SOCKET_STUDIO_VERSION']
 
+/**
+ * Settings that count only when a server is set up. The Postgres version belongs to the data:
+ * a server that has data moves to another one from the dashboard.
+ */
+const FIRST_KEYS = ['SOCKET_POSTGRES']
+
 const KEY_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/
 
 const base64url = (buffer) => buffer.toString('base64url')
@@ -152,7 +158,7 @@ export function settingsToApply({ exampleText, envText, environment }) {
   const wanted = knownSettings(exampleText, environment)
   const changes = {}
   for (const [key, value] of Object.entries(wanted)) {
-    if (SECRET_KEYS.includes(key) || OWN_KEYS.includes(key)) continue
+    if (SECRET_KEYS.includes(key) || OWN_KEYS.includes(key) || FIRST_KEYS.includes(key)) continue
     if (current[key] !== value) changes[key] = value
   }
   return changes
@@ -224,4 +230,16 @@ export function waitingResponse({ step, error }) {
     '',
     body,
   ].join('\r\n')
+}
+
+/** Where the project helper keeps a secret of its own, from the environment Docker reports for it. */
+export function helperTokenFile(containerEnv) {
+  const prefix = 'SOCKET_PROVISIONER_TOKEN_FILE='
+  const entry = (containerEnv || []).find((line) => line.startsWith(prefix))
+  const file = entry ? entry.slice(prefix.length).trim() : ''
+  return file.startsWith('/') ? file : null
+}
+
+export function isHelperSecret(value) {
+  return /^[0-9a-f]{64}$/.test(value)
 }

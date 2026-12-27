@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +17,7 @@ import {
   getEmailTemplate,
   parseDuration,
   quoteEnvValue,
+  renameSavedAuthSettings,
   updateAuthConfig,
 } from './auth-config'
 
@@ -47,6 +56,28 @@ describe('auth config', () => {
     expect(readEnvFile()).not.toContain('SITE_URL')
   })
 
+  it('keeps no .json file, which the Auth service would read and refuse', () => {
+    updateAuthConfig({ DISABLE_SIGNUP: true })
+    expect(readdirSync(dir).sort()).toEqual(['50-studio.env', 'studio-settings.saved'])
+  })
+
+  it('takes over what an older release saved, for every project', () => {
+    const project = path.join(dir, 'projects', 'abc')
+    mkdirSync(project, { recursive: true })
+    for (const folder of [dir, project]) {
+      writeFileSync(path.join(folder, 'studio-settings.json'), '{"DISABLE_SIGNUP":true}')
+    }
+    // Read before it is renamed, while an update is still under way
+    expect(getAuthConfig().DISABLE_SIGNUP).toBe(true)
+    renameSavedAuthSettings()
+    for (const folder of [dir, project]) {
+      expect(existsSync(path.join(folder, 'studio-settings.json'))).toBe(false)
+    }
+    expect(getAuthConfig().DISABLE_SIGNUP).toBe(true)
+    updateAuthConfig({ JWT_EXP: 7200 })
+    expect(readEnvFile()).toContain('GOTRUE_DISABLE_SIGNUP="true"')
+  })
+
   it('has the Auth service download edited email texts', () => {
     vi.stubEnv('STUDIO_INTERNAL_URL', 'http://studio:3001')
     updateAuthConfig({
@@ -74,6 +105,70 @@ describe('auth config', () => {
   ])('refuses %o and saves nothing', (updates) => {
     expect(() => updateAuthConfig(updates)).toThrow(AuthConfigError)
     expect(readEnvFile).toThrow('ENOENT')
+  })
+
+  it('turns passkeys on with the domain and addresses of the app', () => {
+    updateAuthConfig({
+      PASSKEY_ENABLED: true,
+      WEBAUTHN_RP_ID: 'example.com',
+      WEBAUTHN_RP_DISPLAY_NAME: 'My App',
+      WEBAUTHN_RP_ORIGINS: 'https://example.com,https://app.example.com',
+    })
+    expect(readEnvFile()).toContain('GOTRUE_PASSKEY_ENABLED="true"')
+    expect(readEnvFile()).toContain('GOTRUE_WEBAUTHN_RP_ID="example.com"')
+    expect(readEnvFile()).toContain(
+      'GOTRUE_WEBAUTHN_RP_ORIGINS="https://example.com,https://app.example.com"'
+    )
+  })
+
+  it.each([
+    { PASSKEY_ENABLED: true },
+    { PASSKEY_ENABLED: true, WEBAUTHN_RP_ID: 'https://example.com', WEBAUTHN_RP_DISPLAY_NAME: 'A' },
+    {
+      PASSKEY_ENABLED: true,
+      WEBAUTHN_RP_ID: 'example.com',
+      WEBAUTHN_RP_DISPLAY_NAME: 'A',
+      WEBAUTHN_RP_ORIGINS: 'example.com/path',
+    },
+    { HOOK_CUSTOM_ACCESS_TOKEN_ENABLED: true, HOOK_CUSTOM_ACCESS_TOKEN_URI: 'ftp://example.com' },
+    { HOOK_SEND_SMS_ENABLED: true, HOOK_SEND_SMS_URI: 'https://example.com/sms' },
+    {
+      HOOK_SEND_SMS_ENABLED: true,
+      HOOK_SEND_SMS_URI: 'https://example.com/sms',
+      HOOK_SEND_SMS_SECRETS: 'not-a-secret',
+    },
+    { HOOK_BEFORE_USER_CREATED_URI: 'pg-functions://postgres/public/drop table' },
+    { SAML_PRIVATE_KEY: 'chosen-by-the-caller' },
+  ])('refuses %o, which Auth would not start with', (updates) => {
+    expect(() => updateAuthConfig(updates)).toThrow(AuthConfigError)
+    expect(readEnvFile).toThrow('ENOENT')
+  })
+
+  it('takes a hook that calls a database function or a signed HTTPS address', () => {
+    updateAuthConfig({
+      HOOK_CUSTOM_ACCESS_TOKEN_ENABLED: true,
+      HOOK_CUSTOM_ACCESS_TOKEN_URI: 'pg-functions://postgres/public/custom_access_token',
+      HOOK_SEND_EMAIL_ENABLED: true,
+      HOOK_SEND_EMAIL_URI: 'https://example.com/send-email',
+      HOOK_SEND_EMAIL_SECRETS: `v1,whsec_${'a'.repeat(44)}`,
+    })
+    expect(getAuthConfig().HOOK_SEND_EMAIL_ENABLED).toBe(true)
+    expect(readEnvFile()).toContain(
+      'GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI="pg-functions://postgres/public/custom_access_token"'
+    )
+    expect(readEnvFile()).toContain('GOTRUE_HOOK_SEND_EMAIL_SECRETS="v1,whsec_')
+  })
+
+  it('makes the SSO signing key once, keeps it and never shows it', () => {
+    const result = updateAuthConfig({ SAML_ENABLED: true })
+    expect(result).not.toHaveProperty('SAML_PRIVATE_KEY')
+    expect(getAuthConfig()).not.toHaveProperty('SAML_PRIVATE_KEY')
+    const key = /GOTRUE_SAML_PRIVATE_KEY="([A-Za-z0-9+/=]+)"/.exec(readEnvFile())?.[1]
+    expect(Buffer.from(key!, 'base64').length).toBeGreaterThan(1100)
+
+    updateAuthConfig({ SAML_ENABLED: false })
+    updateAuthConfig({ SAML_ENABLED: true, SAML_ALLOW_ENCRYPTED_ASSERTIONS: true })
+    expect(readEnvFile()).toContain(`GOTRUE_SAML_PRIVATE_KEY="${key}"`)
   })
 
   it('says so when the volume is missing', () => {

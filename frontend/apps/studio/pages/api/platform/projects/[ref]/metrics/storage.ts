@@ -17,7 +17,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     bytes: string
   }>({
     query: `
-      SELECT b.name, count(o.id)::int AS files,
+      -- Old versions of files and deletion entries take room, but they are not files.
+      -- Read through to_jsonb: a project's older Storage service has no such columns.
+      SELECT b.name,
+        count(o.id) FILTER (
+          WHERE to_jsonb(o)->>'archived_at' IS NULL
+            AND coalesce(to_jsonb(o)->>'is_delete_marker', 'false') = 'false'
+        )::int AS files,
         coalesce(sum((o.metadata->>'size')::bigint), 0)::text AS bytes
       FROM storage.buckets b
       LEFT JOIN storage.objects o ON o.bucket_id = b.id

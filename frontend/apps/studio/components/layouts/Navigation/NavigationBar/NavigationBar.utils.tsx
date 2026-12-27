@@ -1,5 +1,13 @@
 import { Auth, Database, Realtime, SqlEditor, Storage, TableEditor } from 'icons'
-import { Activity, Blocks, Bot, Code, Settings } from 'lucide-react'
+import {
+  Activity,
+  Blocks,
+  Bot,
+  Code,
+  NotebookPen,
+  Settings,
+  SquareFunction,
+} from 'lucide-react'
 
 import { ICON_SIZE, ICON_STROKE_WIDTH } from '@/components/interfaces/Sidebar'
 import type { Route } from '@/components/ui/ui.types'
@@ -61,6 +69,13 @@ export const generateToolRoutes = (ref?: string, project?: Project): Route[] => 
       disabled: !isProjectActive,
       icon: <SqlEditor size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
       link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/sql`),
+    },
+    {
+      key: 'notebooks',
+      label: 'Notebooks',
+      disabled: !isProjectActive,
+      icon: <NotebookPen size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
+      link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/notebooks`),
     },
   ]
 }
@@ -127,6 +142,18 @@ export const generateProductRoutes = (
             disabled: !isProjectActive,
             icon: <Realtime size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
             link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/realtime/inspector`),
+          },
+        ]
+      : []),
+    // Server functions run on a self-hosted server's own functions service
+    ...(!IS_PLATFORM
+      ? [
+          {
+            key: 'functions',
+            label: 'Functions',
+            disabled: !isProjectActive,
+            icon: <SquareFunction size={ICON_SIZE} strokeWidth={ICON_STROKE_WIDTH} />,
+            link: ref && (isProjectBuilding ? buildingUrl : `/project/${ref}/functions`),
           },
         ]
       : []),

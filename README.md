@@ -62,7 +62,7 @@ flowchart TD
   K --> ST["Storage · S3-compatible Object Storage"]
   K --> RT["Realtime · WebSocket Broadcasts"]
   K --> API["Socket AI Engine · Agents, Knowledge, Workflows"]
-  API --> DB[("PostgreSQL 15 + pgvector + _socket_metadata")]
+  API --> DB[("PostgreSQL 17 + pgvector + _socket_metadata")]
   API --> RD[("Redis · Task Queue")]
   WK["Celery Worker · Ingestion & Embeddings"] --> DB
   WK --> RD
@@ -79,11 +79,11 @@ flowchart TD
 | `kong` | **Gateway** | Central API gateway routing traffic to all services |
 | `auth` | **GoTrue** | User management, passwordless login, social OAuth & JWT issuance |
 | `rest` | **PostgREST** | High-speed RESTful interface directly mapping to PostgreSQL tables |
-| `storage` | **Storage API** | Bucket-based file storage with presigned URLs |
+| `storage` | **Storage API** | File buckets with presigned URLs, vector buckets and analytics buckets |
 | `imgproxy` | **Image Proxy** | Dynamic image resizing and WebP conversion |
 | `meta` | **Postgres Meta** | Database schema introspection and table editor backplane |
 | `realtime` | **Realtime** | Change-data-capture broadcasts via WebSockets |
-| `db` | **Postgres 15** | Relational database with `pgvector` and `_socket_metadata` |
+| `db` | **Postgres 17** (15 on servers set up before) | Relational database with `pgvector` and `_socket_metadata` |
 
 ---
 
@@ -168,17 +168,28 @@ Deleting the project in OpenShip leaves Socket running. To stop it, run `docker 
 
 ## Backups
 
-Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
+Socket backs up every project every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. A backup holds the database (tables, users, sign-in data, Socket's own tables) the uploaded files and the tables of analytics buckets. Files are kept as second names for the same data inside the files volume, so they take no extra space.
 
-Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
+Under **Database > Backups** you can:
 
-To restore, run this on the server. Without a name it lists the backups:
+- make a backup now and watch its steps,
+- **restore** a backup into the project. The data from before the restore is kept for 3 days (`SOCKET_RESTORE_UNDO_DAYS`), and **Undo restore** brings it back. Files are only ever added, never removed,
+- restore a backup **into a new project**, to look at it without touching the running one,
+- download or delete a backup.
+
+**Copies off the server.** Backups on the server are lost with the server. On the same page, enter any S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): every backup is then encrypted on the server and copied there. Socket shows the backup key once. Keep it somewhere else, because nobody can read the copies without it. Scheduled copies stay 30 days (`SOCKET_BACKUP_OFFSITE_RETENTION_DAYS`).
+
+**Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
+
+**Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
+
+When the dashboard is not reachable, a backup on the server can also be restored from the command line. Without a name it lists the backups:
 
 ```bash
 ./restore-backup.sh socket-20261226T030000Z-scheduled.dump
 ```
 
-The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was.
+The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was. For a backup made on this server it also puts back deleted files, as the dashboard does.
 
 When you copy uploaded files to another server, keep their extended attributes: Storage holds each file's content type there, and a file without them answers downloads with a 500 error.
 
@@ -195,6 +206,60 @@ If files were already copied without them, this checks every file against the da
 
 ---
 
+## Team Logins, Roles and the Audit Log
+
+The login in your `.env` (`DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`) is the **server login**. It is the first owner, it cannot be removed, and it is your way back in. Everyone else gets a login of their own:
+
+1. Open **Organization settings > Team** and choose **Invite a member**. Socket gives you a link. Pass it on yourself: no email service is needed.
+2. The person opens the link, chooses a password, and from then on signs in with their email address.
+
+| Role | May |
+| --- | --- |
+| Owner | Everything in the organization, including its name, its deletion and other owners |
+| Administrator | Invite and remove members up to their own role, change project settings and keys, read the audit log |
+| Developer | Work in projects: tables, SQL, storage, auth users, AI. See the API keys. No project settings, no members |
+| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords |
+
+The server checks the role on every request. Things to know before you hand out roles:
+
+- The first project (`default`) shares its database with Socket's own tables: logins, invitations and the keys of every project. On it, a Developer reads along like a Read-only member, and changing anything, running SQL and seeing keys needs Administrator. Give Administrator in the organization that runs the server only to people you trust with the server. Projects with a stack of their own are fully open to their Developers.
+- Roles apply to a whole organization. To keep a client's team apart, give them an organization of their own.
+- Personal access tokens (for MCP) carry full rights. Only owners of the first organization can create them.
+
+**Two-step sign-in** is under **Account > Security**: scan the code with an authenticator app and keep the ten recovery codes. Once it is on for the server login, scripts can no longer send that login as a `Basic` header.
+
+**Audit log**: **Organization settings > Audit Logs** shows sign-ins, failed sign-ins, changes, refused requests, views of API keys and SQL that changed something, with who, when and from which address, for 365 days.
+
+**Locked out?** Run this on the server. It never deletes a login or any data:
+
+```bash
+./reset-dashboard-login.sh                          # list the logins
+./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login
+./reset-dashboard-login.sh --two-step-off <email>   # ...or of someone else
+./reset-dashboard-login.sh --sign-out everyone      # end every session
+```
+
+A forgotten server password is changed in `.env` (`docker compose up -d studio` afterwards). For anyone else, an owner or administrator opens the Team page and chooses **Make a link to set a new password** next to the member.
+## Postgres versions
+
+A new server and a new project start with Postgres 17. An existing one keeps the version it has: **no update of Socket ever moves a database by itself.** To move, open **Database > Postgres version** in the project:
+
+1. **Check this project** looks for anything that would stop the move, such as an extension that Postgres 17 does not have (`timescaledb`, `plv8`) or too little disk space, and says how long the project will not answer. It changes nothing.
+2. **Move to Postgres 17** makes a backup, copies everything into a new database beside the old one, compares every table, and only then switches. Addresses, passwords and API keys stay the same. A database of a few hundred megabytes takes about a minute, and a larger one about a minute more for every gigabyte.
+3. If anything goes wrong on the way, or the server restarts in the middle, the project goes on with its old database.
+
+The old database stays on the server, not in use, until you press **Remove the old database**. Until then **Go back to Postgres 15** returns to it. Everything written since the move is not in the old database: Socket puts it into a backup first, which you can download or restore into a new project.
+
+The move needs free disk space of about twice the database, plus 1 GB, and 2 GB more the first time for the download. Each project with a stack of its own moves separately. The first project's database also holds Socket's own records, so the dashboard cannot save anything during its move, and going back forgets projects made since (their containers and data stay).
+
+`SOCKET_POSTGRES=17` in `.env` is for a server that is being set up. Never add it to one that has data: Postgres 17 cannot open the files of 15, and Socket refuses to start with a message that says so.
+
+A backup made on 15 can be restored on 17, but not the other way round.
+
+A read copy only follows a database of its own version, so delete the copies of a project before it moves, and make them again afterwards. A branch keeps the version it has. Pipelines of the project stop and ask to start over. Projects on a joined server cannot move yet: restore a backup of one into a new project on the main server, and move that one.
+
+---
+
 ## Multi-Tenancy
 
 Socket implements native multi-tenancy directly inside your PostgreSQL database via the isolated `_socket_metadata` schema:
@@ -207,11 +272,13 @@ To create an organization or project programmatically:
 ```bash
 # Create an organization
 curl -X POST http://localhost:8000/api/platform/organizations \
+  -u "$DASHBOARD_USERNAME:$DASHBOARD_PASSWORD" \
   -H "Content-Type: application/json" \
   -d '{"name": "Acme Corp"}'
 
 # Create a project
 curl -X POST http://localhost:8000/api/platform/projects \
+  -u "$DASHBOARD_USERNAME:$DASHBOARD_PASSWORD" \
   -H "Content-Type: application/json" \
   -d '{"name": "Production API", "organization_slug": "acme-corp"}'
 ```
@@ -248,6 +315,27 @@ const { data, error } = await socket
 
 ---
 
+## Vector Buckets and Analytics Buckets
+
+Two more kinds of bucket live next to file buckets, under **Storage** in the dashboard. Both answer to the service role key only, so use them from your own server.
+
+- **Vector buckets** keep embeddings in your project's own Postgres and find the closest ones: `socket.storage.vectors.from('bucket').index('table').queryVectors(...)` in `@supabase/supabase-js`.
+- **Analytics buckets** keep large tables as [Apache Iceberg](https://iceberg.apache.org) files. Any tool that knows Iceberg can write and read them. The page of a bucket shows working code for Python:
+
+| Setting | Value |
+|---|---|
+| Catalog address (REST) | `<your address>/storage/v1/iceberg` |
+| Warehouse | the name of the bucket |
+| Token | the service role key |
+| S3 address | `<your address>/storage/v1/s3`, path style, region `stub` |
+| S3 access key, secret, session token | `stub`, the anon key, the service role key |
+
+For a project with its own stack, `<your address>` ends in `/projects/<project ID>`. Analytics buckets need the built-in file storage (`STORAGE_BACKEND=file`); with outside S3 storage they turn themselves off. Backups include both kinds of bucket.
+
+A project with its own stack that an older version of Socket made does not have them yet. Open **Storage > Vectors** or **Storage > Analytics** in that project and press **Turn on both**: its Storage service starts again with them within a minute. Files, keys and settings stay, and if the new service does not start, the old one comes back.
+
+---
+
 ## The Socket Contract: Capabilities, Admin API and Project Bundles
 
 Every Socket install says what it can do, and can write a whole project down as a folder of text files.
@@ -272,12 +360,24 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 
 ## Connecting AI Assistants (MCP)
 
-Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.
+Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool.
 
-- **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
-- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+**Sign in with Socket** (needs HTTPS): give the tool the address and nothing else. It opens your dashboard, you sign in, and a page asks whether to let the tool into that project.
 
-The key gives full access to your database. Add `?read_only=true` to the URL to block writes.
+- **Claude (web, desktop or phone)**: add a custom connector with that URL and leave the other fields empty.
+- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp"`, then `/mcp` and authenticate.
+
+Connected apps are listed under **Account > Access Tokens**, where you can disconnect them. Details: [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**With a key instead**: send an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`, as `Authorization: Bearer <key>`. In Claude Code: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`. Or install the plugin, which asks for the address and an access token and brings skills for working on a Socket project: `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
+
+Either way the server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write at all, and an app that signed in writes only if you also allowed that when you approved it. The Claude plugin, with its skills for AI coding tools, is in its own repository, [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin).
+
+## Using the Supabase CLI
+
+The [Supabase CLI](https://github.com/supabase/cli) can list and link Socket projects, generate TypeScript types, run queries, and push, pull and compare migrations. Create an access token in the dashboard, then follow the three commands shown there. Details and limits: [docs/supabase-cli.md](docs/supabase-cli.md).
+
+Terraform works too, with Supabase's own provider pointed at your server ([docs/terraform.md](docs/terraform.md)). The dashboard can keep a copy of your Stripe data in a project's database ([docs/stripe.md](docs/stripe.md)) and send a project's keys to an app on Vercel ([docs/vercel.md](docs/vercel.md)).
 
 ---
 
@@ -347,7 +447,7 @@ docker compose up -d
 Socket stands on the work of two open-source projects, and we are grateful to both.
 
 - **[Supabase](https://github.com/supabase/supabase)** built the foundation: the dashboard that Socket's dashboard descends from, and the Auth, Storage, Realtime and database services that Socket runs. Socket speaks the same API so that the Supabase client libraries work with it.
-- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and still runs Powabase's AI service.
+- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and its AI service (`ai/`) is built on powabase-ai 0.15.0.
 
 Thanks also to PostgreSQL, PostgREST, Kong, Redis and imgproxy, which Socket runs unchanged.
 

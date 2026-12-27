@@ -14,9 +14,9 @@ import { stackEnv } from '@/lib/api/self-hosted/project-stack'
 // settings.ts): a same-origin Studio-server route holds the privileged
 // `service_role` credential and talks straight to the local backend — no
 // per-user browser token, no control plane. `[ref]` is accepted only for
-// URL-shape parity with the platform base URL (getProjectApiBaseUrl) and is
-// otherwise ignored: self-host (docker-compose.yml) is always a
-// single-project stack.
+// URL-shape parity with the platform base URL (getProjectApiBaseUrl). It decides
+// which project's AI service and key are used: apiWrapper picks the stack of that
+// project, and stackEnv() below reads that stack's gateway address and service key.
 //
 // Target + header shape mirror the control plane's own project-api proxy
 // (`proxy_project_api`): both route through Kong at `/api/<subpath>`
@@ -111,7 +111,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   // fetch will use: re-parse targetUrl and require its pathname to stay under
   // `/api/`. This catches backslashes, encoded backslashes, and any other parser
   // quirk regardless of how the segment was smuggled in.
-  if (!new URL(targetUrl).pathname.startsWith('/api/')) {
+  // For a project with a stack of its own the AI routes are under /projects/<ref>/api/,
+  // and the path has to stay under that project's routes, not merely under some /api/.
+  const apiRoot = new URL(`${supabaseUrl}/api/`).pathname
+  if (!new URL(targetUrl).pathname.startsWith(apiRoot)) {
     res.status(400).json({ error: { message: 'Invalid path' } })
     return
   }

@@ -11,11 +11,11 @@ import { PageSection, PageSectionContent, PageSectionTitle } from 'ui-patterns/P
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import { TimestampInfo } from 'ui-patterns/TimestampInfo'
 
+import { BucketTypeUnavailable, isBucketTypeUnavailable } from '../BucketTypeUnavailable'
 import { EmptyBucketState } from '../EmptyBucketState'
 import { CreateBucketButton } from '../NewBucketButton'
 import { CreateVectorBucketDialog } from './CreateVectorBucketDialog'
 import AlertError from '@/components/ui/AlertError'
-import { AlphaNotice } from '@/components/ui/AlphaNotice'
 import { useVectorBucketsQuery } from '@/data/storage/vector-buckets-query'
 import { createNavigationHandler } from '@/lib/navigation'
 
@@ -55,16 +55,14 @@ export const VectorsBuckets = () => {
       <PageContainer>
         <PageSection>
           <PageSectionContent className="flex flex-col gap-y-8">
-            <AlphaNotice
-              entity="Vector buckets"
-              feedbackUrl="https://github.com/orgs/supabase/discussions/40815"
-            />
-
             {isLoadingBuckets && <GenericSkeletonLoader />}
 
-            {isErrorBuckets && (
-              <AlertError error={bucketsError} subject="Failed to retrieve vector buckets" />
-            )}
+            {isErrorBuckets &&
+              (isBucketTypeUnavailable(bucketsError) ? (
+                <BucketTypeUnavailable />
+              ) : (
+                <AlertError error={bucketsError} subject="Failed to retrieve vector buckets" />
+              ))}
 
             {isSuccessBuckets && (
               <>

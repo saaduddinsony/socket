@@ -36,7 +36,7 @@ function getImageDerivativeCount(derivatives: Record<string, unknown>): number {
 }
 
 const SourceDetailPage: NextPageWithLayout = () => {
-  const { ref, source_id: sourceIdParam } = useParams()
+  const { ref, source_id: sourceIdParam, page: pageParam } = useParams()
   const { token, isReady } = useProjectSupabaseClient();
   const router = useRouter();
   const sourceId = sourceIdParam as string;
@@ -212,6 +212,13 @@ const SourceDetailPage: NextPageWithLayout = () => {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPageIndex, hasImages, isReady, token, ref, sourceId]);
+
+  // A citation links to the page it is about. Waits for the page count, because the page
+  // before it is known is always the first.
+  useEffect(() => {
+    const page = Number(pageParam);
+    if (Number.isInteger(page) && page >= 1 && page <= totalPages) setSelectedPageIndex(page - 1);
+  }, [pageParam, totalPages, sourceId]);
 
   // Clamp selectedPageIndex when totalPages changes
   useEffect(() => {

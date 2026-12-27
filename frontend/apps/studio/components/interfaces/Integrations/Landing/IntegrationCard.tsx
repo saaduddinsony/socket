@@ -44,6 +44,7 @@ export const IntegrationCard = ({
   isInstalled,
   featured = false,
   image,
+  author,
 }: IntegrationCardProps) => {
   const { data: project } = useSelectedProjectQuery()
 
@@ -73,7 +74,7 @@ export const IntegrationCard = ({
               <p className="text-foreground-light text-sm">{description}</p>
               <div className="flex items-center gap-x-1 mt-4">
                 {status && <Badge variant="warning">{status}</Badge>}
-                <Badge>Official</Badge>
+                <Badge>{author.name === 'Socket' ? 'Made by Socket' : 'Official'}</Badge>
               </div>
             </div>
           </CardContent>
@@ -103,7 +104,7 @@ export const IntegrationCard = ({
             <p className="text-foreground-light text-xs flex-1">{description}</p>
             <div className="flex items-center gap-x-1 mt-4">
               {status && <Badge variant="warning">{status}</Badge>}
-              <Badge>Official</Badge>
+              <Badge>{author.name === 'Socket' ? 'Made by Socket' : 'Official'}</Badge>
             </div>
           </div>
         </CardContent>

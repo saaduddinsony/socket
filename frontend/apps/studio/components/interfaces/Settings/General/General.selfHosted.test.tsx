@@ -26,6 +26,13 @@ vi.mock('@/data/projects/project-update-mutation', () => ({
 const field = (name: string) => document.querySelector(`input[name="${name}"]`) as HTMLInputElement
 const nameField = () => field('name')
 const idField = () => field('ref')
+// While it follows the name, the ID is text with Copy and Edit beside it, not a field
+const idValue = () =>
+  (document.querySelector('[data-value]') as HTMLElement | null)?.dataset.value ?? idField()?.value
+const typeId = (value: string) => {
+  if (!idField()) fireEvent.click(screen.getByRole('button', { name: /^Edit project ID$/i }))
+  fireEvent.change(idField(), { target: { value } })
+}
 const save = () => screen.getByRole('button', { name: /Save changes/i })
 
 describe('General settings on a self-hosted server', () => {
@@ -36,11 +43,13 @@ describe('General settings on a self-hosted server', () => {
 
   it('lets the ID follow the name while it is typed, and says what saving changes', async () => {
     render(<General />)
-    expect(idField().value).toBe('default')
+    expect(idValue()).toBe('default')
+    expect(idField()).toBeNull()
+    expect(screen.getByRole('button', { name: /^Copy project ID$/i })).toBeInTheDocument()
     expect(save()).toBeDisabled()
 
     fireEvent.change(nameField(), { target: { value: 'Acme Shop' } })
-    await waitFor(() => expect(idField().value).toBe('acme-shop'))
+    await waitFor(() => expect(idValue()).toBe('acme-shop'))
     expect(screen.getByText(/Saving changes the project ID from/i)).toBeInTheDocument()
     expect(screen.getByText(/keeps\s+working/i)).toBeInTheDocument()
     expect(screen.getByText(/No data moves/i)).toBeInTheDocument()
@@ -56,12 +65,18 @@ describe('General settings on a self-hosted server', () => {
 
   it('saves an ID typed by hand, which then stops following the name', async () => {
     render(<General />)
-    fireEvent.change(idField(), { target: { value: 'My Farm' } })
-    await waitFor(() => expect(idField().value).toBe('my-farm'))
+    typeId('My Farm')
+    await waitFor(() => expect(idValue()).toBe('my-farm'))
     expect(save()).toBeEnabled()
 
     fireEvent.change(nameField(), { target: { value: 'Something else' } })
-    expect(idField().value).toBe('my-farm')
+    expect(idValue()).toBe('my-farm')
+
+    // And follows it again when asked to
+    fireEvent.click(screen.getByRole('button', { name: /follow the name again/i }))
+    await waitFor(() => expect(idValue()).toBe('something-else'))
+    expect(idField()).toBeNull()
+    typeId('my-farm')
 
     fireEvent.click(save())
     await waitFor(() => expect(updateProject).toHaveBeenCalled())
@@ -71,9 +86,9 @@ describe('General settings on a self-hosted server', () => {
   it('keeps the ID when asked to, and then changes only the name', async () => {
     render(<General />)
     fireEvent.change(nameField(), { target: { value: 'Acme Shop' } })
-    await waitFor(() => expect(idField().value).toBe('acme-shop'))
+    await waitFor(() => expect(idValue()).toBe('acme-shop'))
     fireEvent.click(screen.getByRole('button', { name: /^Keep default$/i }))
-    await waitFor(() => expect(idField().value).toBe('default'))
+    await waitFor(() => expect(idValue()).toBe('default'))
     expect(screen.queryByText(/Saving changes the project ID from/i)).not.toBeInTheDocument()
 
     fireEvent.click(save())
@@ -87,7 +102,7 @@ describe('General settings on a self-hosted server', () => {
 
   it('refuses an ID that cannot be one, without asking the server', async () => {
     render(<General />)
-    fireEvent.change(idField(), { target: { value: 'new' } })
+    typeId('new')
     expect(await screen.findByRole('alert')).toHaveTextContent(/Socket uses itself/i)
     expect(save()).toBeDisabled()
     expect(screen.queryByText(/Saving changes the project ID from/i)).not.toBeInTheDocument()
@@ -107,7 +122,7 @@ describe('General settings on a self-hosted server', () => {
       'shop-one'
     )
     expect(screen.getByText(/stay named abcdefghij/i)).toBeInTheDocument()
-    fireEvent.change(idField(), { target: { value: 'shop' } })
+    typeId('shop')
     expect(await screen.findByText('https://api.example.com/projects/shop')).toBeInTheDocument()
   })
 })

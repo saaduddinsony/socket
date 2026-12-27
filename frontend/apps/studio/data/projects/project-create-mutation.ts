@@ -34,6 +34,7 @@ type CreateProjectBodyWithKeys = CreateProjectBody & {
   compute_size_id?: string
   /** Self-hosted: the project ID to give the project */
   ref?: string
+  server_id?: string
 }
 
 export type ProjectCreateVariables = {
@@ -64,6 +65,8 @@ export type ProjectCreateVariables = {
   computeSizeId?: string
   /** Self-hosted: the project ID. Left out, the server makes one from the name. */
   projectId?: string
+  /** Self-hosted: the joined server the project's containers run on. Empty: this server. */
+  serverId?: string
 }
 
 /**
@@ -91,6 +94,7 @@ export function buildCreateProjectBody({
   aiProviderKeys = {},
   computeSizeId,
   projectId,
+  serverId,
 }: ProjectCreateVariables): CreateProjectBodyWithKeys {
   return {
     cloud_provider: cloudProvider as CloudProvider,
@@ -118,6 +122,7 @@ export function buildCreateProjectBody({
     },
     ...(computeSizeId !== undefined && { compute_size_id: computeSizeId }),
     ...(projectId ? { ref: projectId } : {}),
+    ...(serverId ? { server_id: serverId } : {}),
   }
 }
 

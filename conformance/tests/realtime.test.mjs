@@ -1,6 +1,6 @@
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import { requires } from '../src/capabilities.mjs'
+import { offers, requires } from '../src/capabilities.mjs'
 import { anonClient, createUser, deleteUser, serviceClient } from '../src/clients.mjs'
 import { anonKey, url } from '../src/env.mjs'
 
@@ -133,12 +133,105 @@ describe('realtime', () => {
     expect(change.new.label).toBe('hello realtime')
   })
 
+  // A client that joins a private channel late gets the messages it missed
+  describe('replay', () => {
+    let user
+    const name = (label) => `conf-replay-${label}-${Date.now()}`
+    const replayable = (more) => ({ since: Date.now() - 60_000, limit: 25, ...more })
+
+    beforeAll(async () => {
+      if (!(await offers('realtime.replay'))) return
+      user = await createUser('replay')
+      clients.push(user.client)
+    })
+    afterAll(async () => deleteUser(user?.id))
+
+    async function sender(topic) {
+      const channel = user.client.channel(topic, {
+        config: { private: true, broadcast: { ack: true } },
+      })
+      await subscribed(channel)
+      return (body, persist) =>
+        channel.send({ type: 'broadcast', event: 'note', payload: { body }, persist })
+    }
+
+    /** What a client that joins now is sent within two seconds */
+    async function replayed(topic, replay = replayable()) {
+      const late = client()
+      await late.realtime.setAuth(user.session.access_token)
+      const channel = late.channel(topic, { config: { private: true, broadcast: { replay } } })
+      const messages = []
+      channel.on('broadcast', { event: 'note' }, (message) => messages.push(message))
+      await subscribed(channel)
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      await late.removeAllChannels()
+      return messages
+    }
+    const bodies = (messages) => messages.map((message) => message.payload.body)
+
+    test('a client that joins late gets the messages that were stored', async (context) => {
+      await requires(context, 'realtime.replay')
+      const topic = name('late')
+      const send = await sender(topic)
+      expect(await send('stored', true)).toBe('ok')
+      expect(await send('not stored')).toBe('ok')
+
+      const messages = await replayed(topic)
+      expect(bodies(messages)).toEqual(['stored'])
+      expect(messages[0].meta.replayed).toBe(true)
+    })
+
+    test('replay sends the newest messages, oldest first', async (context) => {
+      await requires(context, 'realtime.replay')
+      const topic = name('limit')
+      const send = await sender(topic)
+      for (const body of ['one', 'two', 'three']) expect(await send(body, true)).toBe('ok')
+      expect(bodies(await replayed(topic, replayable({ limit: 2 })))).toEqual(['two', 'three'])
+      expect(bodies(await replayed(topic, replayable({ since: Date.now() + 5000 })))).toEqual([])
+    })
+
+    test('a message is not replayed after its time is up', async (context) => {
+      await requires(context, 'realtime.replay')
+      const topic = name('expiry')
+      const send = await sender(topic)
+      expect(await send('short', { ttl: 1 })).toBe('ok')
+      expect(await send('long', { ttl: 600 })).toBe('ok')
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      expect(bodies(await replayed(topic))).toEqual(['long'])
+    })
+
+    test('a user who may only send does not store', async (context) => {
+      await requires(context, 'realtime.replay')
+      const topic = name('read')
+      const send = await sender(topic)
+      expect(await send('refused', true)).not.toBe('ok')
+      expect(await replayed(topic)).toEqual([])
+    })
+
+    test('messages from the database are replayed', async (context) => {
+      await requires(context, 'realtime.replay')
+      const topic = name('read')
+      const { error } = await admin.rpc('conf_replay_from_database', { topic, body: 'trigger' })
+      expect(error).toBeNull()
+      expect(bodies(await replayed(topic))).toEqual(['trigger'])
+    })
+
+    test('a visitor cannot join a channel that is for signed-in users', async (context) => {
+      await requires(context, 'realtime.replay')
+      const channel = client().channel(name('visitor'), {
+        config: { private: true, broadcast: { replay: replayable() } },
+      })
+      await expect(subscribed(channel)).rejects.toThrow(/CHANNEL_ERROR|TIMED_OUT/)
+    })
+  })
+
   // Realtime's own settings are for the server's owner. A visitor's key and a
   // signed-in user's token send messages and nothing else.
   describe('management routes', () => {
-    const origin = new URL(url).origin
+    // The project's own address: for a project with its own stack it ends in /projects/<ref>
+    const base = url.replace(/\/+$/, '')
     const call = async (path, token, init = {}) => {
-      const response = await fetch(`${origin}/realtime/v1/api${path}`, {
+      const response = await fetch(`${base}/realtime/v1/api${path}`, {
         ...init,
         headers: {
           apikey: anonKey,

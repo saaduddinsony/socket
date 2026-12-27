@@ -10,6 +10,9 @@ const facts: CapabilityFacts = {
   extensions: ['vector', 'pgcrypto'],
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
+  functionsUp: true,
+  vectorBuckets: true,
+  analyticsBuckets: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>
@@ -53,6 +56,15 @@ describe('the capabilities document', () => {
     expect(status(emailOnly, 'auth.oauth')).toBe('unavailable')
   })
 
+  it('says what backups can do, also for a project with its own stack', () => {
+    for (const these of [facts, { ...facts, ownStack: true }]) {
+      expect(status(these, 'backups')).toBe('native')
+      expect(status(these, 'backups.restore')).toBe('native')
+      expect(status(these, 'backups.offsite')).toBe('native')
+      expect(status(these, 'backups.point_in_time')).toBe('native')
+    }
+  })
+
   it('reports Auth and storage that do not answer', () => {
     const down = { ...facts, auth: null, storageUp: false }
     for (const id of ['auth.password', 'auth.admin', 'admin.users', 'storage', 'storage.signed_urls']) {
@@ -61,19 +73,73 @@ describe('the capabilities document', () => {
     expect(status(down, 'rest')).toBe('native')
   })
 
+  it('offers functions only while the functions service answers', () => {
+    for (const id of ['functions.typescript', 'functions.secrets', 'functions.schedules']) {
+      expect(status(facts, id), id).toBe('native')
+      expect(status({ ...facts, functionsUp: false }, id), id).toBe('unavailable')
+    }
+    const own = { ...facts, ownStack: true, functionsUp: false }
+    expect(buildCapabilities(own).features['functions.typescript'].note).toMatch(/not switched on/)
+  })
+
   it('follows the installed extensions', () => {
     expect(status(facts, 'database.vector')).toBe('native')
     expect(status(facts, 'database.cron')).toBe('unavailable')
     expect(status({ ...facts, extensions: ['pg_cron'] }, 'database.cron')).toBe('native')
   })
 
-  it('says what a project with its own stack does not have yet', () => {
+  it('says of a project on a joined server what only the main server has', () => {
+    const joined = {
+      ...facts,
+      ownStack: true,
+      onJoinedServer: true,
+      functionsUp: false,
+      analyticsBuckets: false,
+    }
+    for (const id of [
+      'realtime.broadcast',
+      'storage.image_transform',
+      'storage.analytics_buckets',
+      'functions.typescript',
+      'backups.point_in_time',
+    ]) {
+      const feature = buildCapabilities(joined).features[id]
+      expect(feature.status, id).toBe('unavailable')
+      expect(feature.note, id).toMatch(/runs on another/)
+    }
+    expect(status(joined, 'storage.vector_buckets')).toBe('native')
+    expect(buildCapabilities(joined).features['backups.restore'].note).toMatch(/main server/)
+  })
+
+  it('offers Realtime and image resizing to a project with its own stack while their switch is on', () => {
     const own = { ...facts, ref: 'acmeshop', ownStack: true }
     expect(buildCapabilities(own).project.ref).toBe('acmeshop')
-    for (const id of ['realtime.broadcast', 'realtime.presence', 'realtime.postgres_changes']) {
+    const realtime = [
+      'realtime.broadcast',
+      'realtime.presence',
+      'realtime.postgres_changes',
+      'realtime.replay',
+    ]
+    for (const id of [...realtime, 'storage.image_transform']) {
       expect(status(own, id), id).toBe('unavailable')
+      expect(status({ ...own, services: { realtime: false, images: false } }, id), id).toBe(
+        'unavailable'
+      )
     }
+    const on = { ...own, services: { realtime: true, images: true } }
+    for (const id of [...realtime, 'storage.image_transform']) {
+      expect(status(on, id), id).toBe('native')
+    }
+    // One switch does not open the other
+    expect(status({ ...own, services: { realtime: true } }, 'storage.image_transform')).toBe(
+      'unavailable'
+    )
     expect(status(own, 'rest')).toBe('native')
     expect(status(own, 'admin.export')).toBe('native')
+  })
+
+  it('does not ask the default project for switches', () => {
+    expect(status({ ...facts, services: {} }, 'realtime.broadcast')).toBe('native')
+    expect(status({ ...facts, services: {} }, 'storage.image_transform')).toBe('native')
   })
 })

@@ -32,7 +32,7 @@ import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import { ResourceItem } from '@/components/ui/Resource/ResourceItem'
 import type { components } from '@/data/api'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
-import { useProjectApiUrl } from '@/data/config/project-endpoint-query'
+import { useAuthCallbackUrl } from '@/data/config/auth-callback-url'
 import { useHasEntitlementAccess } from '@/hooks/misc/useCheckEntitlements'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
@@ -56,7 +56,7 @@ export const ProviderForm = ({ config, provider, isActive }: ProviderFormProps) 
   const [open, setOpen] = useState(false)
   const { mutate: updateAuthConfig, isPending: isUpdatingConfig } = useAuthConfigUpdateMutation()
 
-  const { data: endpoint } = useProjectApiUrl({ projectRef })
+  const callbackUrl = useAuthCallbackUrl({ projectRef })
 
   const { can: canUpdateConfig } = useAsyncCheckPermissions(
     PermissionAction.UPDATE,
@@ -259,7 +259,7 @@ export const ProviderForm = ({ config, provider, isActive }: ProviderFormProps) 
                       />
                     }
                   >
-                    <Input copy readOnly value={endpoint ? `${endpoint}/auth/v1/callback` : ''} />
+                    <Input copy readOnly value={callbackUrl ?? ''} />
                   </FormItemLayout>
                 </SheetSection>
               )}

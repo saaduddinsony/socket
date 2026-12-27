@@ -9,6 +9,7 @@ import {
 } from 'ui/src/components/shadcn/ui/table'
 
 import { AccessTokenSort, AccessTokenSortColumn } from '../AccessToken.types'
+import { IS_PLATFORM } from '@/lib/constants'
 
 const tableHeaderClass = 'text-left font-mono uppercase text-xs text-foreground-lighter py-2'
 
@@ -25,6 +26,7 @@ export const TableContainer = ({ children, sort, onSortChange }: TableContainerP
         <TableHeader>
           <TableRow className="bg-200">
             <TableHead className={tableHeaderClass}>Token</TableHead>
+            {!IS_PLATFORM && <TableHead className={tableHeaderClass}>Access</TableHead>}
             <TableHead className={tableHeaderClass}>
               <TableHeadSort column="last_used_at" currentSort={sort} onSortChange={onSortChange}>
                 Last used

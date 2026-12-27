@@ -23,12 +23,22 @@ pnpm test      # run every check
 pnpm report    # write the pass list to results/<edition>.md and .json
 ```
 
+`SOCKET_ACCESS_TOKEN` is optional: a read-only access token for all projects, made in the
+dashboard under Account, Access Tokens. With it the suite also checks what the Supabase
+CLI and AI tools get. Without it those checks are reported as not offered.
+
+`SOCKET_DASHBOARD_USERNAME` and `SOCKET_DASHBOARD_PASSWORD` are optional too: the dashboard
+login. With them the suite approves an app the way a person would and checks the whole of
+"Sign in with Socket". Sign-in needs HTTPS or localhost, so against an install on plain
+HTTP those checks are reported as not offered.
+
 For a project with its own stack, add `/projects/<ref>` to `SOCKET_URL` and use that
 project's keys.
 
 **Run it against a test project, never against one with real data.** The suite creates
 tables, functions and policies named `conf_*` in the `public` schema, a schema named
-`conf_bundle`, buckets named `conf-*`, and users at `@conformance.test`. It drops and
+`conf_bundle`, policies named `conf_*` on `storage.objects` and `realtime.messages`, buckets
+and server functions named `conf-*`, and users at `@conformance.test`. It drops and
 creates them again on every run.
 
 An install from before the admin API has no way to load the test project over HTTP. For
@@ -51,9 +61,12 @@ fixture/schema/postgres.sql   the test project
 tests/rest.test.mjs           Data API: reading, filters, writing, related tables, row security, functions
 tests/auth.test.mjs           Auth: users, passwords, tokens, links, signup settings
 tests/storage.test.mjs        Storage: buckets, files, policies, signed addresses, images
-tests/realtime.test.mjs       Realtime: broadcast, presence, table changes
+tests/realtime.test.mjs       Realtime: broadcast, presence, table changes, replay of missed messages
 tests/socket.test.mjs         capabilities, admin API, project bundle
 tests/ai.test.mjs             AI routes: only the service key is let through
+tests/tools.test.mjs          management API and MCP: who is let in, read only by default
+tests/sign-in.test.mjs        Sign in with Socket: what apps are told, who can approve, a sign-in from start to end
+tests/functions.test.mjs      Server functions: calling, tokens, secrets, deploying again, what a function cannot see
 src/                          clients, capabilities and set-up shared by the tests
 bundle.mjs                    moves a project bundle between an install and a folder
 ```

@@ -1,12 +1,24 @@
 import { useEffect, useState } from 'react'
-import { Button, Input_Shadcn_, Label_Shadcn_ } from 'ui'
+import {
+  Button,
+  Input_Shadcn_,
+  Label_Shadcn_,
+  Select_Shadcn_,
+  SelectContent_Shadcn_,
+  SelectItem_Shadcn_,
+  SelectTrigger_Shadcn_,
+  SelectValue_Shadcn_,
+} from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
 import { ComputeUpgradeUpsell } from '@/components/interfaces/Billing/ComputeUpgradeUpsell'
+import { FollowingIdField } from '@/components/ui/FollowingIdField'
+import { formatDelay } from '@/components/interfaces/Organization/Servers/Servers.utils'
 import Panel from '@/components/ui/Panel'
 import { COMPUTE_TIERS, ComputeTierId, PlanTierId } from '@/data/billing/compute-tiers.display'
 import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creation-eligibility-query'
+import { useServersQuery } from '@/data/servers/servers-query'
 import { useIsBillingUiEnabled } from '@/hooks/misc/useIsBillingUiEnabled'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
@@ -17,6 +29,7 @@ import {
   suggestProjectId,
 } from '@/lib/api/self-hosted/project-id'
 import { IS_PLATFORM } from '@/lib/constants'
+import { NEWEST_POSTGRES, POSTGRES_MAJORS } from '@/lib/postgres-versions'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
 
@@ -26,6 +39,10 @@ export interface NewProjectFormSubmit {
   computeSizeId: ComputeTierId
   /** Self-hosted: the project ID. Left out, the server makes one from the name. */
   projectId?: string
+  /** The joined server to run the project on. Undefined: this server. */
+  serverId?: string
+  /** Self-hosted: the major version of Postgres */
+  postgresEngine?: string
 }
 
 interface NewProjectFormProps {
@@ -57,6 +74,8 @@ interface NewProjectFormProps {
   /** Plan tier used to price the compute-tier cards. Defaults to 'free'. */
   planTier?: PlanTierId
 }
+
+const MAIN_SERVER = 'main'
 
 const EMPTY_KEYS: AIProviderKeysValue = {
   openai: '',
@@ -99,12 +118,22 @@ export const NewProjectForm = ({
       : 'Upgrade to a paid plan to create more projects.'
 
   const [projectName, setProjectName] = useState('')
-  // The ID follows the name until it is typed by hand. Emptying the field hands it back to the name.
+  // The ID follows the name until it is edited by hand
   const [typedProjectId, setTypedProjectId] = useState<string | null>(null)
   const projectId = typedProjectId ?? suggestProjectId(projectName)
   const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
+  const [postgresMajor, setPostgresMajor] = useState(String(NEWEST_POSTGRES))
   const [aiProviderKeys, setAiProviderKeys] = useState<AIProviderKeysValue>(EMPTY_KEYS)
   const [computeSizeId, setComputeSizeId] = useState<ComputeTierId>('nano')
+  // Other servers are offered only when one is connected: with a single server there is
+  // nothing to choose
+  const { data: serverList } = useServersQuery({ enabled: !IS_PLATFORM })
+  const joinedServers = (serverList?.servers ?? []).filter(
+    (server) => server.role === 'joined' && server.state === 'connected'
+  )
+  const [serverId, setServerId] = useState(MAIN_SERVER)
+  const chosenServer = joinedServers.find((server) => server.id === serverId)
+  const mainLocation = serverList?.servers.find((server) => server.role === 'main')?.location
 
   // Eligibility resolves asynchronously after mount; if the currently-selected
   // tier becomes locked, reset to the always-allowed Sandbox so the form can't
@@ -130,6 +159,8 @@ export const NewProjectForm = ({
       aiProviderKeys: keys,
       computeSizeId,
       ...(!IS_PLATFORM && projectId ? { projectId } : {}),
+      serverId: chosenServer?.id,
+      ...(!IS_PLATFORM ? { postgresEngine: postgresMajor } : {}),
     })
   }
 
@@ -197,7 +228,11 @@ export const NewProjectForm = ({
             ) : (
               <Admonition
                 type="default"
-                title="Every project runs on its own, on this server"
+                title={
+                  chosenServer
+                    ? `Every project runs on its own. This one will run on ${chosenServer.name}`
+                    : 'Every project runs on its own, on this server'
+                }
                 description={
                   <div className="space-y-3">
                     <p className="text-sm leading-normal">
@@ -210,8 +245,10 @@ export const NewProjectForm = ({
                     </ul>
                     <p className="text-sm leading-normal">
                       It is usually ready in under a minute and needs about 250 MB of memory. It
-                      gets scheduled backups of its own, listed under Database, Backups. Realtime,
-                      the AI features and metrics cover the default project only, for now.
+                      gets scheduled backups of its own, listed under Database, Backups. Realtime
+                      and image resizing are switched on for it. The AI features take about 1 GB
+                      more, so they start switched off: turn them on under Project Settings,
+                      Services. Metrics cover the default project only, for now.
                     </p>
                   </div>
                 }
@@ -235,20 +272,17 @@ export const NewProjectForm = ({
             {!IS_PLATFORM && (
               <div className="space-y-1">
                 <Label_Shadcn_ htmlFor="projectId">Project ID</Label_Shadcn_>
-                <Input_Shadcn_
+                <FollowingIdField
                   id="projectId"
-                  className="font-mono"
-                  placeholder="my-project"
+                  label="Project ID"
                   value={projectId}
+                  following={typedProjectId === null}
+                  invalid={!!projectIdError}
                   maxLength={PROJECT_ID_MAX_LENGTH}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={!!projectIdError}
+                  clean={cleanProjectIdInput}
                   aria-describedby="projectIdHelp"
-                  onChange={(e) => {
-                    const next = cleanProjectIdInput(e.target.value)
-                    setTypedProjectId(next === '' ? null : next)
-                  }}
+                  onType={setTypedProjectId}
+                  onFollow={() => setTypedProjectId(null)}
                 />
                 {projectIdError ? (
                   <p id="projectIdHelp" className="text-sm text-destructive">
@@ -257,10 +291,64 @@ export const NewProjectForm = ({
                 ) : (
                   <p id="projectIdHelp" className="text-xs text-foreground-light">
                     {projectId
-                      ? `Used in the dashboard address and in the API address: /projects/${projectId}. You can change it later.`
+                      ? `Used in the dashboard address and in the API address: /projects/${projectId}. It follows the name until you edit it, and you can change it later.`
                       : 'Used in the dashboard address and in the API address. Leave it empty and Socket makes one.'}
                   </p>
                 )}
+              </div>
+            )}
+            {!IS_PLATFORM && joinedServers.length > 0 && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="projectServer">Server</Label_Shadcn_>
+                <Select_Shadcn_ value={serverId} onValueChange={setServerId}>
+                  <SelectTrigger_Shadcn_ id="projectServer">
+                    <SelectValue_Shadcn_ />
+                  </SelectTrigger_Shadcn_>
+                  <SelectContent_Shadcn_>
+                    <SelectItem_Shadcn_ value={MAIN_SERVER}>
+                      Main server{mainLocation ? ` · ${mainLocation}` : ''}
+                    </SelectItem_Shadcn_>
+                    {joinedServers.map((server) => (
+                      <SelectItem_Shadcn_ key={server.id} value={server.id}>
+                        {server.name}
+                        {server.location ? ` · ${server.location}` : ''}
+                        {server.delayMs !== null ? ` · ${formatDelay(server.delayMs)} away` : ''}
+                      </SelectItem_Shadcn_>
+                    ))}
+                  </SelectContent_Shadcn_>
+                </Select_Shadcn_>
+                <p className="text-xs text-foreground-light">
+                  {chosenServer
+                    ? `The database, Auth, Data API and files of this project run on ${chosenServer.name}. Requests still arrive at the main server and travel over the encrypted link, so each one takes ${chosenServer.delayMs !== null ? `about ${formatDelay(chosenServer.delayMs)}` : 'a little'} longer. It cannot be moved to another server yet.`
+                    : 'Where the database, Auth, Data API and files of this project run. It cannot be moved to another server yet.'}
+                </p>
+              </div>
+            )}
+            {!IS_PLATFORM && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="postgresVersion">Postgres version</Label_Shadcn_>
+                <Select_Shadcn_ value={postgresMajor} onValueChange={setPostgresMajor}>
+                  <SelectTrigger_Shadcn_
+                    id="postgresVersion"
+                    className="w-full sm:w-60"
+                    aria-describedby="postgresVersionHelp"
+                  >
+                    <SelectValue_Shadcn_ />
+                  </SelectTrigger_Shadcn_>
+                  <SelectContent_Shadcn_>
+                    {[...POSTGRES_MAJORS].reverse().map((major) => (
+                      <SelectItem_Shadcn_ key={major} value={String(major)}>
+                        Postgres {major}
+                        {major === NEWEST_POSTGRES ? ' (recommended)' : ''}
+                      </SelectItem_Shadcn_>
+                    ))}
+                  </SelectContent_Shadcn_>
+                </Select_Shadcn_>
+                <p id="postgresVersionHelp" className="text-xs text-foreground-light">
+                  {Number(postgresMajor) === NEWEST_POSTGRES
+                    ? 'Fits every new project. Choose 15 only if you need TimescaleDB or functions in JavaScript (PLV8), which 17 does not have.'
+                    : 'For TimescaleDB or functions in JavaScript (PLV8). You can move the project to 17 later, once it no longer uses them.'}
+                </p>
               </div>
             )}
             {computeTierEnabled && (

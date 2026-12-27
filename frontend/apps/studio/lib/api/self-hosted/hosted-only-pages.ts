@@ -19,6 +19,12 @@ const HOSTED_ONLY_PAGES: RegExp[] = [
   /^\/integrations\/vercel(\/|$)/,
   /^\/partners(\/|$)/,
   /^\/org\/[^/]+\/(billing|usage|credits|private-apps)(\/|$)/,
+  // The hosted platform's operator console asked for an operator allowlist that does not
+  // exist here.
+  /^\/admin(\/|$)/,
+  // Scoped tokens and the CLI's browser login call platform routes that do not exist here.
+  /^\/account\/tokens\/scoped$/,
+  /^\/cli\/login$/,
 ];
 
 export function isHostedOnlyPage(pathname: string): boolean {

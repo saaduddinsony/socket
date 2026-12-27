@@ -351,11 +351,13 @@ describe('going back after services changed the database', () => {
     const config = next('supabase/storage-api:v1.112.8', 'supabase/realtime:v2.65.3')
     expect(schemasToRestore({ containers, config })).toEqual({
       services: ['storage'],
-      schemas: ['storage'],
+      schemas: ['storage', 'storage_vectors', 'storage_catalog'],
     })
     const both = next('supabase/storage-api:v1.112.8', 'supabase/realtime:v2.190.20')
     expect(schemasToRestore({ containers, config: both }).schemas).toEqual([
       'storage',
+      'storage_vectors',
+      'storage_catalog',
       'realtime',
       '_realtime',
     ])

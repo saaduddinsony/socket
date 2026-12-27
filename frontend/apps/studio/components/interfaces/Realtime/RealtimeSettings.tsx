@@ -51,9 +51,7 @@ export const RealtimeSettings = () => {
     isSuccess: isPermissionsLoaded,
   } = useAsyncCheckPermissions(PermissionAction.REALTIME_ADMIN_READ, '*')
 
-  // A self-hosted server has no service that stores these values yet, so the form is
-  // shown for reference and cannot be saved.
-  const canUpdateConfig = IS_PLATFORM && hasUpdatePermission
+  const canUpdateConfig = hasUpdatePermission
 
   const [isConfirmNextModalOpen, setIsConfirmNextModalOpen] = useState(false)
 
@@ -96,10 +94,13 @@ export const RealtimeSettings = () => {
     })
 
   const FormSchema = z.object({
-    connection_pool: z.coerce
-      .number()
-      .min(1)
-      .max(maxConn?.maxConnections ?? 100),
+    // Self-hosted Realtime has no such setting to save
+    connection_pool: IS_PLATFORM
+      ? z.coerce
+          .number()
+          .min(1)
+          .max(maxConn?.maxConnections ?? 100)
+      : z.any(),
     max_concurrent_users: z.coerce.number().min(1).max(50000),
     max_events_per_second: z.coerce.number().min(1).max(10000),
     max_presence_events_per_second: z.coerce.number().min(1).max(10000),
@@ -144,7 +145,7 @@ export const RealtimeSettings = () => {
     updateRealtimeConfig({
       ref: projectRef,
       private_only: !data.allow_public,
-      connection_pool: Number(data.connection_pool),
+      ...(IS_PLATFORM ? { connection_pool: Number(data.connection_pool) } : {}),
       max_concurrent_users: Number(data.max_concurrent_users),
       max_events_per_second: Number(data.max_events_per_second),
       max_presence_events_per_second: Number(data.max_presence_events_per_second),
@@ -163,11 +164,11 @@ export const RealtimeSettings = () => {
             <Card>
               {!IS_PLATFORM && (
                 <CardContent>
-                  <Admonition
-                    type="default"
-                    title="These settings cannot be changed from Studio yet"
-                    description="The values below are the defaults Realtime starts with. On a self-hosted server Realtime is configured where Socket is installed, in docker-compose.yml."
-                  />
+                  <p className="text-sm text-foreground-light">
+                    A saved change takes effect at once and is kept through updates and redeploys.
+                    After Realtime starts it runs with its defaults for up to a minute, until Studio
+                    gives it the saved values again.
+                  </p>
                 </CardContent>
               )}
               <CardContent className="space-y-4">
@@ -278,43 +279,45 @@ export const RealtimeSettings = () => {
                       )}
                     />
                   </CardContent>
-                  <CardContent>
-                    <FormField_Shadcn_
-                      control={form.control}
-                      name="connection_pool"
-                      render={({ field }) => (
-                        <>
-                          <FormItemLayout
-                            layout="flex-row-reverse"
-                            label="Database connection pool size"
-                            description="Realtime Authorization uses this database pool to check client access"
-                          >
-                            <FormControl_Shadcn_>
-                              <InputGroup>
-                                <FormInputGroupInput
-                                  {...field}
-                                  type="number"
-                                  disabled={!canUpdateConfig}
-                                  value={field.value || ''}
-                                />
-                                <InputGroupAddon align="inline-end">
-                                  <InputGroupText>connections</InputGroupText>
-                                </InputGroupAddon>
-                              </InputGroup>
-                            </FormControl_Shadcn_>
-                          </FormItemLayout>
-                          {!!maxConn && field.value > maxConn.maxConnections * 0.5 && (
-                            <Admonition
-                              showIcon={false}
-                              type="warning"
-                              title={`Pool size is greater than 50% of the max connections (${maxConn.maxConnections}) on your database`}
-                              description="This may result in instability and unreliability with your database connections."
-                            />
-                          )}
-                        </>
-                      )}
-                    />
-                  </CardContent>
+                  {IS_PLATFORM && (
+                    <CardContent>
+                      <FormField_Shadcn_
+                        control={form.control}
+                        name="connection_pool"
+                        render={({ field }) => (
+                          <>
+                            <FormItemLayout
+                              layout="flex-row-reverse"
+                              label="Database connection pool size"
+                              description="Realtime Authorization uses this database pool to check client access"
+                            >
+                              <FormControl_Shadcn_>
+                                <InputGroup>
+                                  <FormInputGroupInput
+                                    {...field}
+                                    type="number"
+                                    disabled={!canUpdateConfig}
+                                    value={field.value || ''}
+                                  />
+                                  <InputGroupAddon align="inline-end">
+                                    <InputGroupText>connections</InputGroupText>
+                                  </InputGroupAddon>
+                                </InputGroup>
+                              </FormControl_Shadcn_>
+                            </FormItemLayout>
+                            {!!maxConn && field.value > maxConn.maxConnections * 0.5 && (
+                              <Admonition
+                                showIcon={false}
+                                type="warning"
+                                title={`Pool size is greater than 50% of the max connections (${maxConn.maxConnections}) on your database`}
+                                description="This may result in instability and unreliability with your database connections."
+                              />
+                            )}
+                          </>
+                        )}
+                      />
+                    </CardContent>
+                  )}
                   <CardContent>
                     <FormField_Shadcn_
                       control={form.control}
@@ -357,7 +360,7 @@ export const RealtimeSettings = () => {
                               <FormInputGroupInput
                                 {...field}
                                 type="number"
-                                disabled={!isUsageBillingEnabled || !canUpdateConfig}
+                                disabled={(IS_PLATFORM && !isUsageBillingEnabled) || !canUpdateConfig}
                                 value={field.value || ''}
                               />
                               <InputGroupAddon align="inline-end">
@@ -411,7 +414,7 @@ export const RealtimeSettings = () => {
                               <FormInputGroupInput
                                 {...field}
                                 type="number"
-                                disabled={!isUsageBillingEnabled || !canUpdateConfig}
+                                disabled={(IS_PLATFORM && !isUsageBillingEnabled) || !canUpdateConfig}
                                 value={field.value || ''}
                               />
                               <InputGroupAddon align="inline-end">
@@ -465,7 +468,7 @@ export const RealtimeSettings = () => {
                               <FormInputGroupInput
                                 {...field}
                                 type="number"
-                                disabled={!isUsageBillingEnabled || !canUpdateConfig}
+                                disabled={(IS_PLATFORM && !isUsageBillingEnabled) || !canUpdateConfig}
                                 value={field.value || ''}
                               />
                               <InputGroupAddon align="inline-end">

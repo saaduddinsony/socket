@@ -48,18 +48,19 @@ export const useProjectStorageConfigQuery = <TData = ProjectStorageConfigData>(
   useQuery<ProjectStorageConfigData, ProjectStorageConfigError, TData>({
     queryKey: configKeys.storage(projectRef),
     queryFn: ({ signal }) => getProjectStorageConfig({ projectRef }, signal),
-    enabled: enabled && IS_PLATFORM && typeof projectRef !== 'undefined' && projectRef !== '_',
+    enabled: enabled && typeof projectRef !== 'undefined' && projectRef !== '_',
     ...options,
   })
 
+// A self-hosted project has both kinds of bucket. One whose Storage is older says so on the page.
 export const useIsAnalyticsBucketsEnabled = ({ projectRef }: { projectRef?: string }) => {
   const { data } = useProjectStorageConfigQuery({ projectRef })
   const isIcebergCatalogEnabled = !!data?.features.icebergCatalog?.enabled
-  return isIcebergCatalogEnabled
+  return !IS_PLATFORM || isIcebergCatalogEnabled
 }
 
 export const useIsVectorBucketsEnabled = ({ projectRef }: { projectRef?: string }) => {
   const { data } = useProjectStorageConfigQuery({ projectRef })
   const isVectorBucketsEnabled = !!data?.features.vectorBuckets?.enabled
-  return isVectorBucketsEnabled
+  return !IS_PLATFORM || isVectorBucketsEnabled
 }

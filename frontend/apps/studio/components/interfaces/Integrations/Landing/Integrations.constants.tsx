@@ -1,5 +1,5 @@
 import { getEnableWebhooksSQL } from '@supabase/pg-meta'
-import { Clock5, Code2, Layers, Timer, Vault, Webhook } from 'lucide-react'
+import { Clock5, Code2, FileCode2, Layers, Timer, Vault, Webhook } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import { ComponentType, ReactNode } from 'react'
@@ -105,6 +105,13 @@ export type IntegrationDefinition = {
 const authorSupabase = {
   name: 'Powabase',
   websiteUrl: 'https://github.com/powabase-ai/powabase',
+}
+
+const SOCKET_DOCS = 'https://github.com/saaduddinsony/socket/blob/stable/docs'
+
+const authorSocket = {
+  name: 'Socket',
+  websiteUrl: 'https://github.com/saaduddinsony/socket',
 }
 
 const SUPABASE_INTEGRATIONS: Array<IntegrationDefinition> = [
@@ -493,8 +500,8 @@ const TEMPLATE_INTEGRATIONS: Array<IntegrationDefinition> = [
   {
     id: 'stripe_sync_engine',
     type: 'template' as const,
-    requiredExtensions: ['pgmq', 'supabase_vault', 'pg_cron', 'pg_net'],
-    missingExtensionsAlert: <UpgradeDatabaseAlert minimumVersion="15.6.1.143" />,
+    // Studio does the work of the queues and functions this needs on the hosted service
+    requiredExtensions: [],
     name: `Stripe Sync Engine`,
     status: 'alpha',
     icon: ({ className, ...props } = {}) => (
@@ -508,7 +515,7 @@ const TEMPLATE_INTEGRATIONS: Array<IntegrationDefinition> = [
     ),
     description:
       'Continuously sync your payments, customer, and other data from Stripe to your Postgres database',
-    docsUrl: 'https://github.com/stripe-experiments/sync-engine/',
+    docsUrl: `${SOCKET_DOCS}/stripe.md`,
     author: {
       name: 'Stripe',
       websiteUrl: 'https://www.stripe.com',
@@ -566,12 +573,11 @@ const TEMPLATE_INTEGRATIONS: Array<IntegrationDefinition> = [
     steps: [
       { label: 'Creates a new database schema named `stripe`' },
       { label: 'Creates tables and views in the `stripe` schema for synced Stripe data' },
-      { label: 'Deploys Edge Functions to handle incoming webhooks from Stripe' },
-      { label: 'Schedules automatic Stripe data syncs using Supabase Queues' },
+      { label: 'Adds a webhook to your Stripe account, so changes arrive at once' },
+      { label: 'Copies all your Stripe data, and checks all of it again every day' },
     ],
     installationCommand: async ({ ref: projectRef, track, stripe_api_key }) => {
-      const startTime = Date.now()
-      await installStripeSync({ projectRef, startTime, stripeSecretKey: stripe_api_key as string })
+      await installStripeSync({ projectRef, stripeSecretKey: stripe_api_key as string })
 
       if (track) track('integration_install_submitted', { integrationName: 'stripe_sync_engine' })
 
@@ -603,9 +609,65 @@ const TEMPLATE_INTEGRATIONS: Array<IntegrationDefinition> = [
   },
 ]
 
+const SOCKET_INTEGRATIONS: Array<IntegrationDefinition> = [
+  {
+    id: 'vercel',
+    type: 'custom' as const,
+    requiredExtensions: [],
+    name: 'Vercel',
+    icon: ({ className, ...props } = {}) => (
+      <Image
+        fill
+        src={`${BASE_PATH}/img/icons/vercel-icon.svg`}
+        alt="Vercel Logo"
+        className={cn('p-2', className)}
+        {...props}
+      />
+    ),
+    description: "Send this project's address and API keys to an app on Vercel",
+    docsUrl: `${SOCKET_DOCS}/vercel.md`,
+    author: authorSocket,
+    navigation: [{ route: 'overview', label: 'Overview' }],
+    navigate: ({ pageId = 'overview' }) =>
+      pageId === 'overview'
+        ? dynamic(
+            () =>
+              import('@/components/interfaces/Integrations/templates/Vercel/VercelOverviewTab').then(
+                (mod) => mod.VercelOverviewTab
+              ),
+            { loading: Loading }
+          )
+        : null,
+  },
+  {
+    id: 'terraform',
+    type: 'custom' as const,
+    requiredExtensions: [],
+    name: 'Terraform',
+    icon: ({ className, ...props } = {}) => (
+      <FileCode2 className={cn('inset-0 p-2 text-black w-full h-full', className)} {...props} />
+    ),
+    description: 'Set up projects, API keys and settings from files you keep in Git',
+    docsUrl: `${SOCKET_DOCS}/terraform.md`,
+    author: authorSocket,
+    navigation: [{ route: 'overview', label: 'Overview' }],
+    navigate: ({ pageId = 'overview' }) =>
+      pageId === 'overview'
+        ? dynamic(
+            () =>
+              import('@/components/interfaces/Integrations/templates/Terraform/TerraformOverviewTab').then(
+                (mod) => mod.TerraformOverviewTab
+              ),
+            { loading: Loading }
+          )
+        : null,
+  },
+]
+
 export const INTEGRATIONS: Array<IntegrationDefinition> = [
   ...WRAPPER_INTEGRATIONS,
   ...SUPABASE_INTEGRATIONS,
+  ...SOCKET_INTEGRATIONS,
   ...TEMPLATE_INTEGRATIONS,
 ]
 

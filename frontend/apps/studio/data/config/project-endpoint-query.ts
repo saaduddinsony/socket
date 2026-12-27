@@ -9,15 +9,20 @@ export const useProjectApiUrl = (
   { enabled = true }: { enabled?: boolean } = {}
 ) => {
   const { data } = useProjectAddonsQuery({ projectRef }, { enabled })
-  const hasCustomDomainsAddon = !!data?.selected_addons.find((x) => x.type === 'custom_domain')
+  const hasCustomDomainsAddon =
+    !IS_PLATFORM || !!data?.selected_addons.find((x) => x.type === 'custom_domain')
 
   const {
     data: customDomainData,
     error: customDomainsError,
     isPending: isLoadingCustomDomains,
-    isSuccess: isSuccessCustomDomains,
-    isError: isErrorCustomDomains,
+    isSuccess: hasLoadedCustomDomains,
+    isError: hasFailedCustomDomains,
   } = useCustomDomainsQuery({ projectRef }, { enabled })
+  // Self-hosted, the normal address always works too. Not knowing about a domain is no reason
+  // to show none.
+  const isSuccessCustomDomains = hasLoadedCustomDomains || (!IS_PLATFORM && hasFailedCustomDomains)
+  const isErrorCustomDomains = IS_PLATFORM && hasFailedCustomDomains
   const isCustomDomainsActive = customDomainData?.customDomain?.status === 'active'
   const customEndpoint =
     hasCustomDomainsAddon && isCustomDomainsActive
@@ -46,7 +51,9 @@ export const useProjectApiUrl = (
     customEndpoint,
     hostEndpoint,
     storageEndpoint,
-    error: projectSettingsError || (hasCustomDomainsAddon ? customDomainsError : undefined),
+    error:
+      projectSettingsError ||
+      (IS_PLATFORM && hasCustomDomainsAddon ? customDomainsError : undefined),
     isPending: isLoadingProjectSettings || (hasCustomDomainsAddon && isLoadingCustomDomains),
     isSuccess: isSuccessProjectSettings && (!hasCustomDomainsAddon || isSuccessCustomDomains),
     isError: isErrorProjectSettings || (hasCustomDomainsAddon && isErrorCustomDomains),

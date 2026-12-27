@@ -1,9 +1,13 @@
 import crypto from 'crypto'
+import { readFileSync } from 'fs'
 import fs from 'fs/promises'
+import os from 'os'
 import path from 'path'
 
 import {
   callProvisioner,
+  ProvisionerError,
+  remoteServerOf,
   defaultStack,
   hasOwnStack,
   type ProjectStack,
@@ -12,22 +16,66 @@ import {
   runWithProjectStack,
   stackOfProject,
 } from './project-stack'
-import { removeProjectBackups, runBackupIfDue } from './backups'
+import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { writeAuthAddress } from './custom-domains/auth-address'
+import { removeDomainOf } from './custom-domains/store'
+import { getIntegrationSecrets, setIntegrationSecrets } from './integrations/secrets'
+import {
+  createBackup,
+  dropSafetyCopyIfDue,
+  removeProjectBackups,
+  runBackupIfDue,
+  runPitrTickIfDue,
+} from './backups'
+import { organizationSlugProblem } from './organization-slug'
+import { emitPlatformEvent } from './platform-webhooks/deliver'
+import { organizationData, projectData } from './platform-webhooks/events'
+import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
+import { invalidateDirectory } from './team/directory-cache'
+import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
+import { refreshThirdPartyKeys } from './third-party-auth'
+import { SettingsError } from './project-settings'
+import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
+import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { executeProjectSql, prepareProjectRoleInBackground } from './project-role'
+import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
+import {
+  databaseMark,
+  ensureServerKeys,
+  jsonField,
+  readSecret,
+  recordIsGenuine,
+  retireRecords,
+  SERVER_KEYS_TABLE,
+  signRecord,
+  storeSecret,
+} from './server-keys'
+import { writeServiceFile } from './service-config'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
 // Socket's own tables live in the default database, whatever project a request is about.
 // Everything in this file goes there. Code that means a project's data imports from './query'.
+const CHANGES_WHO_BELONGS_WHERE =
+  /\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+_socket_metadata\.(organizations|projects|branches|organization_members)\b/i
+
 function executeQuery<T = unknown>(options: QueryOptions) {
-  return runWithDefaultStack(() => executeProjectQuery<T>(options))
+  const result = runWithDefaultStack(() => executeProjectQuery<T>(options))
+  // The proxy checks every request against a copy of these tables kept in memory
+  if (CHANGES_WHO_BELONGS_WHERE.test(options.query)) {
+    return result.finally(invalidateDirectory)
+  }
+  return result
 }
 
 export interface SocketOrganization {
   id: number
   name: string
   slug: string
+  /** Slugs this organization had before. They keep leading to it. */
+  previous_slugs?: string[]
   billing_email: string
   plan: {
     id: string
@@ -50,12 +98,18 @@ export interface SocketProject {
   service_role_key?: string
   /** 'stack': containers of its own. Empty: a schema in the default database (the old kind). */
   stack_kind?: string | null
+  /** Set on the project row of a branch: the ref of the project it was branched from */
+  branch_of?: string | null
   db_password?: string | null
   removed_at?: string | null
   /** The ID people see and may change. Empty: it is the same as `ref`, which never changes. */
   slug?: string | null
   /** The IDs this project had before. They keep leading to it. */
   previous_slugs?: string[] | null
+  /** Which optional services are switched on. Null: never set (a project from before the switches). */
+  services?: Record<string, boolean> | null
+  /** The joined server the project's containers run on. Empty: this server. */
+  server_id?: string | null
 }
 
 export interface SocketMember {
@@ -82,7 +136,8 @@ export interface SocketInvitation {
   status: string
 }
 
-let isInitialized = false
+// The database the tables were prepared in, see `databaseMark`
+let initializedFor: string | null = null
 
 /** executeQuery returns errors, so a step that must not fail silently uses this. */
 async function executeOrThrow<T = unknown>(options: Parameters<typeof executeQuery>[0]) {
@@ -113,10 +168,11 @@ export function signHs256Jwt(payload: Record<string, unknown>, secret: string): 
  * Initializes the _socket_metadata schema and seed tables in PostgreSQL.
  */
 export async function ensureMetadataSchema(): Promise<void> {
-  if (isInitialized) return
+  const mark = databaseMark()
+  if (initializedFor === mark) return
 
   const initSql = `
-    CREATE SCHEMA IF NOT EXISTS _socket_metadata;
+    ${SERVER_KEYS_TABLE}
 
     CREATE TABLE IF NOT EXISTS _socket_metadata.organizations (
       id SERIAL PRIMARY KEY,
@@ -183,10 +239,15 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS slug TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
     CREATE UNIQUE INDEX IF NOT EXISTS projects_slug_key ON _socket_metadata.projects (slug) WHERE slug IS NOT NULL;
+    ALTER TABLE _socket_metadata.organizations ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS service_secrets JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services_note JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS server_id TEXT;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
-    ON CONFLICT (slug) DO NOTHING;
+    ON CONFLICT DO NOTHING;
 
     INSERT INTO _socket_metadata.projects (
       id, ref, name, organization_id, cloud_provider, status, region, db_schema
@@ -227,6 +288,12 @@ export async function ensureMetadataSchema(): Promise<void> {
       created_at TIMESTAMPTZ DEFAULT NOW(),
       user_id TEXT DEFAULT '00000000-0000-0000-0000-000000000001'
     );
+
+    -- Which projects a token may reach (NULL: all) and what it may do there. A token from
+    -- before these columns has no permissions list and keeps the full access it was made with.
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS project_refs TEXT[];
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS permissions TEXT[];
+    CREATE INDEX IF NOT EXISTS personal_access_tokens_token_hash_idx ON _socket_metadata.personal_access_tokens (token_hash);
 
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_sessions (
       id TEXT PRIMARY KEY,
@@ -282,6 +349,51 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS custom_domain TEXT;
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS ssl_status TEXT DEFAULT 'active';
     ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS api_url TEXT;
+    -- A branch made since has a stack of its own: kind 'stack', and stack_ref names its project row.
+    -- Rows without a kind are the older branches, a schema in the project's database.
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS kind TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS stack_ref TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS base_snapshot JSONB;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS status_detail TEXT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS branch_of TEXT;
+    -- A branch made for a GitHub pull request: its number, and what was run on the branch
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS pr_number INT;
+    ALTER TABLE _socket_metadata.branches ADD COLUMN IF NOT EXISTS pr_state JSONB;
+
+    -- The repository whose pull requests get a branch each. The token is stored encrypted.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.branch_github (
+      project_ref TEXT PRIMARY KEY,
+      repo TEXT NOT NULL,
+      token_enc TEXT,
+      migrations_path TEXT NOT NULL DEFAULT 'supabase/migrations',
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      report_status BOOLEAN NOT NULL DEFAULT TRUE,
+      last_checked_at TIMESTAMPTZ,
+      last_error TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS max_branches INT NOT NULL DEFAULT 3;
+    -- Pull request number to the one commit a person said yes to (pull requests from forks)
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS approvals JSONB;
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS waiting JSONB;
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS auto_run_own BOOLEAN NOT NULL DEFAULT FALSE;
+
+    CREATE TABLE IF NOT EXISTS _socket_metadata.branch_merges (
+      id BIGSERIAL PRIMARY KEY,
+      project_ref TEXT NOT NULL,
+      branch_id TEXT NOT NULL,
+      branch_name TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      status TEXT NOT NULL,
+      steps JSONB,
+      sql TEXT,
+      backup_name TEXT,
+      error TEXT,
+      started_at TIMESTAMPTZ DEFAULT NOW(),
+      finished_at TIMESTAMPTZ
+    );
 
     INSERT INTO _socket_metadata.branches (
       id, project_ref, name, git_branch, is_default, status, preview_project_status, db_schema
@@ -379,6 +491,76 @@ export async function ensureMetadataSchema(): Promise<void> {
       longitude DOUBLE PRECISION NOT NULL,
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+    -- One row per person who can sign in to the dashboard. The row marked is_server_login is
+    -- the login from the server's settings (DASHBOARD_USERNAME / DASHBOARD_PASSWORD): its
+    -- password is never stored here, and it is an owner that cannot be removed.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_users (
+      id SERIAL PRIMARY KEY,
+      gotrue_id TEXT UNIQUE NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      username TEXT,
+      first_name TEXT NOT NULL DEFAULT '',
+      last_name TEXT NOT NULL DEFAULT '',
+      password_hash TEXT,
+      is_server_login BOOLEAN NOT NULL DEFAULT FALSE,
+      totp_secret TEXT,
+      totp_pending_secret TEXT,
+      totp_enabled_at TIMESTAMPTZ,
+      totp_last_step BIGINT,
+      recovery_codes JSONB NOT NULL DEFAULT '[]'::jsonb,
+      sessions_valid_from TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0),
+      last_sign_in_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dashboard_users_one_server_login
+      ON _socket_metadata.dashboard_users (is_server_login) WHERE is_server_login;
+
+    -- The shared login of older versions becomes the first owner
+    INSERT INTO _socket_metadata.dashboard_users (gotrue_id, email, username, first_name, last_name, is_server_login)
+    SELECT '00000000-0000-0000-0000-000000000001',
+           coalesce((SELECT lower(primary_email) FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'admin@socket.dev'),
+           coalesce((SELECT username FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'admin'),
+           coalesce((SELECT first_name FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'Socket'),
+           coalesce((SELECT last_name FROM _socket_metadata.user_profiles ORDER BY id LIMIT 1), 'Admin'),
+           TRUE
+    WHERE NOT EXISTS (SELECT 1 FROM _socket_metadata.dashboard_users WHERE is_server_login)
+    ON CONFLICT DO NOTHING;
+
+    -- ...and stays an owner of the first organization, whatever was stored for it before
+    INSERT INTO _socket_metadata.organization_members (organization_id, primary_email, username, role_id, gotrue_id)
+    SELECT 1, u.email, u.username, 1, u.gotrue_id
+    FROM _socket_metadata.dashboard_users u
+    WHERE u.is_server_login
+      AND NOT EXISTS (
+        SELECT 1 FROM _socket_metadata.organization_members m
+        WHERE m.organization_id = 1 AND m.gotrue_id = u.gotrue_id
+      )
+    ON CONFLICT (organization_id, primary_email) DO UPDATE SET gotrue_id = EXCLUDED.gotrue_id, role_id = 1;
+    UPDATE _socket_metadata.organization_members m SET role_id = 1
+    FROM _socket_metadata.dashboard_users u
+    WHERE u.is_server_login AND m.gotrue_id = u.gotrue_id AND m.organization_id = 1 AND m.role_id <> 1;
+
+    ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS invited_by TEXT;
+    ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS resets_password BOOLEAN NOT NULL DEFAULT FALSE;
+
+    -- Who did what in the dashboard. Rows are only added, and removed when they are a year old.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_audit_log (
+      id BIGSERIAL PRIMARY KEY,
+      occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      actor_id TEXT,
+      actor_email TEXT,
+      actor_role TEXT,
+      action TEXT NOT NULL,
+      method TEXT,
+      path TEXT,
+      status INTEGER,
+      organization_id INTEGER,
+      project_ref TEXT,
+      ip TEXT,
+      detail JSONB NOT NULL DEFAULT '{}'::jsonb
+    );
+    CREATE INDEX IF NOT EXISTS dashboard_audit_log_time ON _socket_metadata.dashboard_audit_log (occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS dashboard_audit_log_actor ON _socket_metadata.dashboard_audit_log (actor_id, occurred_at DESC);
 
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS task_id TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS title TEXT;
@@ -387,22 +569,32 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS exit_code INTEGER;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
 
+    -- What a row allows is signed by Studio, see server-keys.ts
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.compute_nodes ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.dashboard_users ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.organization_members ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS organization_signature TEXT;
+    ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS token_hash TEXT;
+    CREATE INDEX IF NOT EXISTS organization_invitations_token_hash_idx
+      ON _socket_metadata.organization_invitations (token_hash);
+
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organizations', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organizations;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.projects', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.projects;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organization_members', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organization_members;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.organization_invitations', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.organization_invitations;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.personal_access_tokens', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.personal_access_tokens;
     SELECT setval(pg_get_serial_sequence('_socket_metadata.user_profiles', 'id'), coalesce(max(id), 1)) FROM _socket_metadata.user_profiles;
-    -- These tables hold access keys and passwords, only Studio may read them
-    GRANT ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata TO postgres, service_role;
-    GRANT ALL ON ALL TABLES IN SCHEMA _socket_metadata TO postgres, service_role;
-    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM anon, authenticated;
-    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM anon, authenticated;
+    -- These tables hold access keys and passwords, only Studio may write to them
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA _socket_metadata FROM postgres, service_role, anon, authenticated;
+    REVOKE ALL ON ALL TABLES IN SCHEMA _socket_metadata FROM postgres, service_role, anon, authenticated;
   `
 
   try {
     await executeOrThrow({ query: initSql })
-    isInitialized = true
+    await ensureServerKeys()
+    initializedFor = mark
   } catch (err) {
     console.error('Failed to initialize _socket_metadata schema:', err)
   }
@@ -414,9 +606,9 @@ export const DEFAULT_ORGANIZATION_SLUG = 'default-org-slug'
 const DEFAULT_ORGANIZATION_ALIASES = [DEFAULT_ORGANIZATION_SLUG, 'default']
 const DEFAULT_ORGANIZATION_ID = 1
 
-/** SQL condition matching an organization by its slug or, for the first one, by its old default slug. */
+/** SQL condition matching an organization by its slug, by a slug it had before or, for the first one, by its old default slug. */
 const organizationSlugMatch = (column: string, parameter: string) =>
-  `(${column}slug = ${parameter} OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
+  `(${column}slug = ${parameter} OR ${parameter} = ANY(${column}previous_slugs) OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
 
 export class InvalidOrganizationSlugError extends Error {
   constructor(message: string) {
@@ -431,8 +623,6 @@ export class OrganizationSlugTakenError extends Error {
     this.name = 'OrganizationSlugTakenError'
   }
 }
-
-const ORGANIZATION_SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 function slugify(text: string): string {
   return text
@@ -456,10 +646,11 @@ export async function getSocketOrganizations(): Promise<SocketOrganization[]> {
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations ORDER BY id ASC`,
+    query: `SELECT id, name, slug, previous_slugs, billing_email, plan_id FROM _socket_metadata.organizations ORDER BY id ASC`,
   })
 
   if (error || !data || data.length === 0) {
@@ -478,6 +669,7 @@ export async function getSocketOrganizations(): Promise<SocketOrganization[]> {
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }))
@@ -492,10 +684,11 @@ export async function getSocketOrganizationBySlug(
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
+    query: `SELECT id, name, slug, previous_slugs, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
     parameters: [slug],
   })
 
@@ -517,13 +710,24 @@ export async function getSocketOrganizationBySlug(
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }
 }
 
+/** Whether an organization has this slug now, had it before, or answers to it as the first one. */
+async function isOrganizationSlugTaken(slug: string): Promise<boolean> {
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} LIMIT 1`,
+    parameters: [slug],
+  })
+  if (error) throw new Error(error.message || 'Failed to check the organization slug')
+  return DEFAULT_ORGANIZATION_ALIASES.includes(slug) || (data?.length ?? 0) > 0
+}
+
 export async function createSocketOrganization(
-  input: string | { name: string }
+  input: string | { name: string; slug?: string }
 ): Promise<SocketOrganization> {
   await ensureMetadataSchema()
 
@@ -533,19 +737,27 @@ export async function createSocketOrganization(
     throw new Error('Organization name is required')
   }
 
-  const slug = `${slugify(trimmedName)}-${Math.random().toString(36).substring(2, 6)}`
+  // A slug that was asked for is used as it is or refused. Without one, Socket makes one.
+  const wantedSlug = typeof input === 'string' ? undefined : input?.slug?.trim()
+  if (wantedSlug) {
+    const problem = organizationSlugProblem(wantedSlug)
+    if (problem) throw new InvalidOrganizationSlugError(problem)
+    if (await isOrganizationSlugTaken(wantedSlug)) throw new OrganizationSlugTakenError(wantedSlug)
+  }
+  const slug = wantedSlug || `${slugify(trimmedName)}-${Math.random().toString(36).substring(2, 6)}`
 
   const { data, error } = await executeQuery<{
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
     query: `
       INSERT INTO _socket_metadata.organizations (name, slug, billing_email, plan_id)
       VALUES ($1, $2, 'admin@socket.dev', 'enterprise')
-      RETURNING id, name, slug, billing_email, plan_id
+      RETURNING id, name, slug, previous_slugs, billing_email, plan_id
     `,
     parameters: [trimmedName, slug],
   })
@@ -571,6 +783,7 @@ export async function createSocketOrganization(
     id: row.id,
     name: row.name,
     slug: row.slug,
+    previous_slugs: row.previous_slugs ?? [],
     billing_email: row.billing_email,
     plan: { id: row.plan_id || 'enterprise', name: 'Enterprise' },
   }
@@ -584,11 +797,8 @@ export async function updateSocketOrganization(
 
   const nextSlug = newSlug?.trim()
   if (nextSlug !== undefined) {
-    if (nextSlug.length < 3 || nextSlug.length > 63 || !ORGANIZATION_SLUG_PATTERN.test(nextSlug)) {
-      throw new InvalidOrganizationSlugError(
-        'The slug must be 3 to 63 characters long and use only lowercase letters, numbers and single hyphens'
-      )
-    }
+    const problem = organizationSlugProblem(nextSlug)
+    if (problem) throw new InvalidOrganizationSlugError(problem)
 
     const { data: taken, error: takenError } = await executeQuery<{
       id: number
@@ -614,18 +824,24 @@ export async function updateSocketOrganization(
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
     query: `
       UPDATE _socket_metadata.organizations
       SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email),
-          slug = COALESCE($4, slug)
+          -- The slug it had keeps leading here. Going back to an earlier one takes it off the list.
+          previous_slugs = CASE
+            WHEN $4::text IS NULL OR $4::text = slug THEN previous_slugs
+            ELSE array_append(array_remove(array_remove(previous_slugs, $4::text), slug), slug)
+          END,
+          slug = COALESCE($4::text, slug)
       WHERE id = (
         SELECT id FROM _socket_metadata.organizations
         WHERE ${organizationSlugMatch('', '$3')} ORDER BY (slug = $3) DESC LIMIT 1
       )
-      RETURNING id, name, slug, billing_email, plan_id
+      RETURNING id, name, slug, previous_slugs, billing_email, plan_id
     `,
     parameters: [name?.trim() || null, billing_email?.trim() || null, slug, nextSlug || null],
   })
@@ -634,10 +850,16 @@ export async function updateSocketOrganization(
   if (!data || data.length === 0) return null
 
   const org = data[0]
+  await emitPlatformEvent({
+    type: 'organization.updated',
+    organizationIds: [org.id],
+    data: { organization: organizationData(org) },
+  })
   return {
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }
@@ -690,8 +912,135 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
     parameters: [orgs[0].id],
   })
   if (error) throw new Error(error.message || 'Failed to delete organization')
+  // The number of a deleted organization can be given out again, and must not bring them along
+  await removeEndpointsOf({ scope: 'organization', organizationId: orgs[0].id }).catch((failure) =>
+    console.error('Could not remove the webhooks of a deleted organization:', failure)
+  )
 
   return true
+}
+
+// ---------------------------------------------------------------------------
+// The secrets in a project's row
+// ---------------------------------------------------------------------------
+
+export const PROJECT_SECRETS = [
+  'jwt_secret',
+  'anon_key',
+  'service_role_key',
+  'db_password',
+] as const
+type ProjectSecret = (typeof PROJECT_SECRETS)[number]
+
+export const projectSecretPurpose = (ref: string, column: ProjectSecret) =>
+  `project:${ref}:${column}`
+
+const storeProjectSecret = (ref: string, column: ProjectSecret, value: string) =>
+  storeSecret(value, projectSecretPurpose(ref, column))
+
+/** The project exists, but its keys cannot be read. It must never be given new ones for that. */
+export class ProjectKeysUnreadableError extends Error {
+  constructor(ref: string) {
+    super(
+      `The keys of project ${ref} cannot be read, and its containers are not there to ask. Its data is untouched. If this database came from another server, set SOCKET_ENCRYPTION_KEY to the PG_META_CRYPTO_KEY of that server and restart Socket.`
+    )
+    this.name = 'ProjectKeysUnreadableError'
+  }
+}
+
+const keysAskedAt = new Map<string, number>()
+
+/**
+ * The secrets of a project as its own containers run with them. This is how a row that cannot
+ * be read is made good again, whatever happened to the database or to the key.
+ */
+async function secretsOfContainers(
+  ref: string,
+  server: string | null
+): Promise<Record<ProjectSecret, string> | null> {
+  if (!provisionerConfigured()) return null
+  const asked = keysAskedAt.get(ref)
+  if (asked && Date.now() - asked < 30_000) return null
+  keysAskedAt.set(ref, Date.now())
+  const found = await stackHelper<{ secrets: Record<string, string> | null }>(
+    { ref, server_id: server },
+    'GET',
+    `/projects/${ref}/secrets`
+  ).catch(() => null)
+  const secrets = found?.secrets
+  if (!secrets?.jwtSecret || !secrets.anonKey || !secrets.serviceKey || !secrets.dbPassword) {
+    return null
+  }
+  return {
+    jwt_secret: secrets.jwtSecret,
+    anon_key: secrets.anonKey,
+    service_role_key: secrets.serviceKey,
+    db_password: secrets.dbPassword,
+  }
+}
+
+/** A row as the database returned it, with its secrets opened. */
+async function openProjectRow(
+  row: SocketProject
+): Promise<{ project: SocketProject; readable: boolean }> {
+  const project = { ...row }
+  if (row.ref === 'default') return { project, readable: true }
+  let readable = true
+  for (const column of PROJECT_SECRETS) {
+    const stored = row[column]
+    if (!stored) continue
+    const secret = readSecret(stored, projectSecretPurpose(row.ref, column))
+    if (!secret) readable = false
+    project[column] = secret
+  }
+  if (readable || row.stack_kind !== 'stack') {
+    if (!readable) {
+      // A project of the old kind is a schema of the default database and uses its keys
+      project.jwt_secret = process.env.AUTH_JWT_SECRET
+      project.anon_key = process.env.SUPABASE_ANON_KEY
+      project.service_role_key = process.env.SUPABASE_SERVICE_KEY
+    }
+    return { project, readable: true }
+  }
+
+  const secrets = await secretsOfContainers(row.ref, remoteServerOf(row))
+  if (!secrets) return { project, readable: false }
+  await executeQuery({
+    query: `
+      UPDATE _socket_metadata.projects
+      SET jwt_secret = $2, anon_key = $3, service_role_key = $4, db_password = $5
+      WHERE ref = $1 AND stack_kind = 'stack'
+    `,
+    parameters: [
+      row.ref,
+      ...PROJECT_SECRETS.map((column) => storeProjectSecret(row.ref, column, secrets[column])),
+    ],
+  })
+  keysAskedAt.delete(row.ref)
+  console.log(`The keys of project ${row.ref} were read from its containers and saved again`)
+  return { project: { ...project, ...secrets }, readable: true }
+}
+
+/** Rows with their secrets opened. One that cannot be read stays in the list without them. */
+async function openProjectRows(rows: SocketProject[]): Promise<SocketProject[]> {
+  const opened = await Promise.all(rows.map(openProjectRow))
+  return opened.map(({ project }) => project)
+}
+
+/**
+ * The projects whose data is on a joined server, deleted ones included until their data
+ * is gone: a server that still holds a project's data must not be removed.
+ */
+export async function projectsOnServer(
+  serverId: string
+): Promise<{ ref: string; name: string; removed_at: string | null }[]> {
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<{ ref: string; name: string; removed_at: string | null }>({
+    query: `SELECT ref, name, removed_at FROM _socket_metadata.projects WHERE server_id = $1 ORDER BY name`,
+    parameters: [serverId],
+  })
+  if (error) throw new Error(error.message || 'The project list could not be read')
+  return data ?? []
 }
 
 export async function getSocketProjects(orgSlug?: string): Promise<SocketProject[]> {
@@ -699,7 +1048,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
 
   let sql = `
     SELECT p.id, p.ref, p.name, p.organization_id, p.cloud_provider, p.status, p.region, p.inserted_at,
-           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.slug, p.previous_slugs
+           p.db_schema, p.jwt_secret, p.anon_key, p.service_role_key, p.stack_kind, p.db_password, p.removed_at, p.branch_of, p.slug, p.previous_slugs, p.services, p.server_id
     FROM _socket_metadata.projects p
   `
   const params: unknown[] = []
@@ -715,7 +1064,8 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     params.push(orgSlug)
   }
 
-  sql += ` ${orgSlug ? 'AND' : 'WHERE'} p.removed_at IS NULL ORDER BY p.id ASC`
+  // The stack of a branch is reached through its project, never listed as a project itself
+  sql += ` ${orgSlug ? 'AND' : 'WHERE'} p.removed_at IS NULL AND p.branch_of IS NULL ORDER BY p.id ASC`
 
   const { data, error } = await executeQuery<SocketProject>({
     query: sql,
@@ -727,7 +1077,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     const organization = await getSocketOrganizationBySlug(orgSlug)
     if (organization?.id !== DEFAULT_ORGANIZATION_ID) {
       if (error) throw new Error(error.message || 'Failed to list projects')
-      return data ?? []
+      return openProjectRows(data ?? [])
     }
   }
 
@@ -749,7 +1099,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
     ]
   }
 
-  return data
+  return openProjectRows(data)
 }
 
 export async function getSocketProjectByRef(
@@ -761,7 +1111,7 @@ export async function getSocketProjectByRef(
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       SELECT id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, slug, previous_slugs
+             db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, branch_of, slug, previous_slugs, services, server_id
       FROM _socket_metadata.projects
       WHERE ref = $1 ${includeRemoved ? '' : 'AND removed_at IS NULL'}
     `,
@@ -788,7 +1138,8 @@ export async function getSocketProjectByRef(
     return null
   }
 
-  const project = data[0]
+  const { project, readable } = await openProjectRow(data[0])
+  if (!readable) throw new ProjectKeysUnreadableError(ref)
 
   // The default project is the stack itself, so its keys are the ones Kong, Auth and PostgREST were
   // started with. Never generate keys for it: the gateway would reject them. Rows written by older
@@ -829,7 +1180,13 @@ export async function getSocketProjectByRef(
         SET jwt_secret = $1, anon_key = $2, service_role_key = $3, db_schema = $4
         WHERE id = $5
       `,
-      parameters: [jwtSecret, anonKey, serviceRoleKey, dbSchema, project.id],
+      parameters: [
+        storeProjectSecret(project.ref, 'jwt_secret', jwtSecret),
+        storeProjectSecret(project.ref, 'anon_key', anonKey),
+        storeProjectSecret(project.ref, 'service_role_key', serviceRoleKey),
+        dbSchema,
+        project.id,
+      ],
     })
 
     project.jwt_secret = jwtSecret
@@ -899,17 +1256,19 @@ export async function resolveProjectRef(id: string): Promise<string> {
   if (cached && Date.now() - cached.at < (cached.ref ? 60_000 : 5_000)) return cached.ref ?? id
 
   await ensureMetadataSchema()
-  const { data, error } = await executeQuery<{ ref: string }>({
+  const { data, error } = await executeQuery<ProjectPlace>({
     query: `
-      SELECT ref FROM _socket_metadata.projects
+      SELECT ref, organization_id, slug, previous_slugs, organization_signature
+      FROM _socket_metadata.projects
       WHERE ref = $1 OR slug = $1 OR $1 = ANY(previous_slugs)
       ORDER BY (ref = $1) DESC, (slug = $1) DESC
-      LIMIT 1
+      LIMIT 20
     `,
     parameters: [id],
   })
   if (error) return id
-  const ref = data?.[0]?.ref ?? null
+  // Another project's name in a row that Socket did not write leads nowhere
+  const ref = data?.find((row) => row.ref === id || projectPlaceIsGenuine(row))?.ref ?? null
   if (projectRefCache.size > 5000) projectRefCache.clear()
   projectRefCache.set(id, { ref, at: Date.now() })
   return ref ?? id
@@ -960,7 +1319,9 @@ function generateStackRef(): string {
   // Letters only: the ref is part of container names, volume names and gateway paths
   const letters = 'abcdefghijklmnopqrstuvwxyz'
   const bytes = crypto.randomBytes(20)
-  return Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  const ref = Array.from(bytes, (byte) => letters[byte % letters.length]).join('')
+  // Those are the names of read copies
+  return ref.startsWith('copy') ? generateStackRef() : ref
 }
 
 function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: string) {
@@ -972,7 +1333,7 @@ function signProjectKey(role: 'anon' | 'service_role', ref: string, jwtSecret: s
 }
 
 const PROJECT_COLUMNS = `id, ref, name, organization_id, cloud_provider, status, region, inserted_at,
-  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, slug, previous_slugs`
+  db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, removed_at, branch_of, slug, previous_slugs, services, server_id`
 
 /** Where the Auth service of a project reads the settings changed in Studio. */
 export function projectAuthConfigDir(ref: string): string | undefined {
@@ -989,6 +1350,63 @@ async function setProjectStatus(ref: string, status: string) {
   stackCache.delete(ref)
 }
 
+/** What the project helper accepts (assertSecret in provisioner/spec.mjs). */
+const isUsableDatabasePassword = (password: unknown): password is string =>
+  typeof password === 'string' && /^[A-Za-z0-9._-]{16,}$/.test(password)
+
+export class InvalidDatabasePasswordError extends SettingsError {
+  constructor() {
+    super(
+      'The database password needs at least 16 characters, only letters, digits, ".", "_" and "-". The services of a project carry it in their connection address, where other characters break it.'
+    )
+  }
+}
+
+/**
+ * Asks whoever runs a project's containers: the helper on this server, or the joined
+ * server the project was placed on (through the cluster service and the link).
+ */
+async function stackHelper<T = any>(
+  project: { ref: string; server_id?: string | null },
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string
+): Promise<T> {
+  const server = remoteServerOf(project)
+  if (!server) return callProvisioner<T>(method, path)
+  // Starting or stopping a database can take minutes
+  return callCluster<T>(method, `/servers/${server}${path}`, undefined, { timeoutMs: 310000 })
+}
+
+/**
+ * The relay that stands in on this server for a project on a joined server, so that the
+ * gateway, this dashboard and backups reach it under the project's usual names.
+ */
+export async function ensureRelay(ref: string, serverId: string) {
+  const control = clusterControlToken()
+  if (!control) throw new ClusterError(503, 'The service that links servers is not running.')
+  await callProvisioner('POST', '/relays', { ref, serverId, token: relayToken(control, serverId, ref) })
+}
+
+const pushedAuthConfig = new Map<string, string>()
+
+/** Hands a project's Auth settings to the joined server it runs on. Does nothing when unchanged. */
+export async function pushRemoteAuthConfig(ref: string, serverId: string): Promise<void> {
+  const dir = projectAuthConfigDir(ref)
+  if (!dir) return
+  // One file there, in the order that the Auth service reads the two files here
+  const parts = await Promise.all(
+    ['40-address.env', '50-studio.env'].map((name) =>
+      fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
+    )
+  )
+  const content = parts.filter(Boolean).join('\n')
+  if (!content) return
+  const mark = `${serverId}:${crypto.createHash('sha256').update(content).digest('hex')}`
+  if (pushedAuthConfig.get(ref) === mark) return
+  await callCluster('POST', `/servers/${serverId}/projects/${ref}/auth-config`, { content })
+  pushedAuthConfig.set(ref, mark)
+}
+
 /**
  * Creates a project with a stack of its own: database, Auth, Data API and storage.
  * Returns as soon as the containers are being started; the status turns to
@@ -997,21 +1415,39 @@ async function setProjectStatus(ref: string, status: string) {
 export async function createSocketProject({
   name,
   organizationSlug,
+  organizationId,
   dbMemoryMb,
+  branchOf,
   slug,
+  dbPassword = crypto.randomBytes(24).toString('hex'),
+  region = 'local',
+  serverId,
+  postgres,
 }: {
   name: string
   organizationSlug?: string
+  organizationId?: number
   dbMemoryMb?: number
+  /** Makes the stack of a branch: the ref of the project it is branched from */
+  branchOf?: string
   /** The project ID to give it. Left out: one is made from the name. */
   slug?: string
+  /** The database password. Left out: a random one. It ends up in addresses, see the check. */
+  dbPassword?: string
+  /** A label only: a project on a joined server shows the place of that server */
+  region?: string
+  /** A joined server to run the project on. Empty or 'main': this server. */
+  serverId?: string | null
+  /** The major version of Postgres. Left out: the newest one Socket runs. */
+  postgres?: number
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('A project needs a name')
+  if (!isUsableDatabasePassword(dbPassword)) throw new InvalidDatabasePasswordError()
 
-  let orgId = 1
+  let orgId = organizationId ?? 1
   if (organizationSlug) {
     const { data: orgData } = await executeQuery<{ id: number }>({
       query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
@@ -1022,56 +1458,134 @@ export async function createSocketProject({
     }
   }
 
-  const projectSlug = await projectIdForNewProject(trimmedName, slug)
+  // A branch is reached by its internal ID: it must not take an ID a project could want
+  const projectSlug = branchOf ? null : await projectIdForNewProject(trimmedName, slug)
 
   const ref = generateStackRef()
   const jwtSecret = crypto.randomBytes(32).toString('hex')
-  const dbPassword = crypto.randomBytes(24).toString('hex')
   const anonKey = signProjectKey('anon', ref, jwtSecret)
   const serviceRoleKey = signProjectKey('service_role', ref, jwtSecret)
 
   // The Auth service watches this folder, so it has to exist before the service starts
   const authDir = projectAuthConfigDir(ref)
-  if (authDir) await fs.mkdir(authDir, { recursive: true })
+  if (authDir) {
+    await fs.mkdir(authDir, { recursive: true })
+    await writeAuthAddress(ref, null)
+  }
 
-  // Ask the helper first: when it refuses, no project is listed that does not exist
-  await callProvisioner('POST', '/projects', {
+  // A new project starts with the services that cost next to nothing, where this server
+  // has them. The heavy one, AI, waits for its switch.
+  const server = remoteServerOf({ server_id: serverId })
+  // Not on a joined server: these services are on the main one
+  const offered = server ? [] : await listOfferedServices().catch(() => [])
+  const services = Object.fromEntries(
+    offered.map((service) => [
+      service.name,
+      service.available && service.memoryMb <= LIGHT_SERVICE_MB,
+    ])
+  )
+
+  const request = {
     ref,
     apiExternalUrl: defaultStack().publicUrl,
     dbMemoryMb,
+    ...(postgres ? { postgres } : {}),
     secrets: { jwtSecret, anonKey, serviceKey: serviceRoleKey, dbPassword },
-  })
+    // An older helper does not know services and ignores them; the next sync sets them
+    ...(offered.length ? { services } : {}),
+  }
+  // Ask the helper first: when it refuses, no project is listed that does not exist
+  if (server) {
+    const target = await callCluster<{ state: string; name: string; location: string }>(
+      'GET',
+      `/servers/${server}`
+    )
+    if (target.state !== 'connected') {
+      throw new ClusterError(409, `${target.name} is not connected right now, so a project cannot be started on it.`)
+    }
+    region = target.location || target.name
+    // This server works out what the containers are; the joined server checks and runs them
+    const plan = await callProvisioner('POST', '/projects/plan', request)
+    await callCluster('POST', `/servers/${server}/projects`, plan, { timeoutMs: 60000 })
+    await ensureRelay(ref, server).catch(async (error) => {
+      await callCluster('DELETE', `/servers/${server}/projects/${ref}?data=delete`).catch(() => {})
+      throw error
+    })
+  } else {
+    await callProvisioner('POST', '/projects', request)
+  }
 
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, slug
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, branch_of, slug, services,
+        organization_signature, server_id
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', $12, 'public', $4, $5, $6, 'stack', $7, $8, $9, $10::jsonb, $11, $13)
       RETURNING ${PROJECT_COLUMNS}
     `,
     parameters: [
       ref,
       trimmedName,
       orgId,
-      jwtSecret,
-      anonKey,
-      serviceRoleKey,
-      dbPassword,
+      storeProjectSecret(ref, 'jwt_secret', jwtSecret),
+      storeProjectSecret(ref, 'anon_key', anonKey),
+      storeProjectSecret(ref, 'service_role_key', serviceRoleKey),
+      storeProjectSecret(ref, 'db_password', dbPassword),
+      branchOf ?? null,
       projectSlug,
+      offered.length ? JSON.stringify(services) : null,
+      signProjectPlace({ ref, organization_id: orgId, slug: projectSlug }),
+      region,
+      server,
     ],
   })
 
   if (error || !data || data.length === 0) {
-    await callProvisioner('DELETE', `/projects/${ref}?data=delete`).catch(() => {})
-    if (/projects_slug_key/.test(error?.message ?? '')) throw new ProjectIdTakenError(projectSlug)
+    await stackHelper({ ref, server_id: server }, 'DELETE', `/projects/${ref}?data=delete`).catch(() => {})
+    if (server) await callProvisioner('DELETE', `/relays/${ref}`).catch(() => {})
+    if (/projects_slug_key/.test(error?.message ?? ''))
+      throw new ProjectIdTakenError(projectSlug ?? '')
     throw new Error(error?.message || 'Failed to create project')
   }
 
   projectRefCache.clear()
-  return data[0]
+  await emitProjectEvent('project.created', data[0])
+  return {
+    ...data[0],
+    jwt_secret: jwtSecret,
+    anon_key: anonKey,
+    service_role_key: serviceRoleKey,
+    db_password: dbPassword,
+  }
 }
+
+/** Tells the webhooks of the project and of its organization that something happened to it. */
+async function emitProjectEvent(
+  type: 'project.created' | 'project.updated' | 'project.deleted' | 'project.paused' | 'project.resumed',
+  project: SocketProject,
+  status = project.status
+) {
+  await emitPlatformEvent({
+    type,
+    projectRef: project.ref,
+    organizationIds: [project.organization_id],
+    data: { project: projectData({ ...project, status }) },
+  })
+}
+
+/** A deleted project gives its domain back, so that another one can have it. */
+const releaseDomain = (ref: string) =>
+  removeDomainOf(ref).catch((error) =>
+    console.error(`Could not release the domain of project ${ref}:`, error)
+  )
+
+/** Removes the webhooks of a project whose data is gone for good. */
+const removeProjectEndpoints = (ref: string) =>
+  removeEndpointsOf({ scope: 'project', projectRef: ref }).catch((error) =>
+    console.error(`Could not remove the webhooks of project ${ref}:`, error)
+  )
 
 // ---------------------------------------------------------------------------
 // Project stacks
@@ -1094,7 +1608,11 @@ export async function getProjectStack(ref: string | undefined): Promise<ProjectS
 
   const project = await getSocketProjectByRef(ref, {
     includeRemoved: true,
-  }).catch(() => null)
+  }).catch((error) => {
+    // Answering from the default project instead would show the wrong data
+    if (error instanceof ProjectKeysUnreadableError) throw error
+    return null
+  })
   // A deleted project must never fall back to the default stack and show its data
   if (project?.removed_at) throw new ProjectRemovedError()
   const stack = project ? stackOfProject(project) : defaultStack()
@@ -1112,17 +1630,25 @@ export function isProjectStackPaused(ref: string): boolean {
   return stackCache.get(ref)?.paused ?? false
 }
 
+type HelperJob = { state: 'running' | 'done' | 'failed'; step: string; error?: string }
+
 type HelperStatus = {
+  /** The job that moves its database to another Postgres version, while one runs */
+  moving?: string | null
   containers: Record<string, { state: string; health: string | null } | null>
-  job: {
-    state: 'running' | 'done' | 'failed'
-    step: string
-    error?: string
-  } | null
+  job: HelperJob | null
+  /** Missing from a helper older than the service switches */
+  services?: Record<string, { state: string; available: boolean }>
+  serviceJob?: HelperJob | null
+  /** The version of each of the project's own containers, and the one the server would give it */
+  versions?: Record<string, { current: string; wanted: string; outdated: boolean }>
+  updateJob?: HelperJob | null
 }
 
 export function statusFromHelper(current: string, helper: HelperStatus): string {
   const containers = Object.values(helper.containers)
+  // Its services are stopped for a moment, and the dashboard stays with it
+  if (helper.moving) return current
   if (helper.job?.state === 'running') return 'COMING_UP'
   if (helper.job?.state === 'failed') return 'INIT_FAILED'
   if (containers.some((container) => !container)) {
@@ -1140,26 +1666,86 @@ export function statusFromHelper(current: string, helper: HelperStatus): string 
   return current === 'COMING_UP' || current === 'RESTORING' ? current : 'UNKNOWN'
 }
 
+/** The stacks of the projects that run right now, for whatever measures each of them. */
+export async function listRunningStacks(): Promise<ProjectStack[]> {
+  const projects = await listStackProjects()
+  return projects
+    .filter((project) => !project.removed_at && project.status === 'ACTIVE_HEALTHY')
+    .map((project) => stackOfProject(project))
+}
+
 async function listStackProjects(): Promise<SocketProject[]> {
   const { data } = await executeQuery<SocketProject>({
     query: `SELECT ${PROJECT_COLUMNS} FROM _socket_metadata.projects WHERE stack_kind = 'stack'`,
   })
-  return (data ?? []).filter(hasOwnStack)
+  return (await openProjectRows(data ?? [])).filter(hasOwnStack)
 }
 
-/** Tells the gateway the routes and keys of every project stack. Cheap when nothing changed. */
-async function syncGateway(projects: SocketProject[]) {
+/** Resolves when a new project's services answer, and rejects when they did not come up. */
+export async function waitForProjectStack(ref: string, seconds = 600): Promise<void> {
+  const deadline = Date.now() + seconds * 1000
+  for (;;) {
+    const state = await refreshSocketProjectStatus(ref)
+    if (state?.status === 'ACTIVE_HEALTHY') return
+    if (!state || state.status === 'INIT_FAILED') {
+      throw new Error(state?.detail || 'The new project did not start')
+    }
+    if (Date.now() > deadline) throw new Error('The new project was not ready in time')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+  }
+}
+
+let gatewayTurn: Promise<void> = Promise.resolve()
+
+/**
+ * Tells the gateway the routes and keys of every project stack, the API keys made in the
+ * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
+ */
+function syncGateway(projects: SocketProject[]): Promise<void> {
+  // One after the other, so that a list read earlier never replaces one read later
+  const mine = gatewayTurn.then(() => sendToGateway(projects))
+  gatewayTurn = mine.catch(() => {})
+  return mine
+}
+async function sendToGateway(projects: SocketProject[]) {
+  const keys = await gatewayKeysByProject()
+  const defaults = keys.get('default') ?? { legacy: true, keys: [] }
+  // Read by the gateway at its own start, before this helper call can reach it
+  writeServiceFile('kong', {
+    SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+  })
   await callProvisioner('POST', '/gateway', {
+    default: defaults,
     projects: projects
       .filter((project) => !project.removed_at)
       .map((project) => ({
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        legacy: keys.get(project.ref)?.legacy ?? true,
+        keys: keys.get(project.ref)?.keys ?? [],
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
+        services: project.services ?? {},
       })),
+    // Read copies answer under an address of their own, with the keys of their project
+    copies: (await copiesForGateway()).filter(
+      (copy) =>
+        copy.of === 'default' ||
+        projects.some((project) => project.ref === copy.of && !project.removed_at)
+    ),
   })
+}
+
+/** After a key was made, deleted or turned off: the gateway learns it now, not a minute later. */
+export async function syncGatewayKeys(): Promise<void> {
+  if (!provisionerConfigured()) {
+    throw new Error(
+      'This server has no helper service, so the gateway cannot learn about API keys. Update docker-compose.yml to the current release.'
+    )
+  }
+  await ensureMetadataSchema()
+  await syncGateway(await listStackProjects())
 }
 
 /** The status of one project as it is now, for the pages that wait for a project to start. */
@@ -1172,13 +1758,51 @@ export async function refreshSocketProjectStatus(
     return { status: project.status || 'ACTIVE_HEALTHY' }
   }
 
-  const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+  const helper = await stackHelper<HelperStatus>(project, 'GET', `/projects/${ref}`)
   const status = statusFromHelper(project.status, helper)
   if (status !== project.status) {
     if (status === 'ACTIVE_HEALTHY') await syncGateway(await listStackProjects())
     await setProjectStatus(ref, status)
   }
   return { status, detail: helper.job?.error ?? helper.job?.step }
+}
+
+/** Removes a deleted project for good: its volumes, its row, its settings and its backups. */
+async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
+  const { ref } = project
+  try {
+    await stackHelper(project, 'DELETE', `/projects/${ref}?data=delete`)
+  } catch (error) {
+    if (remoteServerOf(project)) return false
+    throw error
+  }
+  if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}?data=delete`)
+  await executeQuery({
+    query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
+    parameters: [ref],
+  })
+  const authDir = projectAuthConfigDir(ref)
+  if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
+  await removeProjectBackups(ref).catch(() => {})
+  await forgetIntegrations(ref).catch(() => {})
+  await removeProjectEndpoints(ref)
+  // Loaded here, because that file needs this one
+  const { deleteFunctionsOf } = await import('./functions/store')
+  await deleteFunctionsOf(ref).catch((cause) =>
+    console.error('Could not delete the functions of project', ref, cause)
+  )
+  return true
+}
+
+/**
+ * Deletes a project that Socket made a moment ago and could not finish. Nobody has put
+ * anything into it, so it does not wait out the days that a deleted project is kept.
+ */
+export async function discardUnfinishedProject(ref: string): Promise<void> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project || !hasOwnStack(project)) return
+  await deleteSocketProject(ref)
+  await purgeRemovedProject(project)
 }
 
 /**
@@ -1189,29 +1813,351 @@ export async function syncProjectStacks(): Promise<void> {
   if (!provisionerConfigured()) return
   await ensureMetadataSchema()
   const projects = await listStackProjects()
+
+  // Routes first: a project is only reported ready once its API can be reached. Also
+  // without project stacks: the default project's dashboard keys travel the same way.
+  await syncGateway(projects)
   if (projects.length === 0) return
 
-  // Routes first: a project is only reported ready once its API can be reached
-  await syncGateway(projects)
-
   for (const project of projects.filter((item) => !item.removed_at)) {
-    const helper = await callProvisioner<HelperStatus>('GET', `/projects/${project.ref}`)
-    await setProjectStatus(project.ref, statusFromHelper(project.status, helper))
+    const server = remoteServerOf(project)
+    try {
+      if (server) await ensureRelay(project.ref, server)
+      const helper = await stackHelper<HelperStatus>(project, 'GET', `/projects/${project.ref}`)
+      const status = statusFromHelper(project.status, helper)
+      await setProjectStatus(project.ref, status)
+      if (server && status === 'ACTIVE_HEALTHY') await pushRemoteAuthConfig(project.ref, server)
+    } catch (error) {
+      // A joined server that is out of contact must not stop the other projects
+      if (!server) throw error
+      await setProjectStatus(project.ref, 'UNKNOWN')
+    }
   }
 
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
   for (const project of projects) {
     if (project.removed_at && new Date(project.removed_at).getTime() < weekAgo) {
-      await callProvisioner('DELETE', `/projects/${project.ref}?data=delete`)
-      await executeQuery({
-        query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
-        parameters: [project.ref],
-      })
-      const authDir = projectAuthConfigDir(project.ref)
-      if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
-      await removeProjectBackups(project.ref).catch(() => {})
+      // False: its server is out of contact, and the data is deleted when it is back
+      if (!(await purgeRemovedProject(project))) continue
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Optional services of a project: Realtime, image resizing, AI
+// ---------------------------------------------------------------------------
+
+/** A service at or below this idle memory use is switched on without being asked for. */
+const LIGHT_SERVICE_MB = 50
+
+export type OfferedService = {
+  name: string
+  label: string
+  description: string
+  memoryMb: number
+  available: boolean
+  missing: string[]
+}
+
+export type ProjectServiceState = OfferedService & {
+  enabled: boolean
+  /** Why Socket left this service off by itself, when it did. Gone once a person sets the switch. */
+  heldBack?: 'low_memory'
+  /** 'running', 'starting', 'stopped', 'unhealthy' or 'off', as the helper sees it */
+  state: string
+}
+
+export type ProjectServices = {
+  ref: string
+  /** false: the default project, or an older project that shares the default database */
+  ownStack: boolean
+  /** The project runs on a joined server, where these services cannot be switched on */
+  onJoinedServer?: boolean
+  services: ProjectServiceState[]
+  job: HelperJob | null
+  /** The parts of this project that run an older version than the server: db, auth, rest, storage */
+  outdated: string[]
+  /** Moving the project to the server's versions, while it runs and how it ended */
+  updateJob: HelperJob | null
+}
+
+/** The services this server can give a project. Empty with a helper from before the switches. */
+export async function listOfferedServices(): Promise<OfferedService[]> {
+  try {
+    const result = await callProvisioner<{ services: OfferedService[] }>('GET', '/services')
+    return Array.isArray(result.services) ? result.services : []
+  } catch (error) {
+    if (error instanceof ProvisionerError && error.status === 404) return []
+    throw error
+  }
+}
+
+const serviceSecretPurpose = (ref: string, name: string) => `project-service:${ref}:${name}`
+
+/** A key that is there but cannot be read must stop the caller: a new one would lock the data */
+const openServiceSecrets = (ref: string, stored: Record<string, string> | null | undefined) =>
+  Object.fromEntries(
+    Object.entries(stored ?? {}).map(([name, sealed]) => {
+      const secret = readSecret(sealed, serviceSecretPurpose(ref, name))
+      if (secret === undefined) throw new ProjectKeysUnreadableError(ref)
+      return [name, secret]
+    })
+  )
+
+async function readServiceSecrets(ref: string): Promise<Record<string, string>> {
+  const { data } = await executeQuery<{ service_secrets: Record<string, string> | null }>({
+    query: `SELECT service_secrets FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  return openServiceSecrets(ref, data?.[0]?.service_secrets)
+}
+
+/** A copy of a project reads what the services of the first one stored, so it needs their keys */
+export async function copyServiceSecrets(from: string, to: string): Promise<void> {
+  const secrets = { ...(await readServiceSecrets(from)), ...(await readServiceSecrets(to)) }
+  if (Object.keys(secrets).length === 0) return
+  const sealed = Object.fromEntries(
+    Object.entries(secrets).map(([name, value]) => [
+      name,
+      storeSecret(value, serviceSecretPurpose(to, name)),
+    ])
+  )
+  const { error } = await executeQuery({
+    query: `UPDATE _socket_metadata.projects SET service_secrets = $2::jsonb WHERE ref = $1`,
+    parameters: [to, JSON.stringify(sealed)],
+  })
+  if (error) throw error
+}
+
+/** The public key in a project's row, for a query that reads the row itself */
+export const openAnonKey = (ref: string, stored: string | null | undefined) =>
+  stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined
+
+/**
+ * The secrets the services of a project need beside the project's own, made the first time
+ * a service is switched on and kept from then on: switching a service off and on again must
+ * find what it stored readable.
+ */
+async function serviceSecretsFor(
+  ref: string,
+  services: Record<string, boolean>
+): Promise<Record<string, string>> {
+  const secrets = await readServiceSecrets(ref)
+  if (services.ai && !secrets.aiEncryptionKey) {
+    // The AI service locks saved provider keys with this: 32 random bytes, URL-safe base64
+    const made = crypto.randomBytes(32).toString('base64url') + '='
+    // Stored before the service starts, and never replaced by a second writer
+    const { data, error } = await executeQuery<{ service_secrets: Record<string, string> }>({
+      query: `
+        UPDATE _socket_metadata.projects
+        SET service_secrets = jsonb_build_object('aiEncryptionKey', $2::text) || COALESCE(service_secrets, '{}'::jsonb)
+        WHERE ref = $1
+        RETURNING service_secrets`,
+      parameters: [ref, storeSecret(made, serviceSecretPurpose(ref, 'aiEncryptionKey'))],
+    })
+    if (error || !data?.[0]) throw new Error('The key of the AI service could not be saved')
+    return openServiceSecrets(ref, data[0].service_secrets)
+  }
+  return secrets
+}
+
+function helperInput(project: SocketProject, services: Record<string, boolean>) {
+  return {
+    apiExternalUrl: defaultStack().publicUrl,
+    secrets: {
+      jwtSecret: project.jwt_secret,
+      anonKey: project.anon_key,
+      serviceKey: project.service_role_key,
+      dbPassword: project.db_password,
+    },
+    services,
+  }
+}
+
+async function saveServiceSwitches(
+  ref: string,
+  services: Record<string, boolean>,
+  notes: Record<string, string> = {}
+) {
+  const { error } = await executeQuery({
+    query: `UPDATE _socket_metadata.projects SET services = $2::jsonb, services_note = $3::jsonb WHERE ref = $1`,
+    parameters: [ref, JSON.stringify(services), JSON.stringify(notes)],
+  })
+  if (error) throw new Error(error.message || 'The switches could not be saved')
+  stackCache.delete(ref)
+}
+
+async function readServiceNotes(ref: string): Promise<Record<string, string>> {
+  const { data } = await executeQuery<{ services_note: Record<string, string> | null }>({
+    query: `SELECT services_note FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  return data?.[0]?.services_note ?? {}
+}
+
+/** The helper of this server would start the containers of a project on another one here. */
+function assertOnThisServer(project: SocketProject) {
+  if (!remoteServerOf(project)) return
+  throw new ProvisionerError(
+    409,
+    'This project runs on another server. Its services can be changed only for projects on the main server.'
+  )
+}
+
+/** The switches of a project with what actually runs. */
+export async function getSocketProjectServices(ref: string): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  const offered = await listOfferedServices()
+  if (!hasOwnStack(project)) {
+    // The default project's services are part of the server itself and always run
+    return {
+      ref,
+      ownStack: false,
+      services: offered.map((service) => ({
+        ...service,
+        enabled: service.available,
+        state: service.available ? 'running' : 'off',
+      })),
+      job: null,
+      outdated: [],
+      updateJob: null,
+    }
+  }
+  if (remoteServerOf(project)) {
+    return {
+      ref,
+      ownStack: true,
+      onJoinedServer: true,
+      services: offered.map((service) => ({ ...service, enabled: false, available: false, state: 'off' })),
+      job: null,
+      outdated: [],
+      updateJob: null,
+    }
+  }
+  const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+  const notes = await readServiceNotes(ref)
+  return {
+    ref,
+    ownStack: true,
+    services: offered.map((service) => ({
+      ...service,
+      enabled: project.services?.[service.name] === true,
+      ...(project.services?.[service.name] !== true && notes[service.name] === 'low_memory'
+        ? { heldBack: 'low_memory' as const }
+        : {}),
+      state: helper.services?.[service.name]?.state ?? 'off',
+    })),
+    job: helper.serviceJob ?? null,
+    outdated: outdatedParts(helper),
+    updateJob: helper.updateJob ?? null,
+  }
+}
+
+const outdatedParts = (helper: HelperStatus) =>
+  Object.entries(helper.versions ?? {})
+    .filter(([, version]) => version.outdated)
+    .map(([role]) => role)
+
+/**
+ * Moves a project's own containers to the versions and settings of the installed release.
+ * Its database is backed up first; without a backup nothing is changed. Returns once the
+ * helper has started; `getSocketProjectServices` shows how far it is.
+ */
+export async function updateSocketProjectStack(ref: string): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  if (!hasOwnStack(project)) {
+    throw new ProvisionerError(
+      400,
+      'This project is part of the server itself and is updated together with Socket'
+    )
+  }
+  assertOnThisServer(project)
+  const services = project.services ?? {}
+  try {
+    await runWithProjectStack(stackOfProject(project), () => createBackup('manual'))
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error'
+    throw new ProvisionerError(
+      409,
+      `Nothing was changed, because the backup before the update could not be made: ${reason}`
+    )
+  }
+  await callProvisioner('POST', `/projects/${ref}/update`, {
+    ...helperInput(project, services),
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  return getSocketProjectServices(ref)
+}
+
+/**
+ * Switches services of a project on or off. Returns once the helper has started on it;
+ * `getSocketProjectServices` shows how far it is.
+ */
+export async function setSocketProjectServices(
+  ref: string,
+  changes: Record<string, boolean>
+): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  if (!hasOwnStack(project)) {
+    throw new ProvisionerError(
+      400,
+      'The services of this project are part of the server itself and cannot be switched here'
+    )
+  }
+  assertOnThisServer(project)
+  const offered = await listOfferedServices()
+  if (!offered.length) {
+    throw new ProvisionerError(
+      503,
+      'This server cannot switch services per project yet. Update Socket to the current release.'
+    )
+  }
+  const services: Record<string, boolean> = {}
+  for (const service of offered) services[service.name] = project.services?.[service.name] === true
+  for (const [name, enabled] of Object.entries(changes)) {
+    const service = offered.find((item) => item.name === name)
+    if (!service) throw new ProvisionerError(400, `There is no service named "${name}"`)
+    if (typeof enabled !== 'boolean') {
+      throw new ProvisionerError(400, `"${name}" must be true or false`)
+    }
+    if (enabled && ['ai', 'functions'].includes(name) && !(await legacyKeysEnabled(ref))) {
+      throw new ProvisionerError(
+        409,
+        `${service.label} needs the project's first service key, and that key is turned off. Turn it on under Settings > API Keys first.`
+      )
+    }
+    if (enabled && !service.available) {
+      throw new ProvisionerError(
+        409,
+        `${service.label} is not available on this server: its compose file has no ${service.missing.join(', ')} service`
+      )
+    }
+    services[name] = enabled
+  }
+
+  await callProvisioner('POST', `/projects/${ref}/services`, {
+    ...helperInput(project, services),
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  // A switch a person has set no longer carries Socket's own reason for leaving it off
+  const notes = await readServiceNotes(ref)
+  for (const name of Object.keys(changes)) delete notes[name]
+  await saveServiceSwitches(ref, services, notes)
+  // The routes of a service are added now. Until it answers, they answer "not ready".
+  await syncGateway(await listStackProjects()).catch(() => {})
+  return getSocketProjectServices(ref)
+}
+
+/** The keys of other services that were kept for a project, and what was set up with them. */
+async function forgetIntegrations(ref: string) {
+  if (getIntegrationSecrets(ref, 'stripe')) {
+    const { forgetStripe } = await import('./integrations/stripe')
+    await forgetStripe(ref)
+  }
+  if (getIntegrationSecrets(ref, 'vercel')) setIntegrationSecrets(ref, 'vercel', undefined)
 }
 
 /**
@@ -1219,15 +2165,61 @@ export async function syncProjectStacks(): Promise<void> {
  * A project that fails does not stop the others; its Backups page shows the reason.
  */
 export async function runProjectBackupsIfDue(): Promise<void> {
+  if (!provisionerConfigured() || projectBackupsRunning.busy) return
+  projectBackupsRunning.busy = true
+  try {
+    await ensureMetadataSchema()
+    for (const project of await listStackProjects()) {
+      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project))
+        continue
+      // A branch is backed up when something is merged into it, not on a schedule
+      if (project.branch_of) continue
+      await runWithProjectStack(stackOfProject(project), async () => {
+        await runBackupIfDue(new Date(), { wait: true })
+        await dropSafetyCopyIfDue()
+      }).catch((error) =>
+        console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+      )
+    }
+  } finally {
+    projectBackupsRunning.busy = false
+  }
+}
+
+/** The same for the keys of third-party auth providers of every running project with its own stack. */
+export async function refreshProjectThirdPartyKeys(): Promise<void> {
   if (!provisionerConfigured()) return
   await ensureMetadataSchema()
   for (const project of await listStackProjects()) {
     if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
-    await runWithProjectStack(stackOfProject(project), () => runBackupIfDue()).catch((error) =>
-      console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+    await runWithProjectStack(stackOfProject(project), () => refreshThirdPartyKeys()).catch(
+      (error) =>
+        console.error(`Could not refresh the provider keys of project ${project.ref}:`, error)
     )
   }
 }
+
+/** Gets every running project ready for SQL of its owner, and of tokens and apps that may only read. */
+export async function prepareProjectDatabases(): Promise<void> {
+  await runWithDefaultStack(() => prepareProjectRoleInBackground('default')).catch((error) =>
+    console.error('Could not prepare the default project:', error)
+  )
+  await prepareDefaultProject()
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY') continue
+    await runWithProjectStack(stackOfProject(project), async () => {
+      await prepareProjectRoleInBackground(project.ref)
+      await prepareReadOnlyAccessInBackground(project.ref)
+    }).catch((error) => console.error(`Could not prepare project ${project.ref}:`, error))
+  }
+}
+
+/** The scheduler ticks every minute, and a round of backups can take longer than that. */
+const projectBackupsRunning = ((
+  globalThis as unknown as { __socketProjectBackups?: { busy: boolean } }
+).__socketProjectBackups ??= { busy: false })
 
 export async function setSocketProjectRunning(ref: string, running: boolean): Promise<void> {
   const project = await getSocketProjectByRef(ref)
@@ -1236,8 +2228,16 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
   }
   await setProjectStatus(ref, running ? 'RESTORING' : 'PAUSING')
   try {
-    await callProvisioner('POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
+    await stackHelper(project!, 'POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
+    await setCopiesRunning(ref, running).catch((error) =>
+      console.error(`The read copies of project ${ref} were not reached:`, error)
+    )
     await setProjectStatus(ref, running ? 'ACTIVE_HEALTHY' : 'INACTIVE')
+    await emitProjectEvent(
+      running ? 'project.resumed' : 'project.paused',
+      project!,
+      running ? 'ACTIVE_HEALTHY' : 'INACTIVE'
+    )
   } catch (error) {
     await setProjectStatus(ref, 'UNKNOWN')
     throw error
@@ -1264,7 +2264,8 @@ export async function updateSocketProject(
     if (error || !data || data.length === 0) {
       throw new Error(error?.message || 'Failed to update project')
     }
-    return data[0]
+    await emitProjectEvent('project.updated', data[0])
+    return (await openProjectRow(data[0])).project
   }
 
   // Only the public ID changes. Containers, volumes, keys and backups are named with `ref`,
@@ -1277,10 +2278,25 @@ export async function updateSocketProject(
     if (problem) throw new InvalidProjectIdError(problem)
   }
 
+  const { data: places } = await executeQuery<ProjectPlace>({
+    query: `SELECT ref, organization_id, slug, previous_slugs, organization_signature
+            FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  const place = places?.[0]
+  if (place && !projectPlaceIsGenuine(place)) {
+    throw new Error(
+      "This project's record was changed outside Socket. Move the project to another organization and back with the server's own login, then change its ID."
+    )
+  }
+  const oldSlugs = new Set([...(place?.previous_slugs ?? []), place?.slug])
+  oldSlugs.delete(nextSlug)
+
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       UPDATE _socket_metadata.projects p
       SET name = COALESCE($1, p.name),
+          organization_signature = $4,
           slug = $3::text,
           previous_slugs = ARRAY(
             SELECT DISTINCT old FROM unnest(array_append(p.previous_slugs, p.slug)) AS old
@@ -1295,7 +2311,17 @@ export async function updateSocketProject(
         )
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [nextName, ref, nextSlug],
+    parameters: [
+      nextName,
+      ref,
+      nextSlug,
+      place &&
+        signProjectPlace({
+          ...place,
+          slug: nextSlug,
+          previous_slugs: [...oldSlugs].filter((old): old is string => !!old),
+        }),
+    ],
   })
 
   if (error) {
@@ -1306,12 +2332,14 @@ export async function updateSocketProject(
     if (nextSlug && (await isProjectIdTaken(nextSlug, ref))) throw new ProjectIdTakenError(wanted)
     throw new Error('Failed to update project')
   }
+  retireRecords([place?.organization_signature])
 
-  const project = data[0]
+  const { project } = await openProjectRow(data[0])
   stackCache.delete(ref)
   projectRefCache.clear()
   // The gateway learns the new address now. If that fails, the sync that runs every minute does it.
   if (hasOwnStack(project)) await syncProjectStacks().catch(() => {})
+  await emitProjectEvent('project.updated', project)
   return project
 }
 
@@ -1324,15 +2352,28 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   const project = await getSocketProjectByRef(ref)
 
   if (hasOwnStack(project)) {
+    // Its read copies first: they hold nothing that its own data does not
+    await removeCopiesOf(ref).catch((error) =>
+      console.error(`The read copies of project ${ref} are removed later:`, error)
+    )
     // The containers go now. The data stays for 7 days, so a mistake can be undone.
-    await callProvisioner('DELETE', `/projects/${ref}`)
+    await stackHelper(project!, 'DELETE', `/projects/${ref}`)
+    // Its stand-in on this server has nothing to forward to any more
+    if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}`).catch(() => {})
     const { error } = await executeQuery({
       query: `UPDATE _socket_metadata.projects SET removed_at = NOW(), status = 'REMOVED' WHERE ref = $1`,
       parameters: [ref],
     })
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
+    await releaseDomain(ref)
+    // Loaded here, because that file needs this one
+    const { deleteBranchesOf } = await import('./branching/branches')
+    await deleteBranchesOf(ref).catch((cause) =>
+      console.error('Could not delete the branches of project', ref, cause)
+    )
     await syncProjectStacks().catch(() => {})
+    await emitProjectEvent('project.deleted', project!, 'REMOVED')
     return true
   }
 
@@ -1358,291 +2399,28 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (error) {
     throw new Error(error.message || 'Failed to delete project')
   }
+  if (project) await emitProjectEvent('project.deleted', project, 'REMOVED')
+  await removeProjectEndpoints(ref)
+  // Loaded here, because that file needs this one
+  const { deleteRowsOf } = await import('./pipelines/store')
+  await deleteRowsOf(ref).catch((cause) =>
+    console.error('Could not delete the pipelines of project', ref, cause)
+  )
 
   return true
 }
 
-export async function getSocketOrganizationMembers(slug: string): Promise<SocketMember[]> {
-  await ensureMetadataSchema()
+type InvitationTerms = Pick<
+  SocketInvitation,
+  'organization_id' | 'invited_email' | 'role_id' | 'role_scoped_projects'
+>
 
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) return []
+/** An invitation's token is sealed together with what the invitation gives. */
+export const invitationPurpose = (row: InvitationTerms) =>
+  `invitation:${JSON.stringify([row.organization_id, row.invited_email, row.role_id, row.role_scoped_projects ?? []])}`
 
-  const { data, error } = await executeQuery<SocketMember>({
-    query: `
-      SELECT id, organization_id, primary_email, username, role_id,
-             coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-             mfa_enabled, gotrue_id, created_at
-      FROM _socket_metadata.organization_members
-      WHERE organization_id = $1
-      ORDER BY id ASC
-    `,
-    parameters: [org.id],
-  })
-
-  if (error || !data) {
-    console.error('Failed to query organization members:', error)
-    return []
-  }
-
-  return data
-}
-
-export async function getSocketOrganizationInvitations(slug: string): Promise<SocketInvitation[]> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) return []
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `
-      SELECT id, organization_id, invited_email, role_id,
-             coalesce(role_scoped_projects, '[]'::jsonb) as role_scoped_projects,
-             token, invited_at, expires_at, status
-      FROM _socket_metadata.organization_invitations
-      WHERE organization_id = $1 AND status = 'pending' AND expires_at > NOW()
-      ORDER BY id DESC
-    `,
-    parameters: [org.id],
-  })
-
-  if (error || !data) {
-    console.error('Failed to query organization invitations:', error)
-    return []
-  }
-
-  return data
-}
-
-export async function createSocketOrganizationInvitation(
-  slug: string,
-  email: string,
-  roleId: number,
-  roleScopedProjects: string[] = []
-): Promise<SocketInvitation> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const token = crypto.randomBytes(24).toString('hex')
-  const cleanEmail = email.trim().toLowerCase()
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `
-      INSERT INTO _socket_metadata.organization_invitations (
-        organization_id, invited_email, role_id, role_scoped_projects, token
-      )
-      VALUES ($1, $2, $3, $4::jsonb, $5)
-      RETURNING id, organization_id, invited_email, role_id, role_scoped_projects, token, invited_at, expires_at, status
-    `,
-    parameters: [org.id, cleanEmail, roleId, JSON.stringify(roleScopedProjects), token],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to create invitation')
-  }
-
-  return data[0]
-}
-
-export async function deleteSocketOrganizationInvitation(id: number): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.organization_invitations WHERE id = $1`,
-    parameters: [id],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete invitation')
-  }
-
-  return true
-}
-
-export async function deleteSocketOrganizationMember(
-  slug: string,
-  gotrueIdOrId: string | number
-): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
-
-  const { error } = await executeQuery({
-    query: isNumeric
-      ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
-      : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`,
-    parameters: [org.id, gotrueIdOrId],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete member')
-  }
-
-  return true
-}
-
-export async function updateSocketOrganizationMemberRole(
-  slug: string,
-  gotrueIdOrId: string | number,
-  roleId: number,
-  projectScopedRoles?: string[]
-): Promise<SocketMember> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
-
-  const { data, error } = await executeQuery<SocketMember>({
-    query: isNumeric
-      ? `
-        UPDATE _socket_metadata.organization_members
-        SET role_id = $1,
-            project_scoped_roles = CASE WHEN $2::jsonb IS NOT NULL THEN $2::jsonb ELSE project_scoped_roles END
-        WHERE organization_id = $3 AND id = $4
-        RETURNING id, organization_id, primary_email, username, role_id,
-                  coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-                  mfa_enabled, gotrue_id, created_at
-      `
-      : `
-        UPDATE _socket_metadata.organization_members
-        SET role_id = $1,
-            project_scoped_roles = CASE WHEN $2::jsonb IS NOT NULL THEN $2::jsonb ELSE project_scoped_roles END
-        WHERE organization_id = $3 AND (gotrue_id = $4 OR primary_email = $4)
-        RETURNING id, organization_id, primary_email, username, role_id,
-                  coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-                  mfa_enabled, gotrue_id, created_at
-      `,
-    parameters: [
-      roleId,
-      projectScopedRoles !== undefined ? JSON.stringify(projectScopedRoles) : null,
-      org.id,
-      gotrueIdOrId,
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to update member role')
-  }
-
-  return data[0]
-}
-
-export async function getSocketInvitationByToken(token: string) {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{
-    id: number
-    organization_id: number
-    organization_name: string
-    organization_slug: string
-    invited_email: string
-    role_id: number
-    token: string
-    invited_at: string
-    expires_at: string
-    status: string
-  }>({
-    query: `
-      SELECT i.id, i.organization_id, o.name as organization_name, o.slug as organization_slug,
-             i.invited_email, i.role_id, i.token, i.invited_at, i.expires_at, i.status
-      FROM _socket_metadata.organization_invitations i
-      JOIN _socket_metadata.organizations o ON o.id = i.organization_id
-      WHERE i.token = $1
-    `,
-    parameters: [token],
-  })
-
-  if (error || !data || data.length === 0) {
-    return { token_does_not_exist: true }
-  }
-
-  const invite = data[0]
-  const isExpired = new Date(invite.expires_at) < new Date() || invite.status !== 'pending'
-  if (isExpired) {
-    return { expired_token: true }
-  }
-
-  const roleNames: Record<number, string> = {
-    1: 'Owner',
-    2: 'Administrator',
-    3: 'Developer',
-    4: 'Read-only',
-  }
-
-  return {
-    token_does_not_exist: false,
-    expired_token: false,
-    email_match: true,
-    organization_name: invite.organization_name,
-    organization_slug: invite.organization_slug,
-    role_name: roleNames[invite.role_id] || 'Developer',
-    invited_email: invite.invited_email,
-  }
-}
-
-export async function acceptSocketInvitation(token: string, userEmail?: string, userId?: string) {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `SELECT * FROM _socket_metadata.organization_invitations WHERE token = $1`,
-    parameters: [token],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error('Invitation not found')
-  }
-
-  const invite = data[0]
-  if (invite.status !== 'pending' || new Date(invite.expires_at) < new Date()) {
-    throw new Error('Invitation has expired or already been accepted')
-  }
-
-  const email = userEmail || invite.invited_email
-  const gotrueId = userId || `user-${Date.now()}`
-  const username = email.split('@')[0]
-  const projectRoles = invite.role_scoped_projects || []
-
-  // Add to members
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.organization_members (
-        organization_id, primary_email, username, role_id, gotrue_id, project_scoped_roles
-      )
-      VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-      ON CONFLICT (organization_id, primary_email)
-      DO UPDATE SET role_id = EXCLUDED.role_id, gotrue_id = EXCLUDED.gotrue_id, project_scoped_roles = EXCLUDED.project_scoped_roles
-    `,
-    parameters: [
-      invite.organization_id,
-      email,
-      username,
-      invite.role_id,
-      gotrueId,
-      JSON.stringify(projectRoles),
-    ],
-  })
-
-  // Mark invite as accepted
-  await executeQuery({
-    query: `UPDATE _socket_metadata.organization_invitations SET status = 'accepted' WHERE id = $1`,
-    parameters: [invite.id],
-  })
-
-  return { success: true }
-}
+export const hashInvitationToken = (token: string) =>
+  crypto.createHash('sha256').update(token).digest('hex')
 
 export interface SocketUserProfile {
   id: number
@@ -1651,16 +2429,6 @@ export interface SocketUserProfile {
   username: string
   first_name: string
   last_name: string
-}
-
-export interface SocketPersonalAccessToken {
-  id: number
-  name: string
-  token_alias: string
-  created_at: string
-  last_used_at?: string | null
-  expires_at?: string | null
-  scope?: string
 }
 
 export async function getSocketUserProfile(): Promise<SocketUserProfile> {
@@ -1729,106 +2497,7 @@ export async function updateSocketUserProfile(updates: {
   return data[0]
 }
 
-export async function getSocketPersonalAccessTokens(): Promise<SocketPersonalAccessToken[]> {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<SocketPersonalAccessToken>({
-    query: `SELECT id, name, token_alias, created_at, last_used_at, expires_at, scope FROM _socket_metadata.personal_access_tokens ORDER BY id DESC`,
-  })
-
-  if (error || !data) {
-    return []
-  }
-
-  return data
-}
-
-export async function createSocketPersonalAccessToken(params: {
-  name: string
-  scope?: string
-  expires_at?: string
-}): Promise<{
-  id: number
-  name: string
-  token_alias: string
-  token: string
-  created_at: string
-}> {
-  await ensureMetadataSchema()
-
-  const rawTokenSecret = `skt_${crypto.randomBytes(32).toString('hex')}`
-  const tokenAlias = `${rawTokenSecret.substring(0, 7)}...${rawTokenSecret.slice(-4)}`
-  const tokenHash = crypto.createHash('sha256').update(rawTokenSecret).digest('hex')
-
-  const { data, error } = await executeQuery<{
-    id: number
-    name: string
-    token_alias: string
-    created_at: string
-  }>({
-    query: `
-      INSERT INTO _socket_metadata.personal_access_tokens (
-        name, token_alias, token_hash, scope, expires_at
-      )
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, name, token_alias, created_at
-    `,
-    parameters: [
-      params.name.trim(),
-      tokenAlias,
-      tokenHash,
-      params.scope || 'all',
-      params.expires_at || null,
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to create access token')
-  }
-
-  return {
-    ...data[0],
-    token: rawTokenSecret,
-  }
-}
-
-/**
- * Checks a raw personal access token and records when it was used.
- * Only unexpired tokens with full access are accepted.
- */
-export async function verifySocketPersonalAccessToken(token: string): Promise<boolean> {
-  if (!token.startsWith('skt_')) return false
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{ id: number }>({
-    query: `
-      UPDATE _socket_metadata.personal_access_tokens
-      SET last_used_at = NOW()
-      WHERE token_hash = $1
-        AND COALESCE(scope, 'all') = 'all'
-        AND (expires_at IS NULL OR expires_at > NOW())
-      RETURNING id
-    `,
-    parameters: [crypto.createHash('sha256').update(token).digest('hex')],
-  })
-
-  return !error && !!data && data.length > 0
-}
-
-export async function deleteSocketPersonalAccessToken(id: number | string): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.personal_access_tokens WHERE id = $1`,
-    parameters: [Number(id)],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete token')
-  }
-
-  return true
-}
+// Access tokens are in ./access-tokens.ts
 
 /**
  * Socket does not record dashboard actions yet, so the audit log is empty. It used to
@@ -2004,6 +2673,7 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
              subdomain, custom_domain, ssl_status, api_url,
+             kind, stack_ref, status_detail, merged_at, pr_number, pr_state,
              created_at, updated_at
       FROM _socket_metadata.branches
       WHERE project_ref = $1
@@ -2036,11 +2706,27 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
   }
 
   return data.map((b) => ({
+    ...branchIdentity(b),
+    custom_domain: b.custom_domain,
+    ssl_status: b.ssl_status || 'active',
+  }))
+}
+
+/**
+ * What the dashboard needs to know about a branch row. A branch with a stack of its own is
+ * reached under the ref of that stack; an older one under "<project>-<name>".
+ */
+function branchIdentity(b: any) {
+  const ownStack = b.kind === 'stack' && !!b.stack_ref
+  const address = getBranchAddress(b.name, b.is_default)
+  return {
     id: b.id,
     name: b.name,
     project_ref: b.is_default
       ? b.project_ref
-      : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
+      : ownStack
+        ? b.stack_ref
+        : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
     parent_project_ref: b.project_ref,
     git_branch: b.git_branch || b.name,
     is_default: b.is_default,
@@ -2048,13 +2734,20 @@ export async function getSocketBranches(projectRef: string = 'default'): Promise
     preview_project_status: b.preview_project_status || 'ACTIVE_HEALTHY',
     persistent: b.persistent ?? true,
     with_data: b.with_data ?? true,
-    subdomain: getBranchAddress(b.name, b.is_default).subdomain,
-    custom_domain: b.custom_domain,
-    ssl_status: b.ssl_status || 'active',
-    api_url: getBranchAddress(b.name, b.is_default).apiUrl,
+    /** 'main', 'stack' (its own database, sign-ins and files) or 'schema' (the older kind) */
+    kind: b.is_default ? 'main' : ownStack ? 'stack' : 'schema',
+    status_detail: b.status_detail ?? null,
+    merged_at: b.merged_at ?? null,
+    /** Set on a branch that was made for a GitHub pull request */
+    pr_number: b.pr_number ?? null,
+    pr_url: b.pr_state?.url ?? null,
+    db_schema: b.db_schema,
+    subdomain: address.subdomain,
+    // The API of a branch with its own stack is a path of this server's API
+    api_url: ownStack ? `${defaultStack().publicUrl}/projects/${b.stack_ref}` : address.apiUrl,
     created_at: b.created_at,
     updated_at: b.updated_at,
-  }))
+  }
 }
 
 export async function updateSocketBranchDomain(branchId: string, domain: string): Promise<boolean> {
@@ -2111,13 +2804,15 @@ export async function createSocketBranch({
   }
 
   // 1. Provision isolated Postgres schema
-  await executeQuery({
-    query: `CREATE SCHEMA IF NOT EXISTS "${branchSchema}";`,
-  })
+  // The tables are a person's own, with defaults and checks that may call their functions, so
+  // they are copied as the owner of the project
+  await runWithDefaultStack(() =>
+    executeProjectSql({ query: `CREATE SCHEMA IF NOT EXISTS "${branchSchema}";` })
+  )
 
   // 2. Clone tables/data if withData is true
   if (withData) {
-    await executeQuery({
+    await runWithDefaultStack(() => executeProjectSql({
       query: `
         DO $$
         DECLARE
@@ -2137,7 +2832,7 @@ export async function createSocketBranch({
           END LOOP;
         END $$;
       `,
-    })
+    }))
   }
 
   // 3. Insert branch record into metadata
@@ -2170,9 +2865,9 @@ export async function createSocketBranch({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region, db_schema,
-        jwt_secret, anon_key, service_role_key
+        jwt_secret, anon_key, service_role_key, organization_signature
       )
-      VALUES ($1, $2, $3, $4, 'ACTIVE_HEALTHY', $5, $6, $7, $8, $9)
+      VALUES ($1, $2, $3, $4, 'ACTIVE_HEALTHY', $5, $6, $7, $8, $9, $10)
       ON CONFLICT (ref) DO UPDATE SET db_schema = $6
     `,
     parameters: [
@@ -2182,11 +2877,18 @@ export async function createSocketBranch({
       parentProj?.cloud_provider || 'localhost',
       parentProj?.region || 'local',
       branchSchema,
-      parentProj?.jwt_secret,
-      parentProj?.anon_key,
-      parentProj?.service_role_key,
+      ...(['jwt_secret', 'anon_key', 'service_role_key'] as const).map((column) => {
+        const value = parentProj?.[column]
+        return value ? storeProjectSecret(childProjectRef, column, value) : null
+      }),
+      signProjectPlace({
+        ref: childProjectRef,
+        organization_id: parentProj?.organization_id || 1,
+      }),
     ],
   })
+
+  await emitBranchEvent('project.branch_created', parentProj, { id: branchId, name: cleanName })
 
   return {
     id: branchId,
@@ -2208,6 +2910,21 @@ export async function createSocketBranch({
   }
 }
 
+/** Tells the webhooks of the project a branch belongs to that it came or went. */
+async function emitBranchEvent(
+  type: 'project.branch_created' | 'project.branch_deleted',
+  parent: SocketProject | null,
+  branch: { id: string; name: string }
+) {
+  if (!parent) return
+  await emitPlatformEvent({
+    type,
+    projectRef: parent.ref,
+    organizationIds: [parent.organization_id],
+    data: { project: projectData(parent), branch },
+  })
+}
+
 export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean> {
   await ensureMetadataSchema()
 
@@ -2215,7 +2932,8 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
     query: `
       SELECT id, project_ref, name, is_default, db_schema
       FROM _socket_metadata.branches
-      WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
+      WHERE (id = $1 OR name = $1 OR project_ref || '-' || name = $1)
+        AND kind IS DISTINCT FROM 'stack'
       ORDER BY id = $1 DESC
     `,
     parameters: [branchIdOrRef],
@@ -2256,6 +2974,11 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
     query: `DELETE FROM _socket_metadata.projects WHERE ref = $1`,
     parameters: [childProjectRef],
   })
+  await removeProjectEndpoints(childProjectRef)
+  await emitBranchEvent('project.branch_deleted', await getSocketProjectByRef(branch.project_ref), {
+    id: branch.id,
+    name: branch.name,
+  })
 
   return true
 }
@@ -2267,33 +2990,18 @@ export async function getSocketBranchByIdOrRef(branchIdOrRef: string): Promise<a
     query: `
       SELECT id, project_ref, name, git_branch, is_default, status,
              preview_project_status, db_schema, persistent, with_data,
+             kind, stack_ref, status_detail, merged_at, pr_number, pr_state,
              created_at, updated_at
       FROM _socket_metadata.branches
-      WHERE id = $1 OR name = $1 OR project_ref || '-' || name = $1
-      ORDER BY id = $1 DESC
+      WHERE id = $1 OR stack_ref = $1 OR name = $1 OR project_ref || '-' || name = $1
+      ORDER BY (id = $1 OR stack_ref = $1) DESC
       LIMIT 1
     `,
     parameters: [branchIdOrRef],
   })
 
   if (!data || data.length === 0) return null
-  const b = data[0]
-  return {
-    id: b.id,
-    name: b.name,
-    project_ref: b.is_default
-      ? b.project_ref
-      : `${b.project_ref}-${b.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
-    parent_project_ref: b.project_ref,
-    git_branch: b.git_branch || b.name,
-    is_default: b.is_default,
-    status: b.status || 'MIGRATIONS_PASSED',
-    preview_project_status: b.preview_project_status || 'ACTIVE_HEALTHY',
-    persistent: b.persistent ?? true,
-    with_data: b.with_data ?? true,
-    created_at: b.created_at,
-    updated_at: b.updated_at,
-  }
+  return branchIdentity(data[0])
 }
 
 export interface SocketStorageGateway {
@@ -2308,6 +3016,16 @@ export interface SocketStorageGateway {
   created_at: string
 }
 
+/** The address is part of it, so that the secret cannot be sent anywhere else. */
+export const storageGatewayPurpose = (
+  row: Pick<SocketStorageGateway, 'project_ref' | 'endpoint_url'>
+) => `storage-gateway:${JSON.stringify([row.project_ref, row.endpoint_url])}`
+
+const openStorageGateway = (row: SocketStorageGateway): SocketStorageGateway => ({
+  ...row,
+  secret_key: readSecret(row.secret_key, storageGatewayPurpose(row)) ?? '',
+})
+
 export async function getSocketStorageGateways(
   projectRef: string
 ): Promise<SocketStorageGateway[]> {
@@ -2317,7 +3035,7 @@ export async function getSocketStorageGateways(
     parameters: [projectRef],
   })
   if (error || !data) return []
-  return data
+  return data.map(openStorageGateway)
 }
 
 export async function createSocketStorageGateway(
@@ -2345,13 +3063,19 @@ export async function createSocketStorageGateway(
       gateway.endpoint_url.trim(),
       gateway.region || 'us-east-1',
       gateway.access_key.trim(),
-      gateway.secret_key.trim(),
+      storeSecret(
+        gateway.secret_key.trim(),
+        storageGatewayPurpose({
+          project_ref: projectRef,
+          endpoint_url: gateway.endpoint_url.trim(),
+        })
+      ),
     ],
   })
   if (error || !data || data.length === 0) {
     throw new Error(error?.message || 'Failed to save storage gateway')
   }
-  return data[0]
+  return openStorageGateway(data[0])
 }
 
 export async function deleteSocketStorageGateway(id: number): Promise<boolean> {
@@ -2370,7 +3094,14 @@ export async function updateSocketStorageGateway(
     Pick<SocketStorageGateway, 'name' | 'endpoint_url' | 'region' | 'access_key' | 'secret_key'>
   >
 ): Promise<SocketStorageGateway> {
-  await ensureMetadataSchema()
+  const current = await getSocketStorageGatewayById(id)
+  if (!current) throw new Error('Failed to update storage gateway')
+  // Sealed again in any case: the secret belongs to the address it was saved with
+  const secretKey = updates.secret_key || current.secret_key
+  const purpose = storageGatewayPurpose({
+    project_ref: current.project_ref,
+    endpoint_url: updates.endpoint_url || current.endpoint_url,
+  })
   const { data, error } = await executeQuery<SocketStorageGateway>({
     query: `
       UPDATE _socket_metadata.remote_storage_gateways
@@ -2389,13 +3120,13 @@ export async function updateSocketStorageGateway(
       updates.endpoint_url || null,
       updates.region || null,
       updates.access_key || null,
-      updates.secret_key || null,
+      secretKey ? storeSecret(secretKey, purpose) : null,
     ],
   })
   if (error || !data || data.length === 0) {
     throw new Error(error?.message || 'Failed to update storage gateway')
   }
-  return data[0]
+  return openStorageGateway(data[0])
 }
 
 export async function getSocketStorageGatewayById(
@@ -2407,7 +3138,7 @@ export async function getSocketStorageGatewayById(
     parameters: [id],
   })
   if (!data || data.length === 0) return null
-  return data[0]
+  return openStorageGateway(data[0])
 }
 
 export function createSigV4PresignedUrl({
@@ -2621,6 +3352,10 @@ export async function getSocketMySQLConnectors(
   return data
 }
 
+/** The address is part of it, so that the password cannot be sent anywhere else. */
+export const mysqlPurpose = (row: { project_ref: string; host: string; port: number }) =>
+  `mysql:${JSON.stringify([row.project_ref, row.host, Number(row.port)])}`
+
 /** The Postgres image of docker-compose.yml comes without this extension. */
 async function requireMySqlFdw(): Promise<void> {
   const available = await executeOrThrow<{ name: string }>({
@@ -2657,6 +3392,7 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
   await ensureMetadataSchema()
   const { data: rows, error: fetchErr } = await executeQuery<{
     id: number
+    project_ref: string
     host: string
     port: number
     database_name: string
@@ -2664,7 +3400,7 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
     password: string
     foreign_schema: string
   }>({
-    query: `SELECT id, host, port, database_name, username, password, foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
+    query: `SELECT id, project_ref, host, port, database_name, username, password, foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
     parameters: [id],
   })
 
@@ -2672,7 +3408,11 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
     throw new Error('Connector not found')
   }
 
-  const connector = rows[0]
+  const password = readSecret(rows[0].password, mysqlPurpose(rows[0]))
+  if (password === undefined) {
+    throw new Error('The saved password of this connection cannot be read. Add it again.')
+  }
+  const connector = { ...rows[0], password }
   const safeSchema = connector.foreign_schema
   const serverName = `mysql_srv_${safeSchema}`
   const port = connector.port || 3306
@@ -2960,7 +3700,10 @@ export async function createSocketMySQLConnector(
       port,
       connector.database_name.trim(),
       connector.username.trim(),
-      connector.password,
+      storeSecret(
+        connector.password,
+        mysqlPurpose({ project_ref: projectRef, host: connector.host.trim(), port })
+      ),
       safeSchema,
       initialCount,
     ],
@@ -3079,6 +3822,29 @@ export interface SocketComputeNode {
   created_at: string
 }
 
+/** Only a fingerprint of a worker's token is kept. The token is shown once. */
+export const hashComputeToken = (token: string) =>
+  `sha256:${crypto.createHash('sha256').update(token).digest('hex')}`
+
+export const signComputeNode = (row: { project_ref: string; auth_token: string }) =>
+  signRecord('compute-node', [row.project_ref, row.auth_token])
+
+type SignedTask = {
+  task_id: string
+  project_ref: string
+  task_type: string
+  command?: string | null
+  payload?: unknown
+}
+const taskFields = (row: SignedTask) => [
+  row.task_id,
+  row.project_ref,
+  row.task_type,
+  row.command ?? '',
+  jsonField(row.payload ?? {}),
+]
+export const signComputeTask = (row: SignedTask) => signRecord('compute-task', taskFields(row))
+
 export async function getSocketComputeNodes(projectRef: string): Promise<SocketComputeNode[]> {
   await ensureMetadataSchema()
   const { data, error } = await executeQuery<SocketComputeNode>({
@@ -3097,7 +3863,7 @@ export async function getSocketComputeNodes(projectRef: string): Promise<SocketC
     parameters: [projectRef],
   })
   if (error || !data) return []
-  return data
+  return data.map((node) => ({ ...node, auth_token: '' }))
 }
 
 export async function registerSocketComputeNode(
@@ -3106,25 +3872,33 @@ export async function registerSocketComputeNode(
   role: string = 'worker'
 ): Promise<SocketComputeNode> {
   await ensureMetadataSchema()
-  const token = `sk_cluster_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  // The token lets a worker receive commands, so it must not be guessable
+  const token = `sk_cluster_${crypto.randomBytes(24).toString('hex')}`
   const nodeId = `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 
   const { data, error } = await executeQuery<SocketComputeNode>({
     query: `
       INSERT INTO _socket_metadata.compute_nodes (
-        project_ref, node_id, name, auth_token, role, status
+        project_ref, node_id, name, auth_token, role, status, signature
       )
-      VALUES ($1, $2, $3, $4, $5, 'pending')
+      VALUES ($1, $2, $3, $4, $5, 'pending', $6)
       RETURNING *
     `,
-    parameters: [projectRef, nodeId, name.trim(), token, role],
+    parameters: [
+      projectRef,
+      nodeId,
+      name.trim(),
+      hashComputeToken(token),
+      role,
+      signComputeNode({ project_ref: projectRef, auth_token: hashComputeToken(token) }),
+    ],
   })
 
   if (error || !data || data.length === 0) {
     throw new Error(error?.message || 'Failed to register compute node')
   }
 
-  return data[0]
+  return { ...data[0], auth_token: token }
 }
 
 export async function deleteSocketComputeNode(id: number): Promise<boolean> {
@@ -3142,12 +3916,18 @@ export async function deleteSocketComputeNode(id: number): Promise<boolean> {
  */
 export async function isKnownComputeToken(authToken: string): Promise<boolean> {
   await ensureMetadataSchema()
-  const { data, error } = await executeQuery<{ id: number }>({
-    query: `SELECT id FROM _socket_metadata.compute_nodes WHERE auth_token = $1 LIMIT 1`,
-    parameters: [authToken],
+  const { data, error } = await executeQuery<{
+    project_ref: string
+    auth_token: string
+    signature: string | null
+  }>({
+    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes WHERE auth_token IN ($1, $2)`,
+    parameters: [hashComputeToken(authToken), authToken],
   })
   if (error) throw new Error(error.message)
-  return !!data && data.length > 0
+  return !!data?.some((row) =>
+    recordIsGenuine(row.signature, 'compute-node', [row.project_ref, row.auth_token])
+  )
 }
 
 export async function recordSocketComputeHeartbeat(heartbeat: {
@@ -3168,12 +3948,12 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
     query: `
       INSERT INTO _socket_metadata.compute_nodes (
         project_ref, node_id, name, auth_token, role, cpu_cores, cpu_usage_pct,
-        memory_total_mb, memory_used_mb, disk_free_gb, os_info, ip_address, status, last_heartbeat
+        memory_total_mb, memory_used_mb, disk_free_gb, os_info, ip_address, status, last_heartbeat, signature
       )
       VALUES (
         'default', $1, COALESCE($2, 'Worker Node'), $3, COALESCE($4, 'worker'),
         COALESCE($5, 1), COALESCE($6::numeric, 0), COALESCE($7, 1024), COALESCE($8, 256),
-        COALESCE($9::numeric, 10), $10, $11, 'online', NOW()
+        COALESCE($9::numeric, 10), $10, $11, 'online', NOW(), $12
       )
       ON CONFLICT (node_id) DO UPDATE SET
         name = COALESCE(EXCLUDED.name, _socket_metadata.compute_nodes.name),
@@ -3185,12 +3965,14 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
         os_info = COALESCE(EXCLUDED.os_info, _socket_metadata.compute_nodes.os_info),
         ip_address = COALESCE(EXCLUDED.ip_address, _socket_metadata.compute_nodes.ip_address),
         status = 'online',
-        last_heartbeat = NOW();
+        last_heartbeat = NOW()
+      -- One worker's token cannot overwrite another worker's row
+      WHERE _socket_metadata.compute_nodes.auth_token = EXCLUDED.auth_token;
     `,
     parameters: [
       heartbeat.node_id,
       heartbeat.name || 'Remote Worker',
-      heartbeat.auth_token,
+      hashComputeToken(heartbeat.auth_token),
       heartbeat.role || 'worker',
       heartbeat.cpu_cores || 1,
       heartbeat.cpu_usage_pct || 0,
@@ -3199,6 +3981,10 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
       heartbeat.disk_free_gb || 10,
       heartbeat.os_info || 'Linux',
       heartbeat.ip_address || '',
+      signComputeNode({
+        project_ref: 'default',
+        auth_token: hashComputeToken(heartbeat.auth_token),
+      }),
     ],
   })
   if (error) throw new Error(error.message)
@@ -3239,9 +4025,9 @@ export async function dispatchSocketComputeTask(
   const { data, error } = await executeQuery<SocketComputeTask>({
     query: `
       INSERT INTO _socket_metadata.compute_tasks (
-        task_id, project_ref, node_id, title, task_type, command, payload, status
+        task_id, project_ref, node_id, title, task_type, command, payload, status, signature
       )
-      VALUES ($1, $2, COALESCE($3, 'any'), $4, $5, $6, $7, 'pending')
+      VALUES ($1, $2, COALESCE($3, 'any'), $4, $5, $6, $7, 'pending', $8)
       RETURNING *
     `,
     parameters: [
@@ -3252,6 +4038,13 @@ export async function dispatchSocketComputeTask(
       task.task_type || 'bash_command',
       task.command || '',
       JSON.stringify(task.payload || {}),
+      signComputeTask({
+        task_id: taskId,
+        project_ref: projectRef,
+        task_type: task.task_type || 'bash_command',
+        command: task.command || '',
+        payload: task.payload || {},
+      }),
     ],
   })
 
@@ -3281,9 +4074,16 @@ export async function getSocketComputeTasks(projectRef: string): Promise<SocketC
   return data
 }
 
-export async function pullPendingComputeTasks(nodeId: string): Promise<SocketComputeTask[]> {
+/**
+ * Hands a worker its pending tasks. Tasks addressed to a node go only to the holder of
+ * that node's token, so one worker cannot collect another worker's commands.
+ */
+export async function pullPendingComputeTasks(
+  nodeId: string,
+  authToken: string
+): Promise<SocketComputeTask[]> {
   await ensureMetadataSchema()
-  const { data } = await executeQuery<SocketComputeTask>({
+  const { data } = await executeQuery<SocketComputeTask & { signature: string | null }>({
     query: `
       UPDATE _socket_metadata.compute_tasks
       SET status = 'running', started_at = NOW(), node_id = $1
@@ -3293,11 +4093,18 @@ export async function pullPendingComputeTasks(nodeId: string): Promise<SocketCom
         ORDER BY id ASC
         LIMIT 5
       )
+      AND EXISTS (
+        SELECT 1 FROM _socket_metadata.compute_nodes n
+        WHERE n.node_id = $1 AND n.auth_token IN ($2, $3)
+      )
       RETURNING *
     `,
-    parameters: [nodeId],
+    parameters: [nodeId, hashComputeToken(authToken), authToken],
   })
-  return data || []
+  // A worker runs what it is given, so only what this dashboard sent is given to it
+  return (data ?? []).flatMap(({ signature, ...task }) =>
+    recordIsGenuine(signature, 'compute-task', taskFields(task)) ? [task] : []
+  )
 }
 
 /**
@@ -3312,16 +4119,23 @@ export async function completeSocketComputeTask(
     exit_code?: number
   }
 ): Promise<boolean> {
-  await ensureMetadataSchema()
+  if (!(await isKnownComputeToken(authToken))) return false
   const { data, error } = await executeQuery<{ id: number }>({
     query: `
       UPDATE _socket_metadata.compute_tasks t
       SET status = $2, output = $3, exit_code = $4, completed_at = NOW()
       FROM _socket_metadata.compute_nodes n
-      WHERE t.task_id = $1 AND n.node_id = t.node_id AND n.auth_token = $5
+      WHERE t.task_id = $1 AND n.node_id = t.node_id AND n.auth_token IN ($5, $6)
       RETURNING t.id
     `,
-    parameters: [taskId, result.status, result.output, result.exit_code ?? 0, authToken],
+    parameters: [
+      taskId,
+      result.status,
+      result.output,
+      result.exit_code ?? 0,
+      hashComputeToken(authToken),
+      authToken,
+    ],
   })
   if (error) throw new Error(error.message)
   return !!data && data.length > 0

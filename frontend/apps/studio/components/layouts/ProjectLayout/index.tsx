@@ -27,7 +27,7 @@ import ProductMenuBar from '../Navigation/ProductMenuBar'
 import BuildingState from './BuildingState'
 import ConnectingState from './ConnectingState'
 import { StackPausedState } from './StackPausedState'
-import { DefaultProjectOnlyState, defaultProjectOnlyFeature } from './DefaultProjectOnlyState'
+import { DefaultProjectOnlyState, heldBackPage, ServiceOffState } from './DefaultProjectOnlyState'
 import { getSectionKeyFromPathname, MobileMenuContent } from './LayoutHeader/MobileMenuContent'
 import { LoadingState } from './LoadingState'
 import { ProjectPausedState } from './PausedState/ProjectPausedState'
@@ -39,6 +39,7 @@ import { RestoreFailedState } from './RestoreFailedState'
 import { RestoringState } from './RestoringState'
 import { UpgradingState } from './UpgradingState'
 import { CreateBranchModal } from '@/components/interfaces/BranchManagement/CreateBranchModal'
+import { SocketCreateBranchDialog } from '@/components/interfaces/BranchManagement/SocketCreateBranchDialog'
 import { BannerFreeMicroUpgrade } from '@/components/ui/BannerStack/Banners/BannerFreeMicroUpgrade'
 import { BANNER_ID, useBannerStack } from '@/components/ui/BannerStack/BannerStackProvider'
 import { ResourceExhaustionWarningBanner } from '@/components/ui/ResourceExhaustionWarningBanner/ResourceExhaustionWarningBanner'
@@ -48,7 +49,7 @@ import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { withAuth } from '@/hooks/misc/withAuth'
-import { PROJECT_STATUS } from '@/lib/constants'
+import { IS_PLATFORM, PROJECT_STATUS } from '@/lib/constants'
 import { buildStudioPageTitle } from '@/lib/page-title'
 import { getPathnameWithoutQuery } from '@/lib/pathname.utils'
 import { useAppStateSnapshot } from '@/state/app-state'
@@ -304,7 +305,7 @@ export const ProjectLayout = forwardRef<HTMLDivElement, PropsWithChildren<Projec
             </ResizablePanel>
           </ResizablePanelGroup>
         </div>
-        <CreateBranchModal />
+        {IS_PLATFORM ? <CreateBranchModal /> : <SocketCreateBranchDialog />}
       </>
     )
   }
@@ -429,10 +430,39 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
   if (!isHomePage && isProjectDetailLoading) return <LogoLoader />
 
   // Self-hosted: a project with a stack of its own does not borrow the default project's data
-  const defaultOnlyFeature = defaultProjectOnlyFeature(router.pathname)
-  if (defaultOnlyFeature && (selectedProject as { stack_kind?: string })?.stack_kind === 'stack') {
+  const stackProject = selectedProject as
+    | {
+        stack_kind?: string
+        services?: Record<string, boolean> | null
+        server_id?: string | null
+      }
+    | undefined
+  const heldBack =
+    stackProject?.stack_kind === 'stack'
+      ? heldBackPage(router.pathname, stackProject.services)
+      : undefined
+  if (heldBack?.serviceLabel && selectedProject) {
     return (
-      <DefaultProjectOnlyState feature={defaultOnlyFeature} projectName={selectedProject?.name} />
+      <ServiceOffState
+        feature={heldBack.feature}
+        serviceLabel={heldBack.serviceLabel}
+        projectRef={selectedProject.ref}
+        projectName={selectedProject.name}
+        onJoinedServer={!!stackProject?.server_id}
+      />
+    )
+  }
+  if (heldBack) {
+    return (
+      <DefaultProjectOnlyState
+        feature={heldBack.feature}
+        projectName={selectedProject?.name}
+        logsHref={
+          heldBack.feature === 'Observability' && selectedProject?.ref
+            ? `/project/${selectedProject.ref}/logs`
+            : undefined
+        }
+      />
     )
   }
 

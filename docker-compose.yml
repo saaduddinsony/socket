@@ -12,8 +12,50 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/powabase-ai/powabase-ai:0.4.0
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
     restart: unless-stopped
+    # Waits until ai-backup has saved the AI tables, when this version is about to change
+    # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, sys, time
+        from sqlalchemy import create_engine, text
+        head = os.environ.get('AI_SCHEMA_HEAD', '')
+        url = os.environ['DATABASE_URL']
+        for old in ('postgres://', 'postgresql://'):
+            if url.startswith(old):
+                url = 'postgresql+psycopg://' + url[len(old):]
+        def schema_version():
+            engine = create_engine(url)
+            try:
+                with engine.connect() as db:
+                    if db.execute(text("select to_regclass('ai.alembic_version')")).scalar() is None:
+                        return ''
+                    return db.execute(text('select version_num from ai.alembic_version limit 1')).scalar() or ''
+            finally:
+                engine.dispose()
+        said = 0
+        while os.environ.get('SOCKET_AI_SKIP_BACKUP') != 'yes':
+            try:
+                version = schema_version()
+            except Exception as error:
+                print('ai-gate: the database does not answer yet:', str(error)[:200], flush=True)
+                time.sleep(3)
+                continue
+            if not version or version == head:
+                break
+            flag = '/gate/from-' + version
+            if os.path.exists(flag) and time.time() - os.path.getmtime(flag) < 900:
+                print('ai-gate: the AI tables are saved in', open(flag).read().strip(), flush=True)
+                break
+            if time.time() - said > 60:
+                print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
+                said = time.time()
+            time.sleep(3)
+        os.execvp(sys.argv[1], sys.argv[1:])
+    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--worker-class", "gthread", "--timeout", "120", "agentic_project_service.main:create_app()"]
     depends_on:
       db:
         condition: service_healthy
@@ -21,14 +63,15 @@ services:
         condition: service_healthy
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
+      - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -52,6 +95,9 @@ services:
       API_KEY_ENCRYPTION_KEY: ${API_KEY_ENCRYPTION_KEY}
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
+      # The newest table version this image brings. Keep equal to ai-backup's.
+      AI_SCHEMA_HEAD: "0034"
+      SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
       BILLING_PLAN_TIER: ${BILLING_PLAN_TIER:-free}
@@ -67,11 +113,55 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    networks:
+      - default
+      - internal
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/powabase-ai/powabase-ai:0.4.0
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
     restart: unless-stopped
+    # Waits until ai-backup has saved the AI tables, when this version is about to change
+    # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, sys, time
+        from sqlalchemy import create_engine, text
+        head = os.environ.get('AI_SCHEMA_HEAD', '')
+        url = os.environ['DATABASE_URL']
+        for old in ('postgres://', 'postgresql://'):
+            if url.startswith(old):
+                url = 'postgresql+psycopg://' + url[len(old):]
+        def schema_version():
+            engine = create_engine(url)
+            try:
+                with engine.connect() as db:
+                    if db.execute(text("select to_regclass('ai.alembic_version')")).scalar() is None:
+                        return ''
+                    return db.execute(text('select version_num from ai.alembic_version limit 1')).scalar() or ''
+            finally:
+                engine.dispose()
+        said = 0
+        while os.environ.get('SOCKET_AI_SKIP_BACKUP') != 'yes':
+            try:
+                version = schema_version()
+            except Exception as error:
+                print('ai-gate: the database does not answer yet:', str(error)[:200], flush=True)
+                time.sleep(3)
+                continue
+            if not version or version == head:
+                break
+            flag = '/gate/from-' + version
+            if os.path.exists(flag) and time.time() - os.path.getmtime(flag) < 900:
+                print('ai-gate: the AI tables are saved in', open(flag).read().strip(), flush=True)
+                break
+            if time.time() - said > 60:
+                print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
+                said = time.time()
+            time.sleep(3)
+        os.execvp(sys.argv[1], sys.argv[1:])
     depends_on:
       db:
         condition: service_healthy
@@ -79,14 +169,15 @@ services:
         condition: service_healthy
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
+      - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -111,6 +202,9 @@ services:
       CELERY_TASK_TIME_LIMIT: ${CELERY_TASK_TIME_LIMIT:-}
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
+      # The newest table version this image brings. Keep equal to ai-backup's.
+      AI_SCHEMA_HEAD: "0034"
+      SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
       BILLING_PLAN_TIER: ${BILLING_PLAN_TIER:-free}
@@ -122,21 +216,98 @@ services:
       BILLING_AI_ON_US_ENABLED: ${BILLING_AI_ON_US_ENABLED:-}
     command: ["celery", "-A", "agentic_project_service.celery:celery_app", "worker", "--loglevel=info", "--pool=threads", "--concurrency=4"]
     healthcheck:
-      test: ["CMD", "celery", "-A", "agentic_project_service.celery:celery_app", "inspect", "ping", "--timeout=5"]
+      test: ["CMD", "celery", "-A", "agentic_project_service.celery:celery_app", "inspect", "ping", "--timeout=10"]
       interval: 30s
-      timeout: 10s
+      timeout: 30s
       retries: 3
-      start_period: 15s
+      start_period: 90s
+    networks:
+      - default
+      - internal
+
+  # Saves the AI tables (the ai schema) before a newer AI service changes them, on every
+  # start: an update from the dashboard, a redeploy, a plain `docker compose up`. It does
+  # nothing when the tables are already current. The AI service and its worker wait for it.
+  # Backups land next to Studio's, in the ai folder of the backups volume; the newest 5 stay.
+  ai-backup:
+    container_name: default-ai-backup
+    # For its Postgres 17 tools, which read a database of 15 and of 17
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    user: root
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "10"
+      AI_SCHEMA_HEAD: "0034"
+    volumes:
+      - default_db-backups:/backups
+      - default_ai-gate:/gate
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -eu
+        tries=0
+        until made=$$(psql -X -Atc "select to_regclass('ai.alembic_version') is not null"); do
+          tries=$$((tries + 1))
+          if [ "$$tries" -ge 60 ]; then echo "ai-backup: the database did not answer"; exit 1; fi
+          sleep 3
+        done
+        version=
+        if [ "$$made" = t ]; then version=$$(psql -X -Atc "select version_num from ai.alembic_version limit 1"); fi
+        if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
+        # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
+        psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
+          for item in select case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end as kind, c.oid::regclass as name
+            from pg_class c where c.relnamespace = 'ai'::regnamespace and c.relowner = 'supabase_admin'::regrole
+              and (c.relkind in ('r', 'p', 'v', 'm') or (c.relkind = 'S' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype in ('a', 'i') and d.refobjsubid > 0)))
+          loop execute format('alter %s %s owner to postgres', item.kind, item.name); end loop;
+          for item in select t.oid::regtype as name from pg_type t left join pg_class c on c.oid = t.typrelid
+            where t.typnamespace = 'ai'::regnamespace and t.typowner = 'supabase_admin'::regrole and (t.typtype in ('e', 'd', 'r') or c.relkind = 'c')
+          loop execute format('alter type %s owner to postgres', item.name); end loop;
+          for item in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'ai'::regnamespace and p.proowner = 'supabase_admin'::regrole
+          loop execute format('alter routine %s owner to postgres', item.name); end loop;
+        end \$$\$$"
+        if [ "$$version" = "$$AI_SCHEMA_HEAD" ]; then echo "ai-backup: the AI tables are current ($$version), nothing to save"; exit 0; fi
+        mkdir -p /backups/ai
+        file="ai-$$(date -u +%Y%m%dT%H%M%SZ)-from-$$version.dump"
+        pg_dump -n ai -Fc -f "/backups/ai/$$file.partial"
+        pg_restore --list "/backups/ai/$$file.partial" > /dev/null
+        chmod 644 "/backups/ai/$$file.partial"
+        mv -f "/backups/ai/$$file.partial" "/backups/ai/$$file"
+        sync
+        find /backups/ai -maxdepth 1 -name 'ai-*.dump.partial' -mmin +60 -delete
+        ls -1t /backups/ai/ai-*.dump | tail -n +6 | xargs -r rm -f --
+        echo "$$file" > "/gate/.from-$$version"
+        mv -f "/gate/.from-$$version" "/gate/from-$$version"
+        echo "ai-backup: saved the AI tables (schema $$version) to the backups volume as ai/$$file"
 
   redis:
     container_name: default-redis
     image: redis:7-alpine
     restart: unless-stopped
+    # Takes commands from anyone who reaches it, so it listens only on the internal network
+    # (see `networks:` at the end of this file) and to its own health check. The address
+    # matters, not only the network list: an update keeps the networks a container had.
+    command: ["redis-server", "--bind", "redis-internal", "127.0.0.1"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      internal:
+        aliases:
+          - redis-internal
 
   # =============================================================================
   # Supabase Core Services
@@ -151,6 +322,13 @@ services:
       - "${KONG_HTTPS_PORT}:8443/tcp"
     volumes:
       - ./volumes/api/kong.yml:/home/kong/temp.yml:ro,z
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
     depends_on:
       db:
         condition: service_healthy
@@ -161,10 +339,18 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function
+      # A container that was stopped for a moment, or has not started yet, is not found. By default
+      # the gateway would go on answering 503 for 30 seconds after it is there.
+      KONG_DNS_NOT_FOUND_TTL: '1'
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
-      # on the internal network only: this port is not published.
-      KONG_STATUS_LISTEN: 0.0.0.0:8100
+      # from Studio's internal network only: this port asks for no key.
+      KONG_STATUS_LISTEN: kong-internal:8100
+      # 8002 is for Socket's own services (Studio, the AI service). It is not published, and
+      # it listens on the internal network only.
+      # Requests there may keep using a project's first two API keys after these were
+      # turned off for everyone else, see the last section of volumes/api/kong.yml.
+      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, kong-internal:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
       KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
@@ -177,14 +363,140 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "9"
+      KONG_CONFIG_REVISION: "14"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
-    # The prometheus plugin is added here and not in kong.yml, because Kong does
-    # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
+    # kong.yml ends with its `plugins:` section. The prometheus plugin is added to that
+    # section here and not in kong.yml, because Kong does not start on a kong.yml with a
+    # plugin that KONG_PLUGINS above does not list. kong.env is written by Studio and says
+    # whether the default project's first two API keys were turned off, so that this is
+    # known from the first request after a start.
     entrypoint: >-
-      bash -c 'eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "\nplugins:\n  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+      bash -c 'if [ -r /etc/socket-config/kong.env ]; then . /etc/socket-config/kong.env; fi; eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+    networks:
+      default:
+      internal:
+        aliases:
+          - kong-internal
+      # The gateway is the only service that is also on the network of the functions
+      # service: functions reach the project's API through it, and nothing else.
+      functions:
+
+  # The functions runtime's own scripts ship inside the Studio image, so that an update
+  # replaces them together with Studio. This copies them to where the functions service
+  # reads them, then exits.
+  functions-init:
+    container_name: default-functions-init
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    network_mode: none
+    user: root
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - functions-runtime:/runtime
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        # Never fail: other services wait for this one, and a server whose Studio image
+        # is older than functions must still start.
+        source=/app/apps/studio/functions-runtime
+        if [ ! -f "$$source/main/index.js" ]; then
+          echo "functions-init: this Studio image has no functions runtime, functions stay off"
+          exit 0
+        fi
+        # The stamp is written last. The functions service waits for it, and starts
+        # again by itself when it changes.
+        rm -rf /runtime/.stamp /runtime/main /runtime/events
+        if cp -r "$$source/main" "$$source/events" /runtime/ &&
+          cat "$$source"/main/*.js "$$source"/events/*.js | sha256sum > /runtime/.stamp; then
+          echo "functions-init: the runtime scripts are in place"
+        else
+          echo "functions-init: could not copy the runtime scripts, functions stay off"
+        fi
+        exit 0
+
+  # Server functions: runs the TypeScript people write in the dashboard (Supabase's Edge
+  # Runtime). It holds no data. Code, secrets and schedules are in the database, and this
+  # service asks Studio for them through the gateway.
+  #
+  # It runs people's own code, so it is kept apart: a network that only the gateway
+  # shares (the database, the database tools and the project helper are not reachable
+  # from it), no extra privileges, a read-only filesystem, and only this project's keys.
+  functions:
+    container_name: default-functions
+    image: supabase/edge-runtime:v1.84.1
+    restart: unless-stopped
+    depends_on:
+      functions-init:
+        condition: service_completed_successfully
+    networks:
+      - functions
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${SOCKET_FUNCTIONS_MEMORY_LIMIT:-768m}
+    pids_limit: 512
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - functions-runtime:/runtime:ro
+      # Unpacked functions and downloaded packages. A cache: safe to delete.
+      - functions-cache:/var/lib/socket-functions
+    healthcheck:
+      # Healthy while it waits for scripts that an older Studio image does not have
+      test: ["CMD", "bash", "-c", "[ ! -f /runtime/.stamp ] || { exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /_internal/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3; }"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    environment:
+      SOCKET_PROJECT_REF: default
+      SOCKET_API_URL: http://kong:8000
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      SOCKET_ANON_KEY: ${ANON_KEY}
+      SOCKET_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      SOCKET_JWT_SECRET: ${JWT_SECRET}
+      # Memory one running function may use, and how long a call may take
+      SOCKET_FUNCTIONS_MEMORY_MB: ${SOCKET_FUNCTIONS_MEMORY_MB:-256}
+      SOCKET_FUNCTIONS_TIMEOUT_SECONDS: ${SOCKET_FUNCTIONS_TIMEOUT_SECONDS:-150}
+      SOCKET_FUNCTIONS_DIR: /var/lib/socket-functions/work
+      DENO_DIR: /var/lib/socket-functions/cache
+      HOME: /var/lib/socket-functions/home
+    # Waits for its scripts instead of failing over and over when they are not there.
+    # The scripts are read once, at start, so when an update brings new ones the
+    # runtime is stopped here and Docker starts the service again.
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        until [ -f /runtime/.stamp ]; do sleep 5; done
+        started=$$(cat /runtime/.stamp)
+        # Shorter waits than the defaults, so a stop ends inside the ten seconds Docker allows
+        edge-runtime start --main-service /runtime/main --event-worker /runtime/events \
+          --graceful-exit-timeout 5 --event-worker-exit-timeout 3 &
+        runtime=$$!
+        stopping=
+        trap 'stopping=1; kill -TERM $$runtime 2>/dev/null' TERM INT
+        while [ -z "$$stopping" ] && kill -0 $$runtime 2>/dev/null; do
+          sleep 10 &
+          wait $$!
+          if [ "$$(cat /runtime/.stamp 2>/dev/null || echo "$$started")" != "$$started" ]; then
+            echo "The runtime scripts changed, starting again"
+            kill -TERM $$runtime 2>/dev/null
+            break
+          fi
+        done
+        wait $$runtime
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -196,7 +508,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -210,7 +522,7 @@ services:
       # server-side via these NON-public vars (lib/api/self-hosted/*,
       # pages/api/platform/*) — the NEXT_PUBLIC_* siblings above are inert
       # at runtime (baked at build time) and kept only for parity.
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       SUPABASE_PUBLIC_URL: ${API_EXTERNAL_URL}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}     # server-side only
@@ -219,7 +531,7 @@ services:
       # when a domain points at this container instead of at Kong.
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
-      STUDIO_PG_META_URL: http://meta:8080
+      STUDIO_PG_META_URL: http://meta-internal:8080
       # lib/api/self-hosted/{constants,query}.ts builds the pg-meta connection
       # string (POSTGRES_*) and encrypts it with PG_META_CRYPTO_KEY for every
       # /query call (SQL Editor + Table Editor). Without these, both fall back
@@ -241,17 +553,64 @@ services:
       SOCKET_BACKUP_DIR: /app/backups
       SOCKET_BACKUP_INTERVAL_HOURS: ${SOCKET_BACKUP_INTERVAL_HOURS:-24}
       SOCKET_BACKUP_RETENTION_DAYS: ${SOCKET_BACKUP_RETENTION_DAYS:-7}
+      SOCKET_BACKUP_OFFSITE_RETENTION_DAYS: ${SOCKET_BACKUP_OFFSITE_RETENTION_DAYS:-30}
+      SOCKET_RESTORE_UNDO_DAYS: ${SOCKET_RESTORE_UNDO_DAYS:-3}
+      SOCKET_PITR_DAYS: ${SOCKET_PITR_DAYS:-7}
+      SOCKET_PITR_MAX_GB: ${SOCKET_PITR_MAX_GB:-10}
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
+      SOCKET_GITHUB_API_URL: ${SOCKET_GITHUB_API_URL:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # "on" lets data pipelines send to addresses inside a private network. Off, because
+      # Studio stands next to services that ask for no key.
+      SOCKET_PIPELINES_PRIVATE_ADDRESSES: ${SOCKET_PIPELINES_PRIVATE_ADDRESSES:-}
+      # The address at which the database answers from outside, for `supabase db push`.
+      # Empty: the Supabase CLI is told there is none.
+      SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
+      SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
+      # The log store behind the Logs page. Studio is the only way in to it, and Studio
+      # asks for the dashboard login.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      SOCKET_LOG_RETENTION_DAYS: ${SOCKET_LOG_RETENTION_DAYS:-7}
+      # Alerts about problems on the server go out through the same mail service as Auth's mails
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Socket}
+      SOCKET_SITE_URL: ${SITE_URL:-}
+      SOCKET_HEALTH_CHECKS: ${SOCKET_HEALTH_CHECKS:-on}
       AUTH_CONFIG_DIR: /app/auth-config
+      # Settings saved in Studio that a service only reads when it starts. Studio writes
+      # them here from the database, and the services below read them on every start,
+      # so a saved setting wins over this file and over .env after any redeploy.
+      SOCKET_SERVICE_CONFIG_DIR: /app/service-config
+      # What the Data API and storage start with, so that Studio shows it before
+      # anything is saved. Keep them equal to the values of `rest` and `storage` below.
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
+      SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
+      # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
+      SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
+      # Webhooks only go to public addresses. "true" also allows ones on your own network.
+      SOCKET_WEBHOOKS_ALLOW_PRIVATE: ${SOCKET_WEBHOOKS_ALLOW_PRIVATE:-}
+      # The root certificate of an authority of your own, to check custom domains with
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       # Request counts for the Observability pages
-      KONG_METRICS_URL: http://default-kong:8100/metrics
+      KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
       SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
+      # Joined servers: the service that holds their links, and the image a new server runs.
+      # The image is this release's, so every server of one Socket runs the same version.
+      SOCKET_CLUSTER_URL: http://default-cluster:3004
+      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+      # Read copies: how many MB of changes the database keeps for a copy that is behind
+      SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
       # server is sent). false turns the check off; the button then installs nothing.
       SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
@@ -260,6 +619,8 @@ services:
       # What the auth service starts with, so that Studio shows the real values. Keep
       # these the same as in the auth service (tests/test_auth_settings_parity.py).
       GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS}
       GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP}
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
@@ -369,7 +730,10 @@ services:
       - default_studio-snippets:/app/snippets
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
+      - default_service-config:/app/service-config
       - default_helper-secret:/run/socket-helper:ro
+      # Read-only: the token that lets Studio talk to the cluster service
+      - cluster-token:/app/cluster-token:ro
     depends_on:
       kong:
         condition: service_started
@@ -379,7 +743,9 @@ services:
         condition: service_healthy
     networks:
       - default
+      - internal
       - dokploy-network
+      - logs
     # NO ports: — reachable only via the Kong dashboard route above.
 
   # Creates, starts, stops and removes the containers of a project's own stack, and starts
@@ -387,7 +753,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -418,13 +784,84 @@ services:
       # request can only ever choose a version number.
       SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
+      # The helper also reads what the containers write and hands it to the log store,
+      # with secrets removed, so that no second service needs access to Docker.
+      # SOCKET_LOGS=off stops the collecting.
+      SOCKET_LOGS_URL: http://logs:9428
+      SOCKET_LOGS: ${SOCKET_LOGS:-on}
+      # true also hides email addresses and the end of IP addresses in what is kept
+      SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+      # Certificates for custom domains come from Let's Encrypt. Set these to use another
+      # authority (its ACME address, and its root certificate as base64 of the PEM text).
+      SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
+      SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
+    networks:
+      - default
+      - logs
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - default_helper-secret:/run/socket-helper
 
+  # Keeps what every service wrote, for the Logs page in Studio. One small program
+  # (VictoriaLogs), about 100 MB of memory. It deletes lines older than
+  # SOCKET_LOG_RETENTION_DAYS and never fills more disk than SOCKET_LOG_MAX_DISK.
+  # It has no login of its own, so it sits on a network that only Studio and the helper
+  # are on, and has no published port.
+  logs:
+    container_name: default-logs
+    image: victoriametrics/victoria-logs:v1.57.0
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${SOCKET_LOG_RETENTION_DAYS:-7}d
+      - -retention.maxDiskSpaceUsageBytes=${SOCKET_LOG_MAX_DISK:-2GiB}
+      - -memory.allowedBytes=64MiB
+      - -search.maxQueryDuration=20s
+      - -loggerLevel=WARN
+    mem_limit: ${SOCKET_LOG_MEM_LIMIT:-256m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - logs-data:/data
+    networks:
+      - logs
+
+  # Links to joined servers. Other servers dial in through the gateway (/socket-link/v1)
+  # and must prove a key before anything is accepted. This service has no access to Docker
+  # and none to the database; Studio is the only caller of its control port, which is not
+  # routed through the gateway. The master secret and the server list live in its volume.
+  cluster:
+    container_name: default-cluster
+    restart: unless-stopped
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    command: ["node", "apps/studio/cluster/hub.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3004/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
+    volumes:
+      - cluster-data:/app/cluster-data
+      # The token Studio shows this service. Made here; Studio reads it and nothing else does.
+      - cluster-token:/app/cluster-token
+
   auth:
     container_name: default-auth
-    image: supabase/gotrue:v2.184.0
+    image: supabase/gotrue:v2.200.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -471,6 +908,12 @@ services:
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      # Who issued a token: read by apps that sign in through this server's OAuth server
+      GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL}/auth/v1
+
+      # The addresses identity providers send people back to. Auth is reached under /auth/v1.
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
 
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
@@ -685,12 +1128,84 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Prepares the database for Storage: makes the two schemas that vector and analytics
+  # buckets keep their tables in, owned by Storage's own database user, and lets that user
+  # make schemas, which its background jobs (clean-up rules) need for their list, pgboss_v12.
+  # Safe to run again on every start. It always ends without an error: a failure here must
+  # never keep Storage from starting, and is in its log.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:${SOCKET_POSTGRES:-15.8.1.085}${SOCKET_POSTGRES:+.6.1.136}
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "15"
+    entrypoint: ["sh", "-c"]
+    # The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs)
+    command:
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -c "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'" || echo "storage-prepare: FAILED: background jobs"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' || echo "storage-prepare: FAILED: vector extension"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' || echo "storage-prepare: FAILED: use of the vector extension"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: vector buckets"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: analytics buckets"
+        exit 0
+
+  # Hands Storage the catalog that analytics buckets need: one file from the Studio
+  # image, copied into a small volume on every start, so it is always the one of this
+  # release. Storage loads it into its own process (see its command).
+  storage-catalog:
+    container_name: default-storage-catalog
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    user: root
+    network_mode: none
+    volumes:
+      - default_storage-catalog:/out
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cp /app/apps/studio/provisioner/iceberg-catalog.mjs /out/next.mjs && mv /out/next.mjs /out/iceberg-catalog.mjs || echo "storage-catalog: FAILED: analytics buckets stay as they were"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
     restart: unless-stopped
+    # Loads the catalog of analytics buckets first. It answers on the loopback address of
+    # this container only. Without the file, Storage starts with analytics buckets off.
+    command:
+      - node
+      - --import
+      - "data:text/javascript,await import('file:///opt/socket/iceberg-catalog.mjs').catch((e)=>{process.env.ICEBERG_ENABLED='false';console.error('analytics buckets are off:',e.message)})"
+      - dist/start/server.js
     volumes:
       - storage-data:/var/lib/storage
+      - default_storage-catalog:/opt/socket:ro
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
+    # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
+    # service-config volume. They are read here, after the values below, on every start.
+    # Without the file the service runs with the values below. storage-place.env says where the
+    # files are: in the volume above (no file), or in an S3 bucket (storage-move.mjs).
+    entrypoint:
+      - sh
+      - -c
+      - 'for f in /etc/socket-config/storage.env /etc/socket-config/storage-place.env; do if [ -r $$f ]; then set -a; . $$f; set +a; fi; done; exec docker-entrypoint.sh "$$@"'
+      - socket-start
     healthcheck:
       test:
         [
@@ -714,6 +1229,10 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
+      storage-catalog:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -726,11 +1245,45 @@ services:
       FILE_SIZE_LIMIT: 52428800
       STORAGE_BACKEND: file
       FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      # Old versions of files and clean-up rules. This only makes them available: a
+      # bucket keeps old versions after someone switches that on for it. The rules run
+      # as background jobs, which Storage lists in the database (see storage-prepare).
+      # Socket sends no webhooks from Storage, so uploads must not queue a job for one.
+      STORAGE_VERSIONING_ENABLED: "true"
+      PG_QUEUE_ENABLE: "true"
+      WEBHOOKS_ENABLED: "false"
+      # With background jobs on, Storage answers "empty this bucket" before the files are
+      # gone, and an app that deletes the bucket next is refused. This runs that one job
+      # at once, as Storage does without background jobs. What a very large bucket has left
+      # after 10 seconds goes on in the background. %20 is a space.
+      NODE_OPTIONS: "--import=data:text/javascript,import%20m%20from'node:module';const%20load=m._load;m._load=function(...a){const%20x=load.apply(this,a);if(String(a[0]).endsWith('/object-admin-delete-all-before.js')){m._load=load;const%20e=x.ObjectAdminDeleteAllBefore;const%20queue=e.send.bind(e);e.send=(p,o)=>e.invoke(p).catch((r)=>{if(r.name==='InlineCascadeError')return%20queue(p,o);throw%20r})}return%20x}"
       TENANT_ID: stub
       REGION: stub
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
+      IMGPROXY_URL: http://imgproxy-internal:5001
+      # Vector buckets: kept in this project's own Postgres, schema storage_vectors.
+      # storage-prepare makes the schema, so a failure there cannot stop Storage.
+      VECTOR_ENABLED: "true"
+      VECTOR_BUCKET_PROVIDER: pgvector
+      VECTOR_DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?options=-c%20search_path%3Dstorage,extensions,public
+      VECTOR_DATABASE_CREATE: "false"
+      VECTOR_STORE_MIGRATIONS_ENABLED: "false"
+      VECTOR_MAX_BUCKETS: 100
+      VECTOR_MAX_INDEXES: 100
+      # Analytics buckets: Apache Iceberg tables, as files in the storage-data volume.
+      # The catalog sets its own address and secret when it starts.
+      ICEBERG_ENABLED: "true"
+      ICEBERG_S3_DELETE_ENABLED: "true"
+      ICEBERG_MAX_CATALOGS: 100
+      ICEBERG_MAX_NAMESPACES: 100
+      ICEBERG_MAX_TABLES: 1000
+      SOCKET_CATALOG_IN_STORAGE: "true"
+      # Restarts Storage with the catalog of the release it came with
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.26.0}
+    networks:
+      - default
+      - internal
 
   imgproxy:
     container_name: default-imgproxy
@@ -744,11 +1297,17 @@ services:
       interval: 5s
       retries: 3
     environment:
-      IMGPROXY_BIND: ":5001"
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      IMGPROXY_BIND: "imgproxy-internal:5001"
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
       IMGPROXY_USE_ETAG: "true"
       IMGPROXY_ENABLE_WEBP_DETECTION: "true"
       IMGPROXY_MAX_SRC_RESOLUTION: 16.8
+    networks:
+      default:
+      internal:
+        aliases:
+          - imgproxy-internal
 
   meta:
     container_name: default-meta
@@ -759,16 +1318,38 @@ services:
         condition: service_healthy
     environment:
       PG_META_PORT: 8080
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      PG_META_HOST: meta-internal
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
-      PG_META_DB_USER: supabase_admin
+      # The owner of a project, no superuser. Studio names the role itself in every request.
+      PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://meta-internal:8080/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})\""]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    networks:
+      default:
+      internal:
+        aliases:
+          - meta-internal
 
   realtime:
     container_name: default-realtime
     image: supabase/realtime:v2.190.20
+    # What Realtime stores in the database is encrypted with a key made from this
+    # server's own secrets. On every start it writes its settings again, so the
+    # key can change. No dollar signs in the script: compose would read them as
+    # variables.
+    entrypoint: ["/usr/bin/tini", "-s", "-g", "--", "/bin/bash", "-c"]
+    command:
+      - |
+        export DB_ENC_KEY=`printenv SECRET_KEY_BASE API_JWT_SECRET DB_PASSWORD | openssl dgst -sha256 -binary | base64 | head -c 16`
+        exec /app/run.sh /app/bin/server
     restart: unless-stopped
     networks:
       default:
@@ -801,7 +1382,6 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_NAME: postgres
       DB_AFTER_CONNECT_QUERY: 'SET search_path TO _realtime'
-      DB_ENC_KEY: subabaserealtime
       API_JWT_SECRET: ${JWT_SECRET}
       SECRET_KEY_BASE: ${SECRET_KEY_BASE}
       # Required by newer Realtime; protects its /metrics endpoint
@@ -817,7 +1397,7 @@ services:
       RUN_JANITOR: "true"
       # Bump this to make `docker compose up -d` start Realtime again, which puts
       # its stored settings back to the values above.
-      SOCKET_REALTIME_REVISION: "1"
+      SOCKET_REALTIME_REVISION: "2"
 
   # The database volumes are named after the compose project. When the app is
   # deleted on the deployment platform and set up again under another name, the
@@ -840,6 +1420,7 @@ services:
       SOCKET_NEW_DATABASE: ${SOCKET_NEW_DATABASE:-}
       # The older app to continue with, when the server holds more than one
       SOCKET_ADOPT_FROM: ${SOCKET_ADOPT_FROM:-}
+      SOCKET_POSTGRES: ${SOCKET_POSTGRES:-}
     volumes:
       # Where Docker keeps its volumes on the server. Rootless Docker and a moved
       # data folder keep them elsewhere: set SOCKET_DOCKER_VOLUMES_DIR in .env.
@@ -951,7 +1532,36 @@ services:
             say('install-guard: copied ' + volume)
 
 
+        def check_version(data):
+            # Postgres cannot open the files of another major version. Say so here, in words,
+            # instead of a database that restarts for ever.
+            wanted = os.environ.get('SOCKET_POSTGRES', '').strip() or '15'
+            try:
+                with open(os.path.join(data, 'PG_VERSION')) as f:
+                    found = f.read().strip()
+            except OSError:
+                return
+            if found == wanted or not found:
+                return
+            if os.path.exists(os.path.join(data, 'socket-moved-to')):
+                stop(
+                    'The database of this server already moved to Postgres 17 from the dashboard.',
+                    'Remove SOCKET_POSTGRES=' + wanted + ' from the settings of this app and deploy again.',
+                )
+            if found == '15':
+                stop(
+                    'The database of this server is Postgres 15, and SOCKET_POSTGRES asks for ' + wanted + '.',
+                    'Remove SOCKET_POSTGRES from the settings of this app and deploy again. To move to',
+                    'Postgres 17 with all data, open Database > Postgres version in the dashboard.',
+                )
+            stop(
+                'The database of this server is Postgres ' + found + '. Set SOCKET_POSTGRES=' + found,
+                'in the settings of this app and deploy again.',
+            )
+
+
         def main():
+            check_version('/new/db-data')
             project = os.environ.get('SOCKET_PROJECT_NAME', '').strip()
             if not project:
                 return
@@ -1009,6 +1619,7 @@ services:
                 )
 
             app = candidates[0]
+            check_version(old_path(app, 'db-data'))
             need = sum(size_of(old_path(app, volume)) for volume in VOLUMES if os.path.isdir(old_path(app, volume)))
             free = shutil.disk_usage('/new/db-data').free
             if free < need * 1.1 + 200 * 1024 * 1024:
@@ -1047,8 +1658,24 @@ services:
 
   db:
     container_name: default-db
-    image: supabase/postgres:15.8.1.085
+    # Postgres 17 with SOCKET_POSTGRES=17, which .env.example sets for a new server, and 15
+    # without it. An existing server moves to 17 from the dashboard (Database > Postgres
+    # version) and never sets this by hand: 17 cannot open the files of 15.
+    image: supabase/postgres:${SOCKET_POSTGRES:-15.8.1.085}${SOCKET_POSTGRES:+.6.1.136}
     restart: unless-stopped
+    # Starts Postgres as always. Once this server's database has moved to Postgres 17, the
+    # file socket-moved-to is in the data volume, and the new database runs in a container
+    # that the project helper looks after. This service then passes every connection on to
+    # it, so the name `db`, the port and every setting of the other services stay as they
+    # are, whatever redeploys this file. The old data is not opened again.
+    entrypoint:
+      - bash
+      - -c
+      - |
+        moved=/var/lib/postgresql/data/socket-moved-to
+        [ -s "$$moved" ] || exec docker-entrypoint.sh "$$@"
+        exec python3 -u -c "$$SOCKET_DOOR" "$$moved"
+      - socket-db
     depends_on:
       install-guard:
         condition: service_completed_successfully
@@ -1081,6 +1708,102 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXP: ${JWT_EXPIRY}
+      # What runs in place of Postgres 15 after the move: it copies bytes between the caller
+      # and the new database and keeps nothing. About 6 MB of memory.
+      SOCKET_DOOR: |
+        import json, os, selectors, signal, socket, sys
+        with open(sys.argv[1]) as f:
+            target = json.load(f)
+        host, port = target['host'], int(target.get('port', 5432))
+        for sign in (signal.SIGINT, signal.SIGTERM): signal.signal(sign, lambda *_: os._exit(0))
+        SIZE, LIMIT = 65536, 1 << 20
+        sel = selectors.DefaultSelector()
+
+        class End:
+            __slots__ = ('sock', 'peer', 'out', 'eof', 'events', 'ready')
+
+        def watch(end):
+            want = 0
+            if not end.eof and end.ready and len(end.peer.out) < LIMIT: want |= selectors.EVENT_READ
+            if end.out or not end.ready: want |= selectors.EVENT_WRITE
+            if want == end.events: return
+            if not end.events: sel.register(end.sock, want, end)
+            elif not want: sel.unregister(end.sock)
+            else: sel.modify(end.sock, want, end)
+            end.events = want
+
+        def drop(end):
+            for one in (end, end.peer):
+                if one.sock is None: continue
+                if one.events: sel.unregister(one.sock); one.events = 0
+                one.sock.close(); one.sock = None
+
+        def flush(end):
+            if end.out and end.ready:
+                try: sent = end.sock.send(end.out)
+                except BlockingIOError: return
+                del end.out[:sent]
+            if not end.out and end.peer.eof and end.ready:
+                # Everything the other side had to say has arrived
+                if end.eof: return drop(end)
+                end.sock.shutdown(socket.SHUT_WR)
+
+        def accept(listener):
+            try: client, _ = listener.accept()
+            except OSError: return
+            server = None
+            try:
+                server = socket.socket(); server.setblocking(False); client.setblocking(False)
+                for one in (client, server):
+                    if one.family == socket.AF_INET:
+                        one.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        one.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                server.connect_ex((socket.gethostbyname(host), port))
+            except OSError as error:
+                client.close()
+                if server: server.close()
+                return
+            a, b = End(), End()
+            a.sock, a.peer, a.ready = client, b, True
+            b.sock, b.peer, b.ready = server, a, False
+            for one in (a, b): one.out, one.eof, one.events = bytearray(), False, 0
+            watch(a); watch(b)
+
+        def step(end, mask):
+            if mask & selectors.EVENT_WRITE:
+                if not end.ready:
+                    if end.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR): return drop(end)
+                    end.ready = True
+                flush(end)
+            if mask & selectors.EVENT_READ:
+                try: data = end.sock.recv(SIZE)
+                except BlockingIOError: data = None
+                if data:
+                    peer = end.peer
+                    # straight through when nothing waits: the usual case
+                    if peer.ready and not peer.out:
+                        try: sent = peer.sock.send(data)
+                        except BlockingIOError: sent = 0
+                        if sent < len(data): peer.out += data[sent:]
+                    else: peer.out += data
+                elif data is not None:
+                    end.eof = True
+                    flush(end.peer)
+            if end.sock is not None: watch(end)
+            if end.peer.sock is not None: watch(end.peer)
+
+        tcp = socket.socket(); tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); tcp.bind(('0.0.0.0', 5432)); tcp.listen(256)
+        path = '/var/run/postgresql/.s.PGSQL.5432'
+        if os.path.exists(path): os.unlink(path)
+        unix = socket.socket(socket.AF_UNIX); unix.bind(path); os.chmod(path, 0o777); unix.listen(64)
+        for one in (tcp, unix): one.setblocking(False); sel.register(one, selectors.EVENT_READ, None)
+        print('This server\'s database is Postgres', target.get('major', 17), 'in', host + ', passing connections on', flush=True)
+        while True:
+            for key, mask in sel.select():
+                if key.data is None: accept(key.fileobj)
+                elif key.data.sock is not None:
+                    try: step(key.data, mask)
+                    except OSError: drop(key.data)
     command:
       [
         "postgres",
@@ -1096,7 +1819,14 @@ volumes:
   default_sparse-indexes:
   default_studio-snippets:
   default_db-backups:
+  # Holds only the note that tells the AI service its tables are saved. No data.
+  default_ai-gate:
   default_auth-config:
+  # Settings saved in Studio, written out for the services that only read them on start.
+  # Studio writes it again from the database, so it may be lost without losing a setting.
+  default_service-config:
+  # Holds one program file, written again on every start. Nothing to back up.
+  default_storage-catalog:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
   # helper writes a new one when the volume is empty.
   default_helper-secret:
@@ -1106,10 +1836,35 @@ volumes:
   # on one server need different names: set SOCKET_STORAGE_VOLUME in .env.
   storage-data:
     name: ${SOCKET_STORAGE_VOLUME:-socket-storage}
+  # What the services wrote, for the Logs page. Not part of a backup: it is deleted
+  # by age anyway.
+  logs-data:
+  # The functions service keeps no data in these: its own scripts, copied from the
+  # Studio image at every start, and a cache of unpacked functions and packages.
+  functions-runtime:
+  functions-cache:
+  # The keys and the list of joined servers. A fixed name for the same reason: a
+  # redeploy or a renamed app must find them again, or every server has to join anew.
+  cluster-data:
+    name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
+  # Holds one random token. If it is lost, a new one is made at the next start.
+  cluster-token:
 
 networks:
   default:
     name: default-network
+  # Services that answer without asking for a key (the table service, image resizing, redis)
+  # listen only here. The containers of projects with their own stack are not on it.
+  internal:
+    name: default-internal
+  # Only the log store, Studio and the helper. `internal` also keeps the log store
+  # from reaching the internet.
+  logs:
+    name: default-logs-network
+    internal: true
+  # Only the gateway and the functions service are on it
+  functions:
+    name: default-functions-network
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.
