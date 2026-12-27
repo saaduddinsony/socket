@@ -23,7 +23,8 @@
   <a href="#quickstart">Quickstart</a> •
   <a href="#multi-tenancy">Multi-Tenancy</a> •
   <a href="#design-system">Design System</a> •
-  <a href="#security">Security</a>
+  <a href="#security">Security</a> •
+  <a href="#credits">Credits</a>
 </p>
 
 ---
@@ -341,7 +342,17 @@ docker compose up -d
 
 ---
 
+## Credits
+
+Socket stands on the work of two open-source projects, and we are grateful to both.
+
+- **[Supabase](https://github.com/supabase/supabase)** built the foundation: the dashboard that Socket's dashboard descends from, and the Auth, Storage, Realtime and database services that Socket runs. Socket speaks the same API so that the Supabase client libraries work with it.
+- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and still runs Powabase's AI service.
+
+Thanks also to PostgreSQL, PostgREST, Kong, Redis and imgproxy, which Socket runs unchanged.
+
+Socket is an independent project. It is not affiliated with or endorsed by Supabase or Powabase. The exact notices are in [NOTICE](NOTICE) and [frontend/apps/studio/NOTICE](frontend/apps/studio/NOTICE).
+
 ## License
 
-This project is licensed under the Apache 2.0 License.
-Built on the open-source Supabase and Powabase data planes.
+Socket is licensed under the [Apache License 2.0](LICENSE). The code it took from Supabase and Powabase stays under the same licence, with their copyright notices kept.
