@@ -85,7 +85,7 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase projects list` | read | Only the projects the token may reach |
 | `supabase link` | read | |
 | `supabase gen types --linked` | read | `--schema public,storage` to choose schemas |
-| `supabase db query --linked "select ..."` | read | A read-only token runs as a read-only database role |
+| `supabase db query --linked "select ..."` | read | A read-only token runs as a read-only database login of its own, for an hour |
 | `supabase db query --linked` with changes | write | |
 | `supabase db push` | write and a database connection | See below |
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
@@ -163,8 +163,8 @@ Gemini CLI.
 Send an access token as `Authorization: Bearer sbp_...`. A tool that can only send a key in
 a header of its own may use `x-api-key: sbp_...` or `apikey: sbp_...` instead.
 
-**The server is read only by default.** SQL then runs as a database role that cannot
-change anything, so this holds whatever a model decides to try. To let a tool write, add
+**The server is read only by default.** SQL then runs under a login of its own that
+cannot change anything, so this holds whatever a model decides to try. To let a tool write, add
 `?read_only=false` to the address **and** use a token with *Read and write*. A read-only
 token asking for `read_only=false` is refused. Earlier versions wrote unless told not
 to; if you relied on that, add `?read_only=false`.

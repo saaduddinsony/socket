@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createLoginRole, dropLoginRolesOfToken, LOGIN_ROLE_TTL_SECONDS } from './login-role'
+import {
+  createLoginRole,
+  createReader,
+  dropLoginRolesOfToken,
+  LOGIN_ROLE_TTL_SECONDS,
+} from './login-role'
 
 const { executeQuery } = vi.hoisted(() => ({ executeQuery: vi.fn() }))
 
@@ -39,6 +44,28 @@ describe('database logins for the CLI', () => {
     expect(query).toContain('IN ROLE pg_read_all_data')
     expect(query).not.toContain('IN ROLE postgres')
     expect(query).toContain(`ALTER ROLE ${login.role} SET default_transaction_read_only = on`)
+    expect(query).toContain(`ALTER ROLE ${login.role} SET session_preload_libraries = 'plpgsql'`)
+  })
+
+  it('leaves a login that may write as it was', async () => {
+    await createLoginRole({ tokenId: 12, readOnly: false })
+    expect(executeQuery.mock.calls[0][0].query).not.toContain('ALTER ROLE')
+  })
+
+  it.each([
+    [{ token: 12 }, 'socket access token 12'],
+    [{ app: '7' }, 'socket app 7'],
+    ['key' as const, 'socket key'],
+  ])('creates a login for SQL that only reads, for %o', async (caller, marker) => {
+    const login = await createReader(caller)
+    const { query } = executeQuery.mock.calls[0][0]
+    expect(query).toContain(
+      `CREATE ROLE ${login.role} LOGIN BYPASSRLS PASSWORD '${login.password}'`
+    )
+    expect(query).toMatch(/VALID UNTIL '\d{4}-\d\d-\d\dT[\d:.]+Z'/)
+    expect(query).toContain(`ALTER ROLE ${login.role} SET default_transaction_read_only = on`)
+    expect(query).toContain(`ALTER ROLE ${login.role} SET session_preload_libraries = 'plpgsql'`)
+    expect(query).toContain(`COMMENT ON ROLE ${login.role} IS '${marker}'`)
   })
 
   it('removes only temporary logins when a token is deleted', async () => {

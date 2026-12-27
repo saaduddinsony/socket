@@ -168,8 +168,12 @@ export function stackRestUrl(stack: ProjectStack = currentStack()) {
   return `${fallback.protocol}//${stackEndpoint(stack)}/rest/v1/`
 }
 
-export function stackConnectionString(user: string, stack: ProjectStack = currentStack()) {
-  return `postgresql://${user}:${stack.postgresPassword}@${stack.postgresHost}:${stack.postgresPort}/${stack.postgresDatabase}`
+export function stackConnectionString(
+  user: string,
+  stack: ProjectStack = currentStack(),
+  password = stack.postgresPassword
+) {
+  return `postgresql://${user}:${password}@${stack.postgresHost}:${stack.postgresPort}/${stack.postgresDatabase}`
 }
 
 /**

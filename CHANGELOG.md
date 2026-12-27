@@ -68,6 +68,12 @@ untested; the pins are validated together.
 - [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.
 - The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
 
+**Access tokens that only read**
+
+- **Changed: SQL of a read-only access token, of a sign-in that only reads, and of `/mcp` as it is by
+  default runs under a database login of its own.** It lasts an hour, starts with `cli_login_`, and goes
+  with the token. It takes one or several statements that read, as before.
+
 **AI, deleting an agent** · **[config]** · **[image]**
 
 - **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The

@@ -50,7 +50,8 @@ import {
   runWithProjectStack,
 } from '../project-stack'
 import { executeProjectSql } from '../project-role'
-import { assertReadOnlyAccess, ReadOnlyAccessError } from '../read-only-access'
+import { ReadOnlyAccessError } from '../read-only-access'
+import { executeReadOnlySql } from '../read-only-sql'
 import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
 import { functionsRoutes } from './functions-routes'
@@ -330,6 +331,7 @@ const routes: Route[] = [
     handle: ({ req, grant, project }) =>
       runQuery(
         req,
+        grant.id,
         req.body?.read_only === true || !grantAllows(grant, 'database_write', project.ref)
       ),
   },
@@ -337,7 +339,7 @@ const routes: Route[] = [
     method: 'POST',
     path: '/projects/{ref}/database/query/read-only',
     needs: 'database_read',
-    handle: ({ req }) => runQuery(req, true),
+    handle: ({ req, grant }) => runQuery(req, grant.id, true),
   },
   {
     method: 'GET',
@@ -424,7 +426,11 @@ const routes: Route[] = [
   ...(
     [
       ['GET', '', async () => {}],
-      ['POST', '/initialize', (ref, req) => addCustomDomain(ref, { hostname: req.body?.custom_hostname })],
+      [
+        'POST',
+        '/initialize',
+        (ref, req) => addCustomDomain(ref, { hostname: req.body?.custom_hostname }),
+      ],
       ['POST', '/reverify', (ref) => recheckCustomDomain(ref)],
       ['POST', '/activate', (ref) => activateCustomDomain(ref)],
       ['DELETE', '', (ref) => removeCustomDomain(ref)],
@@ -461,7 +467,7 @@ const routes: Route[] = [
   ...functionsRoutes,
 ]
 
-async function runQuery(req: NextApiRequest, readOnly: boolean): Promise<Answer> {
+async function runQuery(req: NextApiRequest, tokenId: number, readOnly: boolean): Promise<Answer> {
   const { query, parameters } = req.body ?? {}
   if (typeof query !== 'string' || !query.trim()) {
     throw new ManagementError(400, 'query is required')
@@ -469,8 +475,9 @@ async function runQuery(req: NextApiRequest, readOnly: boolean): Promise<Answer>
   if (parameters !== undefined && !Array.isArray(parameters)) {
     throw new ManagementError(400, 'parameters must be a list')
   }
-  if (readOnly) await assertReadOnlyAccess()
-  const { data, error } = await executeProjectSql({ query, parameters, readOnly })
+  const { data, error } = readOnly
+    ? await executeReadOnlySql({ query, parameters, caller: { token: tokenId } })
+    : await executeProjectSql({ query, parameters })
   if (error) throw error
   return { status: 201, body: data }
 }
