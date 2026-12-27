@@ -44,7 +44,8 @@ describe('files of somebody else', () => {
 
   test('a signed link opens only its own file, and only as long as it holds', async () => {
     await put(ben.headers, `private/${ben.id}/other.txt`, 'the other one')
-    const { json } = await store(ben.headers, 'POST', `object/sign/private/${ben.id}/letter.txt`, { body: { expiresIn: 1 } })
+    const { json } = await store(ben.headers, 'POST', `object/sign/private/${ben.id}/letter.txt`, { body: { expiresIn: 60 } })
+    const { json: short } = await store(ben.headers, 'POST', `object/sign/private/${ben.id}/letter.txt`, { body: { expiresIn: 1 } })
     const link = `/storage/v1${json.signedURL}`
     assert.equal((await socket.send('GET', link)).text, 'of ben')
     assert.ok((await socket.send('GET', link.replace('letter', 'other'))).status >= 400)
@@ -52,7 +53,7 @@ describe('files of somebody else', () => {
     assert.ok((await socket.send('PUT', link.replace('/object/sign/', '/object/upload/sign/'), { body: 'x', raw: true })).status >= 400, 'a link for reading does not write')
     assert.ok((await socket.send('GET', link.split('?')[0])).status >= 400)
     await new Promise((r) => setTimeout(r, 2100))
-    assert.ok((await socket.send('GET', link)).status >= 400, 'it is over')
+    assert.ok((await socket.send('GET', `/storage/v1${short.signedURL}`)).status >= 400, 'it is over')
     assert.ok((await socket.send('GET', `/storage/v1/object/sign/private/${ben.id}/letter.txt?token=${ben.jwt}`)).status >= 400, 'a session is no link')
   })
 })

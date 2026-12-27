@@ -13,6 +13,7 @@ import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
 import { withAuth } from '@/hooks/misc/withAuth'
 import { IS_PLATFORM } from '@/lib/constants'
+import { isInEdition } from '@/lib/edition'
 import { buildStudioPageTitle } from '@/lib/page-title'
 import { useAppStateSnapshot } from '@/state/app-state'
 
@@ -52,7 +53,7 @@ const AccountLayout = ({ children, title }: PropsWithChildren<AccountLayoutProps
     brand: brandTitle,
   })
 
-  const sections = useMemo(
+  const allSections = useMemo(
     () => [
       {
         key: 'account-settings',
@@ -92,6 +93,16 @@ const AccountLayout = ({ children, title }: PropsWithChildren<AccountLayoutProps
       },
     ],
     [currentPath]
+  )
+  const sections = useMemo(
+    () =>
+      allSections
+        .map((section) => ({
+          ...section,
+          links: section.links.filter((link) => isInEdition(link.href)),
+        }))
+        .filter((section) => section.links.length > 0),
+    [allSections]
   )
 
   useLayoutEffect(() => {

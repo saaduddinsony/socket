@@ -1,0 +1,22 @@
+create type app_role as enum ('admin','member'); create table teams (id int primary key, name text, owner_id uuid); create table team_members (team_id int, user_id uuid, role app_role default 'member', primary key (team_id, user_id)); create table user_roles (id int primary key, user_id uuid, role app_role); create table profiles (id uuid primary key, email text, is_admin boolean default false, org text); create table docs (id int primary key, team_id int, user_id uuid, owner_id uuid, title text, status text, tags text[], meta jsonb, is_public boolean, expires_at timestamptz, email text, org text);
+insert into teams values (1,'one','11111111-1111-4111-8111-111111111111'),(2,'two','22222222-2222-4222-8222-222222222222'); insert into team_members values (1,'11111111-1111-4111-8111-111111111111','admin'),(1,'33333333-3333-4333-8333-333333333333','member'),(2,'22222222-2222-4222-8222-222222222222','admin'); insert into user_roles values (1,'22222222-2222-4222-8222-222222222222','admin'),(2,'11111111-1111-4111-8111-111111111111','member'); insert into profiles values ('11111111-1111-4111-8111-111111111111','ann@x.org',false,'acme'),('22222222-2222-4222-8222-222222222222','ben@x.org',true,'other');
+insert into docs values (1,1,'11111111-1111-4111-8111-111111111111','11111111-1111-4111-8111-111111111111','a','draft','{x,y}','{"to":["11111111-1111-4111-8111-111111111111"],"k":{"v":"1"}}',true,'2099-01-01','ann@x.org','acme'),(2,2,'22222222-2222-4222-8222-222222222222','22222222-2222-4222-8222-222222222222','b','done','{y}','{"to":[]}',false,'2000-01-01','ben@x.org','other'),(3,null,null,'11111111-1111-4111-8111-111111111111',null,null,null,null,null,null,null,null),(4,1,'33333333-3333-4333-8333-333333333333',null,'d','done','{}','{}',true,null,'cat@x.org','acme');
+create function has_role(_user_id uuid, _role app_role) returns boolean language sql stable security definer set search_path = public as $$ select exists (select 1 from public.user_roles where user_id = _user_id and role = _role) $$;
+create function is_admin() returns boolean language plpgsql stable security definer as $$ begin return exists (select 1 from profiles where id = auth.uid() and is_admin = true); end; $$;
+create function get_teams_for_user(user_id uuid) returns setof int language sql stable security definer as $$ select team_id from team_members where user_id = $1 $$;
+create function my_team_ids() returns setof integer language sql security definer stable as $$ select m.team_id from team_members m where m.user_id = auth.uid() $$;
+create function is_member(t int) returns boolean language sql stable security definer as $$ select exists (select 1 from team_members tm where tm.team_id = t and tm.user_id = auth.uid()) $$;
+create function team_role(tid int) returns app_role language sql stable security definer as $$ select role from team_members where team_id = tid and user_id = auth.uid() limit 1 $$;
+alter table docs enable row level security; grant all on all tables in schema public to authenticated;
+-- Names that Socket gives to tables of its own accord in the SQL it makes
+create table t (id int primary key, team_id int, user_id uuid); create table p (id int primary key, team_id int, user_id uuid); insert into t values (1,1,'11111111-1111-4111-8111-111111111111'),(2,1,'22222222-2222-4222-8222-222222222222'); insert into p values (4,2,'22222222-2222-4222-8222-222222222222'),(1,1,'11111111-1111-4111-8111-111111111111');
+create function in_t(id int) returns boolean language sql stable security definer as $$ select exists (select 1 from t where t.id = $1 and t.user_id = auth.uid()) $$;
+create function in_p(doc int) returns boolean language sql stable security definer as $$ select exists (select 1 from p where p.id = doc and p.user_id = auth.uid()) $$;
+grant all on all tables in schema public to authenticated
+;
+create policy r on teams for select to authenticated using (true);
+create policy r on team_members for select to authenticated using (true);
+create policy r on user_roles for select to authenticated using (true);
+create policy r on profiles for select to authenticated using (true);
+create policy r on t for select to authenticated using (true);
+create policy r on p for select to authenticated using (true)

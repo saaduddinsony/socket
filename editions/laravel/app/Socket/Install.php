@@ -35,6 +35,7 @@ final class Install
             @file_put_contents("{$here->data}/.htaccess", "Require all denied\n");
             @file_put_contents("{$here->data}/index.html", '');
         }
+        Needless::afterUpdate($root);
         if (is_dir("{$here->data}/laravel/framework")) {
             self::tidy("{$here->data}/laravel");
         }

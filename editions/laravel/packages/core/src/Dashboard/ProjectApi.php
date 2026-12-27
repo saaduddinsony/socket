@@ -661,7 +661,7 @@ final class ProjectApi
             return Reply::json($this->functionStats());
         }
         if ($path === '/items') {
-            return $method === 'POST' ? Reply::json($store->create($body), 201) : Reply::json(['functions' => $store->all()]);
+            return $method === 'POST' ? Reply::json($this->allow($store, $store->create($body)), 201) : Reply::json(['functions' => $store->all()]);
         }
         if (! preg_match('#^/items/([^/]+)(?:/(\w+))?$#', $path, $m)) {
             return null;
@@ -673,7 +673,7 @@ final class ProjectApi
                 return Reply::json($store->get($slug) ?? $missing());
             case 'PATCH ':
             case 'PUT ':
-                return Reply::json($store->update($slug, $body) ?? $missing());
+                return Reply::json($this->allow($store, $store->update($slug, $body) ?? $missing()));
             case 'DELETE ':
                 return $store->delete($slug) ? Reply::json(['deleted' => $slug]) : $missing();
             case 'GET logs':
@@ -693,6 +693,17 @@ final class ProjectApi
         }
 
         return null;
+    }
+
+    /** An owner who saves a function in PHP lets this version of it run */
+    private function allow(Store $store, array $saved): array
+    {
+        $row = $store->row($saved['slug']);
+        if (FunctionRunner::isPhp($row) && $this->who->atLeast(Who::OWNER)) {
+            $this->saveSettings('functions', ['allowed' => [$row['slug'] => Store::fingerprint($row)] + $this->project->setting('functions.allowed', [])]);
+        }
+
+        return $saved;
     }
 
     private function invoke(string $slug, array $body): Reply

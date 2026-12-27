@@ -14,6 +14,9 @@ final class Errors
         if (! $db->mysql) {
             return self::postgres($error, (string) $text);
         }
+        if ($native == 1139 || ($native >= 3684 && $native <= 3699) || $native == 3887) {
+            return new DbError('invalid regular expression', '2201B', $text, native: $native, previous: $error);
+        }
         [$state, $message, $details] = match ((int) $native) {
             1062, 1586 => self::duplicate($text),
             1451, 1217, 1834 => ['23503', self::foreign($text, 'update or delete on table violates foreign key constraint'), 'Key is still referenced from another table.'],

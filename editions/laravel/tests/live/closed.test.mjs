@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -21,6 +22,11 @@ const account = () => {
   mkdirSync(join(top, 'system'), { recursive: true })
   for (const name of ['index.php', '.htaccess', '.user.ini']) cpSync(join(edition, 'public', name), join(top, name))
   for (const name of ['app', 'bootstrap', 'config', 'packages', 'resources', 'routes', 'vendor', 'artisan', 'probe.php', 'composer.json']) cpSync(join(edition, name), join(top, 'system', name), { recursive: true })
+  for (const name of ['LICENSE', 'NOTICE']) cpSync(join(edition, '..', '..', name), join(top, 'system', name))
+  writeFileSync(join(top, 'system', 'composer.lock'), '{}')
+  writeFileSync(join(top, 'system', 'package.php'), "<?php return ['package' => '0'];")
+  const packed = spawnSync('php', ['-r', 'require $argv[1]."/vendor/autoload.php"; App\\Socket\\Needless::pack($argv[1]);', join(top, 'system')], { encoding: 'utf8' })
+  assert.equal(packed.stdout + packed.stderr, '')
   const limits = ['-d', `open_basedir=${site}`, '-d', `sys_temp_dir=${site}`, '-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'display_errors=1']
   const servers = []
   /** @param {boolean} careful whether this server keeps to .htaccess */
@@ -33,10 +39,16 @@ const account = () => {
     servers.push(server)
     const url = `http://127.0.0.1:${port}/socket`
     for (const until = Date.now() + 10_000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (await fetch(`${url}/index.php`).then(() => true, () => false)) break
-    return async (path, body, headers = {}) => {
-      const answer = await fetch(url + path, { redirect: 'manual', headers: { 'content-type': 'application/json', ...headers }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })
-      return { status: answer.status, text: await answer.text() }
-    }
+    // A connection for each request: PHP's own server may close one that waits, just as the next request takes it
+    return (path, body, headers = {}) =>
+      new Promise((done, fail) => {
+        const sent = request(url + path, { agent: false, method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers } }, async (answer) => {
+          let text = ''
+          for await (const part of answer.setEncoding('utf8')) text += part
+          done({ status: answer.statusCode, text })
+        })
+        sent.on('error', fail).end(body && JSON.stringify(body))
+      })
   }
   const mysql = db.protocol.startsWith('mysql')
   const settings = [mysql ? 'mysql' : 'pgsql', db.hostname, db.port || (mysql ? '3306' : '5432'), db.pathname.slice(1), decodeURIComponent(db.username), decodeURIComponent(db.password)]
@@ -89,10 +101,18 @@ describe('a web server that ignores .htaccess', () => {
     assert.doesNotMatch(page.text, /data-[0-9a-f]{20}/, 'the page does not give the folder away')
     const refused = await open('/install/run', host.form())
     assert.equal(refused.status, 422)
-    assert.match(refused.text, /\.htaccess/)
     assert.match(JSON.parse(refused.text).message, /location \^~ \/socket\/system\/ \{ return 404; \} location \^~ \/socket\/data- \{ return 404; \}/)
     assert.equal(host.data().length, 1)
     assert.ok(!existsSync(join(host.data()[0], 'config.php')), 'nothing was installed')
+  })
+
+  test('the package holds nothing that a visitor could read', async () => {
+    const inside = files(host.top).map((path) => relative(host.top, path))
+    const others = inside.filter((path) => !path.endsWith('.php') && !path.startsWith('data-'))
+    assert.deepEqual(others.filter((path) => !/^system\/vendor\/symfony\/(error-handler\/Resources\/assets|translation\/Resources\/data)\//.test(path)).sort(), ['.htaccess', '.user.ini', 'system/artisan'])
+    for (const path of [...inside.filter((path) => path.startsWith('system/packages/core/resources/')), 'system/licences.php', 'system/package.php', 'system/data-folder.php', 'system/artisan.php', 'system/probe.php', 'socket-setup-code.php']) assert.equal((await open(`/${path}`)).text, '', path)
+    const licences = readFileSync(join(host.top, 'system', 'licences.php'), 'utf8')
+    for (const name of ['Socket', 'laravel/framework', 'symfony/http-foundation']) assert.match(licences, new RegExp(`^======== ${name}$`, 'm'))
   })
 
   test('it installs once the folders are closed', async () => {
@@ -132,10 +152,15 @@ describe('a web server that ignores .htaccess', () => {
     writeFileSync(join(old, 'laravel/logs/laravel.log'), 'an old secret')
     writeFileSync(join(old, 'laravel/logs/socket-2026-12-26.log'), 'an old secret')
     writeFileSync(join(old, 'laravel/framework/cache/services-0.27.0.php'), "<?php return array (\n  'providers' => \n  array (")
+    writeFileSync(join(host.top, 'system', 'composer.json'), '{"name": "socket/laravel"}')
+    writeFileSync(join(host.top, 'system', 'composer.lock'), '{}')
+    writeFileSync(join(host.top, 'system', 'vendor', 'laravel', 'framework', 'README.md'), 'old')
+    writeFileSync(join(host.top, 'system', 'packages', 'core', 'resources', 'system.sql'), 'old')
     // Several visitors at once are the first to see the new version
     const answers = await Promise.all(Array.from({ length: 12 }, () => open('/sign-in')))
     assert.ok(answers.every(({ status, text }) => status < 500 && !/Set up Socket/.test(text)), answers.map(({ status }) => status).join())
     assert.ok(!existsSync(old))
+    for (const name of ['composer.json', 'composer.lock', 'vendor/laravel/framework/README.md', 'packages/core/resources/system.sql']) assert.ok(!existsSync(join(host.top, 'system', name)), name)
     assert.equal(host.data().length, 1)
     const left = files(host.data()[0])
     assert.ok(!left.some((path) => path.endsWith('.log') || path.includes('/framework/')), left.join('\n'))

@@ -155,7 +155,7 @@ for (const button of document.querySelectorAll('[data-copy]')) button.onclick = 
   setTimeout(() => (button.textContent = 'Copy'), 2000)
 }
 // The server must not show what is not for visitors. Only a browser can find that out.
-Promise.all(probes.map((path) => fetch(base + '/' + path, { cache: 'no-store' }).then(async (r) => r.ok && /socket/.test(await r.text())).catch(() => false))).then((open) => {
+Promise.all(probes.map((path) => fetch(base + '/' + path, { cache: 'no-store' }).then(async (r) => r.ok && /socket-probe/.test(await r.text())).catch(() => false))).then((open) => {
   if (!open.includes(true)) return
   blocked = true
   $('go').disabled = true

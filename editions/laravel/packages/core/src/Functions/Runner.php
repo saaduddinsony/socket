@@ -32,7 +32,7 @@ final class Runner
             $store->log($row['slug'], 'request', $status >= 500 ? 'error' : 'info', "{$request->method} {$request->path}", $status, (int) round((microtime(true) - $began) * 1000), $run);
         };
         try {
-            $reply = self::isPhp($row) ? $this->php($store->unpack($row), $row, $request, $store, $log) : $this->typescript($store->unpack($row), $row, $request, $store, $log);
+            $reply = self::isPhp($row) ? $this->php($row, $request, $store, $log) : $this->typescript($store->unpack($row), $row, $request, $store, $log);
         } catch (Fail $fail) {
             $done($fail->status);
             throw $fail;
@@ -49,11 +49,15 @@ final class Runner
 
     // ------------------------------------------------------------------ PHP
 
-    private function php(string $folder, array $row, Request $request, Store $store, \Closure $log): Reply
+    private function php(array $row, Request $request, Store $store, \Closure $log): Reply
     {
         if ($this->project->setting('functions.php') !== true) {
             throw new Fail(503, 'PHP_FUNCTIONS_OFF', 'PHP functions are switched off. The owner can switch them on in the dashboard.');
         }
+        if (! $store->isAllowed($row)) {
+            throw new Fail(503, 'PHP_FUNCTION_NOT_ALLOWED', 'An owner has to allow this version of the function: open it in the dashboard, read it and save it.');
+        }
+        $folder = $store->unpack($row);
         $token = Access::bearer($request);
         $claims = $token === '' ? null : (new Access($this->project))->claims($token);
         $context = new Context($this->project, $request, $store->environment(), $claims, $log);
@@ -117,8 +121,9 @@ final class Runner
         $cache = $this->project->path('cache/deno-files');
         @mkdir($cache, 0700, true);
         $environment = $store->environment();
-        $wrapper = dirname(__DIR__, 2).'/resources/functions.js';
-        $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
+        $wrapper = \Socket\Core\Support\Resource::file($this->project, 'functions.js');
+        // A rented server hands out its own keys at these addresses. A function of an app has no business there.
+        $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', '--deny-net=169.254.169.254,169.254.170.2,[fd00:ec2::254]', '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
         $command[] = is_file("{$folder}/deno.json") ? "--config={$folder}/deno.json" : '--no-config';
         if (is_file("{$folder}/import_map.json")) {
             $command[] = "--import-map={$folder}/import_map.json";

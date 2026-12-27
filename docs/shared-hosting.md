@@ -31,18 +31,32 @@ folder. Part of its name is random, and settings and log begin with a line that 
 from showing them.
 
 Apache and LiteSpeed close the program's folders by the `.htaccess` files in the package. nginx does
-not read those. The setup page asks the web server for files that must stay closed, and does not
-install while one of them opens. On your own server with nginx, add this, with the folder that
-Socket lies in:
+not read those, so the program consists only of PHP files, which show nothing when they are opened.
+The setup page asks the web server for files that must stay closed, and does not install while one
+of them opens. On your own server with nginx, add this, with the folder that Socket lies in:
 
 ```nginx
-location ^~ /socket/system/ { return 404; }
 location ^~ /socket/data- { return 404; }
 location / { try_files $uri $uri/ /socket/index.php?$query_string; }
 ```
 
 If Socket cannot write to its folder, or the account's disk space is used up, it says so on the page
 and works again as soon as it can.
+
+### Scheduled jobs
+
+The last page of the setup shows the command for the host's cron entry, to run once a minute. With
+the folder that Socket lies in it is:
+
+```
+php /home/account/public_html/socket/system/artisan.php socket:cron
+```
+
+### Behind Cloudflare or a proxy
+
+Limits on tries of a password or a code count by the visitor's address. Behind Cloudflare Socket
+takes the address that Cloudflare names. For a proxy of your own, set `SOCKET_PROXY` in the
+environment to its address or range, since a header alone could be sent by anybody.
 
 ## How it works
 
@@ -64,11 +78,13 @@ A table is closed until a policy opens it, on every database, also when a script
 off.
 
 **Live updates** go over WebSockets where the server lets a program keep running
-(`php artisan socket:work`). Elsewhere the add-on for supabase-js asks every second or two, with
+(`php artisan.php socket:work`). Elsewhere the add-on for supabase-js asks every second or two, with
 the same code in the app.
 
 **Functions** in TypeScript run where Deno is there. Elsewhere they are kept and exported unchanged,
-and functions in PHP can be switched on.
+and functions in PHP can be switched on. A function in PHP may do all that your hosting account may,
+in every project. So only an owner switches them on, and a version that somebody else saved, or that
+came with the service key, waits until an owner opens and saves it.
 
 ## What is different
 
@@ -84,6 +100,16 @@ and functions in PHP can be switched on.
   work with a shared host.
 - `pg_dump` by the database user itself stops at the forced row security. The host's own backups, and
   the export in the dashboard, are not affected.
+
+### Not there yet
+
+GraphQL, message queues, passkeys, company sign-in (SAML), sign-in by phone or wallet, branches,
+backups made by Socket, an S3 address, vector search on MySQL and MariaDB, agents and the other AI
+features, alerts, and access tokens with the management API, MCP and the command line. The dashboard
+of this edition does not show them, and what belongs to sign-in cannot be switched on.
+
+Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
+your own, with the full edition.
 
 The document at `/socket/v1/capabilities` says for each feature of an install whether it is there.
 

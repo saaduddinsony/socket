@@ -2,6 +2,8 @@
 
 namespace App\Socket;
 
+use Symfony\Component\HttpFoundation\IpUtils;
+
 /** The address that was asked for, whichever way the web server handed it over. */
 final class Address
 {
@@ -74,9 +76,44 @@ final class Address
         return $headers;
     }
 
+    // https://www.cloudflare.com/ips/
+    private const CLOUDFLARE = [
+        '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
+        '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+        '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+    ];
+
+    /**
+     * The visitor's address, which limits count by. Behind Cloudflare all visitors would share one. A
+     * proxy of the owner's own counts as one only when SOCKET_PROXY names it, since anybody can send a header.
+     */
     public static function ip(): string
     {
-        return $_SERVER['REMOTE_ADDR'] ?? '';
+        $from = $_SERVER['REMOTE_ADDR'] ?? '';
+        $proxies = preg_split('/[\s,]+/', (string) (getenv('SOCKET_PROXY') ?: ($_SERVER['SOCKET_PROXY'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
+        $said = match (true) {
+            $from === '' => '',
+            isset($_SERVER['HTTP_CF_CONNECTING_IP']) && IpUtils::checkIp($from, self::CLOUDFLARE) => $_SERVER['HTTP_CF_CONNECTING_IP'],
+            $proxies !== [] && IpUtils::checkIp($from, $proxies) => self::before($proxies, $_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''),
+            default => '',
+        };
+
+        return filter_var(trim($said), FILTER_VALIDATE_IP) ?: $from;
+    }
+
+    /** The last address in the list that is not a proxy itself: what stands before it may be made up @param list<string> $proxies */
+    private static function before(array $proxies, string $list): string
+    {
+        foreach (array_reverse(array_map(trim(...), explode(',', $list))) as $address) {
+            if (! filter_var($address, FILTER_VALIDATE_IP)) {
+                return '';
+            }
+            if (! IpUtils::checkIp($address, $proxies)) {
+                return $address;
+            }
+        }
+
+        return '';
     }
 
     public static function request(?string $path = null): \Socket\Core\Http\Request

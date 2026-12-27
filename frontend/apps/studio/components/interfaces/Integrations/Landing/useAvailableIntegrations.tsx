@@ -9,6 +9,7 @@ import { INTEGRATIONS, Loading, type IntegrationDefinition } from './Integration
 import { marketplaceIntegrationsQueryOptions } from '@/data/marketplace/integrations-query'
 import { useCLIReleaseVersionQuery } from '@/data/misc/cli-release-version-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { isInEdition } from '@/lib/edition'
 
 /**
  * [Joshen] Returns a combination of
@@ -110,6 +111,10 @@ export const useAvailableIntegrations = () => {
       }
 
       if (integration.id === 'stripe_sync_engine' && isCLI) {
+        return false
+      }
+
+      if (!isInEdition(`/project/_/integrations/${integration.id}`)) {
         return false
       }
 

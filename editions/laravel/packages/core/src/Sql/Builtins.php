@@ -216,7 +216,7 @@ final class Builtins
         }
         try {
             if ($query['k'] === 'select' && $query['from'] === [] && $query['where'] === null && count($query['items']) === 1 && $query['group'] === []) {
-                $x = $this->c->expr($query['items'][0]['e'], $scope);
+                $x = $this->c->apart(array_column($scope->vars, 'sql'), fn () => $this->c->expr($query['items'][0]['e'], $scope));
                 if (! $x->aggregate) {
                     return $this->c->cast($x, $function['returns']);
                 }
@@ -224,7 +224,7 @@ final class Builtins
             if (isset($query['limit']) === false && $query['k'] === 'select') {
                 $query['limit'] = ['k' => 'lit', 'type' => 'int', 'v' => '1'];
             }
-            $compiled = $this->c->select($query, $scope);
+            $compiled = $this->c->apart(array_column($scope->vars, 'sql'), fn () => $this->c->select($query, $scope));
             if (count($compiled['cols']) !== 1) {
                 return null;
             }
@@ -916,6 +916,17 @@ final class Builtins
 
     // ------------------------------------------------------------------ functions that give rows
 
+    /** Whether a function gives any number of rows with one value each */
+    public function givesRows(array $call): bool
+    {
+        $own = $this->c->catalog->functions[($call['schema'] ?? 'public').'.'.$call['name']] ?? null;
+        if ($own !== null) {
+            return array_filter($own, fn ($function) => $function['setof'] && $function['table'] === null && $this->c->catalog->rowOf($function['returns']) === null) !== [];
+        }
+
+        return in_array($call['name'], ['unnest', 'generate_series', 'jsonb_array_elements', 'json_array_elements', 'jsonb_array_elements_text', 'json_array_elements_text'], true);
+    }
+
     public function table(array $item, Scope $scope): string
     {
         $call = $item['f'];
@@ -938,10 +949,10 @@ final class Builtins
                 }
                 $step = isset($args[2]) ? $args[2]->sql : '1';
                 $down = ($call['args'][2]['k'] ?? '') === 'lit' && str_starts_with((string) $call['args'][2]['v'], '-') ? '>=' : '<=';
-                $this->c->claim($scope, $alias)->table($alias, [$column => $from->type]);
+                $as = $this->c->claim($scope, $alias, [$column => $from->type]);
                 $name = Db::quote($column);
 
-                return "(with recursive s (n) as (select {$from->sql} union all select n + {$step} from s where n + {$step} {$down} {$to->sql}) select n as {$name} from s where n {$down} {$to->sql}) as ".Db::quote($alias);
+                return "(with recursive \"~s\" (n) as (select {$from->sql} union all select n + {$step} from \"~s\" where n + {$step} {$down} {$to->sql}) select n as {$name} from \"~s\" where n {$down} {$to->sql}) as ".$as;
             case 'unnest':
             case 'jsonb_array_elements':
             case 'json_array_elements':
@@ -955,10 +966,10 @@ final class Builtins
                 $kind = match (Types::kind($element)) {
                     'json' => 'json', 'int' => 'bigint', 'num' => 'decimal(54,18)', 'uuid' => 'char(36)', default => 'longtext'
                 };
-                $this->c->claim($scope, $alias)->table($alias, [$column => $element] + (isset($item['ordinality']) ? [$item['columns'][1] ?? 'ordinality' => 'bigint'] : []));
+                $as = $this->c->claim($scope, $alias, [$column => $element] + (isset($item['ordinality']) ? [$item['columns'][1] ?? 'ordinality' => 'bigint'] : []));
                 $order = isset($item['ordinality']) ? ', '.Db::quote($item['columns'][1] ?? 'ordinality').' for ordinality' : '';
 
-                return "json_table({$list->sql}, '\$[*]' columns (".Db::quote($column)." {$kind} path '\$'{$order})) as ".Db::quote($alias);
+                return "json_table({$list->sql}, '\$[*]' columns (".Db::quote($column)." {$kind} path '\$'{$order})) as ".$as;
         }
         throw SqlError::unsupported("Rows from {$name}()");
     }
@@ -995,9 +1006,9 @@ final class Builtins
             }
             $rows[] = $row;
         }
-        $this->c->claim($scope, $alias)->table($alias, $types);
+        $as = $this->c->claim($scope, $alias, $types);
 
-        return '('.$this->c->rowsSql($rows, $types).') as '.Db::quote($alias);
+        return '('.$this->c->rowsSql($rows, $types).') as '.$as;
     }
 
     /** generate_series() of dates and times */
@@ -1012,10 +1023,10 @@ final class Builtins
         }
         $next = $this->c->add('+', new X('n', $type), $step)->sql;
         $compare = $step->interval[0] * 30 * 86_400_000_000 + $step->interval[1] * 86_400_000_000 + $step->interval[2] < 0 ? '>=' : '<=';
-        $this->c->claim($scope, $alias)->table($alias, [$column => $type]);
+        $as = $this->c->claim($scope, $alias, [$column => $type]);
         $start = $this->c->as($from, $type)->sql;
 
-        return "(with recursive s (n) as (select cast({$start} as datetime(6)) union all select {$next} from s where {$next} {$compare} {$to->sql}) select n as ".Db::quote($column)." from s where n {$compare} {$to->sql}) as ".Db::quote($alias);
+        return "(with recursive \"~s\" (n) as (select cast({$start} as datetime(6)) union all select {$next} from \"~s\" where {$next} {$compare} {$to->sql}) select n as ".Db::quote($column)." from \"~s\" where n {$compare} {$to->sql}) as ".$as;
     }
 
     private function ownTable(array $overloads, array $call, array $item, string $alias, Scope $scope): string
@@ -1045,7 +1056,7 @@ final class Builtins
         $before = $this->c->enforce;
         $this->c->enforce = $before && ! $function['definer'];
         try {
-            $query = $this->c->select($body, $inside);
+            $query = $this->c->apart(array_column($inside->vars, 'sql'), fn () => $this->c->select($body, $inside));
         } finally {
             $this->c->enforce = $before;
         }
@@ -1062,9 +1073,9 @@ final class Builtins
             $sql = 'select '.implode(', ', array_map(fn ($old, $new) => 'r.'.Db::quote($old).' as '.Db::quote($new), array_keys($columns), $names))." from ({$sql}) as r";
             $columns = array_combine($names, array_values($columns));
         }
-        $this->c->claim($scope, $alias)->table($alias, $columns);
+        $as = $this->c->claim($scope, $alias, $columns);
 
-        return "({$sql}) as ".Db::quote($alias);
+        return "({$sql}) as ".$as;
     }
 
     /** The query that a function in SQL is, or null when it is more than one or changes something */
@@ -1107,8 +1118,8 @@ final class Builtins
             $types = array_combine($names, $types);
         }
         [$sql] = [$this->c->rowsSql($rows, $types)];
-        $this->c->claim($scope, $alias)->table($alias, $types);
+        $as = $this->c->claim($scope, $alias, $types);
 
-        return "({$sql}) as ".Db::quote($alias);
+        return "({$sql}) as ".$as;
     }
 }

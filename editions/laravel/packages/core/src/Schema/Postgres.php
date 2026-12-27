@@ -467,7 +467,7 @@ final class Postgres
     /** The functions that policies and scripts call. They are written again with every new version. @param bool $tables whether Socket's tables are there already */
     public function helpers(bool $tables): void
     {
-        $parts = explode('-- After the tables', (string) file_get_contents(dirname(__DIR__, 2).'/resources/postgres.sql'), 2);
+        $parts = explode('-- After the tables', \Socket\Core\Support\Resource::text('postgres.sql'), 2);
         foreach (\Socket\Core\Sql\Lexer::statements($parts[$tables ? 1 : 0]) as $sql) {
             $this->db->raw($sql);
         }
