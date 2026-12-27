@@ -8,6 +8,14 @@ use Socket\Core\Db\DbError;
 /** The first set-up. It runs once: afterwards nothing here answers any more. */
 final class Installer
 {
+    /** @return list<string> the databases that both Socket and PHP on this server can talk to */
+    public static function drivers(): array
+    {
+        $known = class_exists(\Socket\Core\Engine\PostgresEngine::class) ? ['mysql', 'pgsql'] : ['mysql'];
+
+        return class_exists(\PDO::class) ? array_values(array_intersect($known, \PDO::getAvailableDrivers())) : [];
+    }
+
     private const FILE = 'socket-setup-code.php';
 
     public function __construct(private Install $install, private Projects $projects) {}
@@ -57,8 +65,8 @@ final class Installer
                 $add("PHP extension {$extension}", false, 'Switch it on under Select PHP Version, Extensions.', $must);
             }
         }
-        $drivers = class_exists(\PDO::class) ? \PDO::getAvailableDrivers() : [];
-        $add('Database driver', array_intersect(['mysql', 'pgsql'], $drivers) !== [], 'Switch on pdo_mysql (nd_pdo_mysql on some hosts) or pdo_pgsql under Select PHP Version, Extensions.');
+        $drivers = self::drivers();
+        $add('Database driver', $drivers !== [], 'Switch on pdo_mysql (nd_pdo_mysql on some hosts) under Select PHP Version, Extensions.');
         $add('Pictures can be resized', extension_loaded('gd'), 'Without the PHP extension gd, Socket stores pictures but does not resize them.', false);
         $add('A folder for files, outside the website', ! $this->install->dataIsBelowWeb(), 'This host has no such folder, so files go into a closed folder inside the website.', false);
         $add('Secure address (https)', Address::secure(), 'Open this page with https:// first. Passwords and keys would travel in the open otherwise.', false);

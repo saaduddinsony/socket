@@ -24,6 +24,10 @@ final class Logs
                 $params[] = gmdate('Y-m-d H:i:s', $time);
             }
         }
+        if (preg_match('/^\d{4}-\d\d-\d\dT[\d:.]+Z$/', (string) $request->param('before'))) {
+            $where[] = 'created_at < ?';
+            $params[] = Time::parse($request->param('before'));
+        }
         foreach (['service' => 'service', 'level' => 'level'] as $name => $column) {
             $values = array_filter(explode(',', (string) $request->param($name)));
             if ($values !== []) {
@@ -50,14 +54,32 @@ final class Logs
 
             return Reply::json(['lines' => array_map(fn ($row) => ['id' => (string) $row['id'], 'time' => Time::zulu($row['created_at']), 'service' => $row['service'], 'level' => $row['level'], 'message' => $row['message'], 'fields' => json_decode($row['context'] ?? '{}')], $rows), 'complete' => count($rows) < $limit]);
         }
-        $times = array_map(Time::unix(...), $db->column($sql("select created_at from {socket.logs} where {$where} order by id desc limit 20000"), $params));
-        $buckets = [];
-        foreach ($times as $time) {
-            $at = $time - $time % 3600;
-            $buckets[$at] = ($buckets[$at] ?? 0) + 1;
+        $to = strtotime((string) $request->param('to')) ?: time();
+        $from = min($to, strtotime((string) $request->param('from')) ?: $to - 3600);
+        $step = 86400;
+        foreach ([10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200] as $seconds) {
+            if ($seconds >= ($to - $from) / 60) {
+                $step = $seconds;
+                break;
+            }
         }
-        ksort($buckets);
+        $buckets = [];
+        for ($at = $from - $from % $step; $at < $to; $at += $step) {
+            $buckets[$at] = ['time' => gmdate('Y-m-d\TH:i:s.000\Z', $at), 'total' => 0, 'errors' => 0, 'warnings' => 0];
+        }
+        foreach ($db->all($sql("select created_at, level from {socket.logs} where {$where} order by id desc limit 20000"), $params) as $row) {
+            $at = Time::unix($row['created_at']);
+            $at -= $at % $step;
+            if (isset($buckets[$at])) {
+                $buckets[$at]['total']++;
+                $buckets[$at]['errors'] += $row['level'] === 'error' ? 1 : 0;
+                $buckets[$at]['warnings'] += in_array($row['level'], ['warn', 'warning'], true) ? 1 : 0;
+            }
+        }
 
-        return Reply::json(['status' => ['available' => true, 'retention_days' => 14], 'services' => $db->column($sql('select distinct service from {socket.logs} order by service')), 'step' => 3600, 'buckets' => array_map(fn ($at, $count) => ['time' => gmdate('c', $at), 'count' => $count, 'errors' => 0], array_keys($buckets), $buckets)]);
+        return Reply::json([
+            'status' => ['available' => true, 'collecting' => true, 'retentionDays' => 14],
+            'services' => $db->column($sql('select distinct service from {socket.logs} order by service')), 'step' => $step, 'buckets' => array_values($buckets),
+        ]);
     }
 }

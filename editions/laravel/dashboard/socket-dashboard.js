@@ -189,7 +189,7 @@
            create table pg_catalog.socket_sizes (name text primary key, bytes bigint, rows bigint);
            create table pg_catalog.socket_said (id int generated always as identity, sql text);
            create table pg_catalog.pg_stat_statements (userid oid, dbid oid, queryid bigint, query text, calls bigint, rows bigint,
-             total_exec_time float8, mean_exec_time float8, min_exec_time float8, max_exec_time float8, shared_blks_hit bigint, shared_blks_read bigint);`
+             total_exec_time float8, total_plan_time float8, mean_plan_time float8, plans bigint, stddev_exec_time float8, mean_exec_time float8, min_exec_time float8, max_exec_time float8, shared_blks_hit bigint, shared_blks_read bigint);`
         )
       } else {
         // The numbers that tables have in Postgres only go up, so a changed schema gets a new one

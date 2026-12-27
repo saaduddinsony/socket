@@ -29,7 +29,7 @@ final class InstallController
                 $probes[] = substr($install->root, strlen($install->web) + 1).'/composer.json';
             }
 
-            return new Response(view('install', ['file' => $file, 'checks' => $installer->checks(), 'probes' => $probes, 'base' => Address::base(), 'drivers' => \PDO::getAvailableDrivers()])->render(), 200, ['Cache-Control' => 'no-store', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'no-referrer']);
+            return new Response(view('install', ['file' => $file, 'checks' => $installer->checks(), 'probes' => $probes, 'base' => Address::base(), 'drivers' => Installer::drivers()])->render(), 200, ['Cache-Control' => 'no-store', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'no-referrer']);
         }
         $body = json_decode((string) file_get_contents('php://input'), true);
         $text = fn (string $name) => is_string($body[$name] ?? null) ? trim($body[$name]) : '';
@@ -37,7 +37,7 @@ final class InstallController
             if (! $installer->isRight($text('code'))) {
                 throw new \RuntimeException("The setup code is not right. It is in the file {$installer->code()[0]}.");
             }
-            $driver = $text('driver') === 'pgsql' ? 'pgsql' : 'mysql';
+            $driver = $text('driver') === 'pgsql' && in_array('pgsql', Installer::drivers(), true) ? 'pgsql' : 'mysql';
             $db = ['driver' => $driver, 'host' => $text('host') ?: 'localhost', 'port' => (int) $text('port') ?: null, 'database' => $text('database'), 'username' => $text('user'), 'password' => is_string($body['password'] ?? null) ? $body['password'] : ''];
             if ($step === 'database') {
                 return new JsonResponse($installer->tryDatabase($db));

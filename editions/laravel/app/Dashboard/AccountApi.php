@@ -62,6 +62,9 @@ final class AccountApi
         if ($who === null) {
             return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
         }
+        if ($path === '/platform/signup-survey/me') {
+            return Reply::json(['completed' => true, 'is_pre_launch_exempt_candidate' => false]);
+        }
         if (preg_match('#^/platform/project-api/([a-z0-9-]+)/observability/(health|agent-runs|orchestration-runs|workflow-runs|workflow-block-logs)$#', $path, $m)) {
             return Reply::json($m[2] === 'health' ? ['activeRuns' => 0, 'failedRuns24h' => 0, 'stuckExtractions' => 0, 'failedIndexedSources' => 0, 'runningWorkflows' => 0] : ['runs' => [], 'logs' => [], 'truncated' => false]);
         }
