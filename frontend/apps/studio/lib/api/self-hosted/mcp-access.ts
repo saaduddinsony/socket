@@ -7,6 +7,8 @@ import { bearerToken, grantAllows, verifyAccessToken } from './access-tokens'
 import { hasValidDashboardCredentials, safeEqual } from './dashboard-auth'
 import { callerAddresses, guardedLogin } from './login-guard'
 import { getProjectStack, getSocketProjectByRef, ProjectRemovedError } from './metadata'
+import { verifyConnectionToken } from './oauth/server'
+import { ACCESS_TOKEN_SHAPE } from './oauth/store'
 import { hasOwnStack, type ProjectStack } from './project-stack'
 
 export type McpAccess =
@@ -14,7 +16,7 @@ export type McpAccess =
   | { ok: false; status: 401 | 403 | 404 | 503; message: string }
 
 const NO_KEY =
-  'Send an access token or the service role key of this project as "Authorization: Bearer <key>"'
+  'Sign in, or send an access token or the service role key of this project as "Authorization: Bearer <key>"'
 
 export async function resolveMcpAccess({
   headers,
@@ -50,8 +52,16 @@ export async function resolveMcpAccess({
   const key = bearerToken(headers)
   if (!dashboardLogin && !key) return { ok: false, status: 401, message: NO_KEY }
 
+  // A token from "Sign in with Socket". It belongs to one project and is good nowhere else:
+  // shown at another project's address it counts as no key at all.
+  const fromSignIn = !dashboardLogin && !!key && ACCESS_TOKEN_SHAPE.test(key)
+  const connection = fromSignIn ? await verifyConnectionToken(key) : null
+  if (fromSignIn && (!connection || connection.projectRef !== ref)) {
+    return { ok: false, status: 401, message: NO_KEY }
+  }
+
   // Look the caller up before the project, so that a stranger cannot tell which projects exist
-  const grant = dashboardLogin ? null : await verifyAccessToken(key)
+  const grant = dashboardLogin || connection ? null : await verifyAccessToken(key)
 
   let stack: ProjectStack | null = null
   let paused = false
@@ -65,9 +75,9 @@ export async function resolveMcpAccess({
     if (!(error instanceof ProjectRemovedError)) throw error
   }
 
-  const serviceKey = !dashboardLogin && !grant && !!key && !!stack?.serviceKey
+  const serviceKey = !dashboardLogin && !connection && !grant && !!key && !!stack?.serviceKey
   const isServiceKey = serviceKey && safeEqual(key!, stack!.serviceKey)
-  if (!dashboardLogin && !grant && !isServiceKey) {
+  if (!dashboardLogin && !connection && !grant && !isServiceKey) {
     return { ok: false, status: 401, message: NO_KEY }
   }
 
@@ -80,6 +90,11 @@ export async function resolveMcpAccess({
       : notFound
   }
   if (paused) return { ok: false, status: 503, message: 'This project is paused' }
+
+  // An app that signed in writes only when the address asks for it and the person who
+  // approved it allowed it. Otherwise it reads, without an error on every call.
+  if (connection)
+    return { ok: true, ref, stack, readOnly: !(readOnly === false && connection.mayWrite) }
 
   const wantsWrite = readOnly === false
   if (wantsWrite && grant && !grantAllows(grant, 'database_write', ref)) {

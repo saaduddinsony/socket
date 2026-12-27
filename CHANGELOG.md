@@ -30,6 +30,20 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Sign in with Socket** · **[image]**
+
+- **Added: Claude and other AI tools connect by signing in, without a key to copy.** Give
+  the tool your project's MCP address. It opens your dashboard, you sign in, and a page
+  shows which app is asking, for which project, where you are sent afterwards and what the
+  app may do. A connection reads only unless the address ends in `?read_only=false` and
+  you choose "Read and write" on that page. It is for one project, its token lasts an
+  hour and is renewed in the background, and it ends after 30 days without use or when the
+  dashboard password changes. **Account, Access Tokens** lists the connected apps and
+  disconnects them. It needs HTTPS (or `http://localhost`); an install on plain HTTP is
+  unchanged. Keys in an `Authorization` header work as before. Adding your server to
+  Claude as a custom connector works today and needs no directory listing. See
+  [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
 **Supabase CLI and AI tools** · **[image]** · **[config]**
 
 - **Added: the Supabase CLI works against Socket.** Studio now answers the part of the

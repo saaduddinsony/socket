@@ -12,6 +12,12 @@ import {
 } from '@/lib/api/self-hosted/mcp'
 import { resolveMcpAccess } from '@/lib/api/self-hosted/mcp-access'
 import { docsReachable } from '@/lib/api/self-hosted/mcp-docs'
+import { signInOrigin } from '@/lib/api/self-hosted/oauth/http'
+import {
+  protectedResourceMetadataUrl,
+  SCOPE_READ,
+  SCOPE_WRITE,
+} from '@/lib/api/self-hosted/oauth/urls'
 import { runWithProjectStack } from '@/lib/api/self-hosted/project-stack'
 
 const supportedFeatureGroupSchema = z.enum(['docs', 'database', 'development', 'debugging'])
@@ -60,7 +66,23 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     remoteAddress: req.socket?.remoteAddress,
   })
   if (!access.ok) {
-    if (access.status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="Socket MCP"')
+    if (access.status === 401) {
+      // Tells an app where it can sign in for this address, and what to ask for there.
+      // Without HTTPS or a dashboard login there is no sign-in, and a key is the only way.
+      const origin = signInOrigin(req)
+      const challenge = ['Bearer realm="Socket MCP"']
+      if (origin) {
+        const scope = read_only === false ? `${SCOPE_READ} ${SCOPE_WRITE}` : SCOPE_READ
+        challenge.push(
+          `resource_metadata="${protectedResourceMetadataUrl(origin, project_ref || 'default')}"`,
+          `scope="${scope}"`
+        )
+        if (/^Bearer\s+\S/i.test(String(req.headers.authorization ?? ''))) {
+          challenge.push('error="invalid_token"')
+        }
+      }
+      res.setHeader('WWW-Authenticate', challenge.join(', '))
+    }
     return res.status(access.status).json({ error: { message: access.message } })
   }
 

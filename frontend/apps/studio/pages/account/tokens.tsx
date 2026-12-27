@@ -6,6 +6,7 @@ import { Input } from 'ui-patterns/DataInputs/Input'
 import { AccessTokenList } from '@/components/interfaces/Account/AccessTokens/AccessTokenList'
 import { AccessTokenNewBanner } from '@/components/interfaces/Account/AccessTokens/AccessTokenNewBanner/AccessTokenNewBanner'
 import { CliSetup } from '@/components/interfaces/Account/AccessTokens/CliSetup'
+import { ConnectedApps } from '@/components/interfaces/ConnectApp/ConnectedApps'
 import { NewTokenButton } from '@/components/interfaces/Account/AccessTokens/Classic/NewTokenButton'
 import { AccessTokensLayout } from '@/components/layouts/AccessTokens/AccessTokensLayout'
 import AccountLayout from '@/components/layouts/AccountLayout/AccountLayout'
@@ -68,6 +69,7 @@ const UserAccessTokens: NextPageWithLayout = () => {
             if (id === newToken?.id) setNewToken(undefined)
           }}
         />
+        {!IS_PLATFORM && <ConnectedApps />}
         {!IS_PLATFORM && <CliSetup />}
       </div>
     </AccessTokensLayout>

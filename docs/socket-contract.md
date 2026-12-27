@@ -74,6 +74,10 @@ for AI coding tools at `/mcp` or `/projects/<id>/mcp`). Both take an access toke
 the dashboard, refuse the anon key and user tokens, and only read unless they are asked
 for more. See [supabase-cli.md](supabase-cli.md).
 
+`tools.mcp_sign_in` says that an app can connect to the MCP address by sending a person to
+the dashboard to approve it, instead of being given a key. See
+[sign-in-with-socket.md](sign-in-with-socket.md).
+
 ## Admin API
 
 Every route needs the service key. The anon key is answered with 403.

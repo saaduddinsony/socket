@@ -244,12 +244,18 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 
 ## Connecting AI Assistants (MCP)
 
-Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool. It needs a key: an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`.
+Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool.
 
-- **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
-- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+**Sign in with Socket** (needs HTTPS): give the tool the address and nothing else. It opens your dashboard, you sign in, and a page asks whether to let the tool into that project.
 
-The server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write either way. An agent skill for AI coding tools is in [`skills/socket/`](skills/socket/SKILL.md).
+- **Claude (web, desktop or phone)**: add a custom connector with that URL and leave the other fields empty.
+- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp"`, then `/mcp` and authenticate.
+
+Connected apps are listed under **Account > Access Tokens**, where you can disconnect them. Details: [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**With a key instead**: send an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`, as `Authorization: Bearer <key>`. In Claude Code: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`.
+
+Either way the server only reads unless the address ends in `?read_only=false`, and an app that signed in writes only if you also allowed that when you approved it. An agent skill for AI coding tools is in [`skills/socket/`](skills/socket/SKILL.md).
 
 ## Using the Supabase CLI
 

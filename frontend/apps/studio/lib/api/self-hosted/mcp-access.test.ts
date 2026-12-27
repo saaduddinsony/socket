@@ -4,6 +4,7 @@ import { MAX_FAILED_ATTEMPTS, resetLoginGuard } from './login-guard'
 import { resolveMcpAccess } from './mcp-access'
 
 const mocks = vi.hoisted(() => ({
+  verifyConnectionToken: vi.fn(),
   verifyAccessToken: vi.fn(),
   getSocketProjectByRef: vi.fn(),
 }))
@@ -12,6 +13,7 @@ vi.mock('./access-tokens', async (original) => ({
   ...(await original<typeof import('./access-tokens')>()),
   verifyAccessToken: mocks.verifyAccessToken,
 }))
+vi.mock('./oauth/server', () => ({ verifyConnectionToken: mocks.verifyConnectionToken }))
 vi.mock('./metadata', () => ({
   getSocketProjectByRef: mocks.getSocketProjectByRef,
   getProjectStack: vi.fn(async (ref: string) => ({ ref, serviceKey: `service-of-${ref}` })),
@@ -35,6 +37,7 @@ describe('who may use the MCP server', () => {
     vi.unstubAllEnvs()
     resetLoginGuard()
     mocks.verifyAccessToken.mockResolvedValue(null)
+    mocks.verifyConnectionToken.mockResolvedValue(null)
     mocks.getSocketProjectByRef.mockImplementation(async (ref: string) =>
       ref === 'default'
         ? { ref, status: 'ACTIVE_HEALTHY' }
@@ -176,5 +179,66 @@ describe('who may use the MCP server', () => {
       ok: false,
       status: 503,
     })
+  })
+
+  describe('an app that signed in with Socket', () => {
+    const signedIn = bearer(`sbp_oauth_${'b'.repeat(40)}`)
+    const connection = (projectRef: string, mayWrite = false) => ({
+      connectionId: 7,
+      projectRef,
+      mayWrite,
+      clientName: 'Claude',
+    })
+
+    it('reaches the project it signed in for, reading only', async () => {
+      mocks.verifyConnectionToken.mockResolvedValue(connection(SHOP))
+      expect(await resolveMcpAccess({ headers: signedIn, projectRef: SHOP })).toMatchObject({
+        ok: true,
+        ref: SHOP,
+        readOnly: true,
+      })
+      // Its token is never looked up as an access token or compared with the service key
+      expect(mocks.verifyAccessToken).not.toHaveBeenCalled()
+    })
+
+    it('is turned away from every other project as if it had no key', async () => {
+      mocks.verifyConnectionToken.mockResolvedValue(connection(SHOP))
+      const other = await resolveMcpAccess({ headers: signedIn })
+      expect(other).toMatchObject({ ok: false, status: 401 })
+      expect(other).toEqual(await resolveMcpAccess({ headers: {} }))
+      expect(mocks.getSocketProjectByRef).not.toHaveBeenCalled()
+    })
+
+    it('writes only when the address asks and the approval allows it', async () => {
+      mocks.verifyConnectionToken.mockResolvedValue(connection('default', false))
+      expect(await resolveMcpAccess({ headers: signedIn, readOnly: false })).toMatchObject({
+        ok: true,
+        readOnly: true,
+      })
+      mocks.verifyConnectionToken.mockResolvedValue(connection('default', true))
+      expect(await resolveMcpAccess({ headers: signedIn })).toMatchObject({ readOnly: true })
+      expect(await resolveMcpAccess({ headers: signedIn, readOnly: false })).toMatchObject({
+        ok: true,
+        readOnly: false,
+      })
+    })
+
+    it('is refused once its connection has ended', async () => {
+      expect(await resolveMcpAccess({ headers: signedIn })).toMatchObject({
+        ok: false,
+        status: 401,
+      })
+    })
+  })
+
+  it('does not take the token of an app user for a key', async () => {
+    // What Auth hands a person who signed in to an app built on the project: a JWT
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
+    const userJwt = `${part({ alg: 'HS256' })}.${part({ role: 'authenticated' })}.signature`
+    expect(await resolveMcpAccess({ headers: bearer(userJwt) })).toMatchObject({
+      ok: false,
+      status: 401,
+    })
+    expect(mocks.verifyConnectionToken).not.toHaveBeenCalled()
   })
 })
