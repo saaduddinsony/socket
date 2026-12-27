@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteSocketBranch, testSocketMySQLConnector } from './metadata'
+import { deleteSocketBranch, foreignSchemaGrants, testSocketMySQLConnector } from './metadata'
 import { executeQuery } from './query'
 
 vi.mock('./query', () => ({ executeQuery: vi.fn() }))
@@ -20,6 +20,20 @@ describe('self-hosted metadata', () => {
   })
 
   const branch = { id: 'b1', project_ref: 'shop', name: 'dev', db_schema: 'branch_dev' }
+
+  it('gives imported MySQL tables to the service role only, and takes them from app users', () => {
+    const sql = foreignSchemaGrants('shop_mysql')
+    expect(sql).toContain(
+      'REVOKE ALL ON ALL TABLES IN SCHEMA "shop_mysql" FROM anon, authenticated;'
+    )
+    expect(sql).toContain('REVOKE ALL ON SCHEMA "shop_mysql" FROM anon, authenticated;')
+    const grants = sql.split('\n').filter((line) => line.startsWith('GRANT'))
+    expect(grants).toHaveLength(2)
+    for (const line of grants) {
+      expect(line).toMatch(/TO postgres, service_role;$/)
+      expect(line).not.toMatch(/anon|authenticated/)
+    }
+  })
 
   it('drops the schema of a deleted branch', async () => {
     answers['is_default, db_schema'] = { data: [branch] }

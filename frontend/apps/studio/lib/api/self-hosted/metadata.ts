@@ -2411,6 +2411,21 @@ async function requireMySqlFdw(): Promise<void> {
   await executeOrThrow({ query: `CREATE EXTENSION IF NOT EXISTS mysql_fdw` })
 }
 
+/**
+ * Who may use the tables imported from a remote MySQL server. They have no row security,
+ * so visitors and signed-in app users get nothing: an operator who adds the schema to the
+ * Data API would otherwise open the whole remote database to them. Running it again on a
+ * sync also takes the rights away on servers that imported with an older version.
+ */
+export function foreignSchemaGrants(safeSchema: string) {
+  return [
+    `REVOKE ALL ON ALL TABLES IN SCHEMA "${safeSchema}" FROM anon, authenticated;`,
+    `REVOKE ALL ON SCHEMA "${safeSchema}" FROM anon, authenticated;`,
+    `GRANT USAGE ON SCHEMA "${safeSchema}" TO postgres, service_role;`,
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${safeSchema}" TO postgres, service_role;`,
+  ].join('\n')
+}
+
 export async function syncSocketMySQLConnector(id: number): Promise<{
   success: boolean
   table_count: number
@@ -2469,8 +2484,7 @@ export async function syncSocketMySQLConnector(id: number): Promise<{
         IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
           FROM SERVER "${serverName}"
           INTO "${safeSchema}";
-        GRANT USAGE ON SCHEMA "${safeSchema}" TO postgres, anon, authenticated, service_role;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${safeSchema}" TO postgres, anon, authenticated, service_role;
+        ${foreignSchemaGrants(safeSchema)}
       `,
     })
 
@@ -2680,8 +2694,7 @@ export async function createSocketMySQLConnector(
       IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
         FROM SERVER "${serverName}"
         INTO "${safeSchema}";
-      GRANT USAGE ON SCHEMA "${safeSchema}" TO postgres, anon, authenticated, service_role;
-      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${safeSchema}" TO postgres, anon, authenticated, service_role;
+      ${foreignSchemaGrants(safeSchema)}
     `,
   })
 

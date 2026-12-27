@@ -42,6 +42,14 @@ untested; the pins are validated together.
   creates the volume. A server that keeps an older compose file keeps the old token and
   the helper says so in its log.
 
+**Studio** · **[image]**
+
+- **Changed: tables imported from a remote MySQL server belong to the service role only.**
+  Importing used to give `anon` and `authenticated` full rights on the imported tables,
+  which have no row security. New imports no longer do, and the next sync of an existing
+  connector takes those rights away. To offer such a table to app users, publish a view
+  or a function of your own with the checks you need.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,
