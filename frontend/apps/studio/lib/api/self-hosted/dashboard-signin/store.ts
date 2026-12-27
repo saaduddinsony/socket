@@ -91,6 +91,46 @@ function writeRemoved(emails: string[]) {
   fs.renameSync(draft, where)
 }
 
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/**
+ * Runs a read-modify-write of the removed list while holding a lock file, so that two removals at
+ * once do not read the same list and each drop the other's entry. A lock left by a crashed writer
+ * is broken after a couple of seconds, so a removal is never stuck behind a stale one.
+ */
+function withRemovedLock<T>(run: () => T): T {
+  const where = removedFile()
+  if (!where) return run()
+  const lock = `${where}.lock`
+  const start = Date.now()
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx'))
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if (Date.now() - start > 2000) {
+        try {
+          fs.unlinkSync(lock)
+        } catch {
+          /* another writer took it; loop again */
+        }
+        continue
+      }
+      sleep(25)
+    }
+  }
+  try {
+    return run()
+  } finally {
+    try {
+      fs.unlinkSync(lock)
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
 /** Whether company sign-in must refuse this address because an owner removed the person. */
 export function isCompanyEmailBlocked(email: string): boolean {
   const address = normalizeEmail(email)
@@ -103,20 +143,22 @@ export function isCompanyEmailBlocked(email: string): boolean {
   }
 }
 
-/** Records that an owner removed this address, so company sign-in will not re-admit it. */
+/**
+ * Records that an owner removed this address, so company sign-in will not re-admit it. Throws if
+ * the record cannot be written, so the caller can refuse to remove the person while the block is
+ * missing. A no-op, not an error, when there is no volume to write to (company sign-in cannot be
+ * set up there, so there is nothing to block). The match is exact on the lower-cased address, so
+ * a spelling variant of the same address counts as a different address.
+ */
 export function blockCompanyEmail(email: string): void {
   const where = removedFile()
   if (!where) return // No volume means no company sign-in either, so nothing to block
   const address = normalizeEmail(email)
-  try {
+  withRemovedLock(() => {
     const emails = readRemoved()
     if (emails.includes(address)) return
     writeRemoved([...emails, address])
-  } catch (error) {
-    // Removal must not fail because of this; log and carry on. The gap is narrow and the owner
-    // can remove again. A missing folder is handled above, so this is a real write error.
-    console.error('Could not record a removed address for company sign-in:', error)
-  }
+  })
 }
 
 /** Clears the block for an address, so an explicit invitation can let the person back in. */
@@ -125,10 +167,14 @@ export function unblockCompanyEmail(email: string): void {
   if (!where) return
   const address = normalizeEmail(email)
   try {
-    const emails = readRemoved()
-    if (!emails.includes(address)) return
-    writeRemoved(emails.filter((candidate) => candidate !== address))
+    withRemovedLock(() => {
+      const emails = readRemoved()
+      if (!emails.includes(address)) return
+      writeRemoved(emails.filter((candidate) => candidate !== address))
+    })
   } catch (error) {
+    // An invitation must not fail because the block could not be cleared; the person can still
+    // sign in with a password, and the owner can clear it by inviting again.
     console.error('Could not clear a removed address for company sign-in:', error)
   }
 }

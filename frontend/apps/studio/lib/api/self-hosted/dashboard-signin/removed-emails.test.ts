@@ -1,6 +1,6 @@
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { blockCompanyEmail, isCompanyEmailBlocked, unblockCompanyEmail } from './store'
@@ -49,5 +49,24 @@ describe('company sign-in removal block', () => {
     vi.stubEnv('SNIPPETS_MANAGEMENT_FOLDER', '')
     expect(() => blockCompanyEmail('person@acme.com')).not.toThrow()
     expect(isCompanyEmailBlocked('person@acme.com')).toBe(false)
+  })
+
+  it('throws when the block cannot be written, so a removal can refuse to proceed', () => {
+    // Point the folder at a regular file, so writing a child path fails (ENOTDIR).
+    const asFile = path.join(folder, 'not-a-dir')
+    writeFileSync(asFile, 'x')
+    vi.stubEnv('SOCKET_INTEGRATION_SECRETS_DIR', asFile)
+    expect(() => blockCompanyEmail('person@acme.com')).toThrow()
+  })
+
+  it('keeps every entry under the lock and leaves no lock file behind', () => {
+    blockCompanyEmail('one@acme.com')
+    blockCompanyEmail('two@acme.com')
+    blockCompanyEmail('three@acme.com')
+    expect(isCompanyEmailBlocked('one@acme.com')).toBe(true)
+    expect(isCompanyEmailBlocked('two@acme.com')).toBe(true)
+    expect(isCompanyEmailBlocked('three@acme.com')).toBe(true)
+    expect(existsSync(path.join(folder, '.socket-company-sign-in-removed.json.lock'))).toBe(false)
+    expect(readdirSync(folder).some((name) => name.endsWith('.lock'))).toBe(false)
   })
 })
