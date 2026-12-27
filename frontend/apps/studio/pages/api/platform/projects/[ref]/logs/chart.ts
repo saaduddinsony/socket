@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { logsStatus, queryLogChart, queryLogServices } from '@/lib/api/self-hosted/log-store'
+import { currentStack } from '@/lib/api/self-hosted/project-stack'
 import { readLogFilter } from '@/lib/api/self-hosted/log-store-request'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -22,7 +23,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(400).json({ error: { message: (error as Error).message } })
   }
   res.setHeader('Cache-Control', 'no-store')
-  const status = await logsStatus()
+  const status = await logsStatus({ onJoinedServer: !!currentStack().serverId })
   if (!status.available)
     return res.status(200).json({ status, services: [], step: 60, buckets: [] })
   try {

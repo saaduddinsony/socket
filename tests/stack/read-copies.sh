@@ -167,6 +167,12 @@ done
 [ "$(status_of "$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":false,"settings":{}}')")" = 200 ] || fail "turning the pooler off failed"
 echo "answers from the joined server's database"
 
+echo "-- the Logs page says what is kept for a project on another server"
+listed=$(studio GET "/api/platform/projects/$ref/logs/chart")
+[[ $(body_of "$listed" | json "d['status'].get('note')") == *"another server"* ]] || fail "the logs answered: $(body_of "$listed" | cut -c1-300)"
+listed=$(studio GET "/api/platform/issues")
+[[ $(body_of "$listed") != *"$here"* && $(body_of "$listed") != *"$own"* ]] || fail "a read copy is listed as a project with a problem"
+
 echo "-- a removed copy leaves nothing behind"
 for item in "default $own" "$ref $here"; do
   read -r project copy <<<"$item"

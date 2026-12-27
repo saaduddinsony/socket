@@ -5,10 +5,12 @@ import tls from 'node:tls'
 
 import { sendPendingAlerts } from './alerts'
 import { getBackupStatus } from './backups'
+import { listServers } from './cluster'
 import {
   CHECKS,
   checksThatRan,
   evaluateChecks,
+  type AwayServer,
   type CertificateInfo,
   type CheckName,
   type ContainerHealth,
@@ -18,6 +20,7 @@ import { listOpenRows, recordFindings } from './issues'
 import { logStoreUrl, queryErrorCounts } from './log-store'
 import { takeSample } from './metrics'
 import { callProvisioner, provisionerConfigured, runWithDefaultStack } from './project-stack'
+import { executeQuery } from './query'
 import { getUpdateStatus, updateCheckEnabled } from './updates'
 
 export const healthChecksOn = () =>
@@ -31,6 +34,8 @@ type Shared = {
   lastRunAt?: string
   notes?: Partial<Record<CheckName, string>>
   ran?: CheckName[]
+  /** When a joined server was first found away, by its ID */
+  away?: Map<string, number>
   restarts?: { at: number; counts: Record<string, number> }[]
   certificates?: { at: number; list: CertificateInfo[]; note: string | null }
 }
@@ -116,6 +121,30 @@ export function restartsBefore(
   return before
 }
 
+/** The joined servers without a link, and how many projects are on each. */
+async function readAwayServers(now: number): Promise<AwayServer[]> {
+  if (!process.env.SOCKET_CLUSTER_URL) return []
+  const away = (await listServers()).servers.filter(
+    (server) => server.state === 'out-of-contact' && server.lastSeenAt
+  )
+  // After an update of this server every other one is away for a moment, so the time counts
+  // from when it was first found away, not from when it was last heard of
+  const before = shared().away
+  const since = new Map(away.map(({ id }) => [id, before?.get(id) ?? now]))
+  shared().away = since
+  if (away.length === 0) return []
+  const { data } = await executeQuery<{ server_id: string; projects: number }>({
+    query: `SELECT server_id, count(*)::int AS projects FROM _socket_metadata.projects
+            WHERE server_id IS NOT NULL AND removed_at IS NULL GROUP BY server_id`,
+  })
+  return away.map(({ id, name }) => ({
+    id,
+    name,
+    since: since.get(id)!,
+    projects: data?.find((row) => row.server_id === id)?.projects ?? 0,
+  }))
+}
+
 async function gather(now: number) {
   const inputs: HealthInputs = {}
   const notes: Partial<Record<CheckName, string>> = {}
@@ -135,6 +164,7 @@ async function gather(now: number) {
         )
         inputs.containers = containers
         inputs.restartsBefore = restartsBefore((state.restarts ??= []), containers, now)
+        inputs.awayServers = await readAwayServers(now)
       } catch {
         notes.services = 'The project helper service did not answer.'
       }

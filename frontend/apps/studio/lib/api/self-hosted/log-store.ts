@@ -37,6 +37,8 @@ export type LogsStatus = {
   collecting: boolean
   retentionDays: number
   reason?: string
+  /** What is missing although logs are kept */
+  note?: string
 }
 
 export class LogsNotAvailableError extends Error {
@@ -297,7 +299,11 @@ export async function queryLogServices(filter: LogFilter): Promise<string[]> {
   return (parsed.values ?? []).map((entry) => entry.value).sort()
 }
 
-export async function logsStatus(): Promise<LogsStatus> {
+/** The services of a project on a joined server write their logs there, out of the collector's reach. */
+export const LOGS_ON_ANOTHER_SERVER =
+  'This project runs on another server, so only the lines of the API gateway are kept here. What its database, Auth, Data API and Storage wrote is on that server: docker logs socket-<project>-<service>.'
+
+export async function logsStatus({ onJoinedServer = false } = {}): Promise<LogsStatus> {
   const retentionDays = logRetentionDays()
   const collecting = isLogCollectionOn()
   const base = logStoreUrl()
@@ -305,7 +311,12 @@ export async function logsStatus(): Promise<LogsStatus> {
   try {
     const response = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) })
     if (!response.ok) throw new Error(String(response.status))
-    return { available: true, collecting, retentionDays }
+    return {
+      available: true,
+      collecting,
+      retentionDays,
+      ...(onJoinedServer && { note: LOGS_ON_ANOTHER_SERVER }),
+    }
   } catch {
     return { available: false, collecting, retentionDays, reason: LOGS_NOT_ANSWERING }
   }

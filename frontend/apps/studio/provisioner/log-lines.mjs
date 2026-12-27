@@ -2,6 +2,8 @@
 // Secrets are removed here, before a line leaves the helper, so the store, the dashboard
 // and anything logs are sent on to only ever see the cleaned text.
 
+import { COPY_ID } from './copies.mjs'
+
 export const REMOVED = '[removed]'
 
 const MAX_MESSAGE = 8000
@@ -347,6 +349,8 @@ export class LogStreamReader {
 export function containerIdentity(name, prefix = 'default-') {
   const clean = name.replace(/^\//, '')
   const stack = /^socket-([a-z]{20})-([a-z0-9-]+)$/.exec(clean)
+  // A read copy is no project. Studio looks after it, and starts and stops it as part of that
+  if (stack && COPY_ID.test(stack[1])) return null
   if (stack) return { project: stack[1], service: stack[2] }
   if (clean.startsWith(prefix) && clean.length > prefix.length) {
     return { project: 'default', service: clean.slice(prefix.length) }

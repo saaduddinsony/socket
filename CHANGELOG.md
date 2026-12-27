@@ -163,10 +163,21 @@ untested; the pins are validated together.
   copies on the main server only.
 - **Added: backups of a project on a joined server hold its uploaded files**, and can be
   restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
 - **Fixed: the project home and the globe show the server a project is on.** They named the
   main server for every project.
 - Update the main server as usual. Joined servers follow by themselves, and a joined server
   on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
+
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
 
 **Stack** · **[config]** **[image]**
 

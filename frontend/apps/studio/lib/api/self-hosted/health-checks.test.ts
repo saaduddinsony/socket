@@ -66,6 +66,22 @@ describe('health checks', () => {
     ).toEqual([])
   })
 
+  it('tells of a joined server that is away for minutes, and more loudly when projects are on it', () => {
+    const away = (minutes: number, projects: number) => ({
+      awayServers: [
+        { id: 'srv_1', name: 'Frankfurt', since: NOW - minutes * 60000, projects },
+      ],
+    })
+    expect(evaluateChecks(away(2, 1), NOW)).toEqual([])
+    expect(evaluateChecks(away(6, 2), NOW)).toMatchObject([
+      { key: 'services:server:srv_1:away', severity: 'critical', detail: expect.stringMatching(/^The 2 projects on it/) },
+    ])
+    expect(evaluateChecks(away(6, 0), NOW)).toMatchObject([{ severity: 'warning' }])
+    // Studio restarted in between: the problem goes on
+    const openKeys = new Set(['services:server:srv_1:away'])
+    expect(evaluateChecks({ ...away(0, 1), openKeys }, NOW)).toHaveLength(1)
+  })
+
   it('tells a stopped, an unhealthy and a restarting service apart', () => {
     const findings = evaluateChecks(
       {

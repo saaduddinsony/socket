@@ -606,7 +606,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
