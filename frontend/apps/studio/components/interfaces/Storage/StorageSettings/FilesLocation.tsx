@@ -99,7 +99,7 @@ const ConnectForm = ({ projectRef, canEdit, next }: SectionProps & { next: S3Pla
       endpoint: next?.endpoint ?? '',
       region: next?.region ?? '',
       bucket: next?.bucket ?? '',
-      pathStyle: next?.pathStyle ?? false,
+      pathStyle: next?.pathStyle ?? true,
       accessKey: next?.accessKey ?? '',
       secretKey: '',
     },
@@ -141,7 +141,7 @@ const ConnectForm = ({ projectRef, canEdit, next }: SectionProps & { next: S3Pla
               <FormItemLayout
                 layout="flex-row-reverse"
                 label="Bucket name in the path"
-                description="Turn this on for MinIO and most S3 servers you run yourself."
+                description="Works with nearly every service. Turn it off only if yours asks for that."
               >
                 <FormControl_Shadcn_>
                   <Switch

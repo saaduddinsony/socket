@@ -185,6 +185,7 @@ export function openPlaces({ env, s3Env, require }) {
   const bucket = s3Env.STORAGE_S3_BUCKET
 
   const places = {
+    pathStyle: s3Env.STORAGE_S3_FORCE_PATH_STYLE === 'true',
     tenant: env.TENANT_ID,
     root,
     storageRoot: path.dirname(root),
@@ -322,7 +323,12 @@ export async function checkBucket(places, serverId) {
     return { marked: !!marker }
   } catch (error) {
     if (error instanceof MoveError) throw error
-    throw new MoveError(explainS3(error))
+    const said = explainS3(error)
+    // Without the path the bucket is a part of the address: bucket.s3.example.com
+    if (places.pathStyle === false && /address/.test(said)) {
+      throw new MoveError(`${said} If it is right, turn on "Bucket name in the path".`)
+    }
+    throw new MoveError(said)
   }
 }
 

@@ -159,7 +159,14 @@ done
 wait_job done
 same_files "the settings volume was lost"
 
-step "Move the files back to this server"
+step "Move the files back to this server, to the bucket once more, and back"
+act '{"action":"move-here"}'
+wait_job done
+act "$(place test-secret-key)"
+wait_job done
+act '{"action":"move-to-s3"}'
+wait_job done
+same_files "the second move to the same bucket"
 act '{"action":"move-here"}'
 wait_job done
 [ "$(in_use)" = here ] || fail "the files are not on this server"

@@ -61,7 +61,7 @@ export type StorageLocation =
       job: StorageJob
     }
 
-type SavedPlace = { kind: 'file' } | (S3Place & { kind: 's3'; server: string; secret: string })
+type SavedPlace = { kind: 'file'; server?: string } | (S3Place & { kind: 's3'; server: string; secret: string })
 
 type FileValues = Record<string, string>
 
@@ -133,7 +133,11 @@ export function placeValues(place: S3Place & { secretKey: string }, server: stri
   }
 }
 
-const HERE: FileValues = { STORAGE_BACKEND: 'file' }
+/** This server. It keeps its ID, or it would take its own bucket for another server's later. */
+const here = (server: string): FileValues => ({
+  STORAGE_BACKEND: 'file',
+  SOCKET_STORAGE_SERVER_ID: server,
+})
 
 /** The place without its secret, for the page. */
 export function placeOf(values: FileValues | undefined): S3Place | null {
@@ -204,7 +208,7 @@ export async function startMove(to: 's3' | 'here') {
   const outside = placeOf(readServiceFile('storage-place'))
   if (to === 'here') {
     if (!outside) throw new SettingsError('The files are on this server already', 409)
-    writeServiceFile('storage-place.next', HERE)
+    writeServiceFile('storage-place.next', here(await serverId()))
   } else {
     if (outside) throw new SettingsError('The files are in an S3 bucket already', 409)
     if (!placeOf(readServiceFile('storage-place.next'))) {
@@ -270,13 +274,13 @@ async function savePlace(values: FileValues) {
         server: values.SOCKET_STORAGE_SERVER_ID,
         secret: sealSecret(values.AWS_SECRET_ACCESS_KEY),
       }
-    : { kind: 'file' }
+    : { kind: 'file', server: values.SOCKET_STORAGE_SERVER_ID }
   await setProjectSetting('default', 'storage_place', saved)
 }
 
 function sameAsSaved(values: FileValues, saved: SavedPlace | undefined) {
   const place = placeOf(values)
-  if (!place) return saved?.kind === 'file'
+  if (!place) return saved?.kind === 'file' && saved.server === values.SOCKET_STORAGE_SERVER_ID
   return (
     saved?.kind === 's3' &&
     saved.server === values.SOCKET_STORAGE_SERVER_ID &&

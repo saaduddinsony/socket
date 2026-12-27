@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProvisionerError, runWithProjectStack } from './project-stack'
-import { removeServiceFile, writeServiceFile } from './service-config'
+import { readServiceFile, removeServiceFile, writeServiceFile } from './service-config'
 import {
   changeAccessKey,
   checkS3,
@@ -112,6 +112,22 @@ describe('moving files', () => {
     const id = /SERVER_ID='([^']+)'/.exec(text('storage-place.next'))![1]
     await checkS3({ ...input, bucket: 'other' })
     expect(text('storage-place.next')).toContain(id)
+  })
+
+  it('knows its own bucket again after the files were moved back', async () => {
+    writeServiceFile('storage-place', place())
+    await startMove('here')
+    // What the helper does at the end of a move
+    writeServiceFile('storage-place', readServiceFile('storage-place.next')!)
+    removeServiceFile('storage-place.next')
+    await syncStoragePlace()
+    await checkS3(input)
+    expect(text('storage-place.next')).toContain("SOCKET_STORAGE_SERVER_ID='server-1'")
+    // Also when the volume with the settings was lost since
+    removeServiceFile('storage-place')
+    removeServiceFile('storage-place.next')
+    await checkS3(input)
+    expect(text('storage-place.next')).toContain("SOCKET_STORAGE_SERVER_ID='server-1'")
   })
 
   it('is for the default project', async () => {

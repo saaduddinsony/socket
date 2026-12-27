@@ -160,6 +160,17 @@ describe('checking a bucket', () => {
     await expect(checkBucket(used.places, 'server-1')).rejects.toThrow(/empty bucket/)
   })
 
+  it('names the switch that is the usual reason for an unknown address', async () => {
+    const { places } = world({})
+    places.putText = async () => {
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND files.s3.local'), { code: 'ENOTFOUND' })
+    }
+    places.pathStyle = false
+    await expect(checkBucket(places, 's')).rejects.toThrow(/Bucket name in the path/)
+    places.pathStyle = true
+    await expect(checkBucket(places, 's')).rejects.toThrow(/^This address does not exist\.$/)
+  })
+
   it('knows its own bucket again', async () => {
     const own = world({ remote: { 'stub/a/1/v': 3 } })
     await own.places.putText(MARKER, JSON.stringify({ server: 'server-1' }))
