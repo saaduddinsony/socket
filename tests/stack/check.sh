@@ -30,6 +30,18 @@ status_of() { tail -n 1 <<<"$1"; }
 body_of() { sed '$d' <<<"$1"; }
 json() { python3 -c "import json,os,sys; d=json.load(sys.stdin); print($1)"; }
 
+# Starts a backup of project $1. A scheduled backup of a new project can be running
+# at that moment, so "already running" is waited out.
+start_backup() {
+  local attempt answer
+  for attempt in $(seq 30); do
+    answer=$(studio POST "/api/platform/database/$1/backups")
+    [ "$(status_of "$answer")" = 409 ] || break
+    sleep 2
+  done
+  [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+}
+
 step "Machine: $(uname -m), $(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
 
 step "Every container runs an image built for this processor"
@@ -188,8 +200,7 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from t
 echo "300 KB uploaded and read back unchanged"
 
 step "Back up the project"
-answer=$(studio POST "/api/platform/database/$ref/backups")
-[ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+start_backup "$ref"
 for attempt in $(seq 30); do
   backup=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
     json "next((b['name'] for b in d['socket']['backups'] if b['kind'] == 'manual'), '')")
@@ -309,7 +320,7 @@ answer=$(project POST /storage/v1/object/files/folder/file.bin -H 'Content-Type:
 [ "$(status_of "$answer")" = 200 ] || fail "upload answered $(status_of "$answer"): $(body_of "$answer")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
-[ "$(status_of "$(studio POST "/api/platform/database/$ref/backups")")" = 202 ] || fail "backup did not start"
+start_backup "$ref"
 for attempt in $(seq 30); do
   listed=$(body_of "$(studio GET "/api/platform/database/$ref/backups")")
   [ "$(json "bool(d['socket']['backups']) and not d['socket']['running']" <<<"$listed")" = True ] && break
