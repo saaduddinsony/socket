@@ -22,12 +22,14 @@ from agentic.knowledge.model_config import (
 )
 
 from . import billing_port as billing
+from .ai_provider_keys_resolver import run_key_kwargs
 from .base_vector_store import BasePgVectorStore
 from .doc2json_store import Doc2JSONStore
 from .full_document_store import FullDocumentStore
 from .graph_index_node_store import GraphIndexNodeStore
 from .graph_index_store import GraphIndexStore
 from .knowledge_store import PgVectorKnowledgeStore, RetrievedItem
+from .page_images import text_needs_image
 from .page_index_store import PageIndexStore
 from .run_context import (
     get_run_id,
@@ -156,7 +158,9 @@ def _embed_query_for_floor(query: str, indexing_config: dict) -> tuple[list[floa
     from litellm import embedding as litellm_embedding
 
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    resp = litellm_embedding(model=embedding_model, input=query)
+    resp = litellm_embedding(
+        model=embedding_model, input=query, **run_key_kwargs(embedding_model)
+    )
     emb = resp.data[0]["embedding"]
     return emb, len(emb)
 
@@ -415,7 +419,9 @@ def _run_vector_search(
 
     embed_text = enriched_query or query
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    embedding_response = litellm_embedding(model=embedding_model, input=embed_text)
+    embedding_response = litellm_embedding(
+        model=embedding_model, input=embed_text, **run_key_kwargs(embedding_model)
+    )
     query_embedding = embedding_response.data[0]["embedding"]
 
     source_ids = kwargs.get("source_ids")
@@ -485,7 +491,9 @@ def _run_hybrid_search(
 
     embed_text = enriched_query or query
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    embedding_response = litellm_embedding(model=embedding_model, input=embed_text)
+    embedding_response = litellm_embedding(
+        model=embedding_model, input=embed_text, **run_key_kwargs(embedding_model)
+    )
     query_embedding = embedding_response.data[0]["embedding"]
 
     vector_weight = retrieval_config.get("vector_weight", HYBRID_DEFAULT_VECTOR_WEIGHT)
@@ -559,7 +567,9 @@ async def _arun_vector_search(
 
     embed_text = enriched_query or query
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    embedding_response = litellm_embedding(model=embedding_model, input=embed_text)
+    embedding_response = litellm_embedding(
+        model=embedding_model, input=embed_text, **run_key_kwargs(embedding_model)
+    )
     query_embedding = embedding_response.data[0]["embedding"]
 
     source_ids = kwargs.get("source_ids")
@@ -614,7 +624,9 @@ async def _arun_hybrid_search(
 
     embed_text = enriched_query or query
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    embedding_response = litellm_embedding(model=embedding_model, input=embed_text)
+    embedding_response = litellm_embedding(
+        model=embedding_model, input=embed_text, **run_key_kwargs(embedding_model)
+    )
     query_embedding = embedding_response.data[0]["embedding"]
 
     vector_weight = retrieval_config.get("vector_weight", HYBRID_DEFAULT_VECTOR_WEIGHT)
@@ -2518,6 +2530,21 @@ def _pages_for_item(item: RetrievedItem) -> set[int]:
     return set()
 
 
+def item_context_mode(item: RetrievedItem, per_kb_context_mode: dict[str, str] | None) -> str:
+    """How one item reaches the model: "text" or "image".
+
+    Socket: in an "auto" knowledge base each item decides for itself. An item
+    without page numbers stays text, because its images would be those of the
+    whole document.
+    """
+    mode = (per_kb_context_mode or {}).get(item.knowledge_base_id, "text")
+    if mode != "auto":
+        return mode
+    if _is_structural_item(item) or not _pages_for_item(item):
+        return "text"
+    return "image" if text_needs_image(item.text) else "text"
+
+
 def format_items_as_context(
     items: list[RetrievedItem],
     max_tokens: int | None = None,
@@ -2539,7 +2566,7 @@ def format_items_as_context(
         items: List of retrieved items
         max_tokens: Optional token limit (estimated at ~4 chars per token)
         include_source_info: Whether to include source metadata
-        per_kb_context_mode: Map of kb_id -> "text" or "image"
+        per_kb_context_mode: Map of kb_id -> "text", "image" or "auto"
         source_image_map: Map of source_id -> [{"page": N, "content": url_or_b64}, ...]
         image_delivery: "url" or "base64" (only used when context_mode="image")
         group_by_document: Group chunks under document headers (default True)
@@ -2561,7 +2588,7 @@ def format_items_as_context(
     # Determine if any KB uses image mode
     any_image_mode = False
     if per_kb_context_mode and source_image_map:
-        any_image_mode = "image" in per_kb_context_mode.values()
+        any_image_mode = bool({"image", "auto"} & set(per_kb_context_mode.values()))
 
     token_limit = max_tokens
     if citations_enabled and token_limit:
@@ -2576,6 +2603,20 @@ def format_items_as_context(
     # Track (source_id, page_number) pairs already included to skip
     # fully-overlapping items that would repeat the same page content.
     seen_pages: set[tuple[str | None, int]] = set()
+    # Socket: a page that was shown as an image is shown whole, but several chunks
+    # of one page carry different text. Such a chunk is only a repeat when its own
+    # text was already there; dropping it by page number lost what it said.
+    image_pages: set[tuple[str | None, int]] = set()
+    shown_texts: dict[str | None, list[str]] = {}
+
+    def _repeats(item: RetrievedItem, pages: list) -> bool:
+        if all((item.source_id, p) in image_pages for p in pages):
+            return True
+        return any(item.text.strip() in shown for shown in shown_texts.get(item.source_id, ()))
+
+    def _note_text(item: RetrievedItem) -> None:
+        shown_texts.setdefault(item.source_id, []).append(item.text)
+
 
     if any_image_mode:
         # Multimodal output path
@@ -2601,7 +2642,7 @@ def format_items_as_context(
                 estimated_tokens += header_tokens
 
                 for orig_idx, item in group_items:
-                    kb_mode = (per_kb_context_mode or {}).get(item.knowledge_base_id, "text")
+                    kb_mode = item_context_mode(item, per_kb_context_mode)
 
                     if (
                         kb_mode == "image"
@@ -2665,6 +2706,7 @@ def format_items_as_context(
                                         }
                                     )
                                 seen_pages.add((item.source_id, img.get("page")))
+                                image_pages.add((item.source_id, img.get("page")))
 
                             estimated_tokens += item_tokens
                             included_indices.add(orig_idx)
@@ -2694,6 +2736,7 @@ def format_items_as_context(
                                 budget_exhausted = True
                                 break
                             content_blocks.append({"type": "text", "text": item_text})
+                            _note_text(item)
                             for p in pages:
                                 seen_pages.add((item.source_id, p))
                             estimated_tokens += item_tokens
@@ -2707,11 +2750,12 @@ def format_items_as_context(
                         if chunk_ann:
                             label += f" [{chunk_ann}]"
 
-                        if item_pages and not new_pages:
+                        if item_pages and not new_pages and _repeats(item, item_pages):
                             # Fully overlapping — annotation only
                             item_text = f"{label} (content already shown above)"
                         else:
                             item_text = f"{label}\n  {item.text}"
+                            _note_text(item)
                             for p in item_pages:
                                 seen_pages.add((item.source_id, p))
 
@@ -2725,7 +2769,7 @@ def format_items_as_context(
         else:
             # Flat (ungrouped) multimodal path
             for i, item in enumerate(items):
-                kb_mode = (per_kb_context_mode or {}).get(item.knowledge_base_id, "text")
+                kb_mode = item_context_mode(item, per_kb_context_mode)
 
                 if (
                     kb_mode == "image"
@@ -2790,6 +2834,7 @@ def format_items_as_context(
                                     }
                                 )
                             seen_pages.add((item.source_id, img.get("page")))
+                            image_pages.add((item.source_id, img.get("page")))
 
                         estimated_tokens += item_tokens
                         included_indices.add(i)
@@ -2821,6 +2866,7 @@ def format_items_as_context(
                             )
                             break
                         content_blocks.append({"type": "text", "text": item_text})
+                        _note_text(item)
                         for p in pages:
                             seen_pages.add((item.source_id, p))
                         estimated_tokens += item_tokens
@@ -2830,7 +2876,7 @@ def format_items_as_context(
                     new_pages = [p for p in item_pages if (item.source_id, p) not in seen_pages]
                     annotation = _format_enrichment_annotation(item)
 
-                    if item_pages and not new_pages:
+                    if item_pages and not new_pages and _repeats(item, item_pages):
                         # Fully overlapping — annotation only
                         if include_source_info and item.source_id:
                             header = f"[{_label(i)}] (Source: {item.source_id})"
@@ -2851,6 +2897,7 @@ def format_items_as_context(
                             item_text = f"[{_label(i)}] [{annotation}]\n{item.text}"
                         else:
                             item_text = f"[{_label(i)}] {item.text}"
+                        _note_text(item)
                         for p in item_pages:
                             seen_pages.add((item.source_id, p))
 
@@ -2914,7 +2961,7 @@ def format_items_as_context(
                 new_pages = [p for p in item_pages if (item.source_id, p) not in seen_pages]
                 chunk_ann = _format_chunk_annotation(item)
 
-                if item_pages and not new_pages:
+                if item_pages and not new_pages and _repeats(item, item_pages):
                     # Fully overlapping — annotation only
                     if chunk_ann:
                         item_text = (
@@ -2927,6 +2974,7 @@ def format_items_as_context(
                         item_text = f"  [{_label(orig_idx)}] [{chunk_ann}]\n  {item.text}"
                     else:
                         item_text = f"  [{_label(orig_idx)}]\n  {item.text}"
+                    _note_text(item)
                     for p in item_pages:
                         seen_pages.add((item.source_id, p))
 
@@ -2949,7 +2997,7 @@ def format_items_as_context(
             new_pages = [p for p in item_pages if (item.source_id, p) not in seen_pages]
             annotation = _format_enrichment_annotation(item)
 
-            if item_pages and not new_pages:
+            if item_pages and not new_pages and _repeats(item, item_pages):
                 # Fully overlapping — annotation only
                 if include_source_info and item.source_id:
                     header = f"[{_label(i)}] (Source: {item.source_id})"
@@ -2970,6 +3018,7 @@ def format_items_as_context(
                     item_text = f"[{_label(i)}] [{annotation}]\n{item.text}"
                 else:
                     item_text = f"[{_label(i)}] {item.text}"
+                _note_text(item)
                 for p in item_pages:
                     seen_pages.add((item.source_id, p))
 

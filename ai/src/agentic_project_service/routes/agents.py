@@ -69,8 +69,8 @@ from ..services.context_handler import (
     strip_tool_call_images,
 )
 from ..services.citations import (
-    build_citation_instruction,
     build_citation_map,
+    citation_texts,
     parse_citations_from_response,
     persist_citations,
 )
@@ -81,6 +81,14 @@ from ..services.citation_registry import (
     track_tool_call_id,
 )
 from ..services.mcp_citations import citation_mapping_error
+from ..services.page_citations import add_pages
+from ..services.run_citations import (
+    CarryOver,
+    carry_over_agent_session,
+    citation_instruction,
+    finish as finish_citations,
+)
+from ..services.run_request import with_run_provider_keys
 from ..services.session import (
     SessionNotAccessible,
     build_messages_for_llm,
@@ -275,6 +283,7 @@ def _finish_run_in_background(
     started_at: datetime,
     reasoning_requested: bool,
     citation_map: dict | None = None,
+    citation_text_by_key: dict | None = None,
 ):
     """Consume remaining LLM chunks and persist the completed run in a background thread."""
     # Rebind run_id in the worker thread — ContextVar values do NOT propagate
@@ -309,6 +318,9 @@ def _finish_run_in_background(
                 if citation_map:
                     final_content, citations = parse_citations_from_response(
                         final_content, citation_map
+                    )
+                    citations = add_pages(
+                        db.session, final_content, citations, citation_text_by_key
                     )
 
                 run_status = (
@@ -1553,6 +1565,7 @@ def delete_session_for_agent(agent_id: str, session_id: str):
 @agents_bp.route("/<agent_id>/run", methods=["POST"])
 @require_user_auth
 @admit_run
+@with_run_provider_keys
 def run_agent(agent_id: str):
     """
     Run an agent (non-streaming).
@@ -1566,6 +1579,13 @@ def run_agent(agent_id: str):
     role sends it — this endpoint has no tool loop; use POST .../run/stream
     instead. An end user gets 403 for it first, as for the other fields only
     the service role may set.
+
+    Socket: `provider_keys` (optional, service role only): ``{openai?,
+    anthropic?, google?, openrouter?}``. The model calls of THIS run use them
+    in place of the project's saved keys. They are never stored or logged.
+    With `citations_enabled`, a citation of a paged document also has `page`,
+    `pages`, `page_exact` and `page_mentions` (services/page_citations.py), and
+    what the last answers of the session cited can be cited again.
     """
     data = request.get_json() or {}
     message = data.get("message")
@@ -1796,11 +1816,27 @@ def run_agent(agent_id: str):
         # Citation handling — build map and append instruction
         citations_enabled = data.get("citations_enabled", False)
         citation_map: dict = {}
+        citation_text_by_key: dict[str, str] = {}
 
-        if citations_enabled and retrieved_context_for_db:
-            citation_map = build_citation_map(retrieved_context_for_db)
+        if citations_enabled:
+            if retrieved_context_for_db:
+                citation_map = build_citation_map(retrieved_context_for_db)
+                citation_text_by_key = citation_texts(retrieved_context_for_db)
+            # Socket: what the last answers cited stays citable in this one.
+            carried = (
+                CarryOver()
+                if is_new_session
+                else carry_over_agent_session(db.session, db_session_uuid)
+            )
+            if carried:
+                carried.extend(citation_map)
+                session_history = load_session_history(
+                    db_session=db.session, db_session_uuid=db_session_uuid, carried=carried
+                )
             if citation_map:
-                full_system_prompt = full_system_prompt + "\n\n" + build_citation_instruction()
+                full_system_prompt = (
+                    full_system_prompt + "\n\n" + citation_instruction(carried=bool(carried))
+                )
 
         # Create the agentic Agent instance
         agent = Agent(
@@ -1828,6 +1864,7 @@ def run_agent(agent_id: str):
         citations: list[dict] = []
         if citation_map:
             final_content, citations = parse_citations_from_response(final_content, citation_map)
+            citations = add_pages(db.session, final_content, citations, citation_text_by_key)
 
         if output.status.value == "completed" and not output.content:
             logger.warning(
@@ -1957,6 +1994,7 @@ def run_agent(agent_id: str):
 @agents_bp.route("/<agent_id>/run/stream", methods=["POST"])
 @require_user_auth
 @admit_run
+@with_run_provider_keys
 def run_agent_stream(agent_id: str):
     """
     Stream an agent's response using Server-Sent Events (SSE).
@@ -2001,6 +2039,10 @@ def run_agent_stream(agent_id: str):
     `knowledge_bases`, `context_handler_id`, or by-reference `context_items`).
     An end user's JWT gets 403 for any of them, so an end user's run can only
     read the knowledge bases configured on the agent.
+
+    Socket: `provider_keys` and page citations as on POST .../run. An entry of
+    `runtime_knowledge_bases` may also carry `context_mode`: "text", "image",
+    or "auto", which sends the image of a page only when its text is not enough.
     """
     # Parse request
     data = request.get_json() or {}
@@ -2137,6 +2179,8 @@ def run_agent_stream(agent_id: str):
         content_chunks: list[str] = []
         query_enrichment: dict[str, Any] | None = None
         retrieved_context_for_db: list[dict] | None = None
+        citation_map: dict = {}
+        citation_text_by_key: dict[str, str] = {}
 
         # β streaming flag + content buffer + delta counter — initialized once
         # at request entry (issue #106 / Task 14, mirroring Task 13). The
@@ -2279,11 +2323,25 @@ def run_agent_stream(agent_id: str):
             # Citation handling — gate on context being available either from
             # pre-fetched context_items or from tool calls (e.g. knowledge_search).
             citations_enabled = data.get("citations_enabled", False)
-            citation_map: dict = {}
-            if citations_enabled and (retrieved_context_for_db or tools):
-                full_system_prompt = full_system_prompt + "\n\n" + build_citation_instruction()
+            # Socket: what the last answers cited stays citable in this one.
+            carried = (
+                carry_over_agent_session(db.session, db_session_uuid)
+                if citations_enabled and not is_new_session
+                else CarryOver()
+            )
+            citation_map = {}
+            if citations_enabled and (retrieved_context_for_db or tools or carried):
+                full_system_prompt = (
+                    full_system_prompt + "\n\n" + citation_instruction(carried=bool(carried))
+                )
                 if retrieved_context_for_db:
                     citation_map = build_citation_map(retrieved_context_for_db)
+                    citation_text_by_key = citation_texts(retrieved_context_for_db)
+                if carried and not tools:
+                    carried.extend(citation_map)
+                    session_history = load_session_history(
+                        db_session=db.session, db_session_uuid=db_session_uuid, carried=carried
+                    )
 
             # abort_event must be defined before any try/except so the
             # GeneratorExit handler can reference it regardless of code path
@@ -2316,6 +2374,13 @@ def run_agent_stream(agent_id: str):
                     seed_registry_from_retrieved_context(
                         citation_registry, retrieved_context_for_db
                     )
+                    if carried:
+                        carried.register(citation_registry)
+                        session_history = load_session_history(
+                            db_session=db.session,
+                            db_session_uuid=db_session_uuid,
+                            carried=carried,
+                        )
 
                 def _on_engine_event(event: dict) -> None:
                     track_tool_call_id(event)
@@ -2646,16 +2711,9 @@ def run_agent_stream(agent_id: str):
                 citations_for_run: list[dict] = []
                 citation_rows: list[dict] = []
                 if citation_registry is not None and len(citation_registry):
-                    _citation_map = citation_registry.citation_map()
-                    final_content, _used = parse_citations_from_response(
-                        final_content, _citation_map
+                    final_content, citations_for_run, citation_rows = finish_citations(
+                        db.session, final_content, citation_registry, carried
                     )
-                    _cited_keys = {c["key"] for c in _used}
-                    citation_rows = [
-                        {**unit, "cited": unit["key"] in _cited_keys}
-                        for unit in _citation_map.values()
-                    ]
-                    citations_for_run = [row for row in citation_rows if row["cited"]]
                 elif citations_enabled and final_retrieved_context:
                     _citation_map = build_citation_map(final_retrieved_context)
                     if _citation_map:
@@ -2911,6 +2969,7 @@ def run_agent_stream(agent_id: str):
                     _disconnect_ctx = contextvars.copy_context()
                     _finish_kwargs = {
                         "citation_map": citation_map if citation_map else None,
+                        "citation_text_by_key": citation_text_by_key,
                     }
                     _carry_on = run_life.carry_on()
                     t = threading.Thread(
@@ -2947,6 +3006,7 @@ def run_agent_stream(agent_id: str):
                 final_content, citations = parse_citations_from_response(
                     final_content, citation_map
                 )
+                citations = add_pages(db.session, final_content, citations, citation_text_by_key)
 
             # Terminal `chunk` carries full content (matches ReAct branch).
             if streaming_enabled and final_content:
@@ -3085,6 +3145,7 @@ def run_agent_stream(agent_id: str):
                 _predisconnect_ctx = contextvars.copy_context()
                 _predisconnect_kwargs = {
                     "citation_map": citation_map if citation_map else None,
+                    "citation_text_by_key": citation_text_by_key,
                 }
                 _carry_on = run_life.carry_on()
                 t = threading.Thread(

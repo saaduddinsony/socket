@@ -41,12 +41,16 @@ def check_model_available(model: str) -> None:
     from flask import abort
 
     from .ai_provider_keys_resolver import _BYOK_PROVIDER_ALIAS
+    from .run_provider_keys import get_run_provider_keys
 
     try:
         _, provider, _, _ = litellm.get_llm_provider(model)
     except Exception:
         provider = model.split("/")[0]
     byok_provider = _BYOK_PROVIDER_ALIAS.get(provider, provider)
+    # Socket: a key sent with this run covers its provider.
+    if byok_provider in get_run_provider_keys():
+        return
     # Mirror the before_request BYOK hook's swallow (services/billing_cloud/
     # adapter.py): a broken session (e.g. PendingRollbackError left by a prior
     # aborted handler) must degrade to "no BYOK key seen", NOT 500 the run entry.

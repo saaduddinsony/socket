@@ -204,6 +204,8 @@ _END_USER_FORBIDDEN_RUN_FIELDS = (
     "knowledge_bases",
     "runtime_knowledge_bases",
     "context_handler_id",
+    # Socket: the owner of a provider key can read every request made with it.
+    "provider_keys",
 )
 
 

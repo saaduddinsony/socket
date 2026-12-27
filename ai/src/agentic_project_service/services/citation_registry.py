@@ -43,6 +43,9 @@ class CitationUnit:
     knowledge_base_id: str | None = None
     text_excerpt: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
+    # Socket: the whole text the model saw, to find the page a mark points at.
+    # Never stored or sent; ``text_excerpt`` is what leaves the run.
+    text: str = field(default="", repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.kind not in _KINDS:
@@ -96,23 +99,30 @@ class CitationRegistry:
         """Every registered unit, keyed "1", "2", ... like ``build_citation_map``."""
         with self._lock:
             units = list(self._units)
-        return {
-            str(key): {
-                "key": str(key),
-                "kind": unit.kind,
-                "tool_name": unit.tool_name,
-                "call_id": unit.call_id,
-                "title": unit.title,
-                "url": unit.url,
-                "item_id": unit.item_id,
-                "source_id": unit.source_id,
-                "source_name": unit.source_name,
-                "knowledge_base_id": unit.knowledge_base_id,
-                "text_excerpt": unit.text_excerpt,
-                "meta": unit.meta,
-            }
-            for key, unit in enumerate(units, start=1)
-        }
+        return {str(key): unit_payload(key, unit) for key, unit in enumerate(units, start=1)}
+
+    def texts(self) -> dict[str, str]:
+        """Socket: the whole text of each unit that has one, by key."""
+        with self._lock:
+            units = list(self._units)
+        return {str(key): unit.text for key, unit in enumerate(units, start=1) if unit.text}
+
+
+def unit_payload(key: int, unit: CitationUnit) -> dict[str, Any]:
+    return {
+        "key": str(key),
+        "kind": unit.kind,
+        "tool_name": unit.tool_name,
+        "call_id": unit.call_id,
+        "title": unit.title,
+        "url": unit.url,
+        "item_id": unit.item_id,
+        "source_id": unit.source_id,
+        "source_name": unit.source_name,
+        "knowledge_base_id": unit.knowledge_base_id,
+        "text_excerpt": unit.text_excerpt,
+        "meta": unit.meta,
+    }
 
 
 citation_registry_var: contextvars.ContextVar[CitationRegistry | None] = contextvars.ContextVar(
@@ -160,6 +170,7 @@ def kb_chunk_unit_from_item(
         knowledge_base_id=item.knowledge_base_id,
         text_excerpt=(item.text or "")[:TEXT_EXCERPT_MAX_LEN],
         meta=meta,
+        text=item.text or "",
     )
 
 
@@ -176,6 +187,7 @@ def kb_chunk_unit_from_context(entry: dict[str, Any]) -> CitationUnit:
         knowledge_base_id=entry.get("knowledge_base_id"),
         text_excerpt=(entry.get("text") or "")[:TEXT_EXCERPT_MAX_LEN],
         meta=meta,
+        text=entry.get("text") or "",
     )
 
 

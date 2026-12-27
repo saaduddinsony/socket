@@ -27,11 +27,13 @@ from .knowledge_search import (
     _is_structural_item,
     _is_structural_meta,
     _pages_for_item,
+    item_context_mode,
     search_knowledge_base,
     search_knowledge_base_async,
     format_items_as_context,
 )
 from .base_vector_store import MAX_TOP_K
+from .page_images import CONTEXT_MODES
 from .knowledge_store import RetrievedItem
 from .storage import get_storage
 from ..strategies import get_default_retrieval_method
@@ -484,11 +486,11 @@ def _should_enrich_query(
     valid_kb_configs: list[dict[str, Any]],
     kb_retrieval_configs: dict[str, dict],
     kb_display: dict[str, dict[str, Any]],
-) -> tuple[bool, str | None]:
+) -> tuple[bool, str | None, str | None]:
     """Determine whether query enrichment should run for any KB.
 
-    Returns (should_enrich, model) where model is the first explicit
-    query_enrichment model found across KBs, or None for the default.
+    Returns (should_enrich, model, reasoning_effort) of the first knowledge base
+    that has it switched on; None stands for the default.
 
     Tree-search KBs are skipped (they use their own LLM-based selection).
     """
@@ -517,9 +519,11 @@ def _should_enrich_query(
         if isinstance(qe_cfg, dict) and qe_cfg.get("enabled"):
             if qe_cfg.get("model") and not enrichment_model:
                 enrichment_model = qe_cfg["model"]
-            return True, enrichment_model
+            # Socket: the effort saved with the knowledge base was read only when
+            # it was searched on its own page, not when an agent searched it.
+            return True, enrichment_model, qe_cfg.get("reasoning_effort")
 
-    return False, None
+    return False, None, None
 
 
 def _search_single_kb(
@@ -678,7 +682,7 @@ def execute_retrieval(
     pre_enriched_query: str | None = None
     pre_keyword_query: str | None = None
 
-    should_enrich, enrichment_model = _should_enrich_query(
+    should_enrich, enrichment_model, enrichment_effort = _should_enrich_query(
         valid_kb_configs,
         kb_retrieval_configs,
         kb_display,
@@ -693,6 +697,7 @@ def execute_retrieval(
             retrieval_method="hybrid",
             session_history=session_history,
             model=enrichment_model,
+            reasoning_effort=enrichment_effort,
         )
         pre_enriched_query = result["enriched_query"]
         pre_keyword_query = result["keyword_query"]
@@ -846,26 +851,29 @@ def execute_retrieval(
     for kb_id in kb_ids:
         ret_cfg = kb_retrieval_configs.get(kb_id, {})
         per_kb_context_mode[kb_id] = ret_cfg.get("context_mode", "text")
+    # Socket: a run may choose for a knowledge base it names itself.
+    for kb_config in valid_kb_configs:
+        if kb_config.get("context_mode") in CONTEXT_MODES:
+            per_kb_context_mode[str(kb_config["id"])] = kb_config["context_mode"]
 
     logger.info(
         "Context mode per KB: %s",
         {kb_id: mode for kb_id, mode in per_kb_context_mode.items()},
     )
 
-    any_image_mode = "image" in per_kb_context_mode.values()
+    image_items = [
+        item for item in all_items if item_context_mode(item, per_kb_context_mode) == "image"
+    ]
+    any_image_mode = "image" in per_kb_context_mode.values() or bool(image_items)
     logger.info("any_image_mode=%s", any_image_mode)
 
     source_image_map: dict[str, list[dict]] = {}
     image_delivery = get_setting("DEFAULT_IMAGE_DELIVERY")
     if any_image_mode:
-        # Only resolve for items from image-mode KBs
-        image_items = [
-            item for item in all_items if per_kb_context_mode.get(item.knowledge_base_id) == "image"
-        ]
         logger.info("Image mode active, resolving page images for %d items", len(image_items))
         # Use image_delivery from the first image-mode KB's config
         for kb_id, mode in per_kb_context_mode.items():
-            if mode == "image":
+            if mode in ("image", "auto"):
                 image_delivery = kb_retrieval_configs.get(kb_id, {}).get(
                     "image_delivery", get_setting("DEFAULT_IMAGE_DELIVERY")
                 )

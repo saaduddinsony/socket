@@ -10,6 +10,7 @@ import uuid
 from sqlalchemy import text
 
 from ..db import AI_SCHEMA
+from ..services.page_images import CONTEXT_MODES
 from ..services.settings_registry import SETTINGS_REGISTRY
 
 RUNTIME_KB_MAX_ENTRIES = 10
@@ -25,6 +26,8 @@ _ALLOWED_ENTRY_KEYS = {
     "source_ids",
     "max_context_tokens",
     "agent_ids",
+    # Socket: page text, page images, or images only where the text is not enough.
+    "context_mode",
 }
 
 # Bounds mirror the settings registry's KB_DEFAULT_MAX_CONTEXT_TOKENS
@@ -106,7 +109,9 @@ def validate_runtime_knowledge_bases(
             norm_id = _normalize_uuid(entry["id"])
         except (ValueError, AttributeError, TypeError):
             return [], f"invalid knowledge base id: {entry.get('id')!r}"
-        if norm_id in seen_ids:
+        # Socket: an orchestration may name one knowledge base more than once,
+        # for different agents with different filters (checked further down).
+        if norm_id in seen_ids and allowed_agent_ids is None:
             return [], f"duplicate knowledge base id: {norm_id}"
         seen_ids.add(norm_id)
 
@@ -132,6 +137,10 @@ def validate_runtime_knowledge_bases(
                     f"'similarity_threshold' must be a number between 0 and 1: "
                     f"{similarity_threshold!r}"
                 )
+
+        context_mode = entry.get("context_mode")
+        if context_mode is not None and context_mode not in CONTEXT_MODES:
+            return [], f"'context_mode' must be one of: {', '.join(CONTEXT_MODES)}"
 
         filter_metadata = entry.get("filter_metadata")
         if filter_metadata is not None and not isinstance(filter_metadata, dict):
@@ -178,7 +187,20 @@ def validate_runtime_knowledge_bases(
 
         normalized_entries.append(entry)
 
-    ids = [entry["id"] for entry in normalized_entries]
+    # One agent searches a knowledge base with one set of options, so entries for
+    # the same one must reach different agents. No agent_ids means every agent.
+    agents_by_kb: dict[str, list[set[str] | None]] = {}
+    for entry in normalized_entries:
+        agents = set(entry["agent_ids"]) if entry.get("agent_ids") else None
+        for other in agents_by_kb.get(entry["id"], []):
+            if agents is None or other is None or agents & other:
+                return [], (
+                    f"duplicate knowledge base id: {entry['id']} (name it more than once only "
+                    "with 'agent_ids' that do not overlap)"
+                )
+        agents_by_kb.setdefault(entry["id"], []).append(agents)
+
+    ids = list(agents_by_kb)
     rows = db_session.execute(
         text(f'SELECT id FROM "{ai_schema}".knowledge_bases WHERE id = ANY(:ids)'),
         {"ids": ids},

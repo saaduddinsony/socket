@@ -59,7 +59,11 @@ def _endpoint_for(provider: str, api_key: str) -> tuple[str | None, dict[str, st
             "anthropic-version": "2023-06-01",
         }
     if provider == "google":
-        return f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", {}
+        # Socket: in a header, not in the address. A connection error quotes the
+        # address, which would put the key in the log and in the answer.
+        return "https://generativelanguage.googleapis.com/v1beta/models", {
+            "x-goog-api-key": api_key
+        }
     if provider == "openrouter":
         return "https://openrouter.ai/api/v1/auth/key", {"Authorization": f"Bearer {api_key}"}
     # Unknown providers — no validator, treat as OK

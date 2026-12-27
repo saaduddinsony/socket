@@ -42,10 +42,21 @@ def test_grouped_text_uses_labels():
 
 def test_already_shown_annotation_uses_labels():
     content, _ = format_items_as_context(
-        [_item("a", "alpha", "s1", pages=[1]), _item("b", "alpha again", "s1", pages=[1])],
+        [_item("a", "alpha again", "s1", pages=[1]), _item("b", "alpha", "s1", pages=[1])],
         labels=[7, 9],
     )
     assert "  [9] [Page: 1] (content already shown above)" in content
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_two_chunks_of_one_page_keep_their_own_text(grouped):
+    content, _ = format_items_as_context(
+        [_item("a", "alpha", "s1", pages=[1]), _item("b", "beta", "s1", pages=[1])],
+        labels=[7, 9],
+        group_by_document=grouped,
+    )
+    assert "alpha" in content and "beta" in content
+    assert "already shown" not in content
 
 
 @pytest.mark.parametrize("grouped", [True, False])

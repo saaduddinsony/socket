@@ -45,6 +45,12 @@ def build_citation_map(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
     return citation_map
 
 
+def citation_texts(items: list[dict[str, Any]] | None) -> dict[str, str]:
+    """Socket: the whole text behind each key of :func:`build_citation_map`."""
+    units = [i for i in items or [] if i.get("_type") != "retrieval_diagnostics"]
+    return {str(seq): i["text"] for seq, i in enumerate(units, start=1) if i.get("text")}
+
+
 def build_citation_instruction() -> str:
     """Return the citation instruction to append to the system prompt."""
     return (

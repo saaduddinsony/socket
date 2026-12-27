@@ -10,6 +10,7 @@ import litellm
 from ..db import db
 from ..models.tenant import AIProviderKey
 from .encryption import decrypt_api_key
+from .run_provider_keys import get_run_provider_keys
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,14 @@ def get_user_provider_keys_with_dropped() -> tuple[dict[str, str], list[str]]:
                 exc,
             )
 
+    # Socket: keys sent with this run replace the saved ones, for this run only.
+    # A provider the run brings a key for is not "dropped", whatever became of
+    # its saved row.
+    run_keys = get_run_provider_keys()
+    if run_keys:
+        out = {**out, **run_keys}
+        dropped = [p for p in dropped if p not in run_keys]
+
     return out, dropped
 
 
@@ -161,6 +170,23 @@ def resolve_api_key_for_model(model: str, provider_keys: dict[str, str]) -> str 
     return (
         provider_keys.get(byok_key) or os.environ.get(_PROVIDER_ENV.get(provider, ""), "") or None
     )
+
+
+def run_key_kwargs(model: str) -> dict[str, str]:
+    """``api_key`` for a call that otherwise uses the server's own key.
+
+    Socket: a search inside a run embeds the question with the run's key when it
+    brought one for that provider. Without one the call is unchanged.
+    """
+    run_keys = get_run_provider_keys()
+    if not run_keys:
+        return {}
+    try:
+        _, provider, _, _ = litellm.get_llm_provider(model)
+    except Exception:
+        return {}
+    key = run_keys.get(_BYOK_PROVIDER_ALIAS.get(provider, provider))
+    return {"api_key": key} if key else {}
 
 
 def project_has_byok_for_model(model: str) -> bool:

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from ..db import AI_SCHEMA
 from ..models.tenant import AgentRunStatus
 from .context_handler import _resolve_image_refs
+from .page_citations import lift_pages
 
 logger = logging.getLogger(__name__)
 
@@ -548,6 +549,7 @@ def load_session_history(
     db_session: Session,
     db_session_uuid: str,
     limit: int | None = None,
+    carried=None,
 ) -> list[Message]:
     """Load conversation history from agent_runs for a session.
 
@@ -556,10 +558,11 @@ def load_session_history(
     all fields the prior dict-flatten implementation silently dropped.
 
     Citation markers are stripped from string content; everything else passes
-    through unmodified.
+    through unmodified. Socket: with ``carried`` (services/run_citations.py) the
+    markers of units that have a key in this run are rewritten to that key.
     """
     query = f"""
-        SELECT input_messages, output_messages
+        SELECT input_messages, output_messages, id
         FROM "{AI_SCHEMA}".agent_runs
         WHERE session_id = :session_id AND status = 'completed'
         ORDER BY created_at ASC
@@ -582,7 +585,11 @@ def load_session_history(
                 continue
             msg = Message.model_validate(raw)
             if isinstance(msg.content, str):
-                msg.content = strip_citation_markers(msg.content)
+                msg.content = (
+                    carried.rewrite(str(row[2]), msg.content)
+                    if carried
+                    else strip_citation_markers(msg.content)
+                )
             history.append(msg)
 
     return history
@@ -1407,6 +1414,7 @@ def fetch_citations_for_runs(
             "knowledge_base_id": str(row[12]) if row[12] else None,
             "cited": row[13],
         }
+        lift_pages(payload)
         citations_by_run.setdefault(run_id, []).append(payload)
     return citations_by_run
 

@@ -86,6 +86,11 @@ def create_app(testing: bool = False):
     """
     app = Flask(__name__)
 
+    # Socket: provider keys sent with one run never reach a log or a table.
+    from .services.run_request import install_redaction
+
+    install_redaction()
+
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
     # For development, allow all origins
