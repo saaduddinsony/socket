@@ -158,9 +158,7 @@ def _embed_query_for_floor(query: str, indexing_config: dict) -> tuple[list[floa
     from litellm import embedding as litellm_embedding
 
     embedding_model = indexing_config.get("embedding_model", CHUNK_EMBED_EMBEDDING_MODEL)
-    resp = litellm_embedding(
-        model=embedding_model, input=query, **run_key_kwargs(embedding_model)
-    )
+    resp = litellm_embedding(model=embedding_model, input=query, **run_key_kwargs(embedding_model))
     emb = resp.data[0]["embedding"]
     return emb, len(emb)
 
@@ -2617,7 +2615,6 @@ def format_items_as_context(
     def _note_text(item: RetrievedItem) -> None:
         shown_texts.setdefault(item.source_id, []).append(item.text)
 
-
     if any_image_mode:
         # Multimodal output path
         content_blocks: list[dict] = []
@@ -2884,7 +2881,9 @@ def format_items_as_context(
                                 header += f" [{annotation}]"
                             item_text = f"{header} (content already shown above)"
                         elif annotation:
-                            item_text = f"[{_label(i)}] [{annotation}] (content already shown above)"
+                            item_text = (
+                                f"[{_label(i)}] [{annotation}] (content already shown above)"
+                            )
                         else:
                             item_text = f"[{_label(i)}] (content already shown above)"
                     else:

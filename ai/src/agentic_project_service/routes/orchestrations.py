@@ -75,7 +75,7 @@ from ..services.session import (
     persist_agent_run,
     session_id_error,
 )
-from ..services.sub_agents import is_member_event
+from ..services.sub_agents import is_member_event, merge_instruction, sign_event
 from ..services.tool_caller import ToolCaller
 from ..services.tool_registry import supervisor_tool_error
 from ._runtime_kb import validate_runtime_knowledge_bases
@@ -1023,9 +1023,7 @@ def get_orchestration_session_messages(orch_id: str, session_id: str):
                         {"role": msg.get("role", "user"), "content": msg.get("content", "")}
                     )
 
-        run_events = (
-            without_citations_event(run.events) if isinstance(run.events, list) else []
-        )
+        run_events = without_citations_event(run.events) if isinstance(run.events, list) else []
 
         # Tool calls for this orchestration run, in (agent_run.created_at,
         # tool_call_events.step) order — matches event ordering inside
@@ -1295,7 +1293,9 @@ def run_orchestration_stream(orch_id: str):
             )
             citation_registry: CitationRegistry | None = None
             if citations_enabled:
-                citation_registry = CitationRegistry(on_register=event_queue.put)
+                citation_registry = CitationRegistry(
+                    on_register=lambda event: event_queue.put(sign_event(event))
+                )
                 carried.register(citation_registry)
 
             hooks = load_hooks_for_orchestration(orch_id)
@@ -1489,6 +1489,9 @@ def run_orchestration_stream(orch_id: str):
                 # line 132: retry must collide on UNIQUE(org_id, idem_key).
                 _orch_run_id_token = set_run_id(run_id)
                 _citations_token = citation_registry_var.set(citation_registry)
+                if citation_registry is not None:
+                    # This thread has a context of its own, so nothing to undo.
+                    merge_instruction.set(citation_instruction(supervisor=True))
                 try:
                     with billing.llm_call_scope():
                         output = orchestration.run(
@@ -1623,9 +1626,7 @@ def run_orchestration_stream(orch_id: str):
                     db.session, final_content, citation_registry, carried
                 )
                 if run_citation_list:
-                    events_for_db.append(
-                        {"type": CITATIONS_EVENT, "citations": run_citation_list}
-                    )
+                    events_for_db.append({"type": CITATIONS_EVENT, "citations": run_citation_list})
 
             # Terminal chunk
             # `is not None`, not truthiness: a PreResponse hook may redact the

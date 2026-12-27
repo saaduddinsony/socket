@@ -72,3 +72,31 @@ def test_entries_without_agent_ids_are_unchanged():
 def test_a_null_agent_ids_is_absent_and_dropped():
     configs, err = validate_runtime_knowledge_bases(_body({"id": KB, "agent_ids": None}), _db([KB]))
     assert err is None and configs == [{"id": KB}]
+
+
+def _all(entries):
+    return validate_runtime_knowledge_bases(
+        {"runtime_knowledge_bases": entries}, _db([KB]), allowed_agent_ids={A1, A2}
+    )
+
+
+def test_one_knowledge_base_twice_for_different_agents():
+    entries, error = _all(
+        [{"id": KB, "agent_ids": [A1], "top_k": 3}, {"id": KB, "agent_ids": [A2]}]
+    )
+    assert error is None and len(entries) == 2
+
+
+@pytest.mark.parametrize("second", [{}, {"agent_ids": None}, {"agent_ids": "both"}])
+def test_one_agent_never_gets_a_knowledge_base_twice(second):
+    if second.get("agent_ids") == "both":
+        second = {"agent_ids": [A1, A2]}
+    _, error = _all([{"id": KB, "agent_ids": [A1]}, {"id": KB, **second}])
+    assert "duplicate knowledge base id" in error
+
+
+def test_the_context_mode_of_a_all():
+    for mode in ("text", "image", "auto"):
+        entries, error = _all([{"id": KB, "context_mode": mode}])
+        assert error is None and entries[0]["context_mode"] == mode
+    assert "context_mode" in _all([{"id": KB, "context_mode": "video"}])[1]

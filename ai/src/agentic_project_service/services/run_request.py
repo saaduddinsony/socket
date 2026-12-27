@@ -114,9 +114,7 @@ def _install_log_redaction() -> None:
                 message = str(record.msg)
             record.msg, record.args = redact(message, keys), None
             if record.exc_info and record.exc_info[0]:
-                record.exc_text = redact(
-                    logging.Formatter().formatException(record.exc_info), keys
-                )
+                record.exc_text = redact(logging.Formatter().formatException(record.exc_info), keys)
                 # Handlers that format the exception again would print it as it is.
                 record.exc_info = None
         return record

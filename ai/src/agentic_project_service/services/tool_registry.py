@@ -996,6 +996,8 @@ def supervisor_tool_error(config) -> str | None:
         # is never read is worse than none.
         return "a supervisor's tool takes no 'rules'; use a hook of the orchestration"
     if name:
+        if not isinstance(name, str) or len(name) > 100:
+            return "unknown built-in tool"
         if name in SUPERVISOR_REFUSED_TOOLS:
             return f"{name} works only for an agent; add an agent that has it"
         if name not in _BUILTIN_DEFS:

@@ -10,6 +10,7 @@ answers the same way, so a test can check the whole path from upload to answer:
 * ``/v1/chat/completions``, streamed or not:
   - with ``delegate_to_*`` tools and no result yet, it asks every specialist;
   - with ``knowledge_search`` and no result yet, it searches for the question;
+  - "use <tool> <JSON arguments>" in the question makes it call that tool;
   - otherwise it answers with the sentences of its context that share the most
     words with the question, each with the citation key of the text it is from.
 * ``/seen``: the model, tools and provider key of every request so far.
@@ -26,8 +27,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DIMENSIONS = 1536
-_COMMON = set("a an and are as at be by for from has have how in is it its of on or that the to was "
-              "were what when where which who will with you your does do did much many".split())
+_COMMON = set(
+    "a an and are as at be by for from has have how in is it its of on or that the to was "
+    "were what when where which who will with you your does do did much many".split()
+)
 _SEEN: list[dict] = []
 _LOCK = threading.Lock()
 
@@ -68,7 +71,7 @@ def cited_sentences(context: str, question: str) -> list[str]:
                 mark = keys or (f"[{label.group(1)}]" if label else "")
                 found.append((shared, len(found), f"{plain} {mark}.".replace(" .", ".")))
     found.sort(key=lambda entry: (-entry[0], entry[1]))
-    best = [text for shared, _, text in found if shared >= max(1, found[0][0] - 1)] if found else []
+    best = [text for shared, _, text in found if shared > found[0][0] / 2] if found else []
     return list(dict.fromkeys(best))[:4]
 
 
@@ -78,6 +81,12 @@ def answer(body: dict) -> dict:
     last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
     question = as_text(messages[last_user].get("content")) if messages else ""
     results = [as_text(m.get("content")) for m in messages[last_user:] if m.get("role") == "tool"]
+    if "Synthesize these into" in question:
+        # Joining answers: the marks stay only if the instructions speak of them.
+        told = "citation" in as_text(messages[0].get("content")).lower()
+        lines = [line for line in question.splitlines() if re.search(r"\[\d+\]", line)]
+        joined = "\n".join(lines) if told else re.sub(r" ?\[\d+\]", "", "\n".join(lines))
+        return {"role": "assistant", "content": joined or "Nothing to join."}
     if not results:
         calls = []
         for name in tools:
@@ -85,6 +94,8 @@ def answer(body: dict) -> dict:
                 calls.append((name, {"task": question}))
             elif name == "knowledge_search":
                 calls.append((name, {"query": question}))
+            elif f"use {name}" in question:
+                calls.append((name, json.loads(question.partition(f"use {name} ")[2] or "{}")))
         if calls:
             return {
                 "role": "assistant",
@@ -99,9 +110,12 @@ def answer(body: dict) -> dict:
                 ],
             }
     earlier = [as_text(m.get("content")) for m in messages if m.get("role") == "system"]
-    replayed = [as_text(m.get("content")) for m in messages[:last_user] if m.get("role") == "assistant"]
-    context = "\n".join(results) or "\n".join(earlier + replayed)
-    sentences = cited_sentences(context, question)
+    replayed = [
+        as_text(m.get("content")) for m in messages[:last_user] if m.get("role") == "assistant"
+    ]
+    sentences = cited_sentences("\n".join(results), question) or cited_sentences(
+        "\n".join(earlier + replayed), question
+    )
     return {
         "role": "assistant",
         "content": "\n".join(sentences) or "I found nothing about that.",
@@ -168,7 +182,9 @@ class Handler(BaseHTTPRequestHandler):
         base = {"id": "chatcmpl-stand-in", "created": 1, "model": body.get("model")}
         if not body.get("stream"):
             choice = {"index": 0, "message": message, "finish_reason": reason}
-            self.reply(200, {**base, "object": "chat.completion", "choices": [choice], "usage": usage})
+            self.reply(
+                200, {**base, "object": "chat.completion", "choices": [choice], "usage": usage}
+            )
             return
         chunks = [{"role": "assistant", "content": ""}]
         chunks += [{"content": piece} for piece in re.findall(r"\S+\s*", message["content"] or "")]

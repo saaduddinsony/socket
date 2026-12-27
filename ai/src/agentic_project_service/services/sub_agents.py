@@ -15,17 +15,26 @@ itself. ``SubAgent`` fills in what the call leaves out:
 
 from __future__ import annotations
 
+import contextvars
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 from agentic import Agent
+from agentic.orchestration import strategies
 
 from .run_registry import register_run, unregister_run
 
 # The engines' own limit when neither the agent nor its place in the
 # orchestration sets one.
 DEFAULT_MAX_STEPS = 10
+
+
+# Who is at work, for events that do not come from the agent's own loop (a tool
+# registering a citation).
+_member: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "orchestration_member", default=None
+)
 
 
 class SubAgent(Agent):
@@ -74,6 +83,7 @@ class SubAgent(Agent):
         )
         if waits_for_approval:
             register_run(context.execution_id, context, owner_user_id=self._owner_user_id)
+        token = _member.set(_signature(self, context.execution_id) if context is not None else None)
         try:
             return super().run(
                 input,
@@ -84,6 +94,7 @@ class SubAgent(Agent):
                 **kwargs,
             )
         finally:
+            _member.reset(token)
             if waits_for_approval:
                 unregister_run(context.execution_id)
 
@@ -94,13 +105,39 @@ def _signed(on_event: Callable[[dict], None] | None, agent: SubAgent, run_id: st
 
     def forward(event: dict) -> None:
         # A new dict: the engine keeps the event itself for the member's own run.
-        on_event(
-            {**event, "agent_id": agent.agent_id, "agent_name": agent.name, "run_id": run_id}
-        )
+        on_event({**event, **_signature(agent, run_id)})
 
     return forward
+
+
+def _signature(agent: SubAgent, run_id: str) -> dict[str, str]:
+    return {"agent_id": agent.agent_id, "agent_name": agent.name, "run_id": run_id}
+
+
+def sign_event(event: dict) -> dict:
+    """The event with the member at work, if one is."""
+    return {**event, **(_member.get() or {})}
 
 
 def is_member_event(event: dict) -> bool:
     """Whether a member caused this event, not the orchestration itself."""
     return bool(event.get("agent_id"))
+
+
+# What the agent that joins the answers of parallel members is told on top of the
+# engine's fixed prompt. The engine makes that agent itself and offers no other
+# way in, so its ``Agent`` is replaced by one that reads this.
+merge_instruction: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "merge_instruction", default=None
+)
+
+
+class _EngineAgent(Agent):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        extra = merge_instruction.get()
+        if extra and str(kwargs.get("name") or "").endswith("_merger"):
+            kwargs["system_prompt"] = f"{kwargs.get('system_prompt') or ''}\n\n{extra}".strip()
+        super().__init__(*args, **kwargs)
+
+
+strategies.Agent = _EngineAgent
