@@ -65,6 +65,59 @@ answer=$(studio POST /api/self-hosted/sign-in "$login")
 answer=$(studio GET /api/platform/projects)
 [ "$(status_of "$answer")" = 200 ] || fail "project list answered $(status_of "$answer") after sign-in"
 
+step "A second server joins over the encrypted link"
+# The second server is a container on this machine. It calls the gateway the way a
+# server elsewhere would, by the gateway's name on the Docker network.
+network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' default-kong | awk '{print $1}')
+docker rm -f socket-node >/dev/null 2>&1 || true
+docker volume rm socket-node >/dev/null 2>&1 || true
+answer=$(studio POST /api/self-hosted/servers '{"name":"Stack check server","location":"Frankfurt, Germany","coordinates":"50.11,8.68","hub":"http://default-kong:8000"}')
+[ "$(status_of "$answer")" = 201 ] || fail "adding a server answered $(status_of "$answer"): $(body_of "$answer")"
+server=$(body_of "$answer" | json "d['server']['id']")
+command=$(body_of "$answer" | json "d['command']")
+[[ $command == "docker run -d --name socket-node "* ]] || fail "unexpected join command"
+# Exactly the command the dashboard shows, plus the network that makes this machine's gateway reachable
+eval "${command/docker run -d/docker run -d --network $network}" >/dev/null
+for attempt in $(seq 30); do
+  listed=$(body_of "$(studio GET /api/self-hosted/servers)")
+  state=$(json "next((s['state'] for s in d['servers'] if s['id'] == '$server'), 'missing')" <<<"$listed")
+  health=$(json "next((bool(s['health']) for s in d['servers'] if s['id'] == '$server'), False)" <<<"$listed")
+  [ "$state" = connected ] && [ "$health" = True ] && break
+  [ "$attempt" -lt 30 ] || { docker logs --tail 20 socket-node; docker logs --tail 20 default-cluster; fail "the server is $state after a minute"; }
+  sleep 2
+done
+json "next('%s: %s, %s cores, %s MB memory, %s ms away' % (s['name'], s['health']['arch'], s['health']['cpu']['cores'], s['health']['memory']['total'] // 1048576, s['delayMs']) for s in d['servers'] if s['id'] == '$server')" <<<"$listed"
+[ "$(json "d['servers'][0]['role']" <<<"$listed")" = main ] || fail "the main server is not listed first"
+[ "$(json "next(s['health']['docker'] is not None for s in d['servers'] if s['id'] == '$server')" <<<"$listed")" = True ] ||
+  fail "the joined server did not report its Docker version"
+
+step "The link refuses everyone without a key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/socket-link/v1")
+[ "$code" = 404 ] || fail "a plain request to the link answered $code"
+# Anything below the link's address is not the link: it lands on the dashboard, which asks for a login
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/socket-link/v1/servers")
+[ "$code" = 401 ] || [ "$code" = 404 ] || fail "the control door answered through the gateway ($code)"
+# The join token was used up: the same command on another machine gets nothing
+docker run --rm --network "$network" --user root -e SOCKET_HUB=http://default-kong:8000 \
+  -e SOCKET_JOIN_TOKEN="$(sed -n 's/.*SOCKET_JOIN_TOKEN=\([^ ]*\).*/\1/p' <<<"$command")" \
+  -e SOCKET_NODE_DATA=/tmp/second --entrypoint timeout \
+  "$(docker inspect -f '{{.Config.Image}}' socket-node)" 25 node apps/studio/cluster/node.mjs >"$work/second.log" 2>&1 || true
+grep -q "did not accept the join token" "$work/second.log" || { cat "$work/second.log"; fail "a used join token was not refused"; }
+echo "plain requests, the control door and a used token are refused"
+
+step "A removed server loses its link at once"
+answer=$(studio DELETE "/api/self-hosted/servers/$server")
+[ "$(status_of "$answer")" = 200 ] || fail "removing the server answered $(status_of "$answer")"
+for attempt in $(seq 45); do
+  docker logs socket-node 2>&1 | grep -q "did not accept this server" && break
+  [ "$attempt" -lt 45 ] || { docker logs --tail 20 socket-node; fail "the removed server was not refused"; }
+  sleep 2
+done
+[ "$(body_of "$(studio GET /api/self-hosted/servers)" | json "len(d['servers'])")" = 1 ] || fail "the removed server is still listed"
+docker rm -f socket-node >/dev/null
+docker volume rm socket-node >/dev/null
+echo "removed and refused"
+
 step "The default project's API answers with its key"
 anon=$(env_value ANON_KEY)
 for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do

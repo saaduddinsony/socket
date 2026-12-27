@@ -177,7 +177,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "6"
+      KONG_CONFIG_REVISION: "7"
     # The prometheus plugin is added here and not in kong.yml, because Kong does
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
@@ -247,6 +247,10 @@ services:
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
+      # Joined servers: the service that holds their links, and the image a new server runs.
+      # The image is this release's, so every server of one Socket runs the same version.
+      SOCKET_CLUSTER_URL: http://default-cluster:3004
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.1}
       # Updates: Studio asks the release source for the newest version (no data about this
       # server is sent). false turns the check off; the button then installs nothing.
       SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
@@ -409,6 +413,34 @@ services:
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+
+  # Links to joined servers. Other servers dial in through the gateway (/socket-link/v1)
+  # and must prove a key before anything is accepted. This service has no access to Docker
+  # and none to the database; Studio is the only caller of its control port, which is not
+  # routed through the gateway. The master secret and the server list live in its volume.
+  cluster:
+    container_name: default-cluster
+    restart: unless-stopped
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.9.1}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    command: ["node", "apps/studio/cluster/hub.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3004/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+    volumes:
+      - cluster-data:/app/cluster-data
 
   auth:
     container_name: default-auth
@@ -1089,6 +1121,10 @@ volumes:
   # on one server need different names: set SOCKET_STORAGE_VOLUME in .env.
   storage-data:
     name: ${SOCKET_STORAGE_VOLUME:-socket-storage}
+  # The keys and the list of joined servers. A fixed name for the same reason: a
+  # redeploy or a renamed app must find them again, or every server has to join anew.
+  cluster-data:
+    name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
 
 networks:
   default:

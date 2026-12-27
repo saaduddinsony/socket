@@ -57,12 +57,13 @@
 
 ## 3. Stack Architecture
 
-### The 13 Docker Services (`docker-compose.yml`)
+### The 14 Docker Services (`docker-compose.yml`)
 
 | Service | Pinned Image | Role |
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
 | `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
+| `cluster` | same image as `studio` | Links to joined servers. Reached through Kong at `/socket-link/v1`; accepts a link only from a server that proves a key. No access to Docker or the database |
 | `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
 | `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | Background worker (ingestion, chunking, embeddings) |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
@@ -75,7 +76,7 @@
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
 | `db` | `supabase/postgres:15.8.1.085` | PostgreSQL 15 with `pgvector` and `_socket_metadata` |
 
-**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `socket-cluster` (keys and list of joined servers; fixed name, `SOCKET_CLUSTER_VOLUME`).
 
 ### The 16 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
@@ -176,6 +177,18 @@ The rule: a control that does not do its work is left out, or the page says what
 - **Team invitations**: the dashboard has one shared login, so the Team page explains that instead of offering invitations. The invitation tables and API remain for the per-member login.
 - **Realtime settings**: shown read-only with a note (values are set in `docker-compose.yml`).
 - Tests: `tests/pages/honest-pages.test.tsx`, `tests/pages/api/honest-pages/`.
+
+### Several Servers as One Socket (step 1 of 4)
+- **Goal**: one main server plus joined servers in any region, run from one dashboard. Steps: 1 join and health (built), 2 place a project's stack on a chosen server, 3 read copy of a project's database in another region, 4 move a project and fail over by hand. A PostgreSQL database has one writer, so writes never spread across regions, and failover is never automatic (split brain).
+- **What the user sees**: Settings → Servers (`pages/org/[slug]/servers.tsx`, `components/interfaces/Organization/Servers/`). "Add server" gives one `docker run` command that works once, for 30 minutes. API: `pages/api/self-hosted/servers/`, logic in `lib/api/self-hosted/cluster.ts`. `GET /api/self-hosted/servers` lists every server, the main one first, with measured health, location and delay; the project home's cards and map can read it.
+- **Code**: `frontend/apps/studio/cluster/`, plain Node with no dependencies. `hub.mjs` is the `cluster` service, `node.mjs` the agent a joined server runs (container `socket-node`, volume `socket-node`), `link.mjs` the protected link, `ws.mjs` a small WebSocket, `state.mjs` the server list, `host.mjs` the health readings, `replace.mjs` how a joined server moves to another version.
+- **The link**: the joined server dials out to the main server's normal address (`/socket-link/v1`), so it opens no port. Inside the WebSocket runs TLS 1.2 with a pre-shared key (`ECDHE-PSK-CHACHA20-POLY1305`: both sides prove the key, forward secrecy), and inside that HTTP/2 with the main server as the client. The link is safe on plain HTTP and behind any proxy. HTTP/2 goes through `plainStream()`, because Node's HTTP/2 stalls on a TLS socket that runs over a JavaScript stream.
+- **Keys**: a master secret in the `socket-cluster` volume. A server's join key and link key are derived from it (HMAC of purpose, server id and a counter) and are stored nowhere. Nothing about joined servers is in the database, so SQL access cannot read a key or add a server. Removing a server, or "Connect again", makes its old key useless at once.
+- **What a joined server accepts**: `GET /status` and `POST /update {version}`, nothing else. It never runs text as a command. For an update the main server names a version only; the image is the one the server already runs. A helper container swaps the agent and puts the old one back if the new one does not stay up. Joined servers follow the main server's version by themselves (tried once an hour per version).
+- **Two doors**: the cluster service listens on 3003 for links (through Kong, rate limited) and on 3004 for Studio (internal network, token from `JWT_SECRET` and `DASHBOARD_PASSWORD`). Kong never routes 3004.
+- **Not the base**: `gateways/compute/socket-worker.sh` and the `compute_*` tables stay a task runner for hosts without Docker. The worker runs shell text from the main server, sends its token in every request and cannot check who it talks to.
+- **Limits today**: a joined server only reports health; projects and data stay on the main server until step 2. The agent holds Docker's socket (it will start project stacks, and it updates itself), so whoever controls the main server controls the joined servers. Lost `socket-cluster` volume: every server joins again.
+- **Tests**: `cluster/cluster.test.mjs` (vitest), `cluster/link.e2e.mjs` (`node --test`, real sockets; also run by `tests/test_cluster_wiring.py`), `lib/api/self-hosted/cluster.test.ts`.
 
 ### Verified Live Audit Status
 Visually verified in Chrome on a live production Dokploy deployment with **0 console errors and 0 network errors** across:

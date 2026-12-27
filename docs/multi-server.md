@@ -1,0 +1,88 @@
+# Several servers as one Socket
+
+Socket can run on more than one server. One is the **main server**: it has the dashboard,
+the sign-in and the list of everything. The others are **joined servers**, in any region,
+on ARM or Intel/AMD.
+
+This is being built in four steps. **Step 1 is in this release.**
+
+| Step | What you can do |
+| --- | --- |
+| 1. Join (built) | Join a server with one command. See every server's health, location, processor type, version and measured delay in one place. Joined servers follow the main server's version. |
+| 2. Place | Create a project on a chosen server, so its database, Auth, API and files run in that region. |
+| 3. Read copy | Give a project's database a live copy on another server, with its real delay shown. |
+| 4. Move and fail over | Move a project between servers. Switch to a copy, by hand, when a server is lost. |
+
+Until step 2, a joined server reports its health and nothing else. Projects and their data
+stay on the main server.
+
+## What "one Socket" means
+
+- One dashboard and one sign-in for every server.
+- More servers hold more projects, and each project can run close to its users.
+- A lost server does not take the other servers' projects with it.
+
+What it does not mean: a PostgreSQL database has one place where writes happen. Writes to
+one project do not spread across regions, and two servers do not make one project faster.
+A copy in another region is a little behind the writer. Socket never switches a database's
+writer by itself, because a wrong guess loses data.
+
+## Join a server
+
+You need a second machine with Docker and a way out to the internet. No port has to be
+opened on it.
+
+1. In the dashboard open **Settings → Servers** and choose **Add server**.
+2. Give it a name, and where it is if you want it on the map.
+3. Check the address of this server. It must be the address your apps use to reach Socket,
+   not `localhost`.
+4. Copy the command and run it on the new server. It works once and for 30 minutes.
+
+The server appears as connected within a few seconds.
+
+To remove a server, use the bin on its card, then run `docker rm -f socket-node` on that
+server. Its key stops working the moment you remove it.
+
+If a server shows **Out of contact**, it reconnects by itself when it can reach the main
+server again. **Connect again** gives a new command for a server that lost its volume.
+
+## How the link is protected
+
+- The joined server calls the main server at its normal address, path `/socket-link/v1`.
+  The main server never has to reach in.
+- Inside that connection runs a second layer of encryption (TLS with a key only these two
+  servers hold, and a fresh key exchange per connection). The link stays private on plain
+  HTTP and behind a proxy or CDN.
+- Each server has its own key. Keys are derived from a master secret that lives in the
+  `socket-cluster` Docker volume. They are not in the database.
+- A joined server answers two requests: report health, and move to a version number. It
+  never runs text it is sent as a command, and it only ever pulls the image it already runs.
+- The service that accepts links has no access to Docker and none to the database.
+
+What stays true: the main server directs the joined servers, and the agent on a joined
+server holds Docker's socket. Whoever takes over the main server controls the joined
+servers. Protect the dashboard login accordingly.
+
+## Updates, redeploys and backups
+
+- Update the main server as usual (Settings → Updates). Joined servers then move to the
+  same version by themselves. If one cannot, its card says why.
+- The `socket-cluster` volume has a fixed name, so a redeploy keeps the server list. If
+  that volume is lost, every server has to join again.
+- A joined server is one container (`socket-node`) and one volume (`socket-node`), outside
+  Dokploy, Coolify or OpenShip.
+
+## Settings
+
+| Setting | Where | Meaning |
+| --- | --- | --- |
+| `SOCKET_CLUSTER_VOLUME` | main server `.env` | Name of the volume with the keys and the server list. Default `socket-cluster`. |
+| `SOCKET_SERVER_LOCATION`, `SOCKET_SERVER_COORDINATES` | main server `.env` | Where the main server is, for its card and the map. |
+| `SOCKET_HUB` | joined server, set by the command | The main server's address. |
+| `SOCKET_JOIN_TOKEN` | joined server, set by the command | Used once, to join. |
+
+## The older compute worker
+
+`gateways/compute/socket-worker.sh` is a separate, older feature: a task runner for hosts
+without Docker. It runs shell commands sent from the dashboard. It is not used for joined
+servers.

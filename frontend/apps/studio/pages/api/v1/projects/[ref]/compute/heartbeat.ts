@@ -54,7 +54,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ip_address: ip || '',
     })
 
-    const tasks = await pullPendingComputeTasks(node_id)
+    const tasks = await pullPendingComputeTasks(String(node_id), String(auth_token))
 
     return res.status(200).json({
       success: true,

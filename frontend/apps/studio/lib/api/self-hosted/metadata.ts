@@ -2859,7 +2859,8 @@ export async function registerSocketComputeNode(
   role: string = 'worker'
 ): Promise<SocketComputeNode> {
   await ensureMetadataSchema()
-  const token = `sk_cluster_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  // The token lets a worker receive commands, so it must not be guessable
+  const token = `sk_cluster_${crypto.randomBytes(24).toString('hex')}`
   const nodeId = `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 
   const { data, error } = await executeQuery<SocketComputeNode>({
@@ -2938,7 +2939,9 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
         os_info = COALESCE(EXCLUDED.os_info, _socket_metadata.compute_nodes.os_info),
         ip_address = COALESCE(EXCLUDED.ip_address, _socket_metadata.compute_nodes.ip_address),
         status = 'online',
-        last_heartbeat = NOW();
+        last_heartbeat = NOW()
+      -- One worker's token cannot overwrite another worker's row
+      WHERE _socket_metadata.compute_nodes.auth_token = EXCLUDED.auth_token;
     `,
     parameters: [
       heartbeat.node_id,
@@ -3034,7 +3037,14 @@ export async function getSocketComputeTasks(projectRef: string): Promise<SocketC
   return data
 }
 
-export async function pullPendingComputeTasks(nodeId: string): Promise<SocketComputeTask[]> {
+/**
+ * Hands a worker its pending tasks. Tasks addressed to a node go only to the holder of
+ * that node's token, so one worker cannot collect another worker's commands.
+ */
+export async function pullPendingComputeTasks(
+  nodeId: string,
+  authToken: string
+): Promise<SocketComputeTask[]> {
   await ensureMetadataSchema()
   const { data } = await executeQuery<SocketComputeTask>({
     query: `
@@ -3046,9 +3056,13 @@ export async function pullPendingComputeTasks(nodeId: string): Promise<SocketCom
         ORDER BY id ASC
         LIMIT 5
       )
+      AND EXISTS (
+        SELECT 1 FROM _socket_metadata.compute_nodes n
+        WHERE n.node_id = $1 AND n.auth_token = $2
+      )
       RETURNING *
     `,
-    parameters: [nodeId],
+    parameters: [nodeId, authToken],
   })
   return data || []
 }

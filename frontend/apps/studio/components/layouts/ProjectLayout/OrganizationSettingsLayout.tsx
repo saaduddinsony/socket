@@ -21,9 +21,14 @@ interface OrganizationSettingsSectionsProps extends OrganizationSettingsMenuItem
 
 export const normalizeOrganizationSettingsPath = (path: string) => path.split('#')[0]
 
-/** A self-hosted server is updated from its own dashboard. */
+/** A self-hosted Socket is updated, and gets more servers, from its own dashboard. */
 const selfHostedLinks = (slug?: string) =>
-  IS_PLATFORM ? [] : [{ key: 'updates', label: 'Updates', href: `/org/${slug}/updates` }]
+  IS_PLATFORM
+    ? []
+    : [
+        { key: 'servers', label: 'Servers', href: `/org/${slug}/servers` },
+        { key: 'updates', label: 'Updates', href: `/org/${slug}/updates` },
+      ]
 
 export const generateOrganizationSettingsMenuItems = ({
   slug,
