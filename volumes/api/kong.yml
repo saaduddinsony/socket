@@ -241,6 +241,17 @@ services:
             - Upload-Metadata
           credentials: true
           max_age: 3600
+      # Files are served from the same address as the dashboard. A browser that
+      # opens one (an SVG or XML file can hold a script) must not run it or let
+      # it send a form. Images, downloads and previews are not affected.
+      # No double quotes, dollar signs or backticks here: the file goes through
+      # a shell before Kong reads it.
+      - name: pre-function
+        config:
+          header_filter:
+            - |
+              kong.response.set_header('Content-Security-Policy', [[script-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none']])
+              kong.response.set_header('X-Content-Type-Options', 'nosniff')
 
   # pg-meta service routes (for dashboard database management)
   - name: meta
@@ -310,6 +321,35 @@ services:
             - anon
 
   ## Realtime (REST API)
+  ## Sending a broadcast message over HTTP is the one call a client app makes here,
+  ## and Realtime checks its token against the project's keys and policies.
+  - name: realtime-v1-rest-broadcast
+    host: realtime-dev.supabase-realtime
+    port: 4000
+    path: /api/broadcast
+    routes:
+      - name: realtime-v1-rest-broadcast
+        strip_path: true
+        paths:
+          - /realtime/v1/api/broadcast
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+      - name: key-auth
+        config:
+          hide_credentials: false
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
+            - anon
+
+  ## Everything else under /api is Realtime's management API (its settings and
+  ## health), which takes any token signed with the JWT secret. It is for the
+  ## service key only. Keep the anon group out of this route.
   - name: realtime-v1-rest
     host: realtime-dev.supabase-realtime
     port: 4000
@@ -332,7 +372,6 @@ services:
           hide_groups_header: true
           allow:
             - admin
-            - anon
 
   # =============================================================================
   # Project Service API routes (AI features)

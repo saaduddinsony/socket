@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { mergeKongConfig, readCorsOrigin } from './kong.mjs'
+import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin } from './kong.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
@@ -245,6 +245,19 @@ describe('mergeKongConfig', () => {
     )
     expect(rest).toContain('            - p_acmeshop_admin\n            - p_acmeshop_anon')
     expect(rest).not.toMatch(/^\s+- (admin|anon)$/m)
+  })
+
+  it('tells browsers not to run scripts in files from a project', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    const storage = merged.slice(merged.indexOf('- name: p-acmeshop-storage'))
+    expect(storage).toContain(
+      `kong.response.set_header('Content-Security-Policy', [[${FILE_CONTENT_POLICY}]])`
+    )
+    expect(storage).toContain("kong.response.set_header('X-Content-Type-Options', 'nosniff')")
+    expect(FILE_CONTENT_POLICY).toContain("script-src 'none'")
+    expect(FILE_CONTENT_POLICY).toContain("form-action 'none'")
+    // only the storage route gets them
+    expect(merged.match(/Content-Security-Policy/g)).toHaveLength(1)
   })
 
   it('uses the cross-origin setting of the default routes', () => {

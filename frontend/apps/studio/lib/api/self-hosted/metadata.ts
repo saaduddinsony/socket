@@ -357,6 +357,12 @@ export async function ensureMetadataSchema(): Promise<void> {
       completed_at TIMESTAMPTZ
     );
 
+    -- Dashboard sessions that were signed out before they ran out (a fingerprint, not the session)
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_signed_out (
+      fingerprint TEXT PRIMARY KEY,
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+
     -- Where each server is, when set in the dashboard. 'main' is this server.
     CREATE TABLE IF NOT EXISTS _socket_metadata.server_locations (
       server_id TEXT PRIMARY KEY,

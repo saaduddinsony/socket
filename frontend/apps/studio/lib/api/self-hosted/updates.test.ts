@@ -5,6 +5,7 @@ import {
   getUpdateStatus,
   latestReleaseUrl,
   parseRelease,
+  UPDATER_CONTRACT,
   resetUpdatesForTests,
   startUpdate,
 } from './updates'
@@ -106,9 +107,12 @@ describe('parseRelease', () => {
   })
 
   it('marks a release that this version cannot install with the button', () => {
-    expect(parseRelease(release('2.0.0', { requires: { updater: 2 } })).manualReason).toMatch(
+    expect(parseRelease(release('2.0.0', { requires: { updater: 3 } })).manualReason).toMatch(
       /manual update/
     )
+    expect(parseRelease(release('2.0.0', { requires: { updater: 2 } })).manualReason).toBeNull()
+    // Studio and the updater in the same image must agree on what can be installed
+    expect(UPDATER_CONTRACT).toBe(helper.UPDATER_CONTRACT)
   })
 })
 
