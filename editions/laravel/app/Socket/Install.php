@@ -95,6 +95,29 @@ final class Install
         $places[] = dirname($root) === $web || $root === $web ? [$web, 'data'] : ["{$root}/storage", 'data'];
 
         [$noted, $installed] = self::noted($root);
+        if ($noted !== null && preg_match('/-[0-9a-f]{20}$/', $noted) && is_dir($noted) && $installed === is_file("{$noted}/config.php")) {
+            return $noted;
+        }
+        // The first visitors can come at once: one of them chooses the folder, and the others find it chosen
+        $lock = @fopen("{$root}/bootstrap/app.php", 'r');
+        if ($lock !== false) {
+            flock($lock, LOCK_EX);
+            clearstatcache();
+        }
+        try {
+            return self::choose($root, $name, $home, $places);
+        } finally {
+            if ($lock !== false) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    /** @param list<array{string,string}> $places */
+    private static function choose(string $root, string $name, string $home, array $places): string
+    {
+        [$noted, $installed] = self::noted($root);
         $found = $noted !== null && is_dir($noted) && (! $installed || is_file("{$noted}/config.php")) ? $noted : self::find($places, $noted);
         if ($found !== null) {
             // An earlier version gave it a name that can be guessed
@@ -124,7 +147,7 @@ final class Install
             if (is_dir($folder) ? is_writable($folder) : (is_writable($place) || $place === "{$root}/storage") && @mkdir($folder, 0700, true)) {
                 self::note($root, $folder);
 
-                // Two first requests at once settle on one folder
+                // Where a host has no locks, two first requests at once still settle on one folder
                 return self::noted($root)[0] ?? $folder;
             }
         }
