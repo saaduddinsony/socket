@@ -36,6 +36,7 @@ import {
   getSocketProjects,
   getSocketUserProfile,
   refreshSocketProjectStatus,
+  syncGatewayKeys,
   updateSocketProject,
   type SocketOrganization,
   type SocketProject,
@@ -487,6 +488,11 @@ const routes: Route[] = [
         ip: null,
         detail: { via: 'management_api', token: grant.id, count: removed },
       })
+      // Lift it at the gateway now; it is already gone from the store, so a failed push is
+      // logged and the next sync catches up.
+      await syncGatewayKeys().catch((error) =>
+        console.error('Could not update the gateway after unbanning:', error)
+      )
       return { status: 200, body: {} }
     },
   },

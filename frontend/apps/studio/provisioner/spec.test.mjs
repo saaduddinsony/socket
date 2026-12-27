@@ -708,3 +708,34 @@ describe('the start scripts of a database on a joined server', () => {
     expect(() => initScriptsCommand(odd)).toThrow('Not a start script')
   })
 })
+
+describe('network bans', () => {
+  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+
+  it('denies banned addresses on the project public routes, IPv4 and IPv6', () => {
+    const merged = mergeKongConfig(KONG, [
+      { ...project, networkBans: ['203.0.113.5', '2001:db8::/48'] },
+    ])
+    const rest = merged.slice(
+      merged.indexOf('- name: p-acmeshop-rest'),
+      merged.indexOf('- name: p-acmeshop-graphql')
+    )
+    expect(rest).toContain('name: ip-restriction')
+    expect(rest).toContain("- '203.0.113.5'")
+    expect(rest).toContain("- '2001:db8::/48'")
+    // On the auth and storage routes too
+    expect(merged.slice(merged.indexOf('- name: p-acmeshop-auth\n'))).toContain('name: ip-restriction')
+    expect(merged.slice(merged.indexOf('- name: p-acmeshop-storage'))).toContain('name: ip-restriction')
+  })
+
+  it('adds no restriction when a project has no bans', () => {
+    expect(mergeKongConfig(KONG, [project])).not.toContain('name: ip-restriction')
+    expect(mergeKongConfig(KONG, [{ ...project, networkBans: [] }])).not.toContain('name: ip-restriction')
+  })
+
+  it('leaves a malformed entry out instead of writing it into the gateway', () => {
+    const merged = mergeKongConfig(KONG, [{ ...project, networkBans: ['not an ip', '203.0.113.9'] }])
+    expect(merged).toContain("- '203.0.113.9'")
+    expect(merged).not.toContain('not an ip')
+  })
+})

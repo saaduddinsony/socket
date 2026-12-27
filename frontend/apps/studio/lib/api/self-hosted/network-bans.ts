@@ -295,6 +295,23 @@ export async function removeBans(projectRef: string, inputs: unknown[]): Promise
   return (removed.data ?? []).length
 }
 
+/** Every project's believed bans, grouped by ref, for building the gateway configuration. */
+export async function bansByProject(): Promise<Map<string, string[]>> {
+  await ensureMetadataSchema()
+  const { data, error } = await executeQuery<BanRow>({
+    query: `SELECT id, project_ref, cidr, note, created_by, created_at::text, signature
+            FROM _socket_metadata.network_bans`,
+  })
+  if (error) throw error
+  const grouped = new Map<string, string[]>()
+  for (const row of believed(data ?? [])) {
+    const list = grouped.get(row.project_ref) ?? []
+    list.push(row.cidr)
+    grouped.set(row.project_ref, list)
+  }
+  return grouped
+}
+
 /** The IPv4 bans as plain addresses/ranges, for the Supabase-shaped management response. */
 export async function bannedIpv4(projectRef: string): Promise<string[]> {
   return (await listBans(projectRef))

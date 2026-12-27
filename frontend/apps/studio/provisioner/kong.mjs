@@ -246,6 +246,27 @@ export function readCorsOrigin(baseYaml) {
  * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
  * @param {{ref: string, of: string}[]} [copies]  read copies and the project each is a copy of
  */
+// A plausible IPv4/IPv6 address or CIDR. Studio validates before storing; this is a second guard
+// so a malformed value can never be written into the gateway's configuration.
+const CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/
+
+/**
+ * The ip-restriction plugin that turns a banned address away, or null when a project has no bans.
+ * Kong resolves the real client address from the trusted-proxy settings on the gateway (so a
+ * forged X-Forwarded-For cannot slip past), and this denies that address.
+ * @param {string[] | undefined} cidrs
+ */
+function ipRestriction(cidrs) {
+  const safe = (cidrs ?? []).filter((value) => typeof value === 'string' && CIDR.test(value))
+  if (!safe.length) return null
+  return `      - name: ip-restriction
+        config:
+          status: 403
+          message: ${quote('Your network is not allowed to reach this project.')}
+          deny:
+${list('            ', safe)}`
+}
+
 export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
   const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
   const defaultLegacy = defaults.legacy !== false
@@ -257,6 +278,8 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
   const services = []
   const seen = new Set()
   const table = []
+  // The ban plugin for each project, so its read-replica copies can deny the same addresses.
+  const banPluginByRef = new Map()
 
   // The default project's dashboard keys join the groups of its first two keys, so every
   // route's own key check and access list keep deciding who gets in.
@@ -303,47 +326,26 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
       'Content-Profile',
     ])
     const authCors = cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range'])
+    // Addresses this project has banned. The plugin goes on every one of its public routes
+    // below (auth, REST, GraphQL, storage and any switched-on service), so a banned address is
+    // turned away from all of them; it never touches the dashboard, which is not a project
+    // route, so a mistaken ban can always be undone from the dashboard.
+    const banPlugin = ipRestriction(project.networkBans)
+    banPluginByRef.set(ref, banPlugin)
+    const svc = (name, url, path, plugins, options) =>
+      service(ref, aliases, name, url, path, banPlugin ? [...plugins, banPlugin] : plugins, options)
     services.push(
       // Links in emails and sign-in with other providers arrive without an API key
-      service(ref, aliases, 'auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [
-        authCors,
-      ]),
-      service(
-        ref,
-        aliases,
-        'auth-callback',
-        `http://${names.auth}:9999/callback`,
-        '/auth/v1/callback',
-        [authCors]
-      ),
-      service(
-        ref,
-        aliases,
-        'auth-authorize',
-        `http://${names.auth}:9999/authorize`,
-        '/auth/v1/authorize',
-        [authCors]
-      ),
-      service(
-        ref,
-        aliases,
-        'auth',
-        `http://${names.auth}:9999`,
-        '/auth/v1',
-        [authCors, keyAuth(ref), signInGuard].filter(Boolean)
-      ),
+      svc('auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [authCors]),
+      svc('auth-callback', `http://${names.auth}:9999/callback`, '/auth/v1/callback', [authCors]),
+      svc('auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [authCors]),
+      svc('auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref), signInGuard].filter(Boolean)),
       // The list of every table, column and function: for the service key only
-      service(ref, aliases, 'rest-root', `http://${names.rest}:3000`, '/rest/v1/?$', [
-        restCors,
-        serviceKeyOnly(ref),
-      ]),
-      service(ref, aliases, 'rest', `http://${names.rest}:3000`, '/rest/v1', [
-        restCors,
-        keyAuth(ref),
-      ]),
+      svc('rest-root', `http://${names.rest}:3000`, '/rest/v1/?$', [restCors, serviceKeyOnly(ref)]),
+      svc('rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // GraphQL is PostgREST's graphql function in the graphql_public schema. It answers once
       // that schema is among the project's exposed schemas (Data API settings).
-      service(ref, aliases, 'graphql', `http://${names.rest}:3000/rpc/graphql`, '/graphql/v1', [
+      svc('graphql', `http://${names.rest}:3000/rpc/graphql`, '/graphql/v1', [
         GRAPHQL_PROFILE,
         restCors,
         keyAuth(ref),
@@ -351,12 +353,10 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
       // Company SSO, public keys and the OAuth server are called by identity providers and
       // other apps, which have no API key either. The same list as in volumes/api/kong.yml.
       ...OPEN_AUTH_PATHS.map(([name, upstream, path]) =>
-        service(ref, aliases, `auth-${name}`, `http://${names.auth}:9999${upstream}`, `/auth/v1${path}`, [
-          authCors,
-        ])
+        svc(`auth-${name}`, `http://${names.auth}:9999${upstream}`, `/auth/v1${path}`, [authCors])
       ),
       // Storage checks the token itself, as it does for the default project
-      service(ref, aliases, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
+      svc('storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),
         fileHeaders(),
       ])
@@ -364,7 +364,7 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
     // The services switched on for this project add their own routes
     const toolkit = {
       ref,
-      route: (name, url, path, plugins, options) => service(ref, aliases, name, url, path, plugins, options),
+      route: (name, url, path, plugins, options) => svc(name, url, path, plugins, options),
       cors: (headers = REST_HEADERS, exposed = ['Content-Length', 'Content-Range']) =>
         cors(origin, headers, exposed),
       keyAuth: (options) => keyAuth(ref, options),
@@ -396,6 +396,8 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) 
           hide_groups_header: true
           allow:
 ${groups.map((kind) => `            - ${group(kind)}`).join('\n')}`,
+      // A copy reaches the same data, so the source project's bans apply to it too.
+      ...(banPluginByRef.get(of) ? [banPluginByRef.get(of)] : []),
     ]
     services.push(
       service(copy, [], 'rest-root', `http://${rest}:3000`, '/rest/v1/?$', plugins(['admin'])),

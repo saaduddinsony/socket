@@ -1726,6 +1726,9 @@ function syncGateway(projects: SocketProject[]): Promise<void> {
 }
 async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
+  // Loaded here, not at the top, because network-bans reads the metadata schema this module sets up.
+  const { bansByProject } = await import('./network-bans')
+  const bans = await bansByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
   writeServiceFile('kong', {
@@ -1744,6 +1747,8 @@ async function sendToGateway(projects: SocketProject[]) {
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
         services: project.services ?? {},
+        // Addresses the gateway must turn away from this project's public routes
+        networkBans: bans.get(project.ref) ?? [],
       })),
     // Read copies answer under an address of their own, with the keys of their project
     copies: (await copiesForGateway()).filter(

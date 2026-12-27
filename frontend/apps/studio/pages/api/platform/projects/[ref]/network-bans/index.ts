@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
+import { syncGatewayKeys } from '@/lib/api/self-hosted/metadata'
 import { addBan, listBans, NetworkBanError, removeBans } from '@/lib/api/self-hosted/network-bans'
 import { audit, ipOf, requireCaller, roleForProject, sendError } from '@/lib/api/self-hosted/team/request'
 import { atLeast, ROLE } from '@/lib/api/self-hosted/team/roles'
@@ -14,6 +15,12 @@ const trustedProxies = () =>
 
 const refOf = (req: NextApiRequest) =>
   Array.isArray(req.query.ref) ? req.query.ref[0] : (req.query.ref as string)
+
+// Push the change to the gateway now, so the ban takes effect at once. The ban is already
+// stored, so if the push fails it is logged and the next sync applies it; the request still
+// succeeds.
+const applyToGateway = () =>
+  syncGatewayKeys().catch((error) => console.error('Could not update the gateway after a ban change:', error))
 
 /**
  * The addresses turned away at a project's public gateway. Only an administrator or owner may
@@ -45,6 +52,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         proxies: trustedProxies(),
       })
       audit(req, caller, { action: 'network_ban.added', detail: { cidr: result.cidr } })
+      await applyToGateway()
       return res.status(201).json({
         ban: result,
         warning: result.hitsRequester
@@ -61,6 +69,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           : []
       const removed = await removeBans(ref, inputs)
       audit(req, caller, { action: 'network_ban.removed', detail: { count: removed } })
+      await applyToGateway()
       return res.status(200).json({ removed })
     }
 
