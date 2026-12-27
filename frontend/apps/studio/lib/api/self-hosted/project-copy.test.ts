@@ -178,6 +178,19 @@ describe('copying a project', () => {
     expect(metadata.createSocketProject).not.toHaveBeenCalled()
   })
 
+  it('does not copy the default project without its files', async () => {
+    const copy = () => startProjectCopy({ ref: 'default', name: 'Trial' })
+    place.getStorageLocation.mockResolvedValueOnce({ available: true, job: {}, s3: {} })
+    await expect(copy()).rejects.toThrow('in an S3 bucket')
+    place.getStorageLocation.mockResolvedValueOnce({
+      available: true,
+      job: { state: 'running' },
+      s3: null,
+    })
+    await expect(copy()).rejects.toThrow('are being moved')
+    expect(metadata.createSocketProject).not.toHaveBeenCalled()
+  })
+
   it('makes one copy of a project at a time', async () => {
     let go = () => {}
     metadata.waitForProjectStack.mockImplementationOnce(
