@@ -32,7 +32,10 @@ anon=$(env_value ANON_KEY)
 service=$(env_value SERVICE_ROLE_KEY)
 auth() {
   local method=$1 path=$2 body=${3:-} bearer=${4:-$anon}
-  curl -sS -m 30 -X "$method" -w '\n%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $bearer" \
+  local key=$anon
+  # The gateway lets nobody but the service key to the administration of users
+  [[ $path != /admin/* ]] || key=$bearer
+  curl -sS -m 30 -X "$method" -w '\n%{http_code}' -H "apikey: $key" -H "Authorization: Bearer $bearer" \
     ${body:+-H 'Content-Type: application/json' -d "$body"} "$base/auth/v1$path"
 }
 save() {
@@ -142,10 +145,10 @@ case $(status_of "$answer") in 200 | 204) ;; *) fail "removing the company answe
 echo "a person of the company is sent to the company's own login"
 
 echo "== A sign-in provider added by its address"
-answer=$(auth POST /admin/custom-providers '{"provider_type":"oauth2","identifier":"custom:stack-check","name":"Check","client_id":"a","client_secret":"b","scopes":["email"],"authorization_url":"https://login.example/authorize","token_url":"https://login.example/token","userinfo_url":"https://login.example/me"}' "$service")
+answer=$(auth POST /admin/custom-providers '{"provider_type":"oauth2","identifier":"custom:stack-check","name":"Check","client_id":"a","client_secret":"b","scopes":["email"],"authorization_url":"https://example.com/authorize","token_url":"https://example.com/token","userinfo_url":"https://example.com/me"}' "$service")
 case $(status_of "$answer") in 200 | 201) ;; *) fail "adding the provider answered $answer" ;; esac
 place=$(curl -sS -m 30 -o /dev/null -w '%{redirect_url}' "$base/auth/v1/authorize?provider=custom:stack-check")
-case $place in https://login.example/authorize\?*) ;; *) fail "a person is not sent to the provider: $place" ;; esac
+case $place in https://example.com/authorize\?*) ;; *) fail "a person is not sent to the provider: $place" ;; esac
 answer=$(auth DELETE /admin/custom-providers/custom:stack-check '' "$service")
 case $(status_of "$answer") in 200 | 204) ;; *) fail "removing the provider answered $answer" ;; esac
 echo "a person is sent to the provider"
