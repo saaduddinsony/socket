@@ -1,7 +1,10 @@
 // The decisions of an update that need no Docker and no network, so they can be tested alone.
 
-/** The newest updater contract this code understands. A release that needs more is refused. */
-export const UPDATER_CONTRACT = 1
+/**
+ * The newest updater contract this code understands. A release that needs more is refused.
+ * 1: the first updater. 2: going back also restores the AI tables from the backup.
+ */
+export const UPDATER_CONTRACT = 2
 
 export const DEFAULT_UPDATE_REPO = 'saaduddinsony/socket'
 export const KEEP_FILE = 'docker-compose.socket-keep.json'
@@ -57,6 +60,10 @@ export function assertBackupName(value) {
 export const MIGRATING_SERVICES = {
   storage: ['storage'],
   realtime: ['realtime', '_realtime'],
+  // The AI service and its worker share one image and one schema. The older version
+  // refuses to start on a schema a newer one has changed.
+  'project-api': ['ai'],
+  'project-worker': ['ai'],
 }
 
 /** The schemas to restore when going back, from the images before and in the new version. */
@@ -68,7 +75,7 @@ export function schemasToRestore({ containers, config }) {
     const after = config.services?.[service]?.image
     if (!before || !after || before === after) continue
     services.push(service)
-    schemas.push(...owned)
+    for (const schema of owned) if (!schemas.includes(schema)) schemas.push(schema)
   }
   return { services, schemas }
 }
