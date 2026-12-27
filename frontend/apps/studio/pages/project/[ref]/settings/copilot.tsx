@@ -166,7 +166,8 @@ function CopilotSettings({ projectRef }: { projectRef: string }) {
             <p id={`${id}-rows-about`} className="text-sm text-foreground-light">
               Rows of your tables then go to the provider of the model when a question needs them,
               up to 50 at a time. Columns that hold passwords, keys or tokens stay hidden. When this
-              is off, Copilot sees only how your tables are built.
+              is off, Copilot sees only how your tables are built, and gets log lines and errors
+              without the values in them.
             </p>
           </div>
           <Switch

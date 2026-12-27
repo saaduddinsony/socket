@@ -65,6 +65,11 @@ failed() { # Whether the last tool answered the model with an error, as True or 
   told | json '"error" in json.loads(json.loads(d[-1]["content"])["data"]) if d[-1]["role"] == "tool" else "no tool was called"'
 }
 told() { docker exec default-project-api curl -sS http://stack-check-model:8080/last; }
+propose() { # person, title, SQL. Leaves the id of the change in $change.
+  ask "$1" "use propose_change $(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "explanation": "A check", "sql": sys.argv[2]}))' "$2" "$3")"
+  change=$(event change 'd[0]["change"]["id"]')
+}
+press() { expect "$1" "$2" POST "$copilot/changes/$3" "{\"decision\":\"$4\"}"; } # status, person, change, decision
 mark=$RANDOM$RANDOM
 table=copilot_check_$mark
 
@@ -133,10 +138,88 @@ step "Rows only when the project allows it, and no secrets with them"
 ask owner "use read_rows {\"sql\": \"select * from $table\"}"
 ! told | grep -q "first note $mark" || fail "it read rows while that is switched off"
 [ "$(event tool 'len(d)')" = 0 ] || fail "it was given a tool that is switched off"
+
+# The same value where it can turn up beside a table: errors, statements, and requests in the logs
+planted=planted$mark
+sql "alter table public.$table add constraint ${table}_note unique (note); grant select on public.$table to anon;
+     insert into public.$table values (7, '$planted')" >/dev/null
+docker exec -i default-db psql -X -U supabase_admin -d postgres >/dev/null 2>&1 <<SQL || true
+set log_min_messages = warning; set log_error_verbosity = verbose;
+insert into public.$table values (8, '$planted');
+select '$planted'::uuid;
+do \$\$ begin raise exception 'nothing left of %', (select note from public.$table where id = 7); end \$\$;
+do \$\$ begin raise exception 'relation "%" does not exist', (select note from public.$table where id = 7); end \$\$;
+SQL
+key=$(env_value ANON_KEY)
+curl -sS -o /dev/null -H "apikey: $key" "$base/rest/v1/$table?note=eq.$planted&select=id"
+curl -sS -o /dev/null -H "apikey: $key" "$base/storage/v1/object/public/none/$planted.png"
+curl -sS -o /dev/null -H "apikey: $key" -H 'Content-Type: application/json' \
+  -d "{\"email\":\"$planted@example.com\",\"password\":\"not-the-password\"}" "$base/auth/v1/token?grant_type=password"
+in_logs() { # service
+  expect 200 owner GET "/api/platform/projects/default/logs?service=$1&search=$planted"
+  json 'len(d["lines"])' <<<"$body"
+}
+for service in db kong; do
+  for attempt in $(seq 30); do
+    [ "$(in_logs $service)" = 0 ] || break
+    [ "$attempt" -lt 30 ] || fail "the value never got into the logs of $service, so this checks nothing"
+    sleep 2
+  done
+done
+nothing_told() { ! told | grep -q "$planted" || fail "a value of a row went to the model: $1"; }
+look_everywhere() {
+  local tool
+  while IFS= read -r tool; do
+    ask owner "use $tool"
+    nothing_told "$tool"
+  done <<TOOLS
+list_tables {}
+describe_tables {"tables": ["public.$table"]}
+list_objects {"kind": "functions"}
+list_objects {"kind": "extensions"}
+list_objects {"kind": "enums"}
+list_objects {"kind": "buckets"}
+list_objects {"kind": "bucket_policies"}
+read_logs {"service": "postgres"}
+read_logs {"service": "api"}
+read_logs {"service": "auth"}
+read_logs {"service": "storage"}
+read_logs {"service": "realtime"}
+check_project {"kind": "security"}
+check_project {"kind": "performance"}
+read_rows {"sql": "select * from $table"}
+propose_change {"title": "Nothing", "explanation": "", "sql": "select 1"}
+start_walkthrough {"id": "connect"}
+TOOLS
+}
+look_everywhere
+ask owner 'use read_logs {"service": "postgres"}'
+told | grep -q "${table}_note" || fail "the error itself did not reach the model: $(told | tail -c 1500)"
+ask owner 'use read_logs {"service": "api"}'
+told | grep -q "/rest/v1/$table?note=" || fail "the request itself did not reach the model: $(told | tail -c 1500)"
+ask owner "use read_logs {\"service\": \"postgres\", \"containing\": \"${planted%?}\"}"
+[ "$(told | json 'json.loads(json.loads(d[-1]["content"])["data"])')" = '[]' ] || fail "a search tells whether a value is there"
+for query in "insert into public.$table select 8, note from public.$table where id = 7" "select note from public.$table where id = 7" \
+  "do \$\$ begin raise exception '%', (select note from public.$table where id = 7); end \$\$"; do
+  propose owner "Fails or gives rows" "$query"
+  press 200 owner "$change" run
+  grep -q "$planted" <<<"$body" || fail "the person does not see the value: $body"
+done
+ask owner "and now"
+nothing_told "what became of a change"
+told | grep -q 'unique violation' || fail "the model does not learn why a change failed: $(told | tail -c 1500)"
+echo "no value of a row in what 8 tools, errors and earlier changes gave the model"
 expect 200 owner PATCH "$copilot/settings" '{"read_rows":true}'
 ask owner "use read_rows {\"sql\": \"select * from $table\"}"
 told | grep -q "first note $mark" || fail "it did not read rows after it was allowed: $(told | tail -c 600)"
 ! told | grep -q "token-$mark" || fail "a token went to the model"
+ask owner 'use read_logs {"service": "postgres"}'
+told | grep -q "$planted" || fail "with rows allowed, the log lines should be whole"
+expect 200 owner PATCH "$copilot/settings" '{"read_rows":false}'
+ask owner "and now"
+! told | grep -qE "$planted|first note $mark" || fail "answers from before still carry rows after the switch is off"
+expect 200 owner PATCH "$copilot/settings" '{"read_rows":true}'
+sql "delete from public.$table where id = 7" >/dev/null
 while IFS= read -r query; do
   ask owner "use read_rows {\"sql\": \"$query\"}"
   [ "$(failed)" = True ] || fail "this was not refused ($(failed)): $query"
@@ -154,11 +237,6 @@ SQL
 echo "rows are read, never changed"
 
 step "A change waits for the press"
-propose() { # person, title, SQL. Leaves the id of the change in $change.
-  ask "$1" "use propose_change $(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "explanation": "A check", "sql": sys.argv[2]}))' "$2" "$3")"
-  change=$(event change 'd[0]["change"]["id"]')
-}
-press() { expect "$1" "$2" POST "$copilot/changes/$3" "{\"decision\":\"$4\"}"; } # status, person, change, decision
 propose owner "Add a column" "alter table public.$table add column extra int"
 [ "$(event change 'd[0]["change"]["status"]')" = waiting ] || fail "it does not wait"
 has_extra="select count(*) from information_schema.columns where table_name = '$table' and column_name = 'extra'"

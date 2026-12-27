@@ -47,6 +47,8 @@ export type Message = {
   content: string
   guide_event: { sequence_id: string } | null
   created_at: string
+  /** Whether the answer was written while Copilot could read rows, so that it may hold some */
+  saw_rows?: boolean | null
   changes: Change[]
 }
 
@@ -149,7 +151,7 @@ export async function listMessages(owner: Owner, sessionId: string): Promise<Mes
   await assertSession(owner, sessionId)
   const [messages, changes] = await Promise.all([
     sql<Omit<Message, 'changes'>>(
-      `SELECT id, session_id, role, content, guide_event, created_at
+      `SELECT id, session_id, role, content, guide_event, saw_rows, created_at
        FROM _socket_metadata.copilot_messages WHERE session_id = $1 ORDER BY created_at, id`,
       [sessionId]
     ),
@@ -172,6 +174,7 @@ export async function saveMessage(
   message: Pick<Message, 'role' | 'content'> & {
     id?: string
     guide?: string | null
+    sawRows?: boolean
   }
 ): Promise<string> {
   const id = message.id ?? newId('message')
@@ -179,14 +182,15 @@ export async function saveMessage(
     `WITH touched AS (
        UPDATE _socket_metadata.copilot_sessions SET updated_at = now() WHERE id = $2
      )
-     INSERT INTO _socket_metadata.copilot_messages (id, session_id, role, content, guide_event, created_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp())`,
+     INSERT INTO _socket_metadata.copilot_messages (id, session_id, role, content, guide_event, saw_rows, created_at)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6::boolean, clock_timestamp())`,
     [
       id,
       sessionId,
       message.role,
       seal(message.content, id),
       message.guide ? JSON.stringify({ sequence_id: message.guide }) : null,
+      message.sawRows ?? false,
     ]
   )
   return id

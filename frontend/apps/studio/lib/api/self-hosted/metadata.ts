@@ -318,7 +318,9 @@ export async function ensureMetadataSchema(): Promise<void> {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
 
-    -- Whose chat it is, what Project Copilot proposed, and whether it may read rows
+    -- Whose chat it is, what Project Copilot proposed, and whether it may read rows, or could
+    -- when it wrote an answer
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS saw_rows BOOLEAN;
     ALTER TABLE _socket_metadata.copilot_sessions ADD COLUMN IF NOT EXISTS member TEXT;
     ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS read_rows BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_changes (

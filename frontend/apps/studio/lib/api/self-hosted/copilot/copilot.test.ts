@@ -24,8 +24,10 @@ vi.mock('../project-role', () => ({
   executeProjectSql: (...args: unknown[]) => executeProjectSql(...args),
 }))
 vi.mock('../read-only-access', () => ({ assertReadOnlyAccess: vi.fn() }))
-vi.mock('../lints', () => ({ getLints: vi.fn() }))
-vi.mock('../mcp', () => ({ getDebuggingOperations: vi.fn() }))
+const getLints = vi.hoisted(() => vi.fn())
+const getLogs = vi.hoisted(() => vi.fn())
+vi.mock('../lints', () => ({ getLints }))
+vi.mock('../mcp', () => ({ getDebuggingOperations: () => ({ getLogs }) }))
 const audit = vi.hoisted(() => vi.fn())
 vi.mock('../team/request', () => ({
   audit,
@@ -38,6 +40,7 @@ const { answer, historyFor, instructions, outcomeOf } = await import('./chat')
 const { CopilotError } = await import('./copilot-error')
 const { readRows, wrapRead } = await import('./read-sql')
 const { rowsForModel, toolResult, withoutKeys } = await import('./safe-text')
+const { errorWithoutValues, LEFT_OUT, logMessagesWithoutValues } = await import('./without-values')
 const { removesSomething, TOOLS, toolsFor, WALKTHROUGHS } = await import('./tools')
 
 const owner = { projectRef: 'shop', member: 'me' }
@@ -214,7 +217,11 @@ describe('a proposed change', () => {
     await expect(propose.run({ title: 'f', sql: body }, context)).resolves.toMatchObject({
       ran: false,
     })
-    for (const sql of ['begin; drop table a; commit', 'select 1;\nCOMMIT;', "select '--'; commit"]) {
+    for (const sql of [
+      'begin; drop table a; commit',
+      'select 1;\nCOMMIT;',
+      "select '--'; commit",
+    ]) {
       await expect(propose.run({ title: 'x', sql }, context)).rejects.toThrow('Leave out BEGIN')
     }
     expect(context.propose).toHaveBeenCalledTimes(1)
@@ -443,8 +450,8 @@ describe('what the model is told about earlier changes', () => {
     ).toContain('may or may not')
   })
 
-  it('starts with the person and holds the SQL with its outcome', () => {
-    const history = historyFor(
+  it('starts with the person and holds the SQL with its outcome', async () => {
+    const history = await historyFor(
       [message('assistant', 'old'), message('user', 'add b'), message('assistant', 'Here.', [ran])],
       false
     )
@@ -457,4 +464,223 @@ describe('what the model is told about earlier changes', () => {
     expect(text).toContain('Developer')
     expect(text).toContain('cannot read rows')
   })
+})
+
+describe('while the switch for rows is off', () => {
+  const planted = 'plantedvalue77'
+  /** What the database has by name. Everything else in a text could be a value. */
+  const names = ['orders', 'orders_email_key', 'email', 'public', 'uuid', 'authenticator', 'files']
+  const lookup = async ({ query, parameters }: any) =>
+    /pg_get_keywords|storage\.buckets WHERE id IN/.test(query)
+      ? {
+          data: JSON.parse(parameters[0])
+            .filter((name: string) => names.includes(name))
+            .map((name: string) => ({ name })),
+          error: undefined,
+        }
+      : undefined
+  beforeEach(() => {
+    executeProjectSql.mockImplementation(
+      async (options) => (await lookup(options)) ?? { data: [], error: undefined }
+    )
+  })
+
+  const databaseErrors = [
+    `ERROR:  23505: duplicate key value violates unique constraint "orders_email_key"\nDETAIL:  Key (email)=(${planted}) already exists.`,
+    `ERROR:  23514: new row for relation "orders" violates check constraint "orders_email_key"\nDETAIL:  Failing row contains (1, ${planted}).`,
+    `ERROR:  22P02: invalid input syntax for type uuid: "${planted}"`,
+    `ERROR:  22P02: invalid input syntax for type uuid: "x"\nCONTEXT:  unnamed portal parameter $1 = '${planted}'`,
+    `ERROR:  P0001: no stock for ${planted}`,
+    `ERROR:  P0001: relation "${planted}" does not exist`,
+    `ERROR:  P0001: operator does not exist: ${planted} = text`,
+    `ERROR:  P0001: function ${planted}(${planted}) does not exist`,
+    `ERROR:  P0001: terminating connection due to ${planted}`,
+    `ERROR:  P0001: permission denied for table public.${planted}`,
+    `ERROR:  P0001: duplicate key value violates unique constraint "orders_email_key" ${planted}`,
+    `ERROR:  P0001: checkpoint complete: ${planted}`,
+    `ERROR:  P0001: relation "orders""${planted}" does not exist`,
+    `ERROR:  ${planted.slice(0, 5).toUpperCase()}: division by zero`,
+    planted,
+  ]
+  const lines = [
+    ...databaseErrors.map(
+      (text) => `172.18.0.5 2026-12-27 10:00:00.000 UTC [77] authenticator@postgres ${text}`
+    ),
+    `172.18.0.5 [77] a@postgres STATEMENT:  insert into orders (email) values ('${planted}')`,
+    `172.18.0.5 [77] a@postgres LOG:  statement: alter table orders alter email set default '${planted}'`,
+    `172.18.0.5 [77] a@postgres LOG:  duration: 12 ms  execute <unnamed>: select '${planted}'`,
+    `\tvalues ('${planted}')`,
+    `GET /rest/v1/orders?email=eq.${planted}&select=email 200`,
+    `GET /rest/v1/orders?${planted}=eq.1 400`,
+    `POST /storage/v1/object/files/${planted}.pdf 400`,
+    `GET https://shop.example/auth/v1/admin/users/${planted} 200`,
+    `request completed | POST /token?${planted} 400 | 400: Invalid login credentials`,
+    `user ${planted} signed in`,
+    `{"actor":"${planted}"}`,
+  ]
+
+  it('nothing that any tool gives the model, and nothing else it is sent, holds a value of a row', async () => {
+    const seen: string[] = []
+    const ask = async (name: string, input: object) => {
+      runStep.mockReset()
+      runStep.mockImplementationOnce(async () => ({
+        text: '',
+        calls: [{ id: 'c', name, arguments: JSON.stringify(input) }],
+        model: 'm',
+      }))
+      runStep.mockImplementationOnce(async () => ({ text: 'ok', calls: [], model: 'm' }))
+      await answer({
+        owner,
+        role: ROLE.OWNER,
+        sessionId: 's',
+        message: 'Look',
+        signal: new AbortController().signal,
+        onStart: () => {},
+        send: () => {},
+      })
+      const bodies = runStep.mock.calls.map(([body]) => JSON.stringify(body))
+      expect(bodies).toHaveLength(2)
+      for (const body of bodies) expect(body, name).not.toContain(planted)
+      seen.push(name)
+      return bodies[1]
+    }
+    // Earlier in the chat: a change that failed with a value, one that gave rows back, and an
+    // answer from the time when rows could be read
+    store.listMessages.mockResolvedValue([
+      message('user', 'before'),
+      {
+        ...message('assistant', `It is ${planted}.`, [change({ sql: `select '${planted}'` })]),
+        saw_rows: true,
+      },
+      message(
+        'assistant',
+        'Here.',
+        databaseErrors.map((error) => change({ status: 'failed', result: { error } }))
+      ),
+      message('assistant', 'Here.', [
+        change({ status: 'done', result: { rowCount: 1, rows: [{ email: planted }] } }),
+      ]),
+    ])
+    getLogs.mockResolvedValue({
+      result: lines.map((event_message, index) => ({
+        event_message,
+        timestamp: `t${index}`,
+        level: 'error',
+        service: 'db',
+        detail: planted,
+        query: planted,
+      })),
+    })
+    getLints.mockResolvedValue({
+      data: [
+        {
+          title: 'RLS',
+          level: 'ERROR',
+          detail: 'Table `public.orders`',
+          categories: ['SECURITY'],
+          metadata: { x: planted },
+        },
+      ],
+    })
+    await ask('list_tables', {})
+    await ask('describe_tables', { tables: ['orders'] })
+    await ask('list_objects', { kind: 'functions' })
+    const logs = await ask('read_logs', { service: 'postgres' })
+    expect(logs).toContain('orders_email_key')
+    // The search does not tell whether a hidden value is there
+    const searched = await ask('read_logs', {
+      service: 'postgres',
+      containing: planted.slice(0, 9),
+    })
+    expect(JSON.parse(JSON.parse(searched).messages.at(-1).content).data).toBe('[]')
+    await ask('check_project', { kind: 'security' })
+    await ask('read_rows', { sql: 'select * from orders' })
+    await ask('propose_change', { title: 'x', explanation: '', sql: 'select 1' })
+    await ask('start_walkthrough', { id: 'connect' })
+    expect(new Set(seen)).toEqual(new Set(TOOLS.map(({ name }) => name)))
+
+    // And the same when what a tool asks fails
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (const text of databaseErrors) {
+      executeProjectSql.mockImplementation(
+        async (options) => (await lookup(options)) ?? { data: undefined, error: new Error(text) }
+      )
+      getLogs.mockRejectedValue(new Error(text))
+      getLints.mockResolvedValue({ error: new Error(text) })
+      store.saveChange.mockRejectedValue(new Error(text))
+      await ask('list_tables', {})
+      await ask('describe_tables', { tables: ['orders'] })
+      await ask('list_objects', { kind: 'enums' })
+      await ask('read_logs', { service: 'api' })
+      await ask('check_project', { kind: 'performance' })
+      await ask('propose_change', { title: 'x', explanation: '', sql: 'select 1' })
+    }
+  })
+
+  it('still says what went wrong, and where', async () => {
+    const [duplicate] = databaseErrors
+    expect(await errorWithoutValues(duplicate)).toBe(
+      '23505 (unique violation): duplicate key value violates unique constraint "orders_email_key"'
+    )
+    expect(await errorWithoutValues('invalid input syntax for type uuid: "x"')).toBe(
+      'invalid input syntax for type uuid: …'
+    )
+    expect(
+      await errorWithoutValues(
+        'ERROR:  42703: column "emial" does not exist',
+        'select emial from orders'
+      )
+    ).toBe('42703 (unknown column): column "emial" does not exist')
+    expect(await errorWithoutValues('ERROR:  42703: column "emial" does not exist')).toBe(
+      '42703 (unknown column): column "…" does not exist'
+    )
+    expect(
+      await logMessagesWithoutValues([
+        'x [1] authenticator@postgres ERROR:  permission denied for table public.orders',
+        'x [1] a@postgres ERROR:  function public.orders(uuid, character varying) does not exist',
+        'x [1] a@postgres ERROR:  value too long for type character varying(20)',
+        'GET /rest/v1/orders?email=eq.a@b.co&select=email 200',
+        'POST /storage/v1/object/files/a.pdf 400',
+        'POST /auth/v1/token?grant_type=password 400',
+        'request completed | POST /token 400 | 400: Invalid login credentials',
+        'user signed in',
+      ])
+    ).toEqual([
+      'ERROR: permission denied for table public.orders',
+      'ERROR: function public.orders(uuid, character varying) does not exist',
+      'ERROR: value too long for type character varying',
+      'GET /rest/v1/orders?email=…&select=… 200',
+      'POST /storage/v1/object/files/… 400',
+      'POST /auth/v1/token?grant_type=… 400',
+      'request completed | POST /token 400 | 400: Invalid login credentials',
+      null,
+    ])
+  })
+
+  it('leaves names out as well when the database does not say which there are', async () => {
+    executeProjectSql.mockRejectedValue(new Error('gone'))
+    expect(await errorWithoutValues('ERROR:  42P01: relation "orders" does not exist')).toBe(
+      '42P01 (unknown table): relation "…" does not exist'
+    )
+    expect(await errorWithoutValues('something else')).toBe(LEFT_OUT)
+  })
+})
+
+it('gives whole log lines and errors where rows may be read', async () => {
+  getLogs.mockResolvedValue({ result: [{ event_message: 'user a@b.co signed in' }] })
+  const read = TOOLS.find(({ name }) => name === 'read_logs')!
+  const context: any = { projectRef: 'shop', readRows: true }
+  expect(await read.run({ service: 'auth', containing: 'A@B' }, context)).toMatchObject([
+    { message: 'user a@b.co signed in' },
+  ])
+  expect(executeProjectSql).not.toHaveBeenCalled()
+  const failed = change({
+    status: 'failed',
+    result: { error: 'Key (email)=(a@b.co) already exists.' },
+  })
+  const [, last] = await historyFor(
+    [message('user', 'q'), message('assistant', 'x', [failed])],
+    true
+  )
+  expect(last.content).toContain('a@b.co')
 })

@@ -15,6 +15,7 @@ import { CopilotError } from './copilot-error'
 import { MAX_ROWS, readRows } from './read-sql'
 import { rowsForModel } from './safe-text'
 import type { Change, Proposal } from './store'
+import { LEFT_OUT, logMessagesWithoutValues } from './without-values'
 
 export const WALKTHROUGHS = [
   'connect',
@@ -81,7 +82,7 @@ async function look<T>(query: string, parameters?: unknown[]): Promise<T[]> {
     parameters,
     readOnly: true,
   })
-  if (error) throw new CopilotError(400, 'refused', error.message)
+  if (error) throw error
   return data
 }
 
@@ -251,7 +252,7 @@ export const TOOLS: readonly Tool[] = [
     ),
     like: ['GET', (ref) => `/api/platform/projects/${ref}/logs`],
     label: 'Reading the logs…',
-    run: async ({ service, minutes, containing }, { projectRef }) => {
+    run: async ({ service, minutes, containing }, { projectRef, readRows: whole }) => {
       if (!LOG_SERVICES.includes(service as (typeof LOG_SERVICES)[number])) {
         throw new CopilotError(400, 'refused', 'There is no such service.')
       }
@@ -262,16 +263,26 @@ export const TOOLS: readonly Tool[] = [
         iso_timestamp_start: new Date(to.getTime() - back * 60_000).toISOString(),
         iso_timestamp_end: to.toISOString(),
       })) as { result?: Record<string, unknown>[] }
+      const lines = found.result ?? []
+      const messages = lines.map((line) => String(line.event_message ?? ''))
+      // Without rows, a line has to be searched after its values are out: whether a search
+      // finds something would tell them too
+      const shown = whole ? messages : await logMessagesWithoutValues(messages)
       const wanted = text(containing)?.toLowerCase()
-      const lines = (found.result ?? []).filter(
-        (line) => !wanted || JSON.stringify(line).toLowerCase().includes(wanted)
-      )
-      return lines.slice(0, 60).map((line) => ({
-        time: line.timestamp,
-        level: line.level,
-        service: line.service,
-        message: String(line.event_message ?? '').slice(0, 400),
-      }))
+      const matches = (index: number) => {
+        const all = whole ? JSON.stringify(lines[index]) : (shown[index] ?? '')
+        return !wanted || all.toLowerCase().includes(wanted)
+      }
+      return lines
+        .map((line, index) => ({ line, message: shown[index], index }))
+        .filter(({ index }) => matches(index))
+        .slice(0, 60)
+        .map(({ line, message }) => ({
+          time: line.timestamp,
+          level: line.level,
+          service: line.service,
+          message: message === null ? LEFT_OUT : message.slice(0, 400),
+        }))
     },
   },
   {
