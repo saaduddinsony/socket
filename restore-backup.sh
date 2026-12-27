@@ -78,13 +78,13 @@ if [ -n "$project" ]; then
   DB=socket-$project-db
   BACKUP_DIR=/app/backups/projects/$project
   what="Project $project"
+  # The AI service of a project, when it is switched on, works on the same database.
+  # Realtime is shared: its connections are closed below and it connects again by itself.
+  services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\$"
   # A project placed on a joined server has only a stand-in container here
   if docker inspect "socket-$project-relay" >/dev/null 2>&1; then
     fail "Project $project runs on a joined server. This script restores only projects that run on this server. Nothing was changed."
   fi
-  # The AI service of a project, when it is switched on, works on the same database.
-  # Realtime is shared: its connections are closed below and it connects again by itself.
-  services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\$"
   docker inspect "$DB" >/dev/null 2>&1 ||
     fail "No project with a stack of its own has the ID $project on this server."
   [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||
@@ -225,8 +225,11 @@ restore_database() {
   db_psql template1 <<SQL | db_psql template1 || return 1
 select case setrole when 0 then format('alter database %I', '$database')
          else format('alter role %s in database %I', setrole::regrole, '$database') end
-       || format(' set %s = %L;', split_part(setting, '=', 1),
-                 substr(setting, strpos(setting, '=') + 1))
+       -- PostgreSQL keeps the values of lists such as search_path quoted already
+       || format(case when split_part(setting, '=', 1) in ('search_path', 'temp_tablespaces')
+                        or split_part(setting, '=', 1) like '%_preload_libraries'
+                      then ' set %s = %s;' else ' set %s = %L;' end,
+                 split_part(setting, '=', 1), substr(setting, strpos(setting, '=') + 1))
 from pg_db_role_setting, unnest(setconfig) setting
 where setdatabase = (select oid from pg_database where datname = '$old_database');
 select format('grant %s on database %I to %s;', privilege_type, '$database',

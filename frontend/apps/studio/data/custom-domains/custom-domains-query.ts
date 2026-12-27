@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { customDomainKeys } from './keys'
+import { getSelfHostedCustomDomain } from './self-hosted-custom-domain-query'
 import { get, handleError } from '@/data/fetchers'
 import { useProjectAddonsQuery } from '@/data/subscriptions/project-addons-query'
 import { IS_PLATFORM } from '@/lib/constants'
@@ -61,11 +62,28 @@ export type CustomDomainResponse = {
   ownership_verification_http?: OwnershipVerificationHttp
 }
 
+/** Socket's own answer, as far as the pages that show a project's address need it. */
+async function getSelfHosted(projectRef: string, signal?: AbortSignal) {
+  const { domain } = await getSelfHostedCustomDomain(projectRef, signal)
+  if (!domain) return { customDomain: null, status: '0_no_hostname_configured' } as const
+  const isActive = domain.state === 'active'
+  return {
+    customDomain: {
+      id: domain.hostname,
+      hostname: domain.hostname,
+      status: isActive ? 'active' : 'pending',
+      created_at: domain.created_at,
+    } as CustomDomainResponse,
+    status: isActive ? '5_services_reconfigured' : '2_initiated',
+  } as const
+}
+
 export async function getCustomDomains(
   { projectRef }: CustomDomainsVariables,
   signal?: AbortSignal
 ) {
   if (!projectRef) throw new Error('projectRef is required')
+  if (!IS_PLATFORM) return getSelfHosted(projectRef, signal)
 
   const { data, error: _error } = await get('/v1/projects/{ref}/custom-hostname', {
     params: { path: { ref: projectRef } },
@@ -111,12 +129,13 @@ export const useCustomDomainsQuery = <TData = CustomDomainsData>(
   }: UseCustomQueryOptions<CustomDomainsData, CustomDomainsError, TData> = {}
 ) => {
   const { data } = useProjectAddonsQuery({ projectRef })
-  const hasCustomDomainsAddon = !!data?.selected_addons.find((x) => x.type === 'custom_domain')
+  // Every self-hosted project can have a domain
+  const hasCustomDomainsAddon = !IS_PLATFORM || !!data?.selected_addons.find((x) => x.type === 'custom_domain')
 
   return useQuery<CustomDomainsData, CustomDomainsError, TData>({
     queryKey: customDomainKeys.list(projectRef),
     queryFn: ({ signal }) => getCustomDomains({ projectRef }, signal),
-    enabled: enabled && IS_PLATFORM && typeof projectRef !== 'undefined' && hasCustomDomainsAddon,
+    enabled: enabled && typeof projectRef !== 'undefined' && hasCustomDomainsAddon,
     ...options,
   })
 }

@@ -1,48 +1,22 @@
 import { useMutation, UseMutationOptions, useQueryClient } from '@tanstack/react-query'
-import { getAccessToken } from 'common'
 import { toast } from 'sonner'
 
+import { requestJson } from '../read-json'
 import { stripeSyncKeys } from './keys'
+import { getStripeConnectionUrl } from './stripe-connection'
 import { databaseKeys } from '@/data/database/keys'
-import { BASE_PATH } from '@/lib/constants'
+import type { StripeConnection } from '@/lib/api/self-hosted/integrations/stripe'
 import { useTrack } from '@/lib/telemetry/track'
 import type { ResponseError } from '@/types'
 
 export type StripeSyncUninstallVariables = {
   projectRef: string
-  startTime: number
-}
-
-export type StripeSyncUninstallResponse = {
-  data: { message: string } | null
-  error: { message: string } | null
 }
 
 export async function uninstallStripeSync({
   projectRef,
-  startTime,
-}: StripeSyncUninstallVariables): Promise<StripeSyncUninstallResponse> {
-  const accessToken = await getAccessToken()
-
-  const response = await fetch(`${BASE_PATH}/api/integrations/stripe-sync`, {
-    method: 'DELETE',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      projectRef,
-      startTime,
-    }),
-  })
-
-  const result = await response.json()
-
-  if (!response.ok) {
-    throw new Error(result.error?.message || 'Failed to uninstall Stripe Sync')
-  }
-
-  return result
+}: StripeSyncUninstallVariables): Promise<StripeConnection> {
+  return requestJson(getStripeConnectionUrl(projectRef), { method: 'DELETE' })
 }
 
 type StripeSyncUninstallData = Awaited<ReturnType<typeof uninstallStripeSync>>
@@ -81,7 +55,7 @@ export const useStripeSyncUninstallMutation = ({
     },
     async onError(data, variables, context) {
       if (onError === undefined) {
-        toast.error(`Failed to uninstall Stripe Sync: ${data.message}`)
+        toast.error(data.message)
       } else {
         onError(data, variables, context)
       }

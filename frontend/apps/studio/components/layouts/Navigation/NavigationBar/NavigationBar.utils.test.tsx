@@ -20,9 +20,9 @@ const inactiveProject = { status: 'INACTIVE' } as Project
 const keys = (routes: { key: string }[]) => routes.map((r) => r.key)
 
 describe('generateToolRoutes', () => {
-  it('always returns Table Editor and SQL Editor', () => {
+  it('always returns Table Editor, SQL Editor and Notebooks', () => {
     const routes = generateToolRoutes(REF, activeProject)
-    expect(keys(routes)).toEqual(['editor', 'sql'])
+    expect(keys(routes)).toEqual(['editor', 'sql', 'notebooks'])
   })
 
   it('marks routes as disabled when project is not active', () => {

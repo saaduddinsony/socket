@@ -386,7 +386,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -506,7 +506,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -560,6 +560,9 @@ services:
       SOCKET_GITHUB_API_URL: ${SOCKET_GITHUB_API_URL:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # "on" lets data pipelines send to addresses inside a private network. Off, because
+      # Studio stands next to services that ask for no key.
+      SOCKET_PIPELINES_PRIVATE_ADDRESSES: ${SOCKET_PIPELINES_PRIVATE_ADDRESSES:-}
       # The address at which the database answers from outside, for `supabase db push`.
       # Empty: the Supabase CLI is told there is none.
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
@@ -589,6 +592,10 @@ services:
       SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
       # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
+      # Webhooks only go to public addresses. "true" also allows ones on your own network.
+      SOCKET_WEBHOOKS_ALLOW_PRIVATE: ${SOCKET_WEBHOOKS_ALLOW_PRIVATE:-}
+      # The root certificate of an authority of your own, to check custom domains with
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
@@ -599,7 +606,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
@@ -744,7 +751,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -782,41 +789,17 @@ services:
       SOCKET_LOGS: ${SOCKET_LOGS:-on}
       # true also hides email addresses and the end of IP addresses in what is kept
       SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+      # Certificates for custom domains come from Let's Encrypt. Set these to use another
+      # authority (its ACME address, and its root certificate as base64 of the PEM text).
+      SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
+      SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
     networks:
       - default
       - logs
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - default_helper-secret:/run/socket-helper
-
-  # Links to joined servers. Other servers dial in through the gateway (/socket-link/v1)
-  # and must prove a key before anything is accepted. This service has no access to Docker
-  # and none to the database; Studio is the only caller of its control port, which is not
-  # routed through the gateway. The master secret and the server list live in its volume.
-  cluster:
-    container_name: default-cluster
-    restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
-    pull_policy: ${SOCKET_STUDIO_PULL:-always}
-    command: ["node", "apps/studio/cluster/hub.mjs"]
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3004/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    tmpfs:
-      - /tmp
-    environment:
-      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-    volumes:
-      - cluster-data:/app/cluster-data
-      # The token Studio shows this service. Made here; Studio reads it and nothing else does.
-      - cluster-token:/app/cluster-token
 
   # Keeps what every service wrote, for the Logs page in Studio. One small program
   # (VictoriaLogs), about 100 MB of memory. It deletes lines older than
@@ -844,6 +827,35 @@ services:
       - logs-data:/data
     networks:
       - logs
+
+  # Links to joined servers. Other servers dial in through the gateway (/socket-link/v1)
+  # and must prove a key before anything is accepted. This service has no access to Docker
+  # and none to the database; Studio is the only caller of its control port, which is not
+  # routed through the gateway. The master secret and the server list live in its volume.
+  cluster:
+    container_name: default-cluster
+    restart: unless-stopped
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    command: ["node", "apps/studio/cluster/hub.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3004/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
+    volumes:
+      - cluster-data:/app/cluster-data
+      # The token Studio shows this service. Made here; Studio reads it and nothing else does.
+      - cluster-token:/app/cluster-token
 
   auth:
     container_name: default-auth
@@ -1149,7 +1161,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1266,7 +1278,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.18.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.22.0}
     networks:
       - default
       - internal
@@ -1679,12 +1691,6 @@ volumes:
   # on one server need different names: set SOCKET_STORAGE_VOLUME in .env.
   storage-data:
     name: ${SOCKET_STORAGE_VOLUME:-socket-storage}
-  # The keys and the list of joined servers. A fixed name for the same reason: a
-  # redeploy or a renamed app must find them again, or every server has to join anew.
-  cluster-data:
-    name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
-  # Holds one random token. If it is lost, a new one is made at the next start.
-  cluster-token:
   # What the services wrote, for the Logs page. Not part of a backup: it is deleted
   # by age anyway.
   logs-data:
@@ -1692,6 +1698,12 @@ volumes:
   # Studio image at every start, and a cache of unpacked functions and packages.
   functions-runtime:
   functions-cache:
+  # The keys and the list of joined servers. A fixed name for the same reason: a
+  # redeploy or a renamed app must find them again, or every server has to join anew.
+  cluster-data:
+    name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
+  # Holds one random token. If it is lost, a new one is made at the next start.
+  cluster-token:
 
 networks:
   default:

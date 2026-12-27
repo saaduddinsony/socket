@@ -19,7 +19,7 @@ export { isResponseOk } from './isResponseOk'
 // The numbers of the server a project is on do not need the project to run either
 const SERVER_NUMBERS = /^\/api\/platform\/infrastructure\/server-resources(\?.*)?$/
 const PROJECT_ITSELF =
-  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|status|api|api-keys|settings|databases|connection|branches|services|copies(\/[a-z]+)?))?\/?(\?.*)?$/
+  /^\/api\/(platform\/(projects|props\/project)|v1\/projects)\/[^/]+(\/(pause|restore|transfer(\/preview)?|copy|status|api|api-keys|settings|databases|connection|branches|copies(\/[a-z]+)?|services|(webhooks|custom-domain)(\/[^?]*)?))?\/?(\?.*)?$/
 
 // Purpose of this apiWrapper is to function like a global catchall for ANY errors
 // It's a safety net as the API service should never drop, nor fail

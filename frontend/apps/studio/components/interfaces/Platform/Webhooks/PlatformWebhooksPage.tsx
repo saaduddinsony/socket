@@ -1,5 +1,5 @@
 import { useParams } from 'common'
-import { EllipsisVertical, Pencil, RotateCw, Trash2 } from 'lucide-react'
+import { EllipsisVertical, Pencil, RotateCw, Send, Trash2 } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { parseAsString, parseAsStringLiteral, useQueryState } from 'nuqs'
 import { useEffect, useMemo, useState } from 'react'
@@ -25,13 +25,9 @@ import { Admonition } from 'ui-patterns'
 import { Input } from 'ui-patterns/DataInputs/Input'
 import { PageContainer } from 'ui-patterns/PageContainer'
 import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
+import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
-import { PLATFORM_WEBHOOKS_MOCK_DATA } from './PlatformWebhooks.mock'
-import {
-  filterWebhookDeliveries,
-  filterWebhookEndpoints,
-  usePlatformWebhooksMockStore,
-} from './PlatformWebhooks.store'
+import { filterWebhookDeliveries, filterWebhookEndpoints } from './PlatformWebhooks.store'
 import type { WebhookScope } from './PlatformWebhooks.types'
 import { getWebhookEndpointDisplayName } from './PlatformWebhooks.utils'
 import { PlatformWebhooksDeliveryDetailsSheet } from './PlatformWebhooksDeliveryDetailsSheet'
@@ -50,10 +46,22 @@ import {
   shouldHandleEndpointNotFound,
 } from './PlatformWebhooksPage.utils'
 import { useIsPlatformWebhooksEnabled } from '@/components/interfaces/App/FeaturePreview/FeaturePreviewContext'
+import AlertError from '@/components/ui/AlertError'
 import { InlineLink } from '@/components/ui/InlineLink'
+import { usePlatformWebhooks } from '@/data/platform-webhooks/platform-webhooks-query'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 
 const PANEL_VALUES = ['create', 'edit'] as const
+
+/** JSON is easier to read on several lines. Anything else is shown as it is. */
+const formatPayload = (text?: string) => {
+  if (!text) return ''
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
+}
 
 interface PlatformWebhooksPageProps {
   scope: WebhookScope
@@ -69,13 +77,19 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   const platformWebhooksEnabled = useIsPlatformWebhooksEnabled()
   const {
     endpoints,
+    eventTypes: eventTypeOptions,
+    isLoading,
+    error,
     deliveries,
-    createEndpoint,
-    updateEndpoint,
-    deleteEndpoint,
-    regenerateSecret,
-    retryDelivery,
-  } = usePlatformWebhooksMockStore(scope)
+    isLoadingDeliveries,
+    deliveriesError,
+    create,
+    update,
+    remove,
+    regenerate,
+    retry,
+    test,
+  } = usePlatformWebhooks(scope, endpointId)
   const [deliveryId, setDeliveryId] = useQueryState('deliveryId', parseAsString)
   const [panel, setPanel] = useQueryState('panel', parseAsStringLiteral(PANEL_VALUES))
   const [search, setSearch] = useQueryState(
@@ -99,12 +113,11 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   const scopeLabel = scope === 'organization' ? 'Organization Webhooks' : 'Project Webhooks'
   const scopeDescription =
     scope === 'organization'
-      ? 'Organization-level webhook endpoints and deliveries'
-      : 'Webhook endpoints specific to this project'
+      ? 'Tell your apps when something happens to this organization or one of its projects'
+      : 'Tell your apps when something happens to this project'
   const fallbackHref =
     scope === 'organization' ? `/org/${slug}/general` : `/project/${ref}/settings/general`
 
-  const eventTypeOptions = PLATFORM_WEBHOOKS_MOCK_DATA[scope].eventTypes
   const webhooksHref =
     scope === 'organization' ? `/org/${slug}/webhooks` : `/project/${ref}/settings/webhooks`
 
@@ -148,6 +161,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   }, [fallbackHref, platformWebhooksEnabled, router])
 
   useEffect(() => {
+    if (isLoading || error) return
     if (
       shouldHandleEndpointNotFound({
         endpointId,
@@ -158,7 +172,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
       toast('Endpoint not found')
       router.replace(webhooksHref)
     }
-  }, [endpointId, pendingCreatedEndpointId, selectedEndpoint, router, webhooksHref])
+  }, [endpointId, error, isLoading, pendingCreatedEndpointId, selectedEndpoint, router, webhooksHref])
 
   useEffect(() => {
     if (!pendingCreatedEndpointId) return
@@ -195,97 +209,92 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
     )
   }, [deliveries, deliveryId, selectedEndpoint])
 
-  const deliveryAttempt = useMemo(() => {
-    if (!selectedEndpoint || !selectedDelivery) return null
-    const endpointDeliveries = deliveries
-      .filter((delivery) => delivery.endpointId === selectedEndpoint.id)
-      .sort((a, b) => new Date(b.attemptAt).getTime() - new Date(a.attemptAt).getTime())
-    const index = endpointDeliveries.findIndex((delivery) => delivery.id === selectedDelivery.id)
-    return index >= 0 ? index + 1 : null
-  }, [deliveries, selectedDelivery, selectedEndpoint])
+  const deliveryEventPayload = useMemo(
+    () => formatPayload(selectedDelivery?.payload),
+    [selectedDelivery]
+  )
+  const deliveryResponsePayload = useMemo(
+    () => formatPayload(selectedDelivery?.responseBody),
+    [selectedDelivery]
+  )
 
-  const deliveryEventPayload = useMemo(() => {
-    if (!selectedEndpoint || !selectedDelivery) return ''
-    return JSON.stringify(
-      {
-        endpoint_id: selectedEndpoint.id,
-        endpoint_url: selectedEndpoint.url,
-        event_type: selectedDelivery.eventType,
-        event_id: selectedDelivery.id,
-        attempted_at: selectedDelivery.attemptAt,
-        scope,
-      },
-      null,
-      2
-    )
-  }, [scope, selectedDelivery, selectedEndpoint])
-
-  const deliveryResponsePayload = useMemo(() => {
-    if (!selectedEndpoint || !selectedDelivery) return ''
-    return JSON.stringify(
-      {
-        endpoint_id: selectedEndpoint.id,
-        delivery_id: selectedDelivery.id,
-        status: selectedDelivery.status,
-        response_code: selectedDelivery.responseCode ?? null,
-      },
-      null,
-      2
-    )
-  }, [selectedDelivery, selectedEndpoint])
+  const showError = (error: Error) => toast.error(error.message)
 
   const handleDeleteEndpoint = () => {
     if (!endpointPendingDelete) return
-    deleteEndpoint(endpointPendingDelete.id)
-    if (endpointPendingDelete.id === endpointId) {
-      router.push(webhooksHref)
-      setDeliverySearch('')
-    }
-    setEndpointIdPendingDelete(null)
-    toast.success('Endpoint deleted')
+    const { id } = endpointPendingDelete
+    remove.mutate(id, {
+      onSuccess: () => {
+        if (id === endpointId) {
+          router.push(webhooksHref)
+          setDeliverySearch('')
+        }
+        toast.success('Endpoint deleted')
+      },
+      onError: showError,
+      onSettled: () => setEndpointIdPendingDelete(null),
+    })
   }
 
   const handleUpsertEndpoint = (values: EndpointFormValues) => {
     if (panel === 'create') {
-      const { endpointId: createdEndpointId, signingSecret } = createEndpoint(
-        toEndpointPayload(values)
-      )
-      setPendingCreatedEndpointId(createdEndpointId)
-      setPendingSigningSecretReveal(scope, {
-        endpointId: createdEndpointId,
-        signingSecret,
+      create.mutate(toEndpointPayload(values), {
+        onSuccess: ({ endpoint, signingSecret }) => {
+          setPendingCreatedEndpointId(endpoint.id)
+          setPendingSigningSecretReveal(scope, { endpointId: endpoint.id, signingSecret })
+          router.push(`${webhooksHref}/${encodeURIComponent(endpoint.id)}`)
+          setSigningSecretReveal({ signingSecret })
+          setPanel(null)
+          setEditEnabledOverride(null)
+          toast.success('Endpoint created')
+        },
+        onError: showError,
       })
-      router.push(`${webhooksHref}/${encodeURIComponent(createdEndpointId)}`)
-      setSigningSecretReveal({ signingSecret })
-      setPanel(null)
-      setEditEnabledOverride(null)
-      toast.success('Endpoint created')
       return
     }
 
     if (panel === 'edit' && selectedEndpoint) {
-      updateEndpoint(selectedEndpoint.id, toEndpointPayload(values))
-      setPanel(null)
-      setEditEnabledOverride(null)
-      toast.success('Endpoint updated')
+      update.mutate(
+        { id: selectedEndpoint.id, input: toEndpointPayload(values) },
+        {
+          onSuccess: () => {
+            setPanel(null)
+            setEditEnabledOverride(null)
+            toast.success('Endpoint updated')
+          },
+          onError: showError,
+        }
+      )
     }
   }
 
   const handleRegenerateSecret = () => {
     if (!selectedEndpoint) return
-    const nextSecret = regenerateSecret(selectedEndpoint.id)
-    if (!nextSecret) return
-    setSigningSecretReveal({ signingSecret: nextSecret })
-    setShowRegenerateSecretConfirm(false)
-    toast.success('Signing secret regenerated')
+    regenerate.mutate(selectedEndpoint.id, {
+      onSuccess: ({ signingSecret }) => {
+        setSigningSecretReveal({ signingSecret })
+        toast.success('Signing secret regenerated')
+      },
+      onError: showError,
+      onSettled: () => setShowRegenerateSecretConfirm(false),
+    })
   }
 
   const handleRetryDelivery = (deliveryId: string) => {
     const delivery = deliveries.find((item) => item.id === deliveryId)
     if (!delivery || delivery.status === 'success') return
+    retry.mutate(deliveryId, {
+      onSuccess: () => toast.success('Sending the message again'),
+      onError: showError,
+    })
+  }
 
-    retryDelivery(deliveryId)
-    toast.success('Delivery queued for retry')
+  const handleSendTest = () => {
+    if (!selectedEndpoint) return
+    test.mutate(selectedEndpoint.id, {
+      onSuccess: () => toast.success('Test message sent. See below what the endpoint answered.'),
+      onError: showError,
+    })
   }
 
   const handleCopy = (value: string, label: string) => {
@@ -296,16 +305,16 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   const isEndpointSheetOpen = panel === 'create' || (panel === 'edit' && !!selectedEndpoint)
 
   useEffect(() => {
-    if (!selectedEndpoint && !!deliveryId) {
+    if (!isLoading && !selectedEndpoint && !!deliveryId) {
       setDeliveryId(null)
     }
-  }, [deliveryId, selectedEndpoint, setDeliveryId])
+  }, [deliveryId, isLoading, selectedEndpoint, setDeliveryId])
 
   useEffect(() => {
-    if (!!deliveryId && !selectedDelivery) {
+    if (!isLoadingDeliveries && !!deliveryId && !selectedDelivery) {
       setDeliveryId(null)
     }
-  }, [deliveryId, selectedDelivery, setDeliveryId])
+  }, [deliveryId, isLoadingDeliveries, selectedDelivery, setDeliveryId])
 
   if (!platformWebhooksEnabled) {
     return null
@@ -325,6 +334,15 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
             <>
               <Button
                 type="default"
+                icon={<Send size={14} />}
+                loading={test.isPending}
+                disabled={!selectedEndpoint.enabled}
+                onClick={handleSendTest}
+              >
+                Send test
+              </Button>
+              <Button
+                type="default"
                 icon={<Pencil size={14} />}
                 onClick={() => {
                   setEditEnabledOverride(null)
@@ -335,7 +353,12 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="default" icon={<EllipsisVertical />} className="w-7" />
+                  <Button
+                    type="default"
+                    icon={<EllipsisVertical />}
+                    className="w-7"
+                    aria-label="More actions"
+                  />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" side="bottom" className="w-48">
                   <DropdownMenuItem
@@ -364,7 +387,11 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
       <PageContainer size="default">
         <PageSection>
           <PageSectionContent>
-            {!selectedEndpoint ? (
+            {error ? (
+              <AlertError error={error} subject="Failed to load the webhooks" />
+            ) : isLoading ? (
+              <GenericSkeletonLoader />
+            ) : !selectedEndpoint ? (
               <PlatformWebhooksEndpointList
                 filteredEndpoints={filteredEndpoints}
                 search={search}
@@ -381,6 +408,8 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
               <PlatformWebhooksEndpointDetails
                 deliverySearch={deliverySearch}
                 filteredDeliveries={filteredDeliveries}
+                isLoadingDeliveries={isLoadingDeliveries}
+                deliveriesError={deliveriesError}
                 selectedEndpoint={selectedEndpoint}
                 onDeliverySearchChange={setDeliverySearch}
                 onOpenDelivery={(id) => {
@@ -395,7 +424,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
       </PageContainer>
 
       <PlatformWebhooksDeliveryDetailsSheet
-        deliveryAttempt={deliveryAttempt}
+        deliveryAttempt={selectedDelivery?.attempts ?? null}
         deliveryDetailsTab={deliveryDetailsTab}
         deliveryEventPayload={deliveryEventPayload}
         deliveryResponsePayload={deliveryResponsePayload}
@@ -415,6 +444,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
         endpoint={panel === 'edit' ? (selectedEndpoint ?? undefined) : undefined}
         enabledOverride={panel === 'edit' ? editEnabledOverride : null}
         eventTypes={eventTypeOptions}
+        isSaving={create.isPending || update.isPending}
         onClose={() => {
           setPanel(null)
           setEditEnabledOverride(null)
@@ -450,7 +480,8 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
           <AlertDialogHeader>
             <AlertDialogTitle>Regenerate secret</AlertDialogTitle>
             <AlertDialogDescription>
-              This will rotate the current signing secret used for webhook signature verification.
+              The current secret stops working at once. Messages sent from then on, retries
+              included, are signed with the new one, so your app needs it to accept them.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

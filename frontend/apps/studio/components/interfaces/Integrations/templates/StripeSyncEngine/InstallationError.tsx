@@ -30,7 +30,7 @@ export const InstallationError = ({
         layout="horizontal"
         subject="Failed to uninstall Stripe Sync Engine"
         error={errorMessage ? { message: errorMessage } : undefined}
-        description="There was an error during the uninstallation of the Stripe Sync Engine, please try again. If the problem persists, contact support."
+        description="Nothing is copied from Stripe any more. Try again to remove what is left."
         additionalActions={
           <Button
             type="default"
@@ -56,8 +56,8 @@ export const InstallationError = ({
         error={errorMessage ? { message: errorMessage } : undefined}
         description={
           isUpgrade
-            ? 'There was an error during the upgrade of the Stripe Sync Engine, please try again. If the problem persists, contact support.'
-            : 'There was an error during the installation of the Stripe Sync Engine, please try reinstalling the integration. If the problem persists, contact support.'
+            ? 'The data that was there is still there. Try again.'
+            : 'Enter the key again to start over. What was made so far is used again.'
         }
         additionalActions={
           <Button

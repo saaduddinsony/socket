@@ -6,8 +6,8 @@ import path from 'path'
 
 import {
   callProvisioner,
-  remoteServerOf,
   ProvisionerError,
+  remoteServerOf,
   defaultStack,
   hasOwnStack,
   type ProjectStack,
@@ -17,6 +17,9 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { writeAuthAddress } from './custom-domains/auth-address'
+import { removeDomainOf } from './custom-domains/store'
+import { getIntegrationSecrets, setIntegrationSecrets } from './integrations/secrets'
 import {
   createBackup,
   dropSafetyCopyIfDue,
@@ -25,10 +28,14 @@ import {
   runPitrTickIfDue,
 } from './backups'
 import { organizationSlugProblem } from './organization-slug'
+import { emitPlatformEvent } from './platform-webhooks/deliver'
+import { organizationData, projectData } from './platform-webhooks/events'
+import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
+import { refreshThirdPartyKeys } from './third-party-auth'
+import { SettingsError } from './project-settings'
 import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
 import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
-import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { executeProjectSql, prepareProjectRoleInBackground } from './project-role'
 import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
@@ -88,10 +95,10 @@ export interface SocketProject {
   slug?: string | null
   /** The IDs this project had before. They keep leading to it. */
   previous_slugs?: string[] | null
-  /** The joined server the project's containers run on. Empty: this server. */
-  server_id?: string | null
   /** Which optional services are switched on. Null: never set (a project from before the switches). */
   services?: Record<string, boolean> | null
+  /** The joined server the project's containers run on. Empty: this server. */
+  server_id?: string | null
 }
 
 export interface SocketMember {
@@ -222,10 +229,10 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
     CREATE UNIQUE INDEX IF NOT EXISTS projects_slug_key ON _socket_metadata.projects (slug) WHERE slug IS NOT NULL;
     ALTER TABLE _socket_metadata.organizations ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
-    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS server_id TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services JSONB;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS service_secrets JSONB;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services_note JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS server_id TEXT;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
@@ -759,6 +766,11 @@ export async function updateSocketOrganization(
   if (!data || data.length === 0) return null
 
   const org = data[0]
+  await emitPlatformEvent({
+    type: 'organization.updated',
+    organizationIds: [org.id],
+    data: { organization: organizationData(org) },
+  })
   return {
     id: org.id,
     name: org.name,
@@ -816,6 +828,10 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
     parameters: [orgs[0].id],
   })
   if (error) throw new Error(error.message || 'Failed to delete organization')
+  // The number of a deleted organization can be given out again, and must not bring them along
+  await removeEndpointsOf({ scope: 'organization', organizationId: orgs[0].id }).catch((failure) =>
+    console.error('Could not remove the webhooks of a deleted organization:', failure)
+  )
 
   return true
 }
@@ -1248,6 +1264,18 @@ async function setProjectStatus(ref: string, status: string) {
   stackCache.delete(ref)
 }
 
+/** What the project helper accepts (assertSecret in provisioner/spec.mjs). */
+const isUsableDatabasePassword = (password: unknown): password is string =>
+  typeof password === 'string' && /^[A-Za-z0-9._-]{16,}$/.test(password)
+
+export class InvalidDatabasePasswordError extends SettingsError {
+  constructor() {
+    super(
+      'The database password needs at least 16 characters, only letters, digits, ".", "_" and "-". The services of a project carry it in their connection address, where other characters break it.'
+    )
+  }
+}
+
 /**
  * Asks whoever runs a project's containers: the helper on this server, or the joined
  * server the project was placed on (through the cluster service and the link).
@@ -1299,6 +1327,8 @@ export async function createSocketProject({
   dbMemoryMb,
   branchOf,
   slug,
+  dbPassword = crypto.randomBytes(24).toString('hex'),
+  region = 'local',
   serverId,
 }: {
   name: string
@@ -1309,6 +1339,10 @@ export async function createSocketProject({
   branchOf?: string
   /** The project ID to give it. Left out: one is made from the name. */
   slug?: string
+  /** The database password. Left out: a random one. It ends up in addresses, see the check. */
+  dbPassword?: string
+  /** A label only: a project on a joined server shows the place of that server */
+  region?: string
   /** A joined server to run the project on. Empty or 'main': this server. */
   serverId?: string | null
 }): Promise<SocketProject> {
@@ -1316,6 +1350,7 @@ export async function createSocketProject({
 
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('A project needs a name')
+  if (!isUsableDatabasePassword(dbPassword)) throw new InvalidDatabasePasswordError()
 
   let orgId = organizationId ?? 1
   if (organizationSlug) {
@@ -1333,13 +1368,15 @@ export async function createSocketProject({
 
   const ref = generateStackRef()
   const jwtSecret = crypto.randomBytes(32).toString('hex')
-  const dbPassword = crypto.randomBytes(24).toString('hex')
   const anonKey = signProjectKey('anon', ref, jwtSecret)
   const serviceRoleKey = signProjectKey('service_role', ref, jwtSecret)
 
   // The Auth service watches this folder, so it has to exist before the service starts
   const authDir = projectAuthConfigDir(ref)
-  if (authDir) await fs.mkdir(authDir, { recursive: true })
+  if (authDir) {
+    await fs.mkdir(authDir, { recursive: true })
+    await writeAuthAddress(ref, null)
+  }
 
   // A new project starts with the services that cost next to nothing, where this server
   // has them. The heavy one, AI, waits for its switch.
@@ -1361,7 +1398,6 @@ export async function createSocketProject({
     // An older helper does not know services and ignores them; the next sync sets them
     ...(offered.length ? { services } : {}),
   }
-  let region = 'local'
   // Ask the helper first: when it refuses, no project is listed that does not exist
   if (server) {
     const target = await callCluster<{ state: string; name: string; location: string }>(
@@ -1411,11 +1447,13 @@ export async function createSocketProject({
   if (error || !data || data.length === 0) {
     await stackHelper({ ref, server_id: server }, 'DELETE', `/projects/${ref}?data=delete`).catch(() => {})
     if (server) await callProvisioner('DELETE', `/relays/${ref}`).catch(() => {})
-    if (/projects_slug_key/.test(error?.message ?? '')) throw new ProjectIdTakenError(projectSlug ?? '')
+    if (/projects_slug_key/.test(error?.message ?? ''))
+      throw new ProjectIdTakenError(projectSlug ?? '')
     throw new Error(error?.message || 'Failed to create project')
   }
 
   projectRefCache.clear()
+  await emitProjectEvent('project.created', data[0])
   return {
     ...data[0],
     jwt_secret: jwtSecret,
@@ -1424,6 +1462,32 @@ export async function createSocketProject({
     db_password: dbPassword,
   }
 }
+
+/** Tells the webhooks of the project and of its organization that something happened to it. */
+async function emitProjectEvent(
+  type: 'project.created' | 'project.updated' | 'project.deleted' | 'project.paused' | 'project.resumed',
+  project: SocketProject,
+  status = project.status
+) {
+  await emitPlatformEvent({
+    type,
+    projectRef: project.ref,
+    organizationIds: [project.organization_id],
+    data: { project: projectData({ ...project, status }) },
+  })
+}
+
+/** A deleted project gives its domain back, so that another one can have it. */
+const releaseDomain = (ref: string) =>
+  removeDomainOf(ref).catch((error) =>
+    console.error(`Could not release the domain of project ${ref}:`, error)
+  )
+
+/** Removes the webhooks of a project whose data is gone for good. */
+const removeProjectEndpoints = (ref: string) =>
+  removeEndpointsOf({ scope: 'project', projectRef: ref }).catch((error) =>
+    console.error(`Could not remove the webhooks of project ${ref}:`, error)
+  )
 
 // ---------------------------------------------------------------------------
 // Project stacks
@@ -1529,11 +1593,19 @@ export async function waitForProjectStack(ref: string, seconds = 600): Promise<v
   }
 }
 
+let gatewayTurn: Promise<void> = Promise.resolve()
+
 /**
  * Tells the gateway the routes and keys of every project stack, the API keys made in the
  * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
  */
-async function syncGateway(projects: SocketProject[]) {
+function syncGateway(projects: SocketProject[]): Promise<void> {
+  // One after the other, so that a list read earlier never replaces one read later
+  const mine = gatewayTurn.then(() => sendToGateway(projects))
+  gatewayTurn = mine.catch(() => {})
+  return mine
+}
+async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
@@ -1593,6 +1665,39 @@ export async function refreshSocketProjectStatus(
   return { status, detail: helper.job?.error ?? helper.job?.step }
 }
 
+/** Removes a deleted project for good: its volumes, its row, its settings and its backups. */
+async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
+  const { ref } = project
+  try {
+    await stackHelper(project, 'DELETE', `/projects/${ref}?data=delete`)
+  } catch (error) {
+    if (remoteServerOf(project)) return false
+    throw error
+  }
+  if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}?data=delete`)
+  await executeQuery({
+    query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
+    parameters: [ref],
+  })
+  const authDir = projectAuthConfigDir(ref)
+  if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
+  await removeProjectBackups(ref).catch(() => {})
+  await forgetIntegrations(ref).catch(() => {})
+  await removeProjectEndpoints(ref)
+  return true
+}
+
+/**
+ * Deletes a project that Socket made a moment ago and could not finish. Nobody has put
+ * anything into it, so it does not wait out the days that a deleted project is kept.
+ */
+export async function discardUnfinishedProject(ref: string): Promise<void> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project || !hasOwnStack(project)) return
+  await deleteSocketProject(ref)
+  await purgeRemovedProject(project)
+}
+
 /**
  * Brings what Studio knows in line with what runs: project statuses, the gateway's routes
  * and keys, and the data of projects removed more than 7 days ago.
@@ -1625,23 +1730,8 @@ export async function syncProjectStacks(): Promise<void> {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
   for (const project of projects) {
     if (project.removed_at && new Date(project.removed_at).getTime() < weekAgo) {
-      try {
-        await stackHelper(project, 'DELETE', `/projects/${project.ref}?data=delete`)
-      } catch (error) {
-        // Its server is out of contact: the data is deleted when it is back
-        if (remoteServerOf(project)) continue
-        throw error
-      }
-      if (remoteServerOf(project)) {
-        await callProvisioner('DELETE', `/relays/${project.ref}?data=delete`)
-      }
-      await executeQuery({
-        query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
-        parameters: [project.ref],
-      })
-      const authDir = projectAuthConfigDir(project.ref)
-      if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
-      await removeProjectBackups(project.ref).catch(() => {})
+      // False: its server is out of contact, and the data is deleted when it is back
+      if (!(await purgeRemovedProject(project))) continue
     }
   }
 }
@@ -1715,6 +1805,27 @@ async function readServiceSecrets(ref: string): Promise<Record<string, string>> 
   return openServiceSecrets(ref, data?.[0]?.service_secrets)
 }
 
+/** A copy of a project reads what the services of the first one stored, so it needs their keys */
+export async function copyServiceSecrets(from: string, to: string): Promise<void> {
+  const secrets = { ...(await readServiceSecrets(from)), ...(await readServiceSecrets(to)) }
+  if (Object.keys(secrets).length === 0) return
+  const sealed = Object.fromEntries(
+    Object.entries(secrets).map(([name, value]) => [
+      name,
+      storeSecret(value, serviceSecretPurpose(to, name)),
+    ])
+  )
+  const { error } = await executeQuery({
+    query: `UPDATE _socket_metadata.projects SET service_secrets = $2::jsonb WHERE ref = $1`,
+    parameters: [to, JSON.stringify(sealed)],
+  })
+  if (error) throw error
+}
+
+/** The public key in a project's row, for a query that reads the row itself */
+export const openAnonKey = (ref: string, stored: string | null | undefined) =>
+  stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined
+
 /**
  * The secrets the services of a project need beside the project's own, made the first time
  * a service is switched on and kept from then on: switching a service off and on again must
@@ -1777,6 +1888,7 @@ async function readServiceNotes(ref: string): Promise<Record<string, string>> {
   return data?.[0]?.services_note ?? {}
 }
 
+/** The helper of this server would start the containers of a project on another one here. */
 function assertOnThisServer(project: SocketProject) {
   if (!remoteServerOf(project)) return
   throw new ProvisionerError(
@@ -1932,6 +2044,15 @@ export async function setSocketProjectServices(
   return getSocketProjectServices(ref)
 }
 
+/** The keys of other services that were kept for a project, and what was set up with them. */
+async function forgetIntegrations(ref: string) {
+  if (getIntegrationSecrets(ref, 'stripe')) {
+    const { forgetStripe } = await import('./integrations/stripe')
+    await forgetStripe(ref)
+  }
+  if (getIntegrationSecrets(ref, 'vercel')) setIntegrationSecrets(ref, 'vercel', undefined)
+}
+
 /**
  * Scheduled backups of every running project with a stack of its own, one after the other.
  * A project that fails does not stop the others; its Backups page shows the reason.
@@ -2005,6 +2126,11 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
       console.error(`The read copies of project ${ref} were not reached:`, error)
     )
     await setProjectStatus(ref, running ? 'ACTIVE_HEALTHY' : 'INACTIVE')
+    await emitProjectEvent(
+      running ? 'project.resumed' : 'project.paused',
+      project!,
+      running ? 'ACTIVE_HEALTHY' : 'INACTIVE'
+    )
   } catch (error) {
     await setProjectStatus(ref, 'UNKNOWN')
     throw error
@@ -2031,6 +2157,7 @@ export async function updateSocketProject(
     if (error || !data || data.length === 0) {
       throw new Error(error?.message || 'Failed to update project')
     }
+    await emitProjectEvent('project.updated', data[0])
     return (await openProjectRow(data[0])).project
   }
 
@@ -2079,6 +2206,7 @@ export async function updateSocketProject(
   projectRefCache.clear()
   // The gateway learns the new address now. If that fails, the sync that runs every minute does it.
   if (hasOwnStack(project)) await syncProjectStacks().catch(() => {})
+  await emitProjectEvent('project.updated', project)
   return project
 }
 
@@ -2105,7 +2233,9 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
     })
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
+    await releaseDomain(ref)
     await syncProjectStacks().catch(() => {})
+    await emitProjectEvent('project.deleted', project!, 'REMOVED')
     return true
   }
 
@@ -2131,6 +2261,13 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (error) {
     throw new Error(error.message || 'Failed to delete project')
   }
+  if (project) await emitProjectEvent('project.deleted', project, 'REMOVED')
+  await removeProjectEndpoints(ref)
+  // Loaded here, because that file needs this one
+  const { deleteRowsOf } = await import('./pipelines/store')
+  await deleteRowsOf(ref).catch((cause) =>
+    console.error('Could not delete the pipelines of project', ref, cause)
+  )
 
   return true
 }
@@ -2248,6 +2385,14 @@ export async function createSocketOrganizationInvitation(
     throw new Error(error?.message || 'Failed to create invitation')
   }
 
+  await emitPlatformEvent({
+    type: 'organization.member_invited',
+    organizationIds: [org.id],
+    data: {
+      organization: organizationData(org),
+      member: { email: cleanEmail, role_id: Number(roleId) },
+    },
+  })
   return { ...data[0], token }
 }
 
@@ -2279,15 +2424,27 @@ export async function deleteSocketOrganizationMember(
 
   const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
 
-  const { error } = await executeQuery({
-    query: isNumeric
-      ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
-      : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`,
+  const { data: removed, error } = await executeQuery<{ primary_email: string; role_id: number }>({
+    query: `${
+      isNumeric
+        ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
+        : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`
+    } RETURNING primary_email, role_id`,
     parameters: [org.id, gotrueIdOrId],
   })
 
   if (error) {
     throw new Error(error.message || 'Failed to delete member')
+  }
+  for (const member of removed ?? []) {
+    await emitPlatformEvent({
+      type: 'organization.member_removed',
+      organizationIds: [org.id],
+      data: {
+        organization: organizationData(org),
+        member: { email: member.primary_email, role_id: Number(member.role_id) },
+      },
+    })
   }
 
   return true
@@ -2921,6 +3078,8 @@ export async function createSocketBranch({
     ],
   })
 
+  await emitBranchEvent('project.branch_created', parentProj, { id: branchId, name: cleanName })
+
   return {
     id: branchId,
     name: cleanName,
@@ -2939,6 +3098,21 @@ export async function createSocketBranch({
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   }
+}
+
+/** Tells the webhooks of the project a branch belongs to that it came or went. */
+async function emitBranchEvent(
+  type: 'project.branch_created' | 'project.branch_deleted',
+  parent: SocketProject | null,
+  branch: { id: string; name: string }
+) {
+  if (!parent) return
+  await emitPlatformEvent({
+    type,
+    projectRef: parent.ref,
+    organizationIds: [parent.organization_id],
+    data: { project: projectData(parent), branch },
+  })
 }
 
 export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean> {
@@ -2989,6 +3163,11 @@ export async function deleteSocketBranch(branchIdOrRef: string): Promise<boolean
   await executeQuery({
     query: `DELETE FROM _socket_metadata.projects WHERE ref = $1`,
     parameters: [childProjectRef],
+  })
+  await removeProjectEndpoints(childProjectRef)
+  await emitBranchEvent('project.branch_deleted', await getSocketProjectByRef(branch.project_ref), {
+    id: branch.id,
+    name: branch.name,
   })
 
   return true

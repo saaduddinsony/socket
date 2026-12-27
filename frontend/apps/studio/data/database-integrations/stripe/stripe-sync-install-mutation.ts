@@ -1,51 +1,27 @@
 import { useMutation, UseMutationOptions, useQueryClient } from '@tanstack/react-query'
-import { getAccessToken } from 'common'
 import { toast } from 'sonner'
 
+import { requestJson } from '../read-json'
 import { stripeSyncKeys } from './keys'
+import { getStripeConnectionUrl } from './stripe-connection'
 import { databaseKeys } from '@/data/database/keys'
-import { BASE_PATH } from '@/lib/constants'
+import type { StripeConnection } from '@/lib/api/self-hosted/integrations/stripe'
 import { useTrack } from '@/lib/telemetry/track'
 import type { ResponseError } from '@/types'
 
 export type StripeSyncInstallVariables = {
   projectRef: string
   stripeSecretKey: string
-  startTime: number
-}
-
-export type StripeSyncInstallResponse = {
-  data: { message: string } | null
-  error: { message: string } | null
 }
 
 export async function installStripeSync({
   projectRef,
   stripeSecretKey,
-  startTime,
-}: StripeSyncInstallVariables): Promise<StripeSyncInstallResponse> {
-  const accessToken = await getAccessToken()
-
-  const response = await fetch(`${BASE_PATH}/api/integrations/stripe-sync`, {
+}: StripeSyncInstallVariables): Promise<StripeConnection> {
+  return requestJson(getStripeConnectionUrl(projectRef), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      projectRef,
-      stripeSecretKey,
-      startTime,
-    }),
+    body: JSON.stringify({ stripeSecretKey }),
   })
-
-  const result = await response.json()
-
-  if (!response.ok) {
-    throw new Error(result.error?.message || 'Failed to install Stripe Sync')
-  }
-
-  return result
 }
 
 type StripeSyncInstallData = Awaited<ReturnType<typeof installStripeSync>>
@@ -84,7 +60,7 @@ export const useStripeSyncInstallMutation = ({
     },
     async onError(data, variables, context) {
       if (onError === undefined) {
-        toast.error(`Failed to install Stripe Sync: ${data.message}`)
+        toast.error(data.message)
       } else {
         onError(data, variables, context)
       }

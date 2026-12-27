@@ -1,6 +1,6 @@
 // What a backup worker container is made of. Pure functions: no Docker, no network.
 
-import { assertBackupName, assertMoment, assertRef } from './lib.mjs'
+import { assertBackupName, assertDroppableSchemas, assertMoment, assertRef } from './lib.mjs'
 
 const TYPES = [
   'backup',
@@ -33,7 +33,11 @@ export function checkBackupJobRequest(input) {
     // Jobs that report through a file of their own and not as steps on the page
     quiet: ['offsite-test', 'offsite-list', 'delete', 'pitr-off', 'pitr-tick'].includes(type),
   }
-  if (type === 'backup') job.kind = input?.kind === 'scheduled' ? 'scheduled' : 'manual'
+  if (type === 'backup') {
+    job.kind = input?.kind === 'scheduled' ? 'scheduled' : 'manual'
+    // A backup that is only a step of something else is not worth sending off the server
+    if (input?.offsite === false) job.offsite = false
+  }
   // A restore names a backup, or a moment that is rebuilt into one first
   if (type === 'restore' && input?.moment !== undefined) {
     job.moment = assertMoment(input.moment).toISOString()
@@ -43,6 +47,14 @@ export function checkBackupJobRequest(input) {
   if (type === 'restore') {
     job.source = input?.source === 'offsite' ? 'offsite' : 'local'
     job.fromRef = assertRef(input?.fromRef ?? ref)
+    // A whole project under another ID, and not one of its backups looked at beside it
+    if (input?.copy === true) {
+      if (job.fromRef === ref || ref === 'default' || job.source !== 'local' || job.moment) {
+        throw new Error('A copy goes from a project of this server into a new project')
+      }
+      job.copy = true
+      job.dropSchemas = assertDroppableSchemas(input?.dropSchemas ?? [])
+    }
   }
   return job
 }
@@ -137,6 +149,8 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
         envToMap(source.storage?.Config?.Env).get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
       )
     : null
+  // The key of the other project's Vault, without which its secrets cannot be read
+  const sourceDbConfig = source ? volumeAt(source.db, '/etc/postgresql-custom') : null
   const writes = WITH_DOCKER.includes(job.type)
 
   const binds = [`${backups}:/backups`]
@@ -146,6 +160,7 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   // Says whether the files are on this server at all (storage-move.mjs)
   const place = volumeAt(target.storage, '/etc/socket-config')
   if (place) binds.push(`${place}:/service-config:ro`)
+  if (sourceDbConfig) binds.push(`${sourceDbConfig}:/source-db-config:ro`)
   if (dbConfig) binds.push(`${dbConfig}:/db-config${writes ? '' : ':ro'}`)
   if (authConfig) binds.push(`${authConfig}:/auth-config${writes ? '' : ':ro'}`)
   if (job.usesDocker) {
@@ -183,6 +198,11 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   if (job.backup) env.push(`SOCKET_JOB_BACKUP=${job.backup}`)
   if (job.source) env.push(`SOCKET_JOB_SOURCE=${job.source}`)
   if (job.fromRef) env.push(`SOCKET_JOB_FROM_REF=${job.fromRef}`)
+  if (job.offsite === false) env.push('SOCKET_JOB_OFFSITE=off')
+  if (job.copy) {
+    env.push('SOCKET_JOB_COPY=true')
+    env.push(`SOCKET_JOB_DROP_SCHEMAS=${JSON.stringify(job.dropSchemas)}`)
+  }
   if (job.moment) {
     env.push(`SOCKET_JOB_MOMENT=${job.moment}`)
     // The rebuilt copy of another project's database asks for that project's password

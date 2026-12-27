@@ -3,6 +3,7 @@ import {
   accessSync,
   constants,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -11,7 +12,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
-import { currentStack } from './project-stack'
+import { currentStack, runWithProjectStack, type ProjectStack } from './project-stack'
 
 import {
   AUTH_FIELDS,
@@ -306,7 +307,9 @@ function toEnvValue(key: string, field: AuthField, value: AuthValue): string {
     case 'email-template': {
       const name = field.env!.replace('MAILER_TEMPLATES_', '').toLowerCase()
       const studioUrl = process.env.STUDIO_INTERNAL_URL ?? 'http://studio:3001'
-      return `${studioUrl}/api/platform/auth/default/templates/${name}`
+      const stack = currentStack()
+      const ref = stack.kind === 'default' ? 'default' : stack.ref
+      return `${studioUrl}/api/platform/auth/${ref}/templates/${name}`
     }
     default:
       return String(value)
@@ -398,6 +401,40 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
       .catch((error) => console.error(`Auth settings of ${ref} did not reach its server yet:`, error))
   }
   return next
+}
+
+/**
+ * Gives one project the sign-in settings of another. The address of a project is not among
+ * them: that is a file of its own, see custom-domains/auth-address.ts.
+ */
+export function copyAuthConfig(from: ProjectStack, to: ProjectStack): boolean {
+  const saved = runWithProjectStack(from, readSaved)
+  if (Object.keys(saved).length === 0) return false
+  return runWithProjectStack(to, () => {
+    const dir = getDir()
+    if (!dir) return false
+    mkdirSync(dir, { recursive: true })
+    writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
+    rmSync(path.join(dir, OLD_SETTINGS_FILE), { force: true })
+    writeAtomically(path.join(dir, ENV_FILE), toEnvFile(saved))
+    return true
+  })
+}
+
+/**
+ * Writes the current project's file for the Auth service again when an earlier version of
+ * Socket wrote it differently. Returns whether it did.
+ */
+export function refreshAuthEnvFile(): boolean {
+  const dir = getDir()
+  if (!dir) return false
+  const saved = readSaved()
+  if (Object.keys(saved).length === 0) return false
+  const file = path.join(dir, ENV_FILE)
+  const wanted = toEnvFile(saved)
+  if (readFileSync(file, 'utf8') === wanted) return false
+  writeAtomically(file, wanted)
+  return true
 }
 
 /** The text of an email by the name used in its address, for GoTrue to download. */

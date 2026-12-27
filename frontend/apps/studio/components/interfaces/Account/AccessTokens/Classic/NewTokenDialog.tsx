@@ -64,6 +64,12 @@ export const ACCESS_OPTIONS = [
     label: 'Read, write and secret keys',
     description: 'Also read the service role key, which passes every security policy.',
   },
+  {
+    value: 'manage',
+    label: 'Manage projects',
+    description:
+      'For Terraform: create and delete projects, change settings, make and read API keys. Runs no SQL itself.',
+  },
 ] as const
 
 const TokenSchema = z
@@ -73,7 +79,7 @@ const TokenSchema = z
       (val) => (val === NON_EXPIRING_TOKEN_VALUE ? undefined : val),
       z.string().optional()
     ),
-    access: z.enum(['read', 'write', 'full']),
+    access: z.enum(['read', 'write', 'full', 'manage']),
     projects: z.enum([ALL_PROJECTS, CHOSEN_PROJECTS]),
     projectRefs: z.array(z.string()),
   })

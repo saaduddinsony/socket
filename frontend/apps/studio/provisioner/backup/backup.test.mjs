@@ -31,6 +31,8 @@ import {
   parseFullCopies,
   pickFullCopy,
   quietLibraries,
+  rolesSql,
+  setClause,
   settingsTime,
   sideDatabaseName,
   storageRootOf,
@@ -633,6 +635,44 @@ describe('the backup worker container', () => {
     expect(body.Env.join('\n')).not.toContain('pw-source')
   })
 
+  it('takes a copy only from a project of this server into a new one', () => {
+    const copy = {
+      type: 'restore',
+      ref: 'newproject',
+      fromRef: 'default',
+      backup: 'socket-20261226T120000Z-manual.dump',
+      copy: true,
+      dropSchemas: ['project_old', 'ai', 'ai'],
+    }
+    expect(checkBackupJobRequest(copy)).toMatchObject({
+      copy: true,
+      source: 'local',
+      dropSchemas: ['project_old', 'ai'],
+    })
+    for (const bad of [
+      { ...copy, ref: 'default', fromRef: 'newproject' },
+      { ...copy, fromRef: 'newproject' },
+      { ...copy, source: 'offsite' },
+      { ...copy, dropSchemas: ['auth'] },
+      { ...copy, dropSchemas: ['public'] },
+      { ...copy, dropSchemas: 'ai' },
+      { ...copy, dropSchemas: [5] },
+    ]) {
+      expect(() => checkBackupJobRequest(bad)).toThrow()
+    }
+    const body = build(copy, stack('default', 'pw-source'))
+    expect(body.HostConfig.Binds).toContain('default-db-config:/source-db-config:ro')
+    expect(body.HostConfig.Binds).toContain('socket-newproject-db-config:/db-config')
+    expect(body.Env).toContain('SOCKET_JOB_COPY=true')
+    expect(body.Env).toContain('SOCKET_JOB_DROP_SCHEMAS=["project_old","ai"]')
+    expect(body.Env.join('\n')).not.toContain('pw-source')
+  })
+
+  it('can keep a backup on this server', () => {
+    expect(build({ type: 'backup', offsite: false }).Env).toContain('SOCKET_JOB_OFFSITE=off')
+    expect(build({ type: 'backup' }).Env).not.toContain('SOCKET_JOB_OFFSITE=off')
+  })
+
   it('lets the jobs that save changes reach the database container and its settings', () => {
     for (const type of ['pitr-on', 'pitr-off', 'pitr-tick']) {
       const body = build({ type, ref: 'default' })
@@ -814,5 +854,49 @@ describe('going back to a minute', () => {
     ]
     expect(expiredBackups(backups, 7, now).map((item) => item.name)).toEqual(['moment'])
     expect(parseBackupName(toBackupName(now, 'moment')).kind).toBe('moment')
+  })
+})
+
+describe('what a copy brings beside the data', () => {
+  it('writes settings the way PostgreSQL keeps them', () => {
+    expect(setClause('search_path="$user", public, extensions')).toBe(
+      'set "search_path" = "$user", public, extensions'
+    )
+    expect(setClause('statement_timeout=3s')).toBe(`set "statement_timeout" = '3s'`)
+    expect(setClause("app.name=it's=fine")).toBe(`set "app"."name" = 'it''s=fine'`)
+    expect(setClause('app.empty=')).toBe(`set "app"."empty" = ''`)
+  })
+
+  it('makes only the roles that are missing, and never carries a key along', () => {
+    const sql = rolesSql({
+      database: 'postgres_restoring',
+      known: ['anon', 'authenticator', 'postgres'],
+      roles: [
+        { name: 'anon', options: 'NOSUPERUSER NOLOGIN CONNECTION LIMIT -1' },
+        { name: 'Report "x"', options: 'NOSUPERUSER LOGIN CONNECTION LIMIT 5' },
+      ],
+      members: [
+        { role: 'anon', member: 'authenticator', admin: false },
+        { role: 'anon', member: 'Report "x"', admin: true },
+        { role: 'gone', member: 'Report "x"', admin: false },
+      ],
+      settings: [
+        { role: 'anon', inDatabase: false, setting: 'statement_timeout=9s' },
+        { role: 'anon', inDatabase: true, setting: 'work_mem=8MB' },
+        { role: null, inDatabase: true, setting: 'app.shop=1' },
+        { role: null, inDatabase: true, setting: 'app.settings.jwt_secret=other' },
+        { role: 'authenticator', inDatabase: false, setting: 'pgrst.jwt_secret=other' },
+        { role: 'gone', inDatabase: false, setting: 'work_mem=8MB' },
+      ],
+    }).split('\n')
+    expect(sql).toEqual([
+      'create role "Report ""x""" with NOSUPERUSER LOGIN CONNECTION LIMIT 5;',
+      'grant "anon" to "Report ""x""" with admin option;',
+      `alter role "anon" set "statement_timeout" = '9s';`,
+      `alter role "anon" in database "postgres_restoring" set "work_mem" = '8MB';`,
+      `alter database "postgres_restoring" set "app"."shop" = '1';`,
+    ])
+    const sneaky = [{ name: 'x', options: "LOGIN PASSWORD 'y'" }]
+    expect(() => rolesSql({ database: 'd', known: [], members: [], roles: sneaky })).toThrow()
   })
 })

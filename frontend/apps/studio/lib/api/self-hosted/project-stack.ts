@@ -31,13 +31,13 @@ export type ProjectStack = {
   anonKey: string
   serviceKey: string
   jwtSecret: string
-  /** The joined server this project's containers run on. Null: this server. */
-  serverId: string | null
   /**
    * The optional services switched on for this project (Realtime, image resizing, AI).
    * The default project has them from the server itself, so it lists none.
    */
   services: Record<string, boolean>
+  /** The joined server this project's containers run on. Null: this server. */
+  serverId: string | null
 }
 
 /** A project row that has a stack of its own */
@@ -49,8 +49,8 @@ export type StackProjectRow = {
   jwt_secret?: string | null
   anon_key?: string | null
   service_role_key?: string | null
-  server_id?: string | null
   services?: Record<string, boolean> | null
+  server_id?: string | null
 }
 
 /** The joined server a project runs on, or null when it runs on this one. */
@@ -75,8 +75,8 @@ export function defaultStack(): ProjectStack {
     anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
     jwtSecret: process.env.AUTH_JWT_SECRET || '',
-    serverId: null,
     services: {},
+    serverId: null,
   }
 }
 
@@ -112,9 +112,9 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
+    services: project.services ?? {},
     // The address stays the same: a relay on this server answers under the project's names
     serverId: remoteServerOf(project),
-    services: project.services ?? {},
   }
 }
 

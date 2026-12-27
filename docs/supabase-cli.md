@@ -9,6 +9,8 @@ that speak MCP. Both sign in with an **access token** you create in the dashboar
 - [Agent skill](#agent-skill)
 - [The management API](#the-management-api)
 
+The same API answers Terraform: see [terraform.md](terraform.md).
+
 Checked with Supabase CLI 3.8.0.
 
 ## Access tokens
@@ -17,7 +19,7 @@ Create one under **Account, Access Tokens**. For each token you choose:
 
 | | |
 | --- | --- |
-| **Access** | *Read only* (the default), *Read and write*, or *Read, write and secret keys* |
+| **Access** | *Read only* (the default), *Read and write*, *Read, write and secret keys*, or *Manage projects* |
 | **Projects** | All projects, or only the ones you tick |
 | **Expires** | A date, or never |
 
@@ -30,12 +32,20 @@ A token limited to some projects cannot tell whether other projects exist: they 
 
 What each level allows:
 
-| Permission | Read only | Read and write | With secret keys |
-| --- | --- | --- | --- |
-| `projects_read`: name, status, addresses, the anon key | yes | yes | yes |
-| `database_read`: generated types, read-only SQL, migration history | yes | yes | yes |
-| `database_write`: SQL that changes things, migrations, `db push` | | yes | yes |
-| `api_keys_read`: the service role key | | | yes |
+| Permission | Read only | Read and write | With secret keys | Manage projects |
+| --- | --- | --- | --- | --- |
+| `projects_read`: name, status, addresses, the anon key | yes | yes | yes | yes |
+| `database_read`: generated types, read-only SQL, migration history | yes | yes | yes | |
+| `database_write`: SQL that changes things, migrations, `db push` | | yes | yes | |
+| `api_keys_read`: the service role key and secret keys | | | yes | yes |
+| `projects_write`: create, rename and delete projects | | | | yes |
+| `settings_write`: read and change the settings of Auth, the Data API and storage | | | | yes |
+| `api_keys_write`: create, rename and delete API keys | | | | yes |
+
+*Manage projects* is for tools that set a server up, such as [Terraform](terraform.md). It
+runs no SQL and gets no database login. Give it away as carefully as the dashboard password:
+it can delete projects and read their secret keys. Tokens made before it existed gained
+nothing from it.
 
 `database_read` reads every table, including `auth.users`. Give a token to a tool
 only if you would let that tool see the data.
@@ -81,7 +91,8 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
 | `supabase migration list --linked` | write and a database connection | |
 | `supabase functions ...`, `supabase secrets ...` | | Not available yet: Socket has no server functions. The CLI is told so (501). |
-| Branches, custom domains, network bans, SSO, backups | | Not offered through this API |
+| `supabase domains create`, `get`, `reverify`, `activate`, `delete` | read to look, secret keys to change | See "Custom domain" in Project Settings for what DNS needs |
+| Branches, network bans, SSO, backups | | Not offered through this API |
 
 Commands that work on your own computer (`supabase start`, `supabase migration new`,
 `supabase db reset` without `--linked`) do not talk to Socket and work as always.
@@ -177,16 +188,26 @@ curl -H "Authorization: Bearer sbp_..." https://socket.example.com/v1/projects
 | `GET /v1/organizations` | `projects_read` |
 | `GET /v1/projects` | `projects_read` |
 | `GET /v1/projects/{ref}` | `projects_read` |
-| `GET /v1/projects/{ref}/api-keys` | `projects_read`; the service role key only with `api_keys_read` |
+| `POST /v1/projects` | `projects_write`, and a token for all projects |
+| `PATCH`, `DELETE /v1/projects/{ref}` | `projects_write` |
+| `GET /v1/projects/{ref}/health?services=` | `projects_read` |
+| `GET /v1/projects/{ref}/api-keys`, `.../{id}` | `projects_read`; secret keys only with `api_keys_read`, whole with `?reveal=true` |
+| `POST /v1/projects/{ref}/api-keys`, `PATCH`, `DELETE .../{id}` | `api_keys_write` |
+| `GET`, `PUT /v1/projects/{ref}/api-keys/legacy` | `projects_read`, `api_keys_write` |
 | `GET /v1/projects/{ref}/types/typescript?included_schemas=` | `database_read` |
 | `POST /v1/projects/{ref}/database/query` | `database_read`; changes need `database_write` |
 | `POST /v1/projects/{ref}/database/query/read-only` | `database_read` |
 | `GET /v1/projects/{ref}/database/migrations` | `database_read` |
 | `POST /v1/projects/{ref}/database/migrations` | `database_write` |
+| `GET /v1/projects/{ref}/custom-hostname` | `projects_read` |
+| `POST /v1/projects/{ref}/custom-hostname/initialize`, `/reverify`, `/activate` | `api_keys_read` |
+| `DELETE /v1/projects/{ref}/custom-hostname` | `api_keys_read` |
 | `POST /v1/projects/{ref}/cli/login-role` | `database_write`, or `database_read` with `{"read_only": true}` |
 | `GET /v1/projects/{ref}/config/database/pooler` | `projects_read` |
-| `GET /v1/projects/{ref}/config/storage` | `projects_read` |
-| `GET /v1/projects/{ref}/postgrest` | `projects_read` |
+| `GET`, `PATCH /v1/projects/{ref}/config/storage` | `projects_read`, `settings_write` |
+| `GET`, `PATCH /v1/projects/{ref}/postgrest` | `projects_read`, `settings_write` |
+| `GET`, `PATCH /v1/projects/{ref}/config/auth` | `settings_write` (secrets are never given back) |
+| `GET /v1/projects/{ref}/billing/addons` | `projects_read` (always empty) |
 | `GET /v1/projects/{ref}/branches` | `projects_read` (always empty) |
 | `POST /v1/projects/{ref}/network-bans/retrieve` | `projects_read` (always empty) |
 

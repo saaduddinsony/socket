@@ -56,12 +56,14 @@ jobs:
           python3 gen-keys.py >/dev/null
           # The image built above, which no registry has
           printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
+          # The check sends changes to another database on this same machine
+          sed -i 's/^SOCKET_PIPELINES_PRIVATE_ADDRESSES=.*/SOCKET_PIPELINES_PRIVATE_ADDRESSES=on/' .env
           # A read copy is given up after little, so that the check can wait for it
           echo SOCKET_COPY_KEEP_MB=64 >> .env
 
       - name: Pull every other image for this machine
         run: |
-          docker compose config --services | grep -vxE 'studio|provisioner|cluster|storage-catalog' | xargs docker compose pull --quiet
+          docker compose config --services | grep -vxE 'studio|provisioner|storage-catalog|cluster' | xargs docker compose pull --quiet
 
       - name: Start the stack
         run: docker compose up -d --quiet-pull

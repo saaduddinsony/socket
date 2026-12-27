@@ -9,6 +9,7 @@ import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
+import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import { tarOf } from '../cluster/projects.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
@@ -63,11 +64,11 @@ import {
   assertProjectRef,
   assertRestartableService,
   buildProjectContainers,
-  buildRelayContainer,
-  initScriptsCommand,
   containerWithEnv,
   envDifference,
   buildStorageMoveContainer,
+  buildRelayContainer,
+  initScriptsCommand,
   maxProjects,
   projectResource,
   projectRefsFromContainerNames,
@@ -975,7 +976,6 @@ async function refreshPoolers() {
 }
 
 let appliedHash = null
-
 let gatewayQueue = Promise.resolve()
 
 /** One after the other: two at once write into the same file, and the gateway refuses both. */
@@ -1325,6 +1325,11 @@ async function startBackupJob(input) {
   if (job.usesDocker) {
     const updater = await inspectContainer(UPDATER)
     if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
+    // The short look at the files after a restore: an undo right behind it waits for it
+    for (let i = 0; i < 40 && job.ref === 'default' && storageMove.kind === 'settle'; i += 1) {
+      if (storageMove.state !== 'running') break
+      await sleep(500)
+    }
     if (job.ref === 'default' && storageMove.state === 'running')
       throw new HttpError(409, 'Stored files are being moved. Try again when that is done.')
   }
@@ -1501,6 +1506,11 @@ async function route(request) {
 
   if (method === 'GET' && url.pathname === '/containers') {
     return [200, { containers: await listContainerHealth({ docker, inspectContainer, prefix: PREFIX }) }]
+  }
+
+  if (url.pathname === '/domains') {
+    if (method === 'GET') return [200, await describeServer()]
+    if (method === 'POST') return [200, await applyDomains((await readBody(request)).domains)]
   }
 
   if (url.pathname === '/update') {
@@ -1787,7 +1797,7 @@ export function startLogCollector() {
   const start = () => {
     const child = fork(new URL('./log-collector.mjs', import.meta.url), {
       execArgv: ['--max-old-space-size=96'],
-      stdio: 'inherit',
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     })
     collector = child
     if (projectAliases) child.send({ aliases: projectAliases })

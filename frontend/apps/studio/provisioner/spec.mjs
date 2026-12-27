@@ -241,12 +241,17 @@ export function buildProjectContainers({
     const options = vectorUrl.includes('?') ? vectorUrl.slice(vectorUrl.indexOf('?')) : ''
     storageEnv.set('VECTOR_DATABASE_URL', dbUrl('supabase_storage_admin') + options)
   }
-  // The catalog of analytics buckets is in a volume of this server
-  if (remote) storageEnv.set('ICEBERG_ENABLED', 'false')
   // The image resizer reads the default project's files only
   storageEnv.set('ENABLE_IMAGE_TRANSFORMATION', 'false')
   const storagePath = storageEnv.get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
   const catalog = (base.storage.Mounts || []).find((mount) => mount.Destination === CATALOG_FOLDER)
+  // The catalog of analytics buckets is in a volume of this server
+  if (remote) {
+    for (const key of [...storageEnv.keys()]) {
+      if (/^(ICEBERG|SOCKET_CATALOG)_/.test(key)) storageEnv.delete(key)
+    }
+    storageEnv.set('ICEBERG_ENABLED', 'false')
+  }
   const storage = common('storage', base.storage, storageEnv, {
     Binds: [
       `${names.storageData}:${storagePath}`,
@@ -255,6 +260,51 @@ export function buildProjectContainers({
   })
 
   return [db, auth, rest, storage]
+}
+
+/**
+ * A copy of a running container with some settings changed, from its `docker inspect`.
+ * Image, volumes, limits and everything else stay as they are, so changing a setting never
+ * moves a project to another version. A value of null removes the setting.
+ * @param {object} info  `docker inspect` of the container
+ * @param {Record<string, string | null>} envPatch
+ * @param {string} network
+ */
+export function containerWithEnv(info, envPatch, network) {
+  const name = String(info.Name || '').replace(/^\//, '')
+  const env = envToMap(info.Config.Env)
+  for (const [key, value] of Object.entries(envPatch)) {
+    if (value === null) env.delete(key)
+    else env.set(key, String(value))
+  }
+  const host = info.HostConfig || {}
+  return {
+    Image: info.Config.Image,
+    Env: mapToEnv(env),
+    Cmd: info.Config.Cmd,
+    Entrypoint: info.Config.Entrypoint,
+    Healthcheck: info.Config.Healthcheck,
+    Labels: info.Config.Labels || {},
+    HostConfig: {
+      RestartPolicy: host.RestartPolicy || { Name: 'unless-stopped' },
+      NetworkMode: network,
+      Binds: host.Binds || [],
+      ...(host.Memory ? { Memory: host.Memory } : {}),
+    },
+    NetworkingConfig: networking(network, name),
+  }
+}
+
+/** Which of the wanted settings a container does not have yet. Empty: nothing to change. */
+export function envDifference(info, wanted) {
+  const env = envToMap(info?.Config?.Env)
+  const patch = {}
+  for (const [key, value] of Object.entries(wanted)) {
+    const now = env.has(key) ? env.get(key) : null
+    const want = value === null ? null : String(value)
+    if (now !== want) patch[key] = want
+  }
+  return patch
 }
 
 /** The start scripts of the default database that a project's database does not get. */
@@ -310,51 +360,6 @@ export function buildRelayContainer({ ref, serverId, token, image, network, hub 
       },
     },
   }
-}
-
-/**
- * A copy of a running container with some settings changed, from its `docker inspect`.
- * Image, volumes, limits and everything else stay as they are, so changing a setting never
- * moves a project to another version. A value of null removes the setting.
- * @param {object} info  `docker inspect` of the container
- * @param {Record<string, string | null>} envPatch
- * @param {string} network
- */
-export function containerWithEnv(info, envPatch, network) {
-  const name = String(info.Name || '').replace(/^\//, '')
-  const env = envToMap(info.Config.Env)
-  for (const [key, value] of Object.entries(envPatch)) {
-    if (value === null) env.delete(key)
-    else env.set(key, String(value))
-  }
-  const host = info.HostConfig || {}
-  return {
-    Image: info.Config.Image,
-    Env: mapToEnv(env),
-    Cmd: info.Config.Cmd,
-    Entrypoint: info.Config.Entrypoint,
-    Healthcheck: info.Config.Healthcheck,
-    Labels: info.Config.Labels || {},
-    HostConfig: {
-      RestartPolicy: host.RestartPolicy || { Name: 'unless-stopped' },
-      NetworkMode: network,
-      Binds: host.Binds || [],
-      ...(host.Memory ? { Memory: host.Memory } : {}),
-    },
-    NetworkingConfig: networking(network, name),
-  }
-}
-
-/** Which of the wanted settings a container does not have yet. Empty: nothing to change. */
-export function envDifference(info, wanted) {
-  const env = envToMap(info?.Config?.Env)
-  const patch = {}
-  for (const [key, value] of Object.entries(wanted)) {
-    const now = env.has(key) ? env.get(key) : null
-    const want = value === null ? null : String(value)
-    if (now !== want) patch[key] = want
-  }
-  return patch
 }
 
 /** How many projects with a stack of their own a server may hold, when the operator sets nothing. */

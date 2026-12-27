@@ -1,11 +1,13 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { syncCustomDomains, writeAuthAddresses } from './custom-domains'
 import { failAbandonedBranches } from './branching/branches'
 import { syncAllPullRequests } from './branching/pull-requests'
-import { syncCopies } from './copies'
 import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
+import { syncCopies } from './copies'
 import {
+  getSocketProjects,
   listRunningStacks,
   prepareProjectDatabases,
   refreshProjectThirdPartyKeys,
@@ -15,6 +17,11 @@ import {
 } from './metadata'
 import { recordSample } from './metrics'
 import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
+import { failAbandonedCopies } from './project-copy'
+import { hasOwnStack, stackOfProject } from './project-stack'
+import { runWebhooksIfDue } from './platform-webhooks/deliver'
+import { syncPipelines } from './pipelines/manager'
+import { projectsWithSecrets } from './integrations/secrets'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -33,6 +40,19 @@ const GATEWAY_TICK = 10 * 1000
 const shared = globalThis as unknown as {
   __socketScheduler?: NodeJS.Timeout
   __socketGatewayTick?: NodeJS.Timeout
+}
+
+async function syncDomains() {
+  const projects = await getSocketProjects()
+  await writeAuthAddresses(projects.filter(hasOwnStack).map(stackOfProject))
+  await syncCustomDomains()
+}
+
+/** The engine behind this is large, so a server that never connected Stripe never loads it. */
+async function syncStripe() {
+  if (projectsWithSecrets('stripe').length === 0) return
+  const { runStripeSyncIfDue } = await import('./integrations/stripe')
+  await runStripeSyncIfDue()
 }
 
 /** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
@@ -56,6 +76,11 @@ export function startScheduler() {
   }
   protectRecords()
 
+  const runPipelines = () =>
+    syncPipelines().catch((error) => console.error('Could not look after the pipelines:', error))
+  // Right away too: pipelines go on where they were when Studio starts again
+  runPipelines()
+
   let ticks = 0
   let databaseTicks = 0
   const prepareDatabases = () => {
@@ -78,6 +103,7 @@ export function startScheduler() {
       )
     }
     loadSignedOut()
+    runPipelines()
     protectRecords()
     if (++databaseTicks % DATABASES_EVERY === 0) prepareDatabases()
     // One after the other: a project runs one backup job at a time
@@ -106,10 +132,14 @@ export function startScheduler() {
     runFunctionSchedulesIfDue().catch((error) =>
       console.error('Could not run the function schedules:', error)
     )
+    failAbandonedCopies().catch((error) => console.error('Could not check the copies:', error))
     failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
     syncAllPullRequests().catch((error) =>
       console.error('Could not check the pull requests:', error)
     )
+    syncDomains().catch((error) => console.error('Could not check the custom domains:', error))
+    runWebhooksIfDue().catch((error) => console.error('Could not send the webhooks:', error))
+    syncStripe().catch((error) => console.error('Could not check the Stripe data:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 

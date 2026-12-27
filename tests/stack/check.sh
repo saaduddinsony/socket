@@ -67,7 +67,11 @@ done
 docker compose ps --format '{{.Service}}: {{.Status}}'
 
 step "The dashboard is closed until someone signs in"
-answer=$(studio GET /api/platform/projects)
+for attempt in $(seq 10); do # the gateway asks every second whether Studio is there
+  answer=$(studio GET /api/platform/projects)
+  [ "$(status_of "$answer")" = 503 ] || break
+  sleep 1
+done
 [ "$(status_of "$answer")" = 401 ] || fail "expected 401 signed out, got $(status_of "$answer")"
 
 step "Sign in"
@@ -347,6 +351,31 @@ wanted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' default-p
 [ -z "$wanted" ] || [ "$tables" = "$wanted" ] || fail "the AI tables are at $tables, the compose file says $wanted"
 echo "/api/agents 200 with the service key, 403 with the public key; AI tables at $tables"
 
+step "Terraform's part of /v1: its own kind of token changes settings, the others do not"
+v1() { # token, method, path, optional JSON body. Prints the body, then the status on the last line.
+  curl -sS -X "$2" -H "Authorization: Bearer $1" -w '\n%{http_code}' \
+    ${4:+-H 'Content-Type: application/json' -d "$4"} "$base/v1$3"
+}
+new_token() { body_of "$(studio POST /api/platform/profile/access-tokens "{\"name\":\"stack check\",\"access\":\"$1\"}")" | json 'd["token"]'; }
+manage=$(new_token manage)
+full=$(new_token full)
+for request in 'PATCH /projects/default/postgrest' 'GET /projects/default/config/auth' 'DELETE /projects/default' 'POST /projects'; do
+  code=$(status_of "$(v1 "$full" ${request% *} "${request#* }" '{}')")
+  [ "$code" = 403 ] || fail "$request answered $code for a token without that right, expected 403"
+done
+[ "$(status_of "$(v1 "$manage" POST /projects/default/database/query '{"query":"select 1"}')")" = 403 ] ||
+  fail "the token for Terraform ran SQL"
+[ "$(status_of "$(v1 "$manage" DELETE /projects/default)")" = 400 ] || fail "the first project could be deleted"
+answer=$(v1 "$manage" PATCH /projects/default/postgrest '{"max_rows":1234}')
+[ "$(status_of "$answer")" = 200 ] || fail "changing the row limit answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$(v1 "$manage" GET /projects/default/postgrest)" | json 'd["max_rows"]')" = 1234 ] || fail "the row limit was not saved"
+v1 "$manage" PATCH /projects/default/postgrest '{"max_rows":0}' >/dev/null
+answer=$(v1 "$manage" GET '/projects/default/health?services=auth&services=db&services=rest&services=storage&services=realtime')
+[ "$(body_of "$answer" | json "all(s['healthy'] for s in d) and len(d)")" = 5 ] || fail "not every service answers: $(body_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -d '{}' "$base/socket/v1/stripe/webhook")
+[ "$code" = 400 ] || fail "a message without the signature of Stripe answered $code, expected 400"
+echo "settings changed with the right token only, no SQL with it, the first project stays"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -410,6 +439,47 @@ done
   fail "the project's gateway requests are filed under the default project"
 echo "table, user and key separation work"
 
+step "Send changes to another database with a pipeline"
+pipelines=/api/platform/projects/$ref/pipelines
+# The other database is the default project's own: this stack has no second Postgres
+pipeline_body() {
+  python3 -c 'import json,sys; print(json.dumps({"kind": "postgres", "name": "Check", "max_wal_mb": 256, "tables": [{"schema": "public", "name": "notes"}], "config": {"host": sys.argv[1], "database": "postgres", "user": "postgres", "password": sys.argv[2], "schema": "pipeline_check", "ssl": "disable"}}))' \
+    "$1" "$(env_value POSTGRES_PASSWORD)"
+}
+sent_note() {
+  body_of "$(studio POST /api/platform/pg-meta/default/query '{"query":"select string_agg(body, chr(44)) as body from pipeline_check.notes"}')" |
+    json "d[0]['body'] if isinstance(d, list) else ''"
+}
+wait_for_note() {
+  local attempt
+  for attempt in $(seq 45); do
+    [ "$(sent_note)" = "$1" ] && return 0
+    sleep 2
+  done
+  fail "the pipeline did not bring \"$1\": $(body_of "$(studio GET "$pipelines")")"
+}
+answer=$(studio POST "$pipelines" "$(pipeline_body 127.0.0.1)")
+[ "$(status_of "$answer")" = 400 ] || fail "a pipeline to the server itself answered $(status_of "$answer")"
+if [ "$(env_value SOCKET_PIPELINES_PRIVATE_ADDRESSES)" = on ]; then
+  # From an earlier run of this check: a pipeline leaves tables of another one alone
+  studio POST /api/platform/pg-meta/default/query '{"query":"drop schema if exists pipeline_check cascade"}' >/dev/null
+  answer=$(studio POST "$pipelines" "$(pipeline_body default-db)")
+  [ "$(status_of "$answer")" = 200 ] || fail "creating a pipeline answered $(status_of "$answer"): $(body_of "$answer")"
+  grep -qF "$(env_value POSTGRES_PASSWORD)" <<<"$answer" && fail "the answer holds the password of the destination"
+  pipeline=$(body_of "$answer" | json "d['id']")
+  wait_for_note "before the backup"
+  sql "update public.notes set body = 'changed'" >/dev/null
+  wait_for_note "changed"
+  sql "update public.notes set body = 'before the backup'" >/dev/null
+  wait_for_note "before the backup"
+  echo "rows are copied, and a change arrives"
+else
+  answer=$(studio POST "$pipelines" "$(pipeline_body default-db)")
+  [ "$(status_of "$answer")" = 400 ] || fail "a pipeline to a private address answered $(status_of "$answer")"
+  pipeline=
+  echo "private addresses are refused; set SOCKET_PIPELINES_PRIVATE_ADDRESSES=on to check a whole pipeline"
+fi
+
 step "Services that ask for no key are out of reach of the project's database"
 "$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
@@ -441,7 +511,22 @@ for attempt in $(seq 20); do
   sleep 2
 done
 [ "$(status_of "$(project GET '/rest/v1/notes?select=body')")" = 200 ] || fail "the project's first key stopped working"
-echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works"
+# Terraform makes several at the same moment
+for name in at_once_a at_once_b at_once_c; do
+  v1 "$manage" POST "/projects/$ref/api-keys" "{\"type\":\"secret\",\"name\":\"$name\"}" >"$work/$name" &
+done
+wait
+for name in at_once_a at_once_b at_once_c; do
+  [ "$(status_of "$(cat "$work/$name")")" = 201 ] || fail "one of three keys made at once: $(cat "$work/$name")"
+  made=$(body_of "$(cat "$work/$name")" | json "d['api_key']")
+  for attempt in $(seq 20); do
+    code=$(with_key "$made" '/rest/v1/notes?select=body')
+    [ "$code" = 200 ] && break
+    [ "$attempt" -lt 20 ] || fail "a key made beside others answered $code"
+    sleep 2
+  done
+done
+echo "a new key works, a made-up key is refused, a deleted key stops, the first key still works, three at once work"
 
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"
@@ -572,6 +657,20 @@ step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
+
+step "Keep a notebook, run it, and save over it"
+notebooks=/api/platform/projects/$ref/notebooks
+answer=$(studio POST "$notebooks" '{"name":"Check","cells":[{"id":"a","type":"sql","source":"select body from public.notes","view":"table"},{"id":"b","type":"markdown","source":"A note"}]}')
+[ "$(status_of "$answer")" = 200 ] || fail "creating a notebook answered $(status_of "$answer"): $(body_of "$answer")"
+notebook=$(body_of "$answer" | json "d['id']")
+answer=$(studio POST "$notebooks/run" '{"sql":"select body from public.notes"}')
+[ "$(body_of "$answer" | json "d['rows'][0]['body']")" = "before the backup" ] || fail "the query answered $(body_of "$answer")"
+answer=$(studio POST "$notebooks/run" '{"sql":"delete from public.notes"}')
+[ "$(status_of "$answer")" != 200 ] || fail "a notebook that only reads deleted rows"
+[ "$(status_of "$(studio PATCH "$notebooks/$notebook" '{"name":"Check again","version":1}')")" = 200 ] || fail "saving failed"
+[ "$(status_of "$(studio PATCH "$notebooks/$notebook" '{"name":"Older copy","version":1}')")" = 409 ] || fail "an older copy replaced a newer one"
+[ "$(status_of "$(studio GET "/api/platform/projects/default/notebooks/$notebook")")" = 404 ] || fail "another project opened the notebook"
+echo "a query reads and cannot delete, and an older copy cannot replace a newer one"
 
 step "Socket's own key comes back when its row in the database is lost"
 records() { docker exec default-db psql -X -U supabase_admin -d postgres -qtAc "$1"; }
@@ -734,6 +833,19 @@ body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" 
 answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":\"$ref\"}")
 [ "$(status_of "$answer")" = 200 ] || fail "turning it off answered $(status_of "$answer"): $(body_of "$answer")"
 echo "the project went back to $moment: the row of that second is there, the later table is gone"
+
+if [ -n "$pipeline" ]; then
+  step "The pipeline sees that its database was restored, and starts over"
+  for attempt in $(seq 60); do
+    state=$(body_of "$(studio GET "$pipelines")" | json "d[0]['state']")
+    [ "$state" = ended ] && break
+    [ "$attempt" -lt 60 ] || fail "the pipeline is $state after the restore"
+    sleep 2
+  done
+  [ "$(status_of "$(studio POST "$pipelines/$pipeline/start-over")")" = 200 ] || fail "starting over failed"
+  wait_for_note "$(notes_body)"
+  echo "it stopped, said so, and copied the restored rows"
+fi
 
 step "Turn on the new kinds of bucket for a project of an older version"
 # The file was deleted before the moment the project went back to
@@ -916,6 +1028,130 @@ body_of "$answer" | json "(d[0]['body'], d[0]['checked'], d[0]['made'])" | grep 
 [ -z "$(docker ps -q --filter "name=socket-$branch_ref")" ] || fail "containers of the deleted branch still run"
 echo "branch made without rows or users, its changes merged with a backup first, the row kept, branch deleted"
 
+step "Webhooks: made in the dashboard, and only to addresses outside this server's network"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/projects/$ref/webhooks")
+[ "$code" = 401 ] || fail "the webhooks answered $code without the dashboard login"
+if [[ ! $(env_value SOCKET_WEBHOOKS_ALLOW_PRIVATE) =~ ^(true|on|1)$ ]]; then
+  answer=$(studio POST "/api/platform/projects/$ref/webhooks" '{"name":"check","url":"http://kong:8000/","eventTypes":["project.updated"]}')
+  [ "$(status_of "$answer")" = 400 ] || fail "a webhook into this server's own network answered $(status_of "$answer"), expected 400"
+fi
+answer=$(studio POST "/api/platform/projects/$ref/webhooks" '{"name":"check","url":"https://example.com/hook","eventTypes":["project.transferred"]}')
+[ "$(status_of "$answer")" = 201 ] || fail "making a webhook answered $(status_of "$answer"): $(body_of "$answer")"
+[[ $(body_of "$answer" | json "d['signingSecret']") == whsec_* ]] || fail "the webhook has no signing secret"
+endpoint=$(body_of "$answer" | json "d['endpoint']['id']")
+! body_of "$(studio GET "/api/platform/projects/$ref/webhooks")" | grep -q whsec_ || fail "the signing secret can be read again"
+echo "a webhook with a secret that is shown once; private addresses refused"
+
+step "Move the project to another organization"
+answer=$(studio POST /api/platform/organizations '{"name":"Stack check two"}')
+[ "$(status_of "$answer")" = 201 ] || fail "making an organization answered $(status_of "$answer"): $(body_of "$answer")"
+second=$(body_of "$answer" | json "d['slug']")
+answer=$(studio POST "/api/platform/projects/default/transfer" "{\"target_organization_slug\":\"$second\"}")
+[ "$(status_of "$answer")" = 400 ] || fail "moving the default project answered $(status_of "$answer"), expected 400"
+for target in "$second" default-org-slug; do
+  answer=$(studio POST "/api/platform/projects/$ref/transfer" "{\"target_organization_slug\":\"$target\"}")
+  [ "$(status_of "$answer")" = 200 ] || fail "moving the project answered $(status_of "$answer"): $(body_of "$answer")"
+  body_of "$(studio GET "/api/platform/organizations/$target/projects")" | json "[p['ref'] for p in d['projects']]" | grep -q "'$ref'" ||
+    fail "the project is not listed in $target after the move"
+  [ "$(status_of "$(project GET '/rest/v1/notes?select=body')")" = 200 ] || fail "the project's API changed with the move"
+done
+for attempt in $(seq 20); do # sent in the background
+  answer=$(studio GET "/api/platform/projects/$ref/webhooks/$endpoint/deliveries")
+  [ "$(body_of "$answer" | json "len([x for x in d['deliveries'] if x['eventType'] == 'project.transferred'])")" = 2 ] && break
+  [ "$attempt" -lt 20 ] || fail "the webhook was not told about the moves: $(body_of "$answer")"
+  sleep 1
+done
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$ref/webhooks/$endpoint")")" = 200 ] || fail "deleting the webhook failed"
+echo "moved there and back with the same address and keys, and the webhook was told both times"
+
+step "Copy the project into a new one"
+answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 0 1 1 *', 'select 1'); create role stack_check_reader; grant select on public.notes to stack_check_reader; select vault.create_secret('a secret', 'stack-check');")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
+# The steps above ended with the first file deleted
+answer=$(project POST /storage/v1/object/files/to-copy/file.bin -H 'Content-Type: application/octet-stream' --data-binary "@$work/file.bin")
+[ "$(status_of "$answer")" = 200 ] || fail "uploading a file to copy answered $(status_of "$answer"): $(body_of "$answer")"
+wait_until_idle
+backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")
+answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check copied"}')
+[ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  answer=$(studio GET "/api/platform/projects/$ref/copy")
+  state=$(body_of "$answer" | json "d['copy']['state']" || true)
+  [ "$state" = done ] && break
+  [ "$state" != failed ] && [ "$attempt" -lt 100 ] || fail "the copy is $state: $(body_of "$answer")"
+  sleep 3
+done
+[ "$(body_of "$answer" | json "d['copy']['notes']")" = "[]" ] || fail "something did not come along: $(body_of "$answer")"
+copied=$(body_of "$answer" | json "d['copy']['targetId']")
+copied_internal=$(body_of "$answer" | json "d['copy']['targetRef']")
+copied_key=$(body_of "$(studio GET "/api/platform/projects/$copied/connection")" | json "d['service_role_key']")
+[ "$copied_key" != "$key" ] || fail "the copy has the key of the project it was made of"
+answer=$(studio POST "/api/platform/pg-meta/$copied/query" "$(python3 -c 'import json; print(json.dumps({"query": """
+  select (select body from public.notes where id = 1) as body, (select count(*) from auth.users) as users,
+         (select active from cron.job where jobname = \x27stack-check\x27) as job_runs,
+         has_table_privilege(\x27stack_check_reader\x27, \x27public.notes\x27, \x27select\x27) as role_kept,
+         (select decrypted_secret from vault.decrypted_secrets where name = \x27stack-check\x27) as secret"""}))')")
+body_of "$answer" | json "(d[0]['body'], d[0]['users'], d[0]['job_runs'], d[0]['role_kept'], d[0]['secret'])" |
+  grep -qx "('before the backup', 1, False, True, 'a secret')" || fail "in the copy: $(body_of "$answer")"
+for attempt in $(seq 20); do
+  code=$(curl -sS -H "apikey: $copied_key" -H "Authorization: Bearer $copied_key" -o "$work/back.bin" -w '%{http_code}' \
+    "$base/projects/$copied/storage/v1/object/files/to-copy/file.bin" || true)
+  [ "$code" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "reading the stored file from the copy answered $code"
+  sleep 3
+done
+cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the copy"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $key" -H "Authorization: Bearer $key" "$base/projects/$copied/rest/v1/notes")
+[ "$code" = 401 ] || [ "$code" = 403 ] || fail "the project's key opened its copy ($code)"
+for attempt in $(seq 20); do # removed after the copy is reported ready
+  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")" = "$backups_before" ] && break
+  [ "$attempt" -lt 20 ] || fail "the backup the copy was made of was left behind"
+  sleep 2
+done
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
+[ -z "$(docker ps -q --filter "name=socket-$copied_internal")" ] || fail "containers of the deleted copy still run"
+echo "row, user, file, role and Vault secret are in the copy, its scheduled job is off, its keys are its own"
+
+step "A custom domain waits for its DNS record and opens nothing before"
+answer=$(studio POST "/api/platform/projects/$ref/custom-domain" '{"hostname":"stack-check.invalid"}')
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "adding a domain answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['domain']['state']")" = dns ] || fail "a domain without a record is not waiting for one: $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter name=default-domains)" ] || fail "something answers for a domain that does not lead here"
+answer=$(studio POST "/api/platform/projects/$ref/custom-domain/activate" '{}')
+[ "$(status_of "$answer")" = 409 ] || fail "using a domain that does not work answered $(status_of "$answer"), expected 409"
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$ref/custom-domain")")" = 200 ] || fail "removing the domain failed"
+echo "waits for the record, cannot be used before, and can be taken away"
+
+step "Restore the default project from the dashboard"
+known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")
+answer=$(studio POST /api/platform/database/default/backups)
+[ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+default_job() { # prints the kind and state of the default project's backup job, once it has ended
+  body_of "$(studio GET /api/platform/database/default/backups 2>/dev/null || true)" |
+    json "'running' if d['socket']['running'] else d['socket']['job']['type'] + ' ' + d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" 2>/dev/null || true
+}
+for attempt in $(seq 60); do
+  [ "$(default_job)" = "backup done None" ] && break
+  [ "$attempt" -lt 60 ] || fail "the backup of the default project: $(default_job)"
+  sleep 2
+done
+backup=$(body_of "$(studio GET /api/platform/database/default/backups)" |
+  KNOWN="$known" json "next(b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split())")
+answer=$(studio POST /api/platform/database/default/backups/restore "{\"name\":\"$backup\",\"confirm\":\"default\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  state=$(default_job)
+  case "$state" in "restore done None") break ;; "restore failed"*) fail "$state" ;; esac
+  [ "$attempt" -lt 100 ] || fail "the restore of the default project: $state"
+  sleep 3
+done
+[ "$(status_of "$(studio GET "/api/platform/projects/$ref")")" = 200 ] || fail "the project is missing after the default restore"
+echo "restored, and the other project is still listed"
+
+answer=$(studio GET "/api/platform/projects/$ref/notebooks/$notebook")
+[ "$(body_of "$answer" | json "(d['name'], len(d['cells']))")" = "('Check again', 2)" ] || fail "the notebook after the restore: $(body_of "$answer")"
+echo "default project restored; the new project is still listed, with its notebook"
+
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/restore")")" = 200 ] || fail "resume failed"
@@ -994,6 +1230,42 @@ echo "table, user, 5 MB file and backup work through the link"
 
 step "Read copies, and backups and the pooler of the project on the joined server"
 SOCKET_JAR=$jar SOCKET_WORK=$work "$(dirname "$0")/read-copies.sh" "$ref" "$internal" "$server"
+
+step "Newer features with a project on a joined server"
+answer=$(studio PATCH "/api/platform/projects/$ref/services" '{"services":{"ai":true}}')
+[ "$(status_of "$answer")" = 409 ] || fail "switching on AI for a project on a joined server answered $(status_of "$answer"): $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter "name=socket-$internal-ai")" ] || fail "a service of the project was started on this server"
+storage_json POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
+answer=$(project POST /storage/v1/iceberg/bucket -H 'Content-Type: application/json' -d '{"name":"lake"}')
+[ "$(status_of "$answer")" -ge 400 ] || fail "an analytics bucket was made on a joined server"
+versions=/api/platform/storage/$ref/buckets/files
+answer=$(studio PATCH "$versions/versions" '{"on":true}')
+[ "$(status_of "$answer")" = 200 ] || fail "keeping old versions answered $(status_of "$answer"): $(body_of "$answer")"
+wait_until_idle
+answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check brought here"}')
+[ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  answer=$(studio GET "/api/platform/projects/$ref/copy")
+  state=$(body_of "$answer" | json "d['copy']['state']" || true)
+  [ "$state" = done ] && break
+  [ "$state" != failed ] && [ "$attempt" -lt 100 ] || fail "the copy is $state: $(body_of "$answer")"
+  sleep 3
+done
+copied=$(body_of "$answer" | json "d['copy']['targetId']")
+copied_internal=$(body_of "$answer" | json "d['copy']['targetRef']")
+copied_key=$(body_of "$(studio GET "/api/platform/projects/$copied/connection")" | json "d['service_role_key']")
+[ -z "$(docker ps -q --filter "name=socket-$copied_internal-relay")" ] || fail "the copy was not made on the main server"
+for attempt in $(seq 20); do
+  code=$(curl -sS -H "apikey: $copied_key" -H "Authorization: Bearer $copied_key" -o "$work/back.bin" -w '%{http_code}' \
+    "$base/projects/$copied/storage/v1/object/files/folder/file.bin" || true)
+  [ "$code" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "reading the stored file from the copy answered $code"
+  sleep 3
+done
+cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the copy"
+[ "$(docker exec "socket-$copied_internal-db" psql -U postgres -Atc 'select body from notes where id = 1')" = "far away" ] || fail "the row is not in the copy"
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
+echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
 
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")

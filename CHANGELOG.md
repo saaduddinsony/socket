@@ -30,6 +30,44 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
+
+- **New: Copy project** (Project Settings, General). Makes a second project with the same tables
+  and rows, users, files, Vault secrets, roles, server functions and sign-in settings. It has
+  an address and keys of its own. Its scheduled jobs start switched off, and roles you made
+  have no password in it. The project you copy keeps running. A copy needs as much disk space
+  as the project and about 250 MB of memory, and counts toward `SOCKET_MAX_PROJECTS`.
+- **New: Transfer project** moves a project to another organization of the same server. Its
+  address, keys and data stay the same. The default project cannot move.
+- **New: a domain for each project** (Project Settings, General). Type the name, set the DNS
+  record the page shows, and use it once it works. Where ports 80 and 443 are free, Socket
+  starts a small Caddy container (`default-domains`) that gets the certificates. On servers with
+  the Traefik of Dokploy or Coolify it stands behind that. On any other server the page
+  shows what to add to your own proxy. A domain leads to the API of its project only, never to
+  the dashboard. Nothing is started, and no port is opened, on a server without a domain.
+  `SOCKET_DOMAINS_ACME_EMAIL`, `SOCKET_DOMAINS_ACME_CA` and `SOCKET_DOMAINS_ACME_CA_ROOT` in
+  `.env` are for another certificate authority than Let's Encrypt. The Supabase CLI's
+  `domains` commands work too.
+- **New: webhooks** for a project and for an organization (Settings, Webhooks). Socket tells your
+  address when a project is made, changed, moved, paused, resumed or deleted, when a branch is
+  made or deleted, and when a member joins or leaves. Messages are signed as the Standard
+  Webhooks specification says and are sent again for up to ten hours. They only go to public
+  addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
+- **Fixed: links in the emails of a project with its own stack** led to the default project, and
+  such a project sent the email texts of the default project instead of its own.
+- **Fixed: requests to a project under the ID you see** were filed under the default project in
+  Logs. They now show in the logs of their own project.
+- **Fixed: "The dashboard is closed"** could still be shown for half a minute after the first
+  start of a new server.
+- **Fixed: the connection pooler** could stay without its database for up to ten minutes after an
+  update or anything else that gave the database container a new address. It now follows
+  within seconds.
+- **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
+  Auth service uses when the project's ID had been chosen or changed.
+- **Fixed: restoring the default project from the dashboard** failed at its last step, and a
+  database with scheduled jobs (`pg_cron`) could not be restored from the dashboard at all.
+- **Fixed: a restore into a new project** brings the roles and the Vault key of the project
+  the backup is from, so Vault secrets can be read there.
 **Several servers** · **[config]** **[image]**
 
 - **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
@@ -77,6 +115,54 @@ untested; the pins are validated together.
 - **Changed: the gateway asks for a service's address again after one second**
   (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
   had been started again.
+**Studio** · **[image]**
+
+- **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
+  to run again. Queries only read unless you allow changes. Notebooks download and import
+  as Markdown files. See `docs/notebooks.md`.
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
+**Terraform, Stripe and Vercel** · **[image]**
+
+- **Added: Terraform works with your server, using Supabase's own provider.** It creates, renames
+  and deletes projects, makes API keys, and keeps the settings of Auth, the Data API and storage
+  in files. It needs an access token of the new level **Manage projects**, which runs no SQL.
+  Tokens you already have gained nothing. What Socket does not have is refused with a message.
+  See [docs/terraform.md](docs/terraform.md), above all before you import a project that exists.
+- **Added: your Stripe data in a project's database.** Integrations, Stripe Sync Engine used to
+  lead nowhere on a server of your own. It now copies your Stripe account into the project's
+  `stripe` schema and keeps it current. Off until you enter a key. No new container. See
+  [docs/stripe.md](docs/stripe.md).
+- **Added: send a project's address and keys to an app on Vercel** as environment variables, under
+  Integrations, Vercel. See [docs/vercel.md](docs/vercel.md).
+- **Changed: `/v1` shows the settings a project really runs with** for the Data API and storage.
+  Until now it repeated what `docker-compose.yml` starts them with.
+- **Fixed: two API keys made at the same moment** could leave the gateway without either of them.
+- The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
+  (`default_studio-snippets`), not in the database and not in backups. After a restore on another
+  server, enter them again.
+**Several servers** · **[config]** **[image]**
+
+- **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
+  project's database on the same server or on a joined one. It has an address of its own that
+  only reads, and the page shows how far behind it is. Off until you make one. While a copy
+  is away the database keeps at most 1 GB of changes for it (`SOCKET_COPY_KEEP_MB`), then the
+  copy is given up and made anew, so it cannot fill the disk. The first project can have
+  copies on the main server only.
+- **Added: backups of a project on a joined server hold its uploaded files**, and can be
+  restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
+- **Fixed: the project home and the globe show the server a project is on.** They named the
+  main server for every project.
+- Update the main server as usual. Joined servers follow by themselves, and a joined server
+  on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
 
 **Project home** · **[image]**
 
@@ -232,6 +318,12 @@ untested; the pins are validated together.
 
 **Studio** · **[image]**
 
+- **Added: data pipelines** (Database, Pipelines). A pipeline copies tables to another
+  Postgres, to ClickHouse or to a web address, and then sends every change moments after
+  it happens. It goes on by itself after a restart or a lost connection. Changes that wait
+  for a destination stay on the disk of your database, up to a limit you pick per pipeline.
+  To send to a place inside a private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`
+  and take the new `docker-compose.yml` **[config]**. See `docs/pipelines.md`.
 - **Changed: tables imported from a remote MySQL server belong to the service role only.**
   Importing used to give `anon` and `authenticated` full rights on the imported tables,
   which have no row security. New imports no longer do, and the next sync of an existing

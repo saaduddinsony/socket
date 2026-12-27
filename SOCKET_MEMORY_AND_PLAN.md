@@ -86,6 +86,8 @@
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_logs-data` (log lines; deleted by age, not part of a backup).
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_storage-catalog` (a copy of one program file, written again at each start).
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing), `default_storage-catalog` (a copy of one program file, written again at each start).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing), `socket-cluster` (keys and list of joined servers; fixed name, `SOCKET_CLUSTER_VOLUME`).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing), `socket-cluster` (keys and list of joined servers; fixed name, `SOCKET_CLUSTER_VOLUME`), `default_logs-data` (log lines; deleted by age, not part of a backup).
 **Volume of the cluster service**: `socket-cluster` (keys, the list of joined servers and of read copies; fixed name, `SOCKET_CLUSTER_VOLUME`).
 
 ### The 20 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
@@ -124,8 +126,15 @@
 28. `function_logs` (requests, `console` output, starts and errors of functions; kept 7 days and at most 20,000 lines per project)
 29. `branch_merges` (every merge between a branch and its project: direction, the steps, the backup taken before, the result)
 30. `branch_github` (the GitHub repository whose pull requests get a branch each, with the access token encrypted)
+31. `platform_webhook_endpoints`, `platform_webhook_deliveries` (addresses that are told about projects and organizations, their signing secret and headers sealed, and every message with its attempts, kept 30 days; created by `platform-webhooks/store.ts`)
+32. `custom_domains` (one row per project: the name, where it stands, a token that proves a request arrived; created by `custom-domains/store.ts`)
+33. `project_copies` (each copy of a project with its step and result; created by `project-copy.ts`)
+19. `notebooks` (queries, charts and notes per project; created by `notebooks.ts`)
+20. `app_connections`, `app_connection_codes`, `app_connection_tokens`, `app_clients` (apps that signed in with Socket; created by `lib/api/self-hosted/oauth/store.ts`; codes and tokens are stored as SHA-256 hashes only)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
+
+`pipelines` (data pipelines per project, passwords encrypted) is one more, created by `pipelines/store.ts` when the first pipeline is made.
 
 ### Deployment Tooling & Templates
 - **1-Line Installer**: `install.sh` (verifies Docker, generates keys, starts the 12-service stack)
@@ -219,6 +228,14 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Organization slugs work the same way**: `_socket_metadata.organizations.previous_slugs` holds the slugs an organization had, they keep leading to it (in the API through `organizationSlugMatch`, in the dashboard through a redirect to the current address) and stay reserved for it. The rules are in `lib/api/self-hosted/organization-slug.ts`. A new organization can be given a slug; without one the server makes one.
 - **One field for both** (`components/ui/FollowingIdField.tsx`): while the slug or ID follows the name it is plain text that types itself along a moment behind (at once with reduced motion), with Copy beside it. A click, or Edit, turns it into a field, and it then keeps what was typed until "Follow name" is pressed. Copy gives the saved value, and the field says so while a new one is not saved. Used on organization settings, project settings and both create pages. Nothing changes before Save.
 
+### Notebooks
+- **What it is**: queries, charts and notes on one page (`pages/project/[ref]/notebooks/`, `components/interfaces/Notebooks/`). Results are never saved. User guide and file format: `docs/notebooks.md`.
+- **The format** (`lib/notebooks/notebook.ts`, shared by the browser and the server): what a cell is, the Markdown file, and reading dates and numbers the way Postgres writes them. A change to the file needs a new `NOTEBOOK_FILE_VERSION` when older versions of Socket would misread it.
+- **Saving** (`lib/api/self-hosted/notebooks.ts`): one row per notebook in `_socket_metadata.notebooks` in the default database, made on first use. Each save names the version it replaces, and a 409 makes the page ask which copy to keep. `autosave.ts` sends one save at a time.
+- **Running**: `POST .../notebooks/run` uses the read-only database user (`supabase_read_only_user`) unless the page allows changes. That is the protection, not a check of the SQL text.
+- **Ask** (`notebooks-ask.ts`): proposes cells through OpenAI from table and column names. It saves and runs nothing.
+- **Not built**: cells that read logs, and pulling or pushing notebooks from a command line.
+
 ### The Socket Contract (December 2026)
 - **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.
 - **Capabilities** (`lib/api/self-hosted/contract/capabilities.ts`): `GET /socket/v1/capabilities` reports each feature as `native`, `emulated`, `stored` or `unavailable`, read from the database, the Auth settings and the storage service. A project with its own stack reports Realtime and image resizing by their switches.
@@ -268,6 +285,16 @@ People write TypeScript in the dashboard (**Functions** in the sidebar) and call
 - **How long a message can be replayed is chosen by the app** (`persist: { ttl }`), not by the server. The page offers it as example code only.
 - **Tests**: `Replay.utils.test.ts`, the replay cases in `conformance/tests/realtime.test.mjs` (feature `realtime.replay`), and a step in `tests/stack/check.sh`.
 - **Projects with their own stack** have no Realtime yet, so the page says so like the other Realtime pages. It asks the database of the project in the address and needs no change once they have one, apart from `realtime.replay` in `capabilities.ts`.
+
+### Data Pipelines
+- **What it is**: changes in chosen tables, sent to another Postgres, ClickHouse or a web address (`pages/project/[ref]/database/pipelines.tsx`, `components/interfaces/Database/Pipelines/`). User guide: `docs/pipelines.md`.
+- **Where it runs**: inside Studio (`lib/api/self-hosted/pipelines/`), with nothing extra to start. `scheduler.ts` calls `syncPipelines()` at start and every minute, and so does every change in the dashboard; it starts and stops one `PipelineRunner` per pipeline and costs one small query when there are none.
+- **How a change travels** (`runner.ts`, `source.ts`): a publication and a logical replication slot, both named `socket_<id>`. Changes are read with `pg_logical_slot_peek_binary_changes`, written to the destination, and only then let go of with `pg_replication_slot_advance`. A stop at any moment sends some changes twice and never leaves one out, so every destination must take the same change twice (Postgres: upsert by key; ClickHouse: newest version wins; HTTP: the receiver gets an `id`).
+- **The disk is guarded twice**: `guardDisk` in `manager.ts` drops the slot of a pipeline over its own limit (at most 3 GB, or sooner when the disk is almost full), and Postgres itself stops at `max_slot_wal_keep_size` (4 GB). Slots named `socket_...` that belong to no pipeline are dropped too, for example after the default project was restored from an older backup.
+- **Restoring a backup ends the pipelines of that project**: the restored database has no slot. They say so and wait for "Start over".
+- **Never write to a table the pipeline did not make**: a table at the destination carries the mark `socket pipeline <id>` in its comment, and a table without it is refused.
+- **Addresses** (`addresses.ts`): Studio stands next to services that ask for no key, so loopback and link-local addresses are always refused, private ones need `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`, and web requests never go to the networks Studio itself is on. The checked address is the one connected to.
+- **Limits**: `max_replication_slots` is 5 in the database image and Realtime uses up to two of them, so a database has room for about three pipelines.
 
 ### Updates from the Dashboard
 - **What the user sees**: Settings → Updates (`pages/org/[slug]/updates.tsx`, `components/interfaces/Organization/Updates/`) and "Check for updates" in the account menu. API: `pages/api/self-hosted/updates.ts`, logic in `lib/api/self-hosted/updates.ts`.
@@ -389,6 +416,30 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - **Lost server**: the marker names the server by an ID that no backup holds, so a new server is refused until the person turns on `takeOver` (`SOCKET_STORAGE_TAKE_OVER`, read by `check` and `copy` only). The copy then writes its own marker; files that are in the bucket already are not copied again.
 - **Not covered**: project stacks, Google Cloud Storage or Azure, moving from one bucket straight to another (move back first), files in backups made while they are in a bucket.
 - Tests: `provisioner/storage-move.test.mjs`, `storage-place.test.ts`, `FilesLocation.utils.test.ts`, `tests/stack/outside-s3.sh`.
+### Copying and Moving a Project
+- **Moving** (`project-transfer.ts`) changes one row, `projects.organization_id`, and those of its branches. Nothing a project runs on is named after its organization.
+- **Copying** (`project-copy.ts`): a new project is made, a backup of the project (only here, not off the server) is filled into it by the backup worker (`restore` job with `copy: true`), then functions, Data API settings, sign-in settings and service switches follow. The backup is removed afterwards. When the data could not be filled in, the new project is removed for good (`discardUnfinishedProject`); a setting that failed is told in `notes` and the copy stays.
+- What the worker does beyond a restore: it makes the roles that are missing (without passwords), carries the settings of roles, takes the Vault key of the other project (`/source-db-config`, read-only), and switches `pg_cron` jobs off. A copy of the default project leaves `_socket_metadata`, `ai`, the schemas of older projects and Realtime's list of projects behind.
+- `copyProblem()` says in words why a project cannot be copied now. One copy of a project runs at a time.
+
+### Custom Domains
+- **States**: `dns` (the name does not lead here yet), `proxy` (something else on the server answers), `certificate`, `ready`, `active`. The scheduler goes over all domains every minute (`syncCustomDomains`). Only `activate` changes what the dashboard, emails and sign-ins use.
+- **Three ways to answer** (`provisioner/domains.mjs`, pure parts in `domains-lib.mjs`): `caddy` takes ports 80 and 443 when they are free; `traefik` stands behind the Traefik of Dokploy or Coolify with labels; `manual` shows an nginx example. The helper finds out by itself, every time.
+- **The container** `default-domains` (Caddy, Apache-2.0) exists only while a domain does. Certificates live in the volume `default_domains-data`, which is kept: Let's Encrypt gives only a few per week. It knows the APIs of its projects and nothing else; every other path is a 404.
+- **The address of the Auth service** is a file of its own, `40-address.env`, next to `50-studio.env` (`custom-domains/auth-address.ts`). Auth applies a change within seconds. Every project with its own stack has the file, because without it the links in its emails led to the default project. It holds the internal project ID, which never changes, so the callback address shown in the dashboard does too (`data/config/auth-callback-url.ts`).
+- The dashboard, `/mcp` and the AI API stay at Socket's own address.
+
+### Webhooks About Projects and Organizations
+- `emitPlatformEvent()` (`platform-webhooks/deliver.ts`) is called where something happens, in `metadata.ts` and the modules above. A new kind of event goes into `events.ts`, and never carries a key.
+- Sent at once, then after 1 minute, 5 minutes, 30 minutes, 2 hours and 8 hours. An endpoint that answers 410 is switched off. Redirects are not followed.
+- The address was typed by a person and the answer is shown to them, so it must be public (`oauth/safe-fetch.ts`), unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true`.
+
+### Terraform, Stripe and Vercel
+- **Terraform**: Supabase's own provider with `endpoint` set to the server. The routes are in `lib/api/self-hosted/management/` (`api.ts` for projects, `settings-routes.ts` for keys and settings, `health.ts`). Only the token level `manage` holds `projects_write`, `settings_write` and `api_keys_write`; the older levels must never gain them (`settings-routes.test.ts`). A GET that answers 404 lets the provider leave a setting out on import; a write to something Socket lacks answers 501. `region` is a label. A database password can be given at creation and not changed after.
+- **Stripe**: `lib/api/self-hosted/integrations/stripe/` runs the npm package `stripe-experiment-sync` inside Studio, once per project that has a key, loaded only then. It connects as `postgres`, so the project owns its tables. The state shown in the dashboard is the comment on the `stripe` schema, as on Supabase. Three things are done differently from the package: the description of Stripe's resources is shipped (`spec.json`, made by `scripts/shorten-stripe-spec.mjs`) instead of downloaded; the webhook is made here, so that its secret is not in a table; only webhooks marked `socket-stripe-sync` with this server's address are ever removed.
+- **Vercel**: `lib/api/self-hosted/integrations/vercel.ts`. Plain API calls with the person's token. It remembers the IDs of the variables it made and replaces or removes only those without asking.
+- **Keys of other companies' accounts** go through `integrations/secrets.ts`: one file, mode 600, in Studio's snippets volume. Never a table, never a log line, never an answer to the dashboard.
+- Tests: `integrations/*.test.ts`, `management/settings-routes.test.ts`, `tests/stack/check.sh`.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
@@ -513,6 +564,17 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    It is the only place where a project's first keys still work after they were turned off. It is not in `ports:`. A proxy, a template or a tunnel must never point at it (`tests/test_api_keys_gateway.py`).
 42. **The AI tables are saved before a newer AI service changes them**:
    `powabase-ai` runs its own migrations on start and the older version refuses the newer tables. `ai-backup` (one-off, database image) dumps the `ai` schema to `ai/` in the backups volume when `ai.alembic_version` differs from `AI_SCHEMA_HEAD`, then leaves a note in the `default_ai-gate` volume. `project-api` and `project-worker` start through a small Python wait in their `entrypoint` that asks the database and accepts only a note younger than 15 minutes. The wait is in the services themselves, not in `depends_on`, because some hosts ignore start order and a failed backup must not stop the deployment. When the AI image changes, set `AI_SCHEMA_HEAD` (three places, `tests/test_ai_backup_gate.py`) to the newest file in the image's `/app/migrations/versions`. Never go past `powabase-ai` 0.15.0: later versions are not Apache 2.0.
+43. **`pg_cron` exists only in the database named in the server's settings**:
+   `CREATE EXTENSION pg_cron` fails in a database called `postgres_restoring_...`. The backup worker restores it, with its jobs, after the new database has taken the name `postgres` (`filterToc().late`).
+44. **A container can have more than one volume and more than one network**:
+   Do not take "the first" of either. The Storage container also holds the settings volume, and the gateway is on the networks of functions and of the internal services too. Look for the path (`storageRootOf`) or for the network the database is on (`socketNetwork` in `provisioner/domains.mjs`).
+45. **What the gateway sends back in `Location` has its own port and `http`**:
+   Whoever answers for a domain rewrites it, or uploads that continue (TUS) break. Caddy does it in `domains-lib.mjs`, the nginx example with `proxy_redirect`.
+46. **PgBouncer keeps an old database address for 10 minutes**:
+   Its DNS library (c-ares) has a cache of its own that ignores `dns_max_ttl` and takes Docker's 600 seconds. `pooler.sh` looks the address up itself every 2 seconds and writes it into the configuration.
+47. **The IDs in a gateway address are not the references logs are kept under**:
+   The helper sends the public IDs to `log-collector.mjs` whenever it writes the gateway's configuration. A new kind of address needs the same.
+
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
@@ -563,8 +625,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Done: scheduled backups of database and uploaded files, encrypted copies on S3-compatible storage, restore and undo from the dashboard, restore on another server. going back to any minute. Still open: saved changes (WAL) off the server.
 
 ### Phase 3 — Multi-Tenancy & Branching Automation
-- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, Realtime and observability per project, a domain per project, and a limit on the number of projects per server.
-- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, a domain per project, and a limit on the number of projects per server.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, and a limit on the number of projects per server.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, and a limit on the number of projects per server.
 - Automate dynamic Kong/Traefik routing for branch custom domains (`updateSocketBranchDomain`) and per-project isolated PostgREST endpoints without manual restarts.
 - Add schema diff and dry-run SQL merge/promote workflows from sandbox branches into `public` (`main`).
 
