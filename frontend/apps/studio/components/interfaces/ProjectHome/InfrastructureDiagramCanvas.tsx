@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react'
 import { useRouter } from 'next/router'
 import {
   Database,
@@ -35,6 +42,24 @@ interface ServerResources {
 // boxes an earlier version drew (kept in the browser only, with made-up replication
 // figures) are not shown. The drawing code stays for the day a real replica exists.
 export const READ_REPLICAS_AVAILABLE = false
+
+// Size of a card on the canvas, used to keep a dragged card inside it.
+const CARD_WIDTH = 330
+const CARD_HEIGHT = 156
+const CANVAS_MARGIN = 10
+const KEY_MOVE_STEP = 16
+
+type Position = { x: number; y: number }
+
+/** Pulls a card position back inside a canvas of the given size. Positions are offsets from its centre. */
+export function clampToCanvas(position: Position, canvas: { width: number; height: number }): Position {
+  const maxX = Math.max(0, (canvas.width - CARD_WIDTH) / 2 - CANVAS_MARGIN)
+  const maxY = Math.max(0, (canvas.height - CARD_HEIGHT) / 2 - CANVAS_MARGIN)
+  return {
+    x: Math.max(-maxX, Math.min(maxX, position.x)),
+    y: Math.max(-maxY, Math.min(maxY, position.y)),
+  }
+}
 
 interface ReplicaNode {
   id: string
@@ -184,7 +209,7 @@ export function InfrastructureDiagramCanvas({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>, nodeId: string) => {
     if (e.button !== 0) return
-    const init = nodeId === 'primary' ? primaryPos : replicaPositions[nodeId] || { x: 0, y: 70 }
+    const init = nodeId === 'primary' ? primaryShown : replicaPositions[nodeId] || { x: 0, y: 70 }
     dragRef.current = {
       nodeId,
       startX: e.clientX,
@@ -207,8 +232,11 @@ export function InfrastructureDiagramCanvas({
       dragRef.current.hasMoved = true
     }
 
-    const newX = dragRef.current.initialX + dx
-    const newY = dragRef.current.initialY + dy
+    // A card never leaves the canvas, so it cannot be lost under the edge of the panel.
+    const { x: newX, y: newY } = clampToCanvas(
+      { x: dragRef.current.initialX + dx, y: dragRef.current.initialY + dy },
+      canvasSize
+    )
 
     if (draggedNodeId === 'primary') {
       setPrimaryPos({ x: newX, y: newY })
@@ -235,8 +263,35 @@ export function InfrastructureDiagramCanvas({
     const defaults = getDefaultPositions(replicas)
     setPrimaryPos(defaults.primary)
     setReplicaPositions(defaults.replicas)
-    toast.success('Reset canvas view to center')
   }
+
+  const openDatabase = () => router.push(`/project/${projectRef}/observability/database`)
+
+  // Arrow keys move the card and Enter opens it, so the canvas works without a pointer.
+  const handlePrimaryKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const moves: Record<string, Position> = {
+      ArrowLeft: { x: -KEY_MOVE_STEP, y: 0 },
+      ArrowRight: { x: KEY_MOVE_STEP, y: 0 },
+      ArrowUp: { x: 0, y: -KEY_MOVE_STEP },
+      ArrowDown: { x: 0, y: KEY_MOVE_STEP },
+    }
+    const move = moves[e.key]
+    if (move) {
+      e.preventDefault()
+      setPrimaryPos((prev) => clampToCanvas({ x: prev.x + move.x, y: prev.y + move.y }, canvasSize))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      openDatabase()
+    }
+  }
+
+  // What is drawn: the stored position, pulled inside the canvas if the panel has shrunk since.
+  const primaryShown = clampToCanvas(primaryPos, canvasSize)
+  const defaultPrimary = getDefaultPositions(replicas).primary
+  const hasMoved =
+    primaryShown.x !== defaultPrimary.x ||
+    primaryShown.y !== defaultPrimary.y ||
+    (READ_REPLICAS_AVAILABLE && replicas.length > 0)
 
   const handleAddLocation = () => {
     const reg = AVAILABLE_REGIONS.find((r) => r.code === selectedRegionCode) || AVAILABLE_REGIONS[0]
@@ -299,15 +354,17 @@ export function InfrastructureDiagramCanvas({
     >
       {/* Top Left Controls: Reset View (and Add Location once replicas exist) */}
       <div className="absolute top-3.5 left-3.5 z-20 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={handleResetView}
-          className="h-7.5 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-foreground-light hover:text-foreground bg-surface-100/90 hover:bg-surface-200 border border-default shadow-xs transition-all backdrop-blur-xs cursor-pointer"
-          title="Reset card positions to default"
-        >
-          <RotateCcw size={12} className="text-foreground-lighter" />
-          <span>Reset View</span>
-        </button>
+        {hasMoved && (
+          <button
+            type="button"
+            onClick={handleResetView}
+            className="h-7.5 px-3 rounded-full flex items-center gap-1.5 text-xs font-medium text-foreground-light hover:text-foreground bg-surface-100/90 hover:bg-surface-200 border border-default shadow-xs transition-all backdrop-blur-xs cursor-pointer"
+            title="Put the cards back where they started"
+          >
+            <RotateCcw size={12} className="text-foreground-lighter" />
+            <span>Reset view</span>
+          </button>
+        )}
 
         {READ_REPLICAS_AVAILABLE && (
           <button
@@ -384,17 +441,19 @@ export function InfrastructureDiagramCanvas({
       {/* Primary Database Card Node */}
       <div
         style={{
-          transform: `translate3d(calc(-50% + ${primaryPos.x}px), calc(-50% + ${primaryPos.y}px), 0)`,
+          transform: `translate3d(calc(-50% + ${primaryShown.x}px), calc(-50% + ${primaryShown.y}px), 0)`,
           touchAction: 'none',
         }}
+        role="button"
+        tabIndex={0}
+        aria-label="Primary database. Drag or use the arrow keys to move the card, Enter to open database reports."
         onPointerDown={(e) => handlePointerDown(e, 'primary')}
+        onKeyDown={handlePrimaryKeyDown}
         onClick={() => {
-          if (!dragRef.current.hasMoved) {
-            router.push(`/project/${projectRef}/observability/database`)
-          }
+          if (!dragRef.current.hasMoved) openDatabase()
         }}
         className={cn(
-          'absolute left-1/2 top-1/2 transition-shadow duration-150',
+          'absolute left-1/2 top-1/2 rounded-xl outline-none transition-shadow duration-150 focus-visible:ring-2 focus-visible:ring-foreground-muted',
           activeDragId === 'primary' ? 'cursor-grabbing z-30 scale-[1.01]' : 'cursor-grab z-10'
         )}
       >

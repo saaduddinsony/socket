@@ -68,7 +68,7 @@ export const useGenerateSettingsMenu = () => {
           items: [],
         },
         {
-          name: 'Workflow Copilot',
+          name: 'Project Copilot',
           key: 'copilot',
           url: `/project/${ref}/settings/copilot`,
           items: [],

@@ -85,16 +85,16 @@ function formatBytes(bytes: number, decimals = 2) {
 function getFileIcon(filename: string) {
   const ext = filename.split('.').pop()?.toLowerCase() || ''
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) {
-    return <ImageIcon size={14} className="text-blue-400 shrink-0" />
+    return <ImageIcon size={14} className="text-foreground-light shrink-0" />
   }
   if (['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(ext)) {
-    return <Film size={14} className="text-purple-400 shrink-0" />
+    return <Film size={14} className="text-foreground-light shrink-0" />
   }
   if (['mp3', 'wav', 'ogg', 'aac'].includes(ext)) {
-    return <Music size={14} className="text-amber-400 shrink-0" />
+    return <Music size={14} className="text-foreground-light shrink-0" />
   }
   if (['zip', 'tar', 'gz', 'rar', '7z'].includes(ext)) {
-    return <FileArchive size={14} className="text-emerald-400 shrink-0" />
+    return <FileArchive size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
   }
   if (['txt', 'md', 'json', 'csv', 'pdf', 'doc', 'docx'].includes(ext)) {
     return <FileText size={14} className="text-rose-400 shrink-0" />
@@ -528,7 +528,7 @@ $s3 = new S3Client([
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">S3 Gateways & Shared-Hosting Storage</h1>
+            <h1 className="heading-title">S3 Gateways & Shared-Hosting Storage</h1>
             <Badge variant="success">S3 SigV4 Active</Badge>
           </div>
           <p className="text-sm text-foreground-lighter mt-1">
@@ -564,7 +564,7 @@ $s3 = new S3Client([
                   <HardDrive size={22} />
                 </span>
                 <h2 className="text-lg font-semibold text-foreground">Drop-in Shared-Hosting Gateway (PHP)</h2>
-                <Badge variant="outline" className="border-emerald-500/30 text-emerald-400">Zero Dependencies</Badge>
+                <Badge variant="default">Zero Dependencies</Badge>
               </div>
               <p className="text-sm text-foreground-lighter leading-relaxed">
                 Have existing cPanel, 20i, Plesk, or Cloud hosting with plenty of unused disk space? Drop <code className="text-foreground font-mono bg-surface-200 px-1.5 py-0.5 rounded text-xs">socket-storage.php</code> into any directory. It instantly turns your shared host into an AWS S3-compatible storage bucket with automatic AWS SigV4 auth, multipart uploads, and a sleek web file manager.
@@ -682,7 +682,7 @@ $s3 = new S3Client([
                         </span>
                       </div>
                       {result && (
-                        <div className={`text-xs mt-1.5 flex items-center gap-1.5 ${result.success ? 'text-emerald-400' : 'text-destructive'}`}>
+                        <div className={`text-xs mt-1.5 flex items-center gap-1.5 ${result.success ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`}>
                           {result.success ? <Check size={13} /> : <XCircle size={13} />}
                           <span>{result.message}</span>
                         </div>
@@ -1088,7 +1088,7 @@ $s3 = new S3Client([
             {modalTestMessage && (
               <div className={`p-2.5 rounded text-xs flex items-center gap-2 border ${
                 modalTestMessage.success
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                   : 'bg-destructive/10 border-destructive/30 text-destructive'
               }`}>
                 {modalTestMessage.success ? <Check size={14} /> : <XCircle size={14} />}

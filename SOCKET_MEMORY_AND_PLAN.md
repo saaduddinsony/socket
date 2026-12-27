@@ -33,7 +33,7 @@
 - **Bare-Metal Compute & Interactive Infrastructure Topology**:
   - Live VPS/server resource telemetry (`/api/platform/infrastructure/server-resources.ts`).
   - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary node, Reset View, copy controls; the read replica boxes and `+ Add Location` are drawn but switched off until a real replica can be deployed).
-  - Interactive pan/zoom `RegionalWorldMap.tsx` showing live server location.
+  - `ServerGlobe.tsx`: a globe that turns, drawn from the world map Studio ships (nothing is fetched from outside), with a pin for each server whose location the operator has set, on the globe itself (pick a city or click the place) or in the environment. The surface is NASA's Blue Marble picture, shipped in `public/img/earth` and drawn with a small WebGL shader (`ServerGlobe.earth.ts`); a drawn globe is the fallback.
   - **Multi-Node Compute & Remote Worker Clustering Engine** (`gateways/compute/socket-worker.sh`, no-root agent, heartbeat ingestion, distributed task dispatcher).
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
@@ -95,6 +95,7 @@
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
+18. `server_locations` (where a server is, when set on the globe of the project home; the row `main` is this server and wins over `SOCKET_SERVER_LOCATION` / `SOCKET_SERVER_COORDINATES`; read with `resolveServerLocation()` in `server-location-store.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -271,7 +272,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - **Observability Pages (`frontend/apps/studio/pages/project/[ref]/observability/`)**:
   - `index.tsx`, `database.tsx`, `connections.tsx`, `api-overview.tsx`, `query-performance.tsx`, `query-insights.tsx`, `postgrest.tsx`, `auth.tsx`, `edge-functions.tsx`, `storage.tsx`, `realtime.tsx`, `[id].tsx`
 - **Project Home & Infrastructure UI (`frontend/apps/studio/components/interfaces/ProjectHome/`)**:
-  - `InfrastructureDiagramCanvas.tsx`, `RegionalWorldMap.tsx`, `SupabaseProjectOverview.tsx`, `Home.tsx`, `OverviewStats.tsx`, `AdvisorSection.tsx`, `ServiceStatus.tsx`, `ServerLightGrid.tsx`
+  - `InfrastructureDiagramCanvas.tsx`, `ServerGlobe.tsx`, `SupabaseProjectOverview.tsx`, `Home.tsx`, `OverviewStats.tsx`, `AdvisorSection.tsx`, `ServiceStatus.tsx`, `ServerLightGrid.tsx`
 - **Hybrid Gateways**:
   - `gateways/compute/socket-worker.sh` (no-root remote compute worker agent)
   - `gateways/storage/socket-storage.php` (drop-in PHP S3-compatible gateway for cPanel/shared hosting)

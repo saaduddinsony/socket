@@ -1,5 +1,6 @@
 
 
+import { Button, Card, CardContent, Switch } from "ui"
 import { useState, useEffect, useMemo, useRef } from "react"
 import { useProjectSettingsQuery } from "@/data/settings/settings-query"
 import { useUpdateSettingsMutation, useResetSettingMutation, useResetCategoryMutation } from "@/data/settings/settings-mutations"
@@ -163,7 +164,7 @@ export function SettingsForm({ category }: SettingsFormProps) {
     const overridden = isOverridden(setting)
 
     return (
-      <div key={setting.key} className="space-y-1.5">
+      <CardContent key={setting.key} className="space-y-1.5">
         <div className="flex items-center justify-between">
           <label className="text-sm font-medium text-foreground">
             {setting.label}
@@ -178,24 +179,15 @@ export function SettingsForm({ category }: SettingsFormProps) {
           )}
         </div>
         {setting.description && (
-          <p className="text-xs text-foreground-muted">{setting.description}</p>
+          <p className="text-xs text-foreground-lighter">{setting.description}</p>
         )}
 
         {setting.type === "bool" ? (
-          <button
-            onClick={() => handleChange(setting.key, val === "true" ? "false" : "true")}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              val === "true"
-                ? "bg-brand-400"
-                : "bg-surface-300"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                val === "true" ? "translate-x-6" : "translate-x-1"
-              }`}
-            />
-          </button>
+          <Switch
+            checked={val === "true"}
+            onCheckedChange={(checked) => handleChange(setting.key, checked ? "true" : "false")}
+            aria-label={setting.label}
+          />
         ) : setting.choices && setting.choices.length > 0 ? (
           <select
             value={val}
@@ -228,7 +220,7 @@ export function SettingsForm({ category }: SettingsFormProps) {
             className="w-full px-3 py-2 text-sm bg-surface-200 border border-default rounded-md text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400"
           />
         )}
-      </div>
+      </CardContent>
     )
   }
 
@@ -250,28 +242,23 @@ export function SettingsForm({ category }: SettingsFormProps) {
         <div className="max-w-2xl mx-auto py-8 px-6 space-y-8">
           {/* Header */}
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-foreground">
+            <h2 className="heading-title">
               {categoryData?.label ?? category}
             </h2>
-            <button
-              onClick={handleResetCategory}
-              className="text-xs text-foreground-muted hover:text-foreground transition-colors"
-            >
+            <Button type="text" size="tiny" onClick={handleResetCategory}>
               Reset all to defaults
-            </button>
+            </Button>
           </div>
 
           {/* Main settings */}
-          <section className="space-y-5">
-            {mainSettings.map(renderField)}
-          </section>
+          <Card>{mainSettings.map(renderField)}</Card>
 
           {/* Advanced settings */}
           {advancedSettings.length > 0 && (
             <section className="space-y-5">
               <button
                 onClick={() => setShowAdvanced(!showAdvanced)}
-                className="flex items-center gap-2 text-sm font-medium text-foreground-muted hover:text-foreground transition-colors"
+                className="flex items-center gap-2 text-sm font-medium text-foreground-light hover:text-foreground transition-colors"
               >
                 <svg
                   className={`w-4 h-4 transition-transform ${showAdvanced ? "rotate-90" : ""}`}
@@ -284,9 +271,7 @@ export function SettingsForm({ category }: SettingsFormProps) {
                 Advanced ({advancedSettings.length})
               </button>
               {showAdvanced && (
-                <div className="space-y-5 pl-2 border-l-2 border-default">
-                  {advancedSettings.map(renderField)}
-                </div>
+                <Card>{advancedSettings.map(renderField)}</Card>
               )}
             </section>
           )}
@@ -297,14 +282,15 @@ export function SettingsForm({ category }: SettingsFormProps) {
       {isDirty && (
         <div className="shrink-0 border-t border-default bg-default">
           <div className="max-w-2xl mx-auto px-6 py-3 flex items-center gap-3">
-            <button
+            <Button
+              type="primary"
               onClick={handleSave}
+              loading={updateMutation.isPending}
               disabled={updateMutation.isPending}
-              className="px-6 py-2 text-sm bg-[#17181A] hover:bg-black dark:bg-white dark:text-black dark:hover:bg-neutral-200 text-white rounded-full shadow-none disabled:opacity-50 transition-all font-medium"
             >
-              {updateMutation.isPending ? "Saving..." : "Save Changes"}
-            </button>
-            <span className="text-xs text-foreground-muted">Unsaved changes</span>
+              Save changes
+            </Button>
+            <span className="text-xs text-foreground-lighter">Unsaved changes</span>
           </div>
         </div>
       )}

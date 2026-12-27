@@ -1437,7 +1437,7 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </Link>
-          <h1 className="text-2xl font-semibold text-foreground">{kb.name}</h1>
+          <h1 className="heading-title">{kb.name}</h1>
         </div>
 
         {error && (

@@ -375,7 +375,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Foreign Databases & MySQL Connectors</h1>
+            <h1 className="heading-title">Foreign Databases & MySQL Connectors</h1>
             <Badge variant="success">mysql_fdw v1.2 Active</Badge>
           </div>
           <p className="text-sm text-foreground-lighter mt-1">
@@ -411,7 +411,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                   <Database size={22} />
                 </span>
                 <h2 className="text-lg font-semibold text-foreground">Zero-Duplication Foreign Table Federation</h2>
-                <Badge variant="outline" className="border-blue-500/30 text-blue-400">PostgreSQL FDW + Real-time Sync</Badge>
+                <Badge variant="default">PostgreSQL FDW + Real-time Sync</Badge>
               </div>
               <p className="text-sm text-foreground-lighter leading-relaxed">
                 Connect external MySQL databases from any shared host (cPanel, 20i, Namecheap, DirectAdmin, etc.) without migrating or copying data. PostgreSQL queries the remote MySQL server directly via <code className="text-foreground font-mono bg-surface-200 px-1.5 py-0.5 rounded text-xs">mysql_fdw</code>, giving you full SQL capabilities, joins with Postgres tables, automated schema synchronization, and PostgREST REST APIs.
@@ -444,7 +444,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                 icon={<Plus size={15} />}
                 onClick={() => setIsAddModalOpen(true)}
               >
-                + Connect cPanel MySQL
+                Connect cPanel MySQL
               </Button>
               <Link href={`/project/${projectRef}/sql/new`}>
                 <Button
@@ -512,7 +512,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
                           {c.table_count ?? 0} {c.table_count === 1 ? 'Table' : 'Tables'}
                         </Badge>
                         {c.auto_sync_enabled ? (
-                          <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-emerald-500/30 text-emerald-400">
+                          <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
                             Auto-Sync ({c.sync_interval_mins || 60}m)
                           </Badge>
                         ) : (
@@ -1027,7 +1027,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
             {testResult && (
               <div className={`p-2.5 rounded text-xs flex items-center gap-2 border ${
                 testResult.success
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                   : 'bg-destructive/10 border-destructive/30 text-destructive'
               }`}>
                 {testResult.success ? <Check size={14} /> : <XCircle size={14} />}

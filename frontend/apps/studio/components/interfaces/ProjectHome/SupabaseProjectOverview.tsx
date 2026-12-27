@@ -13,13 +13,11 @@ import {
   Layers,
   Network,
   Sparkles,
-  X,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useRouter } from 'next/router'
-import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Badge, Button, cn, Skeleton } from 'ui'
+import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Badge, cn, Skeleton } from 'ui'
 
 import dynamic from 'next/dynamic'
 import { ClientLibrary } from '@/components/interfaces/Home/ClientLibrary'
@@ -38,10 +36,15 @@ import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
 import { EMPTY_ARR } from '@/lib/void'
 
-const RegionalWorldMap = dynamic(
-  () => import('./RegionalWorldMap').then((m) => m.RegionalWorldMap),
-  { ssr: false }
-)
+// The globe and the world map it draws are only fetched when the globe view is opened.
+const ServerGlobe = dynamic(() => import('./ServerGlobe').then((m) => m.ServerGlobe), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full w-full items-center justify-center">
+      <Skeleton className="h-44 w-44 rounded-full" />
+    </div>
+  ),
+})
 
 const InfrastructureDiagramCanvas = dynamic(
   () => import('./InfrastructureDiagramCanvas').then((m) => m.InfrastructureDiagramCanvas),
@@ -76,40 +79,27 @@ interface ServerResourcesResponse {
     hostname: string
     platform: string
     arch: string
+    /** The operator's own name for where the server is, or "This server" when unset. */
+    region?: string
+    regionCode?: string
+    /** [longitude, latitude], or null until the operator sets it. */
+    coordinates?: [number, number] | null
+    locationConfigured?: boolean
+    /** 'dashboard' when the place was set here, 'environment' when it comes from the settings file. */
+    locationSource?: 'dashboard' | 'environment' | 'none'
   }
 }
 
 export function SupabaseProjectOverview() {
-  const router = useRouter()
   const { ref } = useParams()
   const projectRef = typeof ref === 'string' ? ref : ref?.[0]
   const { data: project } = useSelectedProjectQuery()
   const { data: organization } = useSelectedOrganizationQuery()
 
-  const [showExplorerCallout, setShowExplorerCallout] = useState(false)
   const [canvasMode, setCanvasMode] = useState<'node' | 'map'>('node')
+  const [globeOpened, setGlobeOpened] = useState(false)
   const { activeSidebar } = useSidebarManagerSnapshot()
   const isSidebarOpen = Boolean(activeSidebar)
-
-  useEffect(() => {
-    try {
-      const dismissed = typeof window !== 'undefined' ? localStorage.getItem('socket-overview-explorer-dismissed') : null
-      if (!dismissed) {
-        setShowExplorerCallout(true)
-      }
-    } catch {
-      // noop
-    }
-  }, [])
-
-  const handleDismissCallout = () => {
-    setShowExplorerCallout(false)
-    try {
-      localStorage.setItem('socket-overview-explorer-dismissed', 'true')
-    } catch {
-      // noop
-    }
-  }
 
   // Fetch real-time hardware telemetry from Socket server
   const { data: serverResources, isPending: isLoadingResources } = useQuery<ServerResourcesResponse>({
@@ -121,6 +111,23 @@ export function SupabaseProjectOverview() {
     },
     refetchInterval: 10000,
   })
+
+  // Setting or removing this server's place on the globe, then reading it back.
+  const queryClient = useQueryClient()
+  const changeServerLocation = async (
+    place: { name: string; latitude: number; longitude: number } | null
+  ) => {
+    const res = await fetch('/api/self-hosted/server-location', {
+      method: place ? 'PUT' : 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: place ? JSON.stringify(place) : undefined,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      throw new Error(body?.message ?? 'The location could not be saved')
+    }
+    await queryClient.invalidateQueries({ queryKey: ['project-overview-server-resources'] })
+  }
 
   // What the API gateway counted in the last hour. Missing numbers show as a dash.
   const { data: serverMetrics } = useServerMetricsQuery(projectRef, '60m')
@@ -361,33 +368,39 @@ export function SupabaseProjectOverview() {
               >
                 {/* Top Right Canvas Mode Toggle Controls */}
                 <div className="absolute top-3.5 right-3.5 z-20">
-                  <div className="inline-flex items-center bg-surface-100/90 backdrop-blur-md rounded-lg border border-default p-1 shadow-sm gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setCanvasMode('node')}
-                      title="Show infrastructure as a diagram"
-                      aria-label="Show infrastructure as a diagram"
-                      className={`h-7.5 min-w-[34px] px-2.5 rounded-md flex items-center justify-center transition-all duration-150 ${
-                        canvasMode === 'node'
-                          ? 'bg-surface-200 text-foreground shadow-xs'
-                          : 'text-foreground-lighter hover:text-foreground hover:bg-surface-200/50'
-                      }`}
-                    >
-                      <Network size={15} className={canvasMode === 'node' ? 'text-foreground' : 'text-foreground-lighter'} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCanvasMode('map')}
-                      title="Show infrastructure on the map"
-                      aria-label="Show infrastructure on the map"
-                      className={`h-7.5 min-w-[34px] px-2.5 rounded-md flex items-center justify-center transition-all duration-150 ${
-                        canvasMode === 'map'
-                          ? 'bg-surface-200 text-foreground shadow-xs'
-                          : 'text-foreground-lighter hover:text-foreground hover:bg-surface-200/50'
-                      }`}
-                    >
-                      <Globe2 size={15} className={canvasMode === 'map' ? 'text-foreground' : 'text-foreground-lighter'} />
-                    </button>
+                  <div
+                    role="group"
+                    aria-label="How to show the servers"
+                    className="inline-flex items-center gap-1 rounded-full border border-default bg-surface-100/90 p-1 shadow-sm backdrop-blur-md"
+                  >
+                    {(
+                      [
+                        { mode: 'node', label: 'Show servers as a diagram', Icon: Network },
+                        { mode: 'map', label: 'Show servers on the globe', Icon: Globe2 },
+                      ] as const
+                    ).map(({ mode, label, Icon }) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          setCanvasMode(mode)
+                          if (mode === 'map') setGlobeOpened(true)
+                        }}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={canvasMode === mode}
+                        // The selected button is the inverse of the page in both themes, and its
+                        // icon takes the colour of the text, so it can never match its own background.
+                        className={cn(
+                          'flex h-7.5 min-w-[34px] items-center justify-center rounded-full px-2.5 transition-colors duration-150',
+                          canvasMode === mode
+                            ? 'bg-foreground text-background shadow-xs'
+                            : 'text-foreground-light hover:bg-surface-200 hover:text-foreground'
+                        )}
+                      >
+                        <Icon size={15} />
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -401,6 +414,8 @@ export function SupabaseProjectOverview() {
                         ? 'opacity-100 pointer-events-auto z-10'
                         : 'opacity-0 pointer-events-none z-0'
                     )}
+                    aria-hidden={canvasMode !== 'node'}
+                    inert={canvasMode !== 'node'}
                   >
                     <InfrastructureDiagramCanvas
                       projectRef={projectRef ?? 'default'}
@@ -409,7 +424,7 @@ export function SupabaseProjectOverview() {
                     />
                   </div>
 
-                  {/* Globe / Map View */}
+                  {/* Globe View: only the servers that exist, placed where their operator says they are */}
                   <div
                     className={cn(
                       'absolute inset-0 w-full h-full transition-opacity duration-200',
@@ -417,16 +432,31 @@ export function SupabaseProjectOverview() {
                         ? 'opacity-100 pointer-events-auto z-10'
                         : 'opacity-0 pointer-events-none z-0'
                     )}
+                    aria-hidden={canvasMode !== 'map'}
+                    inert={canvasMode !== 'map'}
                   >
-                    <RegionalWorldMap
-                      coordinates={serverResources?.host?.coordinates ?? undefined}
-                      label={
-                        serverResources?.host?.region
-                          ? `${serverResources.host.region} · Dedicated Host`
-                          : 'This server'
-                      }
-                      regionCode={serverResources?.host?.regionCode || 'self-hosted'}
-                    />
+                    {globeOpened && (
+                      <ServerGlobe
+                        active={canvasMode === 'map'}
+                        onSaveLocation={(place) => changeServerLocation(place)}
+                        onRemoveLocation={
+                          serverResources?.host?.locationSource === 'dashboard'
+                            ? () => changeServerLocation(null)
+                            : undefined
+                        }
+                        servers={[
+                          {
+                            id: 'primary',
+                            name: serverResources?.host?.locationConfigured
+                              ? serverResources.host.region ?? ''
+                              : serverResources?.host?.coordinates
+                                ? 'This server'
+                                : '',
+                            coordinates: serverResources?.host?.coordinates ?? null,
+                          },
+                        ]}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -639,57 +669,6 @@ export function SupabaseProjectOverview() {
           </div>
         </ScaffoldSection>
       </ScaffoldContainer>
-
-      {/* Floating Preview Callout: Explorer & Notebooks */}
-      {showExplorerCallout && (
-        <div className="fixed bottom-6 right-6 z-40 max-w-sm w-full rounded-2xl border border-default bg-surface-100/95 backdrop-blur-md p-4 shadow-2xl transition-all animate-in fade-in slide-in-from-bottom-4 duration-300">
-          <div className="flex items-center justify-between mb-2">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 uppercase tracking-wider">
-              PREVIEW
-            </span>
-            <button
-              type="button"
-              onClick={handleDismissCallout}
-              className="text-foreground-lighter hover:text-foreground transition-colors p-1 rounded-md"
-              title="Dismiss"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          <div className="text-[11px] font-medium text-foreground-lighter mb-1">
-            User growth
-          </div>
-          <p className="text-[11px] text-foreground-light m-0 mb-2">
-            Track how your user base is trending.
-          </p>
-
-          {/* Mini SQL code preview */}
-          <div className="rounded-lg bg-surface-200/90 border border-default p-2.5 font-mono text-[11px] text-foreground-light overflow-x-auto select-all">
-            <span className="text-brand-600 font-semibold">select</span><br />
-            &nbsp;&nbsp;date_trunc(&apos;week&apos;, last_sign_in_at) as week,<br />
-            &nbsp;&nbsp;count(distinct id) as active_users
-          </div>
-
-          <div className="mt-3">
-            <div className="text-xs font-semibold text-foreground">
-              Explorer & Notebooks
-            </div>
-            <p className="text-xs text-foreground-light mt-0.5 m-0">
-              New unified workspace for querying data and chatting with Assistant.
-            </p>
-          </div>
-
-          <Button
-            type="default"
-            size="tiny"
-            className="w-full mt-3 font-medium"
-            onClick={() => router.push(`/project/${projectRef}/sql/new`)}
-          >
-            Enable Explorer
-          </Button>
-        </div>
-      )}
     </div>
   )
 }

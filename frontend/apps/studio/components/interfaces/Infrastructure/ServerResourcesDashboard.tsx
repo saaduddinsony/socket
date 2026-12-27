@@ -16,7 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Button } from 'ui'
+import { Badge, Button, cn } from 'ui'
 
 export interface ServerResourcesData {
   host: {
@@ -29,6 +29,10 @@ export interface ServerResourcesData {
     nodeVersion: string
     serverTime: string
     deploymentType: string
+    /** The operator's own name for where the server is. Socket does not guess one. */
+    region?: string
+    coordinates?: [number, number] | null
+    locationConfigured?: boolean
   }
   cpu: {
     cores: number
@@ -436,9 +440,20 @@ export function ServerResourcesDashboard() {
               </div>
 
               <div className="space-y-1">
-                <span className="text-foreground-lighter">Deployment</span>
-                <p className="font-medium text-foreground m-0">
-                  {data.host.deploymentType}
+                <span className="text-foreground-lighter">Location</span>
+                {/* The same place the globe on the project home shows, so the two pages agree */}
+                <p
+                  className={cn(
+                    'font-medium m-0 truncate',
+                    data.host.locationConfigured ? 'text-foreground' : 'text-foreground-lighter'
+                  )}
+                  title={
+                    data.host.locationConfigured
+                      ? data.host.region
+                      : 'Set SOCKET_SERVER_LOCATION and SOCKET_SERVER_COORDINATES to show where this server is'
+                  }
+                >
+                  {data.host.locationConfigured ? data.host.region : 'Not set'}
                 </p>
               </div>
             </div>
