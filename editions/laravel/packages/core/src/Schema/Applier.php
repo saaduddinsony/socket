@@ -87,6 +87,9 @@ final class Applier
     /** @param list<array|\Closure(self):void> $steps */
     public function nodes(array $steps, bool $dry = false, bool $system = false): array
     {
+        if ($this->db->reading) {
+            return $this->look($steps);
+        }
         if (! $dry && ! $this->db->lock('schema:'.$this->project->ref(), 20)) {
             throw new Fail(409, 'busy', 'Another change to this database is still running. Try again in a moment.');
         }
@@ -136,6 +139,22 @@ final class Applier
                 $this->db->unlock('schema:'.$this->project->ref());
             }
         }
+    }
+
+    /** The queries of somebody who may only look, in a transaction that cannot write */
+    private function look(array $steps): array
+    {
+        $this->catalog = $this->project->catalog();
+        $this->results = $this->session = $this->local = [];
+        $this->live = new \ArrayObject;
+        foreach ($steps as $step) {
+            if (! is_array($step) || ! in_array($step['k'], ['select', 'values', 'explain', 'set', 'nothing'], true)) {
+                throw new SqlError('cannot execute this in a read-only transaction', '25006');
+            }
+            $this->step($step);
+        }
+
+        return ['notes' => []];
     }
 
     public static function prepare(Db $db, string $prefix): void

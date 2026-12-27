@@ -27,7 +27,7 @@ final class Db
 
     private int $depth = 0;
 
-    /** The open transaction only reads, on Postgres */
+    /** The open transaction only reads */
     public bool $reading = false;
 
     /** @var list<callable> */

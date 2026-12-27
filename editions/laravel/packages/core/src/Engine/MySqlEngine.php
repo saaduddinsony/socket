@@ -129,11 +129,19 @@ final class MySqlEngine implements Engine
 
     public function transaction(callable $work, bool $readonly = false): mixed
     {
-        if ($readonly && ! $this->project->db->inTransaction()) {
-            $this->project->db->run('set transaction read only');
+        $db = $this->project->db;
+        if (! $readonly || $db->reading) {
+            return $db->transaction($work);
         }
-
-        return $this->project->db->transaction($work);
+        if (! $db->inTransaction()) {
+            $db->run('set transaction read only');
+        }
+        $db->reading = true;
+        try {
+            return $db->transaction($work);
+        } finally {
+            $db->reading = false;
+        }
     }
 
     public function script(string $sql, bool $dry = false): array

@@ -79,6 +79,7 @@ final class Projects
     public function create(string $name, ?string $ref = null, ?array $db = null): string
     {
         $ref ??= $this->freeRef();
+        $db ??= $this->ownDatabase($ref);
         $secret = bin2hex(random_bytes(32));
         $key = fn (string $role) => Jwt::sign(['role' => $role, 'iss' => 'socket', 'ref' => $ref, 'iat' => time(), 'exp' => time() + 10 * 365 * 86_400], $secret);
         $taken = array_column($this->all(), 'prefix');
@@ -107,6 +108,26 @@ final class Projects
         }
 
         return $ref;
+    }
+
+    /** On Postgres the names of a project's schemas are fixed, so each project after the first has a database of its own */
+    private function ownDatabase(string $ref): ?array
+    {
+        $main = $this->install->get('db');
+        if ($main['driver'] !== 'pgsql' || $this->all() === []) {
+            return null;
+        }
+        $db = Db::connect($main);
+        $name = substr($main['database'], 0, 40).'_'.str_replace('-', '_', $ref);
+        if (! $db->value('select rolcreatedb from pg_roles where rolname = current_user')) {
+            throw new \Socket\Core\Fail(400, 'no_database', 'On Postgres each project has a database of its own, and this database user may not make one. Ask your host for the right CREATEDB, or install Socket a second time in another folder with another database.');
+        }
+        if ($db->value('select count(*) from pg_database where datname = ?', [$name])) {
+            throw new \Socket\Core\Fail(409, 'taken', "There is a database \"{$name}\" already. Choose another project ID.");
+        }
+        $db->raw('create database '.Db::quote($name));
+
+        return ['database' => $name] + $main;
     }
 
     private function freeRef(): string
