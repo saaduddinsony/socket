@@ -605,6 +605,11 @@ for attempt in $(seq 30); do
 done
 [ "$(json "d['socket']['backups'][0]['sizeBytes'] > 10000" <<<"$listed")" = True ] || fail "the backup is empty"
 echo "table, user, 5 MB file and backup work through the link"
+
+step "Read copies, and backups and the pooler of the project on the joined server"
+SOCKET_JAR=$jar SOCKET_WORK=$work "$(dirname "$0")/read-copies.sh" "$ref" "$internal" "$server"
+
+step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")
 [ "$(status_of "$answer")" = 409 ] || fail "removing a server that runs a project answered $(status_of "$answer")"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
@@ -618,6 +623,12 @@ for attempt in $(seq 40); do
 done
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
+copy=$(cat "$work/copy-left")
+for attempt in $(seq 40); do
+  [ -z "$(docker ps -aq --filter "name=socket-$copy")$(docker volume ls -q --filter "name=socket-$copy")" ] && break
+  [ "$attempt" -lt 40 ] || fail "the read copy of the deleted project is still there"
+  sleep 3
+done
 # Its data is kept for 7 days, so the server is kept too
 answer=$(studio DELETE "/api/self-hosted/servers/$server")
 [ "$(status_of "$answer")" = 409 ] || fail "removing a server that holds a deleted project's data answered $(status_of "$answer")"

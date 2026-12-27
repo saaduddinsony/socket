@@ -56,6 +56,8 @@ jobs:
           python3 gen-keys.py >/dev/null
           # The image built above, which no registry has
           printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
+          # A read copy is given up after little, so that the check can wait for it
+          echo SOCKET_COPY_KEEP_MB=64 >> .env
 
       - name: Pull every other image for this machine
         run: |

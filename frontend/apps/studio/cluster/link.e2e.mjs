@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
+import { copySlot, REPLICATION_LOGIN } from './feeds.mjs'
 import { createHub, relayToken } from './hub.mjs'
 import { JOIN_PREFIX, NODE_PREFIX, parseJoinToken, secureAsNode } from './link.mjs'
 import { readIdentity, runAgent } from './node.mjs'
@@ -54,9 +55,9 @@ const until = async (check, what, ms = 25000) => {
   }
 }
 
-async function startHub({ dir = temporaryDir(), version = '', now } = {}) {
+async function startHub({ dir = temporaryDir(), version = '', now, database } = {}) {
   const state = new ClusterState(dir, now ? { now } : undefined)
-  const hub = createHub({ state, version, pollMs: 200, log: () => {} })
+  const hub = createHub({ state, version, database, pollMs: 200, log: () => {} })
   const token = 'a'.repeat(64)
   const running = hub.start({ linkPort: 0, controlPort: 0, tunnelPort: 0, token, host: '127.0.0.1' })
   await Promise.all([once(running.linkServer, 'listening'), once(running.controlServer, 'listening')])
@@ -101,7 +102,7 @@ async function startHub({ dir = temporaryDir(), version = '', now } = {}) {
   }
 }
 
-function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects) {
+function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects, feedPort = 0) {
   const controller = new AbortController()
   const lines = []
   const finished = runAgent({
@@ -112,7 +113,7 @@ function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects) {
     signal: controller.signal,
     projects,
     // Several agents run in this one process, so each takes a free port
-    feedPort: 0,
+    feedPort,
   }).catch((error) => lines.push(`stopped: ${error.message}`))
   const stop = async () => {
     controller.abort()
@@ -365,5 +366,76 @@ describe('a project on a joined server', () => {
     expect(await knock(`${id} efgh rest ${relayToken(main.token, id, 'abcd')}\n`)).toBe('')
     expect(await knock(`${id} abcd shell ${relayToken(main.token, id, 'abcd')}\n`)).toBe('ERR Not a project service')
     expect(await knock(`${id} abcd rest ${relayToken(main.token, id, 'abcd')}\nping`)).toBe('OK\nPING')
+  })
+})
+
+describe('a read copy on a joined server', () => {
+  const COPY = `copy${'a'.repeat(16)}`
+  const FIRST = `copy${'b'.repeat(16)}`
+  const freePort = async () => {
+    const server = net.createServer().listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const { port } = server.address()
+    server.close()
+    await once(server, 'close')
+    return port
+  }
+  const startup = (copy, replication = 'true') => {
+    const text = Buffer.from(
+      ['user', REPLICATION_LOGIN, 'replication', replication, 'application_name', copySlot(copy), '', ''].join('\0')
+    )
+    const head = Buffer.alloc(8)
+    head.writeUInt32BE(8 + text.length, 0)
+    head.writeUInt32BE(196608, 4)
+    return Buffer.concat([head, text])
+  }
+
+  it('gets its data from its own project only, and stops getting it once removed', async () => {
+    // Stands in for the main server's databases: repeats the first message it was sent
+    const reached = []
+    const databases = net.createServer((socket) => {
+      socket.on('error', () => {})
+      socket.on('data', (chunk) => socket.write(chunk))
+    })
+    databases.listen(0, '127.0.0.1')
+    await once(databases, 'listening')
+    cleanups.push(() => databases.close())
+    const main = await startHub({
+      database: (ref) => {
+        reached.push(ref)
+        return { host: '127.0.0.1', port: databases.address().port }
+      },
+    })
+    const created = await main.call('POST', '/servers', { name: 'Second' })
+    const server = created.body.server.id
+    const feedPort = await freePort()
+    startAgent(main.address, created.body.token, temporaryDir(), { handle: async () => [200, {}] }, feedPort)
+    await until(() => main.hub.live.has(server), 'the link')
+    const add = (copy, ref) => main.call('POST', `/copies/${copy}`, { ref, server, feed: true })
+    expect((await add(COPY, 'abcdef')).status).toBe(200)
+    // The first project holds Socket's own records: asked for or not, it is never sent
+    await add(FIRST, 'default')
+
+    const ask = (first, ms = 1500) =>
+      new Promise((resolve) => {
+        const socket = net.connect(feedPort, '127.0.0.1', () => socket.write(first))
+        const done = (answer) => {
+          clearTimeout(timer)
+          socket.destroy()
+          resolve(answer)
+        }
+        const timer = setTimeout(() => done('nothing'), ms)
+        socket.once('data', (chunk) => done(chunk.equals(first) ? 'connected' : 'something else'))
+        socket.on('close', () => done('closed'))
+        socket.on('error', () => done('closed'))
+      })
+    await until(async () => (await ask(startup(COPY))) === 'connected', 'the copy to be connected')
+    expect(reached.every((ref) => ref === 'abcdef')).toBe(true)
+    expect(await ask(startup(COPY, 'database'))).toBe('closed')
+    expect(await ask(startup(FIRST))).toBe('nothing')
+
+    expect((await main.call('DELETE', `/copies/${COPY}`)).status).toBe(200)
+    expect(await ask(startup(COPY))).toBe('nothing')
+    expect(reached.includes('default')).toBe(false)
   })
 })
