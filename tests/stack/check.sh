@@ -393,6 +393,11 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from t
 echo "300 KB uploaded and read back unchanged"
 
 step "Vectors and analytics tables, with the project's own key only"
+graphql_answers() {
+  answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+  [ "$(body_of "$answer" | json "d['data']['__typename']")" = Query ] || fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
 storage_json() { # method, path below /storage/v1, optional JSON. Prints the body, fails on an error.
   local answer attempt
   # A restore starts Storage again, often at another address in the network. Each worker of
@@ -425,6 +430,12 @@ analytics_table() {
   storage_json GET /iceberg/v1/lake/namespaces/app/tables/events | json "d['metadata']['schemas'][0]['fields'][0]['name']"
 }
 [ "$(analytics_table)" = id ] || fail "the analytics table has other columns"
+# Deletes the table with its files, as the dashboard does
+drop_analytics_table() {
+  storage_json DELETE '/iceberg/v1/lake/namespaces/app/tables/events?purgeRequested=true' >/dev/null
+  answer=$(project GET /storage/v1/iceberg/v1/lake/namespaces/app/tables/events)
+  [ "$(status_of "$answer")" = 404 ] || fail "a deleted analytics table answered $(status_of "$answer")"
+}
 # Not with the default project's keys, and nothing of it in the default project
 for path in /iceberg/bucket /iceberg/v1/lake/namespaces; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$api/storage/v1$path")
@@ -478,10 +489,44 @@ for call in 'POST bucket {"id":"scratch","name":"scratch"}' 'POST object/scratch
 done
 echo "emptied and deleted"
 
+step "GraphQL"
+graphql_answers() {
+  local attempt
+  # The Data API reads the restored database again on its own, which takes a moment
+  for attempt in $(seq 20); do
+    answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+    [ "$(body_of "$answer" | json "d['data']['__typename']" 2>/dev/null)" = Query ] && return 0
+    sleep 2
+  done
+  fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
+echo "GraphQL answers an app"
+
+step "SQL runs as the owner of the project, not as a superuser"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh "$ref" "socket-$internal-db"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh default default-db
+
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
+
+step "Socket's own key comes back when its row in the database is lost"
+records() { docker exec default-db psql -X -U supabase_admin -d postgres -qtAc "$1"; }
+keys=$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")
+[ -n "$keys" ] || fail "there is no key in the database"
+records "delete from _socket_metadata.server_keys"
+docker restart default-studio >/dev/null
+for attempt in $(seq 60); do
+  [ "$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")" = "$keys" ] && break
+  [ "$attempt" -lt 60 ] || fail "the key was not written again"
+  sleep 2
+done
+# The project's keys are sealed with it
+opened=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+[ "$opened" = "$key" ] || fail "the project's key could not be opened with it"
+echo "the key is back, and the project's own keys open with it"
 
 step "Back up the project"
 # A project runs one backup job at a time, and its first scheduled backup may be under way
@@ -512,9 +557,10 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
 storage_json POST /vector/DeleteVectors '{"vectorBucketName":"embeddings","indexName":"docs","keys":["near"]}' >/dev/null
 [ "$(nearest_vectors)" = far ] || fail "a deleted vector is still found"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
+drop_analytics_table
 ./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
@@ -528,10 +574,13 @@ body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" 
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 [ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
-[ "$(analytics_table)" = id ] || fail "the analytics table is gone after the restore"
+[ "$(analytics_table)" = id ] || fail "the deleted analytics table did not come back"
+graphql_answers "after the restore"
+tests_kept() { SOCKET_JAR=$jar tests/stack/owner-sql.sh "$@" kept; }
+tests_kept "$ref" "socket-$internal-db"
 kept=$(body_of "$(studio GET "$versions/versions")" | json "(d['status'], d['oldVersions']['count'])")
 [ "$kept" = "('ENABLED', 2)" ] || fail "old versions after the restore: $kept"
-echo "row, table list, user and vectors are as they were at the backup; the stored files and their old versions are still there"
+echo "row, table list, user, vectors, the deleted analytics table, the stored files and their old versions are as they were at the backup"
 
 step "Restore the same backup from the dashboard, then undo it"
 wait_for_job() { # restore, undo or pitr-on; the project, when it is another one
@@ -555,13 +604,14 @@ notes_body() {
   fail "Data API answered $(status_of "$answer")"
 }
 answer=$(sql "update public.notes set body = 'after the backup'")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 # Storage was restarted by the restore above and may need a moment
 for attempt in $(seq 20); do
   answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
   case "$(status_of "$answer")" in 502 | 503) sleep 3 ;; *) break ;; esac
 done
 [ "$(status_of "$answer")" = 200 ] || fail "deleting the file answered $(status_of "$answer"): $(body_of "$answer")"
+storage_json POST /iceberg/v1/lake/namespaces '{"namespace":["later"],"properties":{}}' >/dev/null
 # The backup above may still be copying off the server
 wait_until_idle
 answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"wrong\"}")
@@ -573,13 +623,22 @@ wait_for_job restore
 [ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+[ "$(storage_json GET /iceberg/v1/lake/namespaces | json "d['namespaces']")" = "[['app']]" ] ||
+  fail "the analytics bucket is not as it was at the backup"
+graphql_answers "after the restore from the dashboard"
+tests_kept "$ref" "socket-$internal-db"
+# Its files are needed again by the undo
+drop_analytics_table
 answer=$(studio GET "/api/platform/database/$ref/backups")
 [ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
 answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
 [ "$(status_of "$answer")" = 202 ] || fail "undo answered $(status_of "$answer"): $(body_of "$answer")"
 wait_for_job undo
 [ "$(notes_body)" = "after the backup" ] || fail "the undo did not bring back the data from before the restore"
-echo "restored with the deleted file back, then undone"
+[ "$(analytics_table)" = id ] || fail "the undo did not bring back the analytics table deleted after the restore"
+[ "$(storage_json GET /iceberg/v1/lake/namespaces | json "d['namespaces']")" = "[['app'], ['later']]" ] ||
+  fail "the undo did not bring back the analytics bucket as it was"
+echo "restored with the deleted file back, then undone, analytics tables included"
 
 step "Go back to a chosen second"
 answer=$(studio PUT "/api/platform/database/$ref/backups/pitr")
@@ -595,16 +654,62 @@ moment=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 sleep 2
 answer=$(sql "update public.notes set body = 'a mistake'; create table public.made_by_mistake (id int);")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+drop_analytics_table
 answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"moment\":\"$moment\",\"confirm\":\"$ref\"}")
 [ "$(status_of "$answer")" = 202 ] || fail "going back answered $(status_of "$answer"): $(body_of "$answer")"
 wait_for_job restore
 [ "$(notes_body)" = "the moment to return to" ] || fail "going back to $moment gave: $(body_of "$answer")"
+[ "$(analytics_table)" = id ] || fail "going back did not bring back the analytics table"
 answer=$(sql "select to_regclass('public.made_by_mistake') is null as gone, (select count(*) from auth.users) as users")
 body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" || fail "after going back: $(body_of "$answer")"
 [ -z "$(docker ps -aq --filter "name=socket-$ref-db-moment")" ] || fail "the copy that rebuilt the moment was left behind"
 answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":\"$ref\"}")
 [ "$(status_of "$answer")" = 200 ] || fail "turning it off answered $(status_of "$answer"): $(body_of "$answer")"
 echo "the project went back to $moment: the row of that second is there, the later table is gone"
+
+step "Turn on the new kinds of bucket for a project of an older version"
+# The file was deleted before the moment the project went back to
+answer=$(project POST /storage/v1/object/files/folder/file.bin -H 'Content-Type: application/octet-stream' --data-binary "@$work/file.bin")
+[ "$(status_of "$answer")" = 200 ] || fail "upload answered $(status_of "$answer"): $(body_of "$answer")"
+# Its Storage as releases before these buckets made it: without their settings
+docker inspect "socket-$internal-storage" | python3 -c '
+import json, sys
+old = json.load(sys.stdin)[0]
+config, host = old["Config"], old["HostConfig"]
+host["Binds"] = [b for b in host["Binds"] if b.split(":")[1] != "/opt/socket"]
+print(json.dumps({"Image": config["Image"], "Cmd": ["node", "dist/start/server.js"],
+  "Entrypoint": ["docker-entrypoint.sh"], "Healthcheck": config["Healthcheck"], "Labels": config["Labels"],
+  "Env": [e for e in config["Env"] if not e.startswith(("VECTOR_", "ICEBERG_", "SOCKET_CATALOG_"))],
+  "HostConfig": host,
+  "NetworkingConfig": {"EndpointsConfig": {host["NetworkMode"]: {"Aliases": [old["Name"].strip("/")]}}}}))' >"$work/older.json"
+docker rm -f "socket-$internal-storage" >/dev/null
+curl -sS --fail --noproxy '*' --unix-socket /var/run/docker.sock -H 'Content-Type: application/json' \
+  -d @"$work/older.json" "http://docker/containers/create?name=socket-$internal-storage" >/dev/null
+docker start "socket-$internal-storage" >/dev/null
+for attempt in $(seq 30); do
+  answer=$(studio GET "/api/platform/storage/$ref/analytics-buckets")
+  [ "$(status_of "$answer")" = 501 ] && break
+  [ "$attempt" -lt 30 ] || fail "an older Storage answered $(status_of "$answer"): $(body_of "$answer")"
+  sleep 2
+done
+bucket_types() { body_of "$(studio GET "/api/platform/storage/$ref/bucket-types")" | json "$1"; }
+[ "$(bucket_types "d['needed']")" = True ] || fail "the dashboard does not offer the buckets to an older project"
+answer=$(studio POST "/api/platform/storage/$ref/bucket-types")
+[ "$(status_of "$answer")" = 201 ] || fail "turning them on answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 60); do
+  state=$(bucket_types "d['job']['state'] + ' ' + str(d['job'].get('error'))")
+  [ "$state" = "done None" ] && break
+  case $state in running*) ;; *) fail "turning them on: $state" ;; esac
+  [ "$attempt" -lt 60 ] || fail "turning them on did not finish in 3 minutes"
+  sleep 3
+done
+[ "$(bucket_types "d['needed']")" = False ] || fail "the project still counts as an older one"
+[ "$(analytics_table)" = id ] || fail "analytics buckets are not on"
+[ -n "$(nearest_vectors)" ] || fail "vector buckets are not on"
+fetch_file
+cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed"
+[ -z "$(docker ps -aq --filter "name=socket-$internal-storage-before")" ] || fail "the old Storage container was left behind"
+echo "both kinds of bucket are on, and the stored file and the keys are as they were"
 
 step "Back up and restore the default project"
 known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")
@@ -631,6 +736,7 @@ for attempt in $(seq 12); do # the schema service starts a little after the Data
 done
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 function_answers
+tests_kept default default-db
 echo "default project restored; the new project is still listed and the server function still answers"
 
 step "Restore the default project from the dashboard, then undo it"

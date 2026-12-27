@@ -121,8 +121,8 @@ export const NamespaceTables = ({ bucket, namespace }: NamespaceTablesProps) => 
         }
       >
         <p className="text-sm">
-          The table and every row in it will be deleted. This action cannot be undone, and database
-          backups do not include it.
+          The table and every row in it will be deleted. This action cannot be undone. Only a
+          backup of the project made before now still has it.
         </p>
       </ConfirmationModal>
     </Card>

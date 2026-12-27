@@ -65,7 +65,7 @@ services:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -171,7 +171,7 @@ services:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -261,6 +261,18 @@ services:
           sleep 3
         done
         if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
+        # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
+        psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
+          for item in select case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end as kind, c.oid::regclass as name
+            from pg_class c where c.relnamespace = 'ai'::regnamespace and c.relowner = 'supabase_admin'::regrole
+              and (c.relkind in ('r', 'p', 'v', 'm') or (c.relkind = 'S' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype in ('a', 'i') and d.refobjsubid > 0)))
+          loop execute format('alter %s %s owner to postgres', item.kind, item.name); end loop;
+          for item in select t.oid::regtype as name from pg_type t left join pg_class c on c.oid = t.typrelid
+            where t.typnamespace = 'ai'::regnamespace and t.typowner = 'supabase_admin'::regrole and (t.typtype in ('e', 'd', 'r') or c.relkind = 'c')
+          loop execute format('alter type %s owner to postgres', item.name); end loop;
+          for item in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'ai'::regnamespace and p.proowner = 'supabase_admin'::regrole
+          loop execute format('alter routine %s owner to postgres', item.name); end loop;
+        end \$$\$$"
         if [ "$$version" = "$$AI_SCHEMA_HEAD" ]; then echo "ai-backup: the AI tables are current ($$version), nothing to save"; exit 0; fi
         mkdir -p /backups/ai
         file="ai-$$(date -u +%Y%m%dT%H%M%SZ)-from-$$version.dump"
@@ -323,8 +335,8 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
-      # While a service is started again its name is gone for a moment. Without this the gateway
-      # goes on answering 503 for 30 seconds after the service is back.
+      # A container that was stopped for a moment, or has not started yet, is not found. By default
+      # the gateway would go on answering 503 for 30 seconds after it is there.
       KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
@@ -1266,7 +1278,8 @@ services:
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
-      PG_META_DB_USER: supabase_admin
+      # The owner of a project, no superuser. Studio names the role itself in every request.
+      PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
     healthcheck:

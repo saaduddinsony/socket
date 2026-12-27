@@ -67,6 +67,9 @@ type SavedPlace =
 
 type FileValues = Record<string, string>
 
+/** What the secret key is sealed for, see sealSecret */
+const PLACE_PURPOSE = 'storage-place:default'
+
 const OWN_STACK =
   'The files of a project with a stack of its own stay on this server for now. Only the default project can keep its files in S3.'
 

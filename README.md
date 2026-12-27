@@ -168,9 +168,7 @@ Deleting the project in OpenShip leaves Socket running. To stop it, run `docker 
 
 ## Backups
 
-Socket backs up every project every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. A backup holds the database (tables, users, sign-in data, Socket's own tables) and the uploaded files. Files are kept as second names for the same data inside the files volume, so they take no extra space.
-
-Vector buckets are in the database, so they are in the backup. The tables of analytics buckets are not yet: they are in the Docker volume `socket-storage`, and a project's own in its storage volume.
+Socket backs up every project every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. A backup holds the database (tables, users, sign-in data, Socket's own tables) the uploaded files and the tables of analytics buckets. Files are kept as second names for the same data inside the files volume, so they take no extra space.
 
 Under **Database > Backups** you can:
 
@@ -191,7 +189,7 @@ When the dashboard is not reachable, a backup on the server can also be restored
 ./restore-backup.sh socket-20261226T030000Z-scheduled.dump
 ```
 
-The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was. The script restores the database only; the dashboard also puts back files.
+The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was. For a backup made on this server it also puts back deleted files, as the dashboard does.
 
 When you copy uploaded files to another server, keep their extended attributes: Storage holds each file's content type there, and a file without them answers downloads with a 500 error.
 
@@ -276,7 +274,9 @@ Two more kinds of bucket live next to file buckets, under **Storage** in the das
 | S3 address | `<your address>/storage/v1/s3`, path style, region `stub` |
 | S3 access key, secret, session token | `stub`, the anon key, the service role key |
 
-For a project with its own stack, `<your address>` ends in `/projects/<project ID>`. Analytics buckets need the built-in file storage (`STORAGE_BACKEND=file`); with outside S3 storage they turn themselves off.
+For a project with its own stack, `<your address>` ends in `/projects/<project ID>`. Analytics buckets need the built-in file storage (`STORAGE_BACKEND=file`); with outside S3 storage they turn themselves off. Backups include both kinds of bucket.
+
+A project with its own stack that an older version of Socket made does not have them yet. Open **Storage > Vectors** or **Storage > Analytics** in that project and press **Turn on both**: its Storage service starts again with them within a minute. Files, keys and settings stay, and if the new service does not start, the old one comes back.
 
 ---
 
