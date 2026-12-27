@@ -55,6 +55,7 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
+  graphqlTail,
   ident,
   literal,
   numberSetting,
@@ -1214,9 +1215,7 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
       tocPath,
       database: restoring,
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
-      tail: hasGraphql
-        ? 'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
-        : '',
+      tail: hasGraphql ? graphqlTail(rawToc) : '',
     })
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {
