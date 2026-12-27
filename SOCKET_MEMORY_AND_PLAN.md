@@ -34,6 +34,7 @@
   - Live VPS/server resource telemetry (`/api/platform/infrastructure/server-resources.ts`).
   - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary node, Reset View, copy controls; the read replica boxes and `+ Add Location` are drawn but switched off until a real replica can be deployed).
   - `ServerGlobe.tsx`: a globe that turns, drawn from the world map Studio ships (nothing is fetched from outside), with a pin for each server whose location the operator has set, on the globe itself (pick a city or click the place) or in the environment. The surface is NASA's Blue Marble picture, shipped in `public/img/earth` and drawn with a small WebGL shader (`ServerGlobe.earth.ts`); a drawn globe is the fallback.
+  - Where the server is, in this order (`resolveServerLocation()`): a place set on the globe, the two environment settings, the region the hosting company reports ("detected"), the country of the server's own address ("about here"). Detection lives in `lib/api/self-hosted/server-location-detect.ts`: it asks one fixed link-local address for the region only (Oracle, Google, Azure, Hetzner, DigitalOcean, AWS; fixed paths, no redirects, answers that are not a region are dropped), and otherwise resolves Studio's own public host name and reads the country from `public/geo/ipv4-country.bin` (DB-IP Lite, CC BY 4.0, see `public/geo/CREDITS.md`). No request can choose the address and no address is sent to a lookup service; a host behind Cloudflare or on a private address gives no answer. `SOCKET_SERVER_LOCATION_DETECT=off` switches it off.
   - **Multi-Node Compute & Remote Worker Clustering Engine** (`gateways/compute/socket-worker.sh`, no-root agent, heartbeat ingestion, distributed task dispatcher).
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
@@ -77,7 +78,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 17 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`

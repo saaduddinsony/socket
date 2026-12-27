@@ -52,6 +52,13 @@ interface ServerGlobeProps {
   onSaveLocation?: (place: PlaceInput) => Promise<void>
   /** Forgets the place set here. Pass it only when the place was set in the dashboard. */
   onRemoveLocation?: () => Promise<void>
+  /**
+   * How the first server's place is known. 'detected': the hosting company reported it.
+   * 'approximate': worked out from the server's address, so only the country is right.
+   */
+  placeSource?: 'detected' | 'approximate'
+  /** What a found place was found from, shown as a hint. */
+  placeFoundVia?: string
 }
 
 export interface PlaceInput {
@@ -125,6 +132,9 @@ interface GlobeState {
     startX: number
     startY: number
   } | null
+  /** Fingers on the globe, to tell a turn (one) from a pinch (two). */
+  pointers: Map<number, { x: number; y: number }>
+  pinch: { distance: number; zoom: number } | null
   width: number
   height: number
   frame: number
@@ -136,7 +146,15 @@ export function ServerGlobe({
   active = true,
   onSaveLocation,
   onRemoveLocation,
+  placeSource,
+  placeFoundVia,
 }: ServerGlobeProps) {
+  const foundHint =
+    placeSource === 'detected'
+      ? `Reported by the hosting company${placeFoundVia ? ` (${placeFoundVia})` : ''}. Change it if it is wrong.`
+      : placeSource === 'approximate'
+        ? 'Worked out from the address of this server, so only the country is certain. Set the city to be exact.'
+        : undefined
   const { resolvedTheme } = useTheme()
   const palette = PALETTES[resolvedTheme?.includes('dark') ? 'dark' : 'light']
 
@@ -155,6 +173,8 @@ export function ServerGlobe({
     spinning: false,
     touched: false,
     drag: null,
+    pointers: new Map(),
+    pinch: null,
     width: 0,
     height: 0,
     frame: 0,
@@ -412,9 +432,39 @@ export function ServerGlobe({
     return () => observer.disconnect()
   }, [active, homeLongitude])
 
+  // A pinch on a trackpad (or Ctrl and the wheel) zooms. A plain wheel is left alone, so
+  // scrolling the page over the globe keeps scrolling the page.
+  useEffect(() => {
+    const element = canvasRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      const state = stateRef.current
+      state.targetZoom = clampZoom(state.targetZoom * Math.exp(-event.deltaY * 0.01))
+      if (reducedMotionRef.current) state.zoom = state.targetZoom
+      wakeRef.current()
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [])
+
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return
     const state = stateRef.current
+    state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    if (state.pointers.size === 2) {
+      // A second finger: stop turning and start zooming by the distance between the two.
+      const [a, b] = [...state.pointers.values()]
+      state.pinch = { distance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1), zoom: state.zoom }
+      state.drag = null
+      state.velocity = [0, 0]
+      state.target = null
+      state.spinning = false
+      state.touched = true
+      event.currentTarget.setPointerCapture(event.pointerId)
+      return
+    }
     state.drag = {
       pointerId: event.pointerId,
       x: event.clientX,
@@ -433,6 +483,18 @@ export function ServerGlobe({
 
   const handlePointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
     const state = stateRef.current
+    if (state.pointers.has(event.pointerId)) {
+      state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    }
+    if (state.pinch && state.pointers.size >= 2) {
+      const [a, b] = [...state.pointers.values()]
+      const zoom = clampZoom((state.pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / state.pinch.distance)
+      // Follows the fingers directly: easing here would make the globe lag behind them.
+      state.zoom = zoom
+      state.targetZoom = zoom
+      wake()
+      return
+    }
     const drag = state.drag
     if (!drag || drag.pointerId !== event.pointerId) return
     const dx = event.clientX - drag.x
@@ -452,6 +514,19 @@ export function ServerGlobe({
 
   const endDrag = (event: PointerEvent<HTMLCanvasElement>) => {
     const state = stateRef.current
+    state.pointers.delete(event.pointerId)
+    if (state.pinch) {
+      // The pinch is over once a finger lifts. The finger that stays does not start a turn,
+      // so the globe does not jump.
+      if (state.pointers.size < 2) state.pinch = null
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      } catch {
+        // the pointer was already released
+      }
+      if (state.pointers.size === 0) setIsDragging(false)
+      return
+    }
     const drag = state.drag
     if (!drag || drag.pointerId !== event.pointerId) return
     state.drag = null
@@ -610,7 +685,8 @@ export function ServerGlobe({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onKeyDown={handleKeyDown}
-        // Sideways drags turn the globe; up and down still scroll the page on a phone.
+        // Sideways drags turn the globe and two fingers zoom it; up and down still scroll
+        // the page on a phone, so the globe never traps the scroll.
         style={{ touchAction: 'pan-y' }}
         className={cn(
           'absolute inset-0 h-full w-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground-muted',
@@ -705,11 +781,21 @@ export function ServerGlobe({
           </div>
         </div>
       ) : (
-        <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-7.5rem)] items-center gap-1.5 rounded-full border border-default bg-surface-100/90 px-3 py-1.5 text-[11px] text-foreground-light shadow-xs backdrop-blur-md">
+        <div className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-7rem)] items-center gap-1.5 rounded-full border border-default bg-surface-100/90 px-3 py-1.5 text-[11px] text-foreground-light shadow-xs backdrop-blur-md">
           {placed.length > 0 ? (
             <>
               <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-              <span className="truncate font-medium text-foreground">{placed[0].name}</span>
+              <span className="truncate font-medium text-foreground" title={foundHint}>
+                {placeSource === 'approximate' && (
+                  <span className="font-normal text-foreground-light">About here: </span>
+                )}
+                {placed[0].name}
+              </span>
+              {placeSource === 'detected' && (
+                <span className="shrink-0 text-foreground-lighter" title={foundHint}>
+                  detected
+                </span>
+              )}
               {placed.length > 1 && (
                 <span className="shrink-0 text-foreground-lighter">+{placed.length - 1} more</span>
               )}
@@ -718,7 +804,7 @@ export function ServerGlobe({
             <>
               <span className="h-2 w-2 shrink-0 rounded-full border border-foreground-lighter" />
               <span className="truncate">
-                {named ? `${named.name}: not on the globe yet` : 'Server location not set'}
+                {named ? `${named.name}: not on the globe yet` : 'Location unknown'}
               </span>
             </>
           )}
@@ -728,7 +814,7 @@ export function ServerGlobe({
               onClick={startEditing}
               className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:no-underline"
             >
-              {placed.length > 0 ? 'Change' : 'Set it'}
+              {placed.length > 0 ? 'Change' : 'Set the city'}
             </button>
           )}
         </div>

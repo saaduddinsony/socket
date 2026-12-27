@@ -88,7 +88,8 @@ interface ServerResourcesResponse {
     coordinates?: [number, number] | null
     locationConfigured?: boolean
     /** 'dashboard' when the place was set here, 'environment' when it comes from the settings file. */
-    locationSource?: 'dashboard' | 'environment' | 'none'
+    locationSource?: 'dashboard' | 'environment' | 'detected' | 'approximate' | 'none'
+    locationDetectedVia?: string
   }
 }
 
@@ -449,6 +450,13 @@ export function SupabaseProjectOverview() {
                             ? () => changeServerLocation(null)
                             : undefined
                         }
+                        placeSource={
+                          serverResources?.host?.locationSource === 'detected' ||
+                          serverResources?.host?.locationSource === 'approximate'
+                            ? serverResources.host.locationSource
+                            : undefined
+                        }
+                        placeFoundVia={serverResources?.host?.locationDetectedVia}
                         servers={[
                           {
                             id: 'primary',
@@ -466,14 +474,16 @@ export function SupabaseProjectOverview() {
                 </div>
 
                 {/* Permanent Consistent Footer Strip (Identical height & padding in both modes) */}
-                <div className="flex justify-between items-center text-[11px] text-foreground-lighter px-5 py-3 border-t border-default/40 bg-surface-100/60 backdrop-blur-xs z-10 flex-shrink-0">
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>Socket Bare-Metal / Dedicated Runtime</span>
+                <div className="flex justify-between items-center gap-3 text-[11px] text-foreground-lighter px-4 sm:px-5 py-3 border-t border-default/40 bg-surface-100/60 backdrop-blur-xs z-10 flex-shrink-0">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+                    {/* The short name on a phone, so the line never wraps */}
+                    <span className="truncate sm:hidden">Dedicated runtime</span>
+                    <span className="hidden truncate sm:inline">Socket Bare-Metal / Dedicated Runtime</span>
                   </span>
                   <Link
                     href={`/project/${projectRef}/infrastructure`}
-                    className="hover:text-foreground text-brand transition-colors"
+                    className="shrink-0 whitespace-nowrap hover:text-foreground text-brand transition-colors"
                   >
                     Manage server &rarr;
                   </Link>

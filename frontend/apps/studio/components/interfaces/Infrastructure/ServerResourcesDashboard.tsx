@@ -33,6 +33,8 @@ export interface ServerResourcesData {
     region?: string
     coordinates?: [number, number] | null
     locationConfigured?: boolean
+    locationSource?: 'dashboard' | 'environment' | 'detected' | 'approximate' | 'none'
+    locationDetectedVia?: string
   }
   cpu: {
     cores: number
@@ -448,12 +450,22 @@ export function ServerResourcesDashboard() {
                     data.host.locationConfigured ? 'text-foreground' : 'text-foreground-lighter'
                   )}
                   title={
-                    data.host.locationConfigured
-                      ? data.host.region
-                      : 'Set SOCKET_SERVER_LOCATION and SOCKET_SERVER_COORDINATES to show where this server is'
+                    data.host.locationSource === 'detected'
+                      ? `Reported by the hosting company${data.host.locationDetectedVia ? ` (${data.host.locationDetectedVia})` : ''}. Change it on the globe on the project home.`
+                      : data.host.locationSource === 'approximate'
+                        ? 'Worked out from the address of this server, so only the country is certain. Set the city on the globe on the project home.'
+                        : data.host.locationConfigured
+                          ? data.host.region
+                          : 'Set it on the globe on the project home'
                   }
                 >
                   {data.host.locationConfigured ? data.host.region : 'Not set'}
+                  {data.host.locationSource === 'detected' && (
+                    <span className="ml-1.5 font-normal text-foreground-lighter">detected</span>
+                  )}
+                  {data.host.locationSource === 'approximate' && (
+                    <span className="ml-1.5 font-normal text-foreground-lighter">approximate</span>
+                  )}
                 </p>
               </div>
             </div>

@@ -348,7 +348,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       )
     )
 
-    const location = await resolveServerLocation()
+    const location = await resolveServerLocation(process.env, { hostname: PROJECT_ENDPOINT })
     const host = {
       hostname: PROJECT_ENDPOINT,
       platform: os.platform() === 'linux' ? 'Linux' : os.platform(),
@@ -366,6 +366,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       coordinates: location.coordinates,
       locationConfigured: location.configured,
       locationSource: location.source,
+      locationDetectedVia: location.detectedVia,
     }
 
     const cpu = {

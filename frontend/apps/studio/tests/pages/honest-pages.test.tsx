@@ -114,7 +114,7 @@ describe('infrastructure drawing', () => {
 
     expect(screen.queryByText('Add Location')).toBeNull()
     expect(screen.queryByText(/Read Replica/)).toBeNull()
-    // The reset control only shows once a card has been moved
-    expect(screen.queryByText('Reset view')).toBeNull()
+    // Nothing has been moved and no replica is drawn, so there is nothing to reset
+    expect(screen.queryByText(/Reset view/i)).toBeNull()
   })
 })

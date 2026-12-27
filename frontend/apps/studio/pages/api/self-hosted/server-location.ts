@@ -7,6 +7,7 @@ import {
   saveServerLocation,
 } from '@/lib/api/self-hosted/server-location-store'
 import { IS_PLATFORM } from '@/lib/constants'
+import { PROJECT_ENDPOINT } from '@/lib/constants/api'
 
 /**
  * Where this server is, as shown on the globe.
@@ -20,7 +21,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   try {
     if (req.method === 'GET') {
-      return res.status(200).json(await resolveServerLocation())
+      return res.status(200).json(await resolveServerLocation(process.env, { hostname: PROJECT_ENDPOINT }))
     }
     if (req.method === 'PUT') {
       const input = parseLocationInput(req.body)
@@ -28,11 +29,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return res.status(400).json({ message: input, error: { message: input } })
       }
       await saveServerLocation(input)
-      return res.status(200).json(await resolveServerLocation())
+      return res.status(200).json(await resolveServerLocation(process.env, { hostname: PROJECT_ENDPOINT }))
     }
     if (req.method === 'DELETE') {
       await clearServerLocation()
-      return res.status(200).json(await resolveServerLocation())
+      return res.status(200).json(await resolveServerLocation(process.env, { hostname: PROJECT_ENDPOINT }))
     }
     res.setHeader('Allow', ['GET', 'PUT', 'DELETE'])
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
