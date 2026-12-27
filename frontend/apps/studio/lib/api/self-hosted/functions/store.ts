@@ -107,11 +107,11 @@ export async function ensureFunctionTables(): Promise<void> {
         ON _socket_metadata.function_logs (project_ref, slug, id DESC);
 
       -- Secrets and code: only Studio may read them
-      GRANT ALL ON _socket_metadata.functions, _socket_metadata.function_secrets,
-        _socket_metadata.function_schedules, _socket_metadata.function_logs TO postgres, service_role;
-      GRANT ALL ON SEQUENCE _socket_metadata.function_logs_id_seq TO postgres, service_role;
       REVOKE ALL ON _socket_metadata.functions, _socket_metadata.function_secrets,
-        _socket_metadata.function_schedules, _socket_metadata.function_logs FROM anon, authenticated;
+        _socket_metadata.function_schedules, _socket_metadata.function_logs
+        FROM postgres, service_role, anon, authenticated;
+      REVOKE ALL ON SEQUENCE _socket_metadata.function_logs_id_seq
+        FROM postgres, service_role, anon, authenticated;
     `,
   })
   await ensureServerKeys()
