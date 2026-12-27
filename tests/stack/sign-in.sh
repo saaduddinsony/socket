@@ -65,7 +65,7 @@ sql -c "create or replace function public.stack_check_hook(event jsonb) returns 
 save '{"MAILER_AUTOCONFIRM":true,"DISABLE_SIGNUP":false}' ''
 save '{"HOOK_CUSTOM_ACCESS_TOKEN_ENABLED":true,"HOOK_CUSTOM_ACCESS_TOKEN_URI":"pg-functions://postgres/public/stack_check_hook"}' /hooks
 wait_until "sign-up never worked without a confirmation" \
-  sh -c "curl -sf '$base/auth/v1/settings' -H 'apikey: $anon' | grep -q '\"mailer_autoconfirm\":true'"
+  sh -c "curl -sf '$base/auth/v1/settings' -H 'apikey: $anon' | grep '\"mailer_autoconfirm\":true' | grep -q '\"disable_signup\":false'"
 answer=$(auth POST /signup "{\"email\":\"$mail\",\"password\":\"a-long-password-1\"}")
 [ "$(status_of "$answer")" = 200 ] || fail "signing up answered $answer"
 hooked() {
@@ -100,7 +100,7 @@ client=$(body_of "$answer" | json "d['client_id']")
 verifier=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
 challenge=$(python3 -c 'import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$verifier")
 place=$(curl -sS -m 30 -o /dev/null -w '%{redirect_url}' \
-  "$base/auth/v1/oauth/authorize?response_type=code&client_id=$client&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fback&code_challenge=$challenge&code_challenge_method=S256&state=xyz&scope=openid%20email")
+  "$base/auth/v1/oauth/authorize?response_type=code&client_id=$client&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fback&code_challenge=$challenge&code_challenge_method=S256&state=xyz&scope=email%20profile")
 case $place in http://localhost:3000/allow\?authorization_id=*) ;; *) fail "the app's own page is not where a person is asked: $place" ;; esac
 request=${place#*authorization_id=}
 answer=$(auth GET "/oauth/authorizations/$request" '' "$user_token")
