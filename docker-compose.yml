@@ -184,8 +184,8 @@ services:
       KONG_DNS_VALID_TTL: '10'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
-      # on the internal network only: this port is not published.
-      KONG_STATUS_LISTEN: 0.0.0.0:8100
+      # from Studio's internal network only: this port asks for no key.
+      KONG_STATUS_LISTEN: kong-internal:8100
       # 8002 is for Socket's own services (Studio, the AI service). It is not published, and
       # it listens on the internal network only.
       # Requests there may keep using a project's first two API keys after these were
@@ -230,7 +230,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -299,7 +299,7 @@ services:
       # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
       # Request counts for the Observability pages
-      KONG_METRICS_URL: http://default-kong:8100/metrics
+      KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
@@ -443,7 +443,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
