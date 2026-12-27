@@ -112,6 +112,9 @@ resource "supabase_project" "shop" {
 
 The first project of a server cannot be deleted by Terraform at all.
 
+A project that Terraform deletes is stopped at once. Its data stays on the server for 7 days and is
+then erased, the same as after deleting it in the dashboard.
+
 ## What is refused
 
 These answer with a message instead of pretending:

@@ -52,3 +52,6 @@ then refuses to install and touches nothing.
 
 Uninstalling removes the webhook at Stripe, the key on this server and the `stripe` schema with
 its tables, along with views and foreign keys that use them.
+
+When you delete a project, its data and its Stripe connection stay on the server for 7 days. Then
+both are erased, and the webhook at Stripe with them. Uninstall first if it should stop at once.

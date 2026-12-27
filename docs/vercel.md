@@ -42,3 +42,6 @@ first two keys are sent under those names too.
 Differences from Supabase's integration: it is not in Vercel's marketplace, so you connect from
 here with a token and not from Vercel's side, and preview deployments use the same project because
 Socket creates no branch for them.
+
+When you delete a project, the token is erased with the project's data after 7 days. The variables
+at Vercel stay. Disconnect first, with their removal, if they should go.
