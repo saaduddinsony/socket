@@ -17,6 +17,18 @@ describe('SqlRestoreFilter', () => {
     expect(await filter(sql)).toBe('\n\nSELECT 1;\n\n')
   })
 
+  it('leaves out the default rights of Socket itself when the owner restores', async () => {
+    const line = 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON TABLES TO postgres;'
+    const own = line.replace('supabase_admin', 'postgres')
+    const run = async (asOwner: boolean) => {
+      const filter = new SqlRestoreFilter(asOwner)
+      filter.end(`${line}\n${own}\n`)
+      return Buffer.concat(await filter.toArray()).toString()
+    }
+    expect(await run(true)).toBe(`\n${own}\n`)
+    expect(await run(false)).toBe(`${line}\n${own}\n`)
+  })
+
   it('accepts a schema that already exists', async () => {
     expect(await filter('CREATE SCHEMA public;\n')).toBe('CREATE SCHEMA IF NOT EXISTS public;\n')
     expect(await filter('CREATE SCHEMA IF NOT EXISTS a;\n')).toBe(
