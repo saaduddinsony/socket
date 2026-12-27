@@ -3,7 +3,12 @@ import { constants, type Dirent } from 'node:fs'
 import { access, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { callProvisioner, currentStack, provisionerConfigured } from './project-stack'
+import {
+  callProvisioner,
+  currentStack,
+  type ProjectStack,
+  provisionerConfigured,
+} from './project-stack'
 import { executeQuery } from './query'
 
 // Everything here is about the data of the current request's project: the default
@@ -119,6 +124,12 @@ export type BackupStatus = {
   } | null
   offsite: OffsiteStatus
   pitr: PitrStatus
+  /**
+   * Set for a project on a joined server. Its backups are made and kept here, on the main
+   * server. They can be restored into a new project, not in place, and it cannot go back to
+   * any minute.
+   */
+  onJoinedServer: boolean
 }
 
 export class BackupUnavailableError extends Error {}
@@ -138,6 +149,7 @@ export function projectBackupDir(ref: string) {
   return path.join(base, 'projects', ref)
 }
 
+const isOnJoinedServer = () => currentStack().kind !== 'default' && !!currentStack().serverId
 const currentRef = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
 /** The folder of the current project's backups. */
 const getBackupDir = () => {
@@ -396,6 +408,7 @@ export async function getBackupStatus(): Promise<BackupStatus> {
     newProject: newProjectRestores().get(currentRef()) ?? null,
     offsite: await getOffsiteStatus(),
     pitr,
+    onJoinedServer: isOnJoinedServer(),
   }
 }
 
@@ -409,6 +422,12 @@ export async function getBackupPath(name: string): Promise<string | null> {
     () => null
   )
 }
+
+function assertOnThisServer(what: string) {
+  if (isOnJoinedServer()) throw new BackupUnavailableError(what)
+}
+const NOT_IN_PLACE =
+  'A project on a joined server cannot be restored in place. Restore the backup into a new project.'
 
 function assertAvailable(status: BackupStatus) {
   if (!status.enabled) {
@@ -433,12 +452,30 @@ type JobRequest =
   | { type: 'offsite-test' }
   | { type: 'offsite-list' }
 
+/**
+ * What the worker needs to reach a project on a joined server, whose containers the helper
+ * cannot look at. Empty for a project on this server.
+ */
+function remoteSecrets(stack: ProjectStack = currentStack()) {
+  if (stack.kind === 'default' || !stack.serverId) return {}
+  return {
+    remote: {
+      [stack.ref]: {
+        dbPassword: stack.postgresPassword,
+        jwtSecret: stack.jwtSecret,
+        anonKey: stack.anonKey,
+        serviceRoleKey: stack.serviceKey,
+      },
+    },
+  }
+}
+
 /** Asks the helper to start the worker. Answers once it runs. */
 async function startJob(request: JobRequest) {
   const ref = ('ref' in request && request.ref) || currentRef()
   starting().add(ref)
   try {
-    await callProvisioner('POST', '/backup-jobs', { ...request, ref })
+    await callProvisioner('POST', '/backup-jobs', { ...request, ref, ...remoteSecrets() })
   } finally {
     // The worker writes its status within a second of starting
     setTimeout(() => starting().delete(ref), 3000).unref()
@@ -513,6 +550,7 @@ export async function deleteBackup(name: string) {
  * next to it, so that `undoRestore` can switch back.
  */
 export async function restoreBackup(name: string) {
+  assertOnThisServer(NOT_IN_PLACE)
   const status = await getBackupStatus()
   assertAvailable(status)
   const backup = status.backups.find((item) => item.name === name)
@@ -560,6 +598,7 @@ function assertMoment(value: unknown, status: BackupStatus) {
  * API offline for some seconds, and a first full copy is made.
  */
 export async function enablePitr() {
+  assertOnThisServer('Going back to any minute works for projects on the main server only.')
   assertAvailable(await getBackupStatus())
   await startJob({ type: 'pitr-on' })
 }
@@ -577,6 +616,7 @@ export async function disablePitr() {
  * backup first, then restored like one: the current data is kept and the step can be undone.
  */
 export async function restoreToMoment(moment: unknown) {
+  assertOnThisServer(NOT_IN_PLACE)
   const status = await getBackupStatus()
   assertAvailable(status)
   await startJob({ type: 'restore', moment: assertMoment(moment, status) })
@@ -644,6 +684,7 @@ export async function restoreToNewProject(
     typeof what === 'string' ? status.backups.find((item) => item.name === what) : undefined
   if (!moment && !backup) throw new Error('Backup not found')
   const fromRef = currentRef()
+  const remote = remoteSecrets()
   const current = newProjectRestores().get(fromRef)
   if (current && current.state !== 'failed') {
     throw new BackupUnavailableError('A restore into a new project is already under way.')
@@ -669,6 +710,7 @@ export async function restoreToNewProject(
         type: 'restore',
         ref: project.ref,
         fromRef,
+        ...remote,
         ...(moment
           ? { moment }
           : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
@@ -716,7 +758,7 @@ function assertBackupKey(key: string) {
 }
 
 async function runOffsiteJob(type: 'offsite-test' | 'offsite-list') {
-  await callProvisioner('POST', '/backup-jobs', { type, ref: currentRef() })
+  await callProvisioner('POST', '/backup-jobs', { type, ref: currentRef(), ...remoteSecrets() })
   return waitForWorker(currentRef(), 120)
 }
 

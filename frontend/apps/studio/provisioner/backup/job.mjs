@@ -74,11 +74,14 @@ import {
   WAL_FOLDER_IN_DB,
   walSettings,
 } from './lib.mjs'
+import { mirrorFiles } from './remote-files.mjs'
 import { createS3 } from './s3.mjs'
 
 const env = process.env
 const BACKUPS = env.SOCKET_JOB_BACKUPS || '/backups'
 const STORAGE = env.SOCKET_JOB_STORAGE || '/storage'
+/** Set for a project on a joined server: where its Storage answers. `STORAGE` is then a copy. */
+const REMOTE_STORAGE = env.SOCKET_JOB_REMOTE_STORAGE || null
 const SOURCE_STORAGE = env.SOCKET_JOB_SOURCE_STORAGE || '/source-storage'
 const DB_CONFIG = env.SOCKET_JOB_DB_CONFIG || '/db-config'
 const AUTH_CONFIG = env.SOCKET_JOB_AUTH_CONFIG || '/auth-config'
@@ -403,6 +406,30 @@ async function* walk(root, relative = '') {
   }
 }
 
+/** Brings the files of a project on a joined server here, where the rest works on them. */
+async function bringRemoteFiles() {
+  const rows = await sql(
+    `select json_build_object('bucket', bucket_id, 'name', name, 'version', version,
+       'size', (metadata->>'size')::bigint)
+     from storage.objects where version is not null and metadata is not null`
+  )
+  const { unknown } = await mirrorFiles({
+    base: REMOTE_STORAGE,
+    key: env.SOCKET_SECRET_SERVICE,
+    root: liveRoot(),
+    files: rows.map((row) => JSON.parse(row.join('\t'))),
+    assertRoom: async (bytes) => {
+      const free = await freeBytes(STORAGE)
+      if (free < bytes + MIN_FREE_BYTES) {
+        throw new Error(
+          `Not enough disk space on this server for the project's files: ${toGb(free)} GB free, ${toGb(bytes + MIN_FREE_BYTES)} GB needed.`
+        )
+      }
+    },
+  })
+  if (unknown.length) console.error(`${unknown.length} rows of storage.objects name no file`)
+}
+
 /**
  * Keeps every uploaded file as it is now. A kept file is a second name for the same
  * data inside the storage volume: it takes no extra space, and it stays when the app
@@ -411,6 +438,7 @@ async function* walk(root, relative = '') {
 async function keepFiles(found, onProgress) {
   const live = liveRoot()
   const kept = keptRoot()
+  if (REMOTE_STORAGE) await bringRemoteFiles()
   for await (const relative of walk(live)) {
     if (found.has(relative)) continue
     const target = path.join(kept, relative)
@@ -482,7 +510,10 @@ async function readSecrets(ref) {
     jwtSecret: env.SOCKET_SECRET_JWT || null,
     anonKey: env.SOCKET_SECRET_ANON || null,
     serviceKey: env.SOCKET_SECRET_SERVICE || null,
-    vaultKey: await readFile(path.join(DB_CONFIG, VAULT_KEY), 'utf8').catch(() => null),
+    vaultKey: await (REMOTE_STORAGE
+      ? sql(`select pg_read_file('/etc/postgresql-custom/${VAULT_KEY}')`).then((rows) => rows[0]?.[0])
+      : readFile(path.join(DB_CONFIG, VAULT_KEY), 'utf8')
+    ).catch(() => null),
     authConfig: {},
     // What Socket's own records in the default database are sealed with
     serverKeys:
@@ -575,6 +606,7 @@ async function runBackup({ ref, kind }) {
   await mkdir(dir, { recursive: true, mode: 0o700 })
   await ownAs(BACKUPS, dir, path.dirname(dir))
   const offsite = await readOffsite().catch((error) => ({ error }))
+  if (REMOTE_STORAGE) await mkdir(STORAGE, { recursive: true, mode: 0o700 })
   const hasStorage = await exists(STORAGE)
 
   const now = new Date()

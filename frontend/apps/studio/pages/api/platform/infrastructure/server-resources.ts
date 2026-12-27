@@ -12,7 +12,7 @@ import {
   formatUptime,
   placeServers,
 } from '@/lib/api/self-hosted/project-servers'
-import { defaultStack, remoteServerOf, runWithProjectStack } from '@/lib/api/self-hosted/project-stack'
+import { remoteServerOf, runWithDefaultStack } from '@/lib/api/self-hosted/project-stack'
 import { executeQuery } from '@/lib/api/self-hosted/query'
 import { resolveServerLocation } from '@/lib/api/self-hosted/server-location-store'
 import { PROJECT_ENDPOINT } from '@/lib/constants/api'
@@ -192,7 +192,7 @@ function checkTcpService(
  * lists are in the first project's database and the cluster service, not in the project's.
  */
 async function serversOf(ref: string) {
-  return runWithProjectStack(defaultStack(), async () => {
+  return runWithDefaultStack(async () => {
     const project = ref === 'default' ? null : await getSocketProjectByRef(ref)
     const home = remoteServerOf(project) ?? MAIN_SERVER_ID
     const { servers } = await listServers()

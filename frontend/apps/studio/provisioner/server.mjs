@@ -28,7 +28,13 @@ import {
   copyVolumes,
   FEED_SOURCE,
 } from './copies.mjs'
-import { backupJobName, buildBackupJob, checkBackupJobRequest } from './backup/spec.mjs'
+import {
+  assertRemoteCan,
+  backupJobName,
+  buildBackupJob,
+  checkBackupJobRequest,
+  remoteTarget,
+} from './backup/spec.mjs'
 import {
   assertBackupName,
   assertRepo,
@@ -389,9 +395,19 @@ async function poolerStatus(ref) {
   }
 }
 
-async function poolerParts(ref, settings) {
+/**
+ * A project on a joined server has no database container here, only the stand-in that
+ * answers under its name. The pooler uses that one, with the password Studio sent.
+ */
+async function standInDatabase(ref, password) {
+  const relay = ref === 'default' ? null : await inspectContainer(projectNames(ref).relay)
+  if (!relay || typeof password !== 'string' || !/^[A-Za-z0-9._-]{16,}$/.test(password)) return null
+  return { Config: { Env: [`POSTGRES_PASSWORD=${password}`] }, NetworkSettings: relay.NetworkSettings }
+}
+
+async function poolerParts(ref, settings, password) {
   const names = poolerNames(ref, PREFIX)
-  const db = await inspectContainer(names.db)
+  const db = (await inspectContainer(names.db)) ?? (await standInDatabase(ref, password))
   if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
   const networks = db.NetworkSettings?.Networks || {}
   const networkName =
@@ -426,7 +442,7 @@ async function startPooler({ name, volume, body }, ref) {
  * does not start (most often: a port that something else already uses), the one that
  * ran before is put back, so a failed change never leaves a project without its pooler.
  */
-async function applyPooler(ref, input) {
+async function applyPooler(ref, input, password) {
   let settings
   try {
     settings = normalizePoolerSettings(input)
@@ -439,7 +455,8 @@ async function applyPooler(ref, input) {
     throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
   }
   const previous = before ? poolerSettingsOf(before) : null
-  const next = await poolerParts(ref, settings)
+  password ??= before?.Config?.Env?.find((entry) => entry.startsWith('POOLER_AUTH_PASSWORD='))?.slice(21)
+  const next = await poolerParts(ref, settings, password)
   await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
   try {
     await startPooler(next, ref)
@@ -452,7 +469,7 @@ async function applyPooler(ref, input) {
       // Never with more open than before: the old container's real ports decide
       const ports = publishedPorts(before)
       const safe = { ...previous, outside: previous.outside && ports.transaction !== null }
-      restored = await poolerParts(ref, safe)
+      restored = await poolerParts(ref, safe, password)
         .then((parts) => startPooler(parts, ref))
         .then(() => true)
         .catch(() => false)
@@ -697,6 +714,10 @@ async function startBackupJob(input) {
     for (const role of ['db', 'storage']) {
       found[role] = await inspectContainer(roleNames(ref)[role])
     }
+    // Studio knows which projects are on a joined server, and with which passwords
+    if (!found.db && ref !== 'default' && input.remote?.[ref]) {
+      return remoteTarget({ names: projectNames(ref), secrets: input.remote[ref] })
+    }
     if (!found.db) throw new HttpError(404, `Project ${ref} has no database on this server`)
     if (!found.db.State?.Running && job.type !== 'offsite-test' && job.type !== 'offsite-list') {
       throw new HttpError(409, `The database of project ${ref} is not running. Resume the project first.`)
@@ -704,6 +725,7 @@ async function startBackupJob(input) {
     return found
   }
   const target = await inspectRoles(job.ref)
+  if (target.remote) assertRemoteCan(job.type)
   const source = job.fromRef && job.fromRef !== job.ref ? await inspectRoles(job.fromRef) : null
   const self = await inspectContainer(SELF)
   const studio = await inspectContainer(`${PREFIX}studio`)
@@ -826,8 +848,10 @@ async function route(request) {
     }
     if (parts.length === 2) {
       if (method === 'GET') return [200, await poolerStatus(ref)]
-      if (method === 'POST')
-        return [200, await applyPooler(ref, (await readBody(request)).settings)]
+      if (method === 'POST') {
+        const { settings, dbPassword } = await readBody(request)
+        return [200, await applyPooler(ref, settings, dbPassword)]
+      }
       if (method === 'DELETE') return [200, await removePooler(ref)]
     }
     if (method === 'GET' && parts.length === 3 && parts[2] === 'certificate') {
