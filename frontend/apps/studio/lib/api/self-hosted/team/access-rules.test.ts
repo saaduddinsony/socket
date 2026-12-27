@@ -26,7 +26,12 @@ const addressOf = (file: string) =>
     .replace(/\[\.\.\.[^\]]+\]/g, 'one/two')
     .replace(/\[[^\]]+\]/g, 'something')}`
 
-const routes = routeFiles().map((file) => ({ file, address: addressOf(file) }))
+// A file named [[...path]] also answers without anything in that place
+const routes = routeFiles().flatMap((file) => {
+  const address = addressOf(file)
+  const bare = /\[\[\.\.\.[^\]]+\]\]\.tsx?$/.test(file) ? [address.replace(/\/[^/]+$/, '')] : []
+  return [address, ...bare].map((item) => ({ file, address: item }))
+})
 
 // Reached only under the addresses proxy.ts serves without the dashboard login. Each checks a
 // key, a token or a one-time code itself.
@@ -93,7 +98,7 @@ describe('what a read-only member can reach', () => {
 
   it('is sent without secrets: every such route goes through apiWrapper', () => {
     for (const { file } of readable) {
-      expect(readFileSync(file, 'utf8'), file).toMatch(/apiWrapper|functionsRoute/)
+      expect(readFileSync(file, 'utf8'), file).toMatch(/apiWrapper|functionsRoute|versionsRoute/)
     }
   })
 
@@ -128,7 +133,9 @@ describe('a project that shares its database with Socket itself', () => {
     first_name: id,
     last_name: '',
     is_server_login: false,
-    has_two_step: false,
+    password_hash: null,
+    totp_secret: null,
+    totp_enabled_at: null,
     sessions_valid_from_ms: 0,
   })
   const directory = buildDirectory({

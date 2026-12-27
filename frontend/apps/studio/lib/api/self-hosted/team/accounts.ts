@@ -2,14 +2,25 @@
  * The people who can sign in to the dashboard: their passwords, their second step and their
  * place in the organizations. Everything here is stored in `_socket_metadata`.
  */
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 
-import { ensureMetadataSchema, getSocketOrganizationBySlug } from '../metadata'
+import { ensureMetadataSchema, getSocketOrganizationBySlug, hashInvitationToken } from '../metadata'
+import { openSecret, sealSecret } from '../project-settings'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
-import { type Caller, invalidateDirectory, roleIn } from './directory'
+import {
+  isRetiredRecord,
+  readSecret,
+  recordIsGenuine,
+  recordsAreProtected,
+  retireRecords,
+  signRecord,
+  storeSecret,
+} from '../server-keys'
+import { type Caller, getDirectory, invalidateDirectory, roleIn } from './directory'
 import { hashPassword, passwordProblem, verifyPassword } from './passwords'
-import { atLeast, isRole, ROLE, type Role, roleName } from './roles'
+import { accountIsGenuine, memberIsGenuine, signAccount, signMember } from './records'
+import { atLeast, isRole, ROLE, type Role, roleName, SERVER_LOGIN_ID } from './roles'
 import { TeamError } from './team-error'
 import {
   hashRecoveryCode,
@@ -42,11 +53,14 @@ export type Account = {
   recovery_codes: string[]
   last_sign_in_at: string | null
   created_at: string
+  sessions_valid_from_ms: string | number
+  signature?: string | null
 }
 
 const COLUMNS = `gotrue_id AS id, email, username, first_name, last_name, password_hash,
   is_server_login, totp_secret, totp_pending_secret, totp_enabled_at, totp_last_step::text,
-  recovery_codes, last_sign_in_at, created_at`
+  recovery_codes, last_sign_in_at, created_at, signature,
+  (extract(epoch from sessions_valid_from) * 1000)::bigint::text AS sessions_valid_from_ms`
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase()
 
@@ -55,14 +69,20 @@ export const isEmail = (value: unknown): value is string =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) &&
   value.length <= 254
 
+/** Rows that this server wrote. What someone else put into the table is nobody's login. */
+const believed = (rows: Account[]) =>
+  rows
+    .filter(accountIsGenuine)
+    .map((row) => ({ ...row, is_server_login: row.id === SERVER_LOGIN_ID }))
+
 /** The account that signs in with this email address or username, if there is one. */
 export async function getAccountByLogin(login: string): Promise<Account | null> {
   const rows = await query<Account>({
     query: `SELECT ${COLUMNS} FROM _socket_metadata.dashboard_users
-            WHERE email = $1 OR lower(username) = $1 ORDER BY (email = $1) DESC LIMIT 1`,
+            WHERE email = $1 OR lower(username) = $1 ORDER BY (email = $1) DESC`,
     parameters: [normalizeEmail(login)],
   })
-  return rows[0] ?? null
+  return believed(rows)[0] ?? null
 }
 
 export async function getAccount(id: string): Promise<Account | null> {
@@ -70,14 +90,70 @@ export async function getAccount(id: string): Promise<Account | null> {
     query: `SELECT ${COLUMNS} FROM _socket_metadata.dashboard_users WHERE gotrue_id = $1`,
     parameters: [id],
   })
-  return rows[0] ?? null
+  return believed(rows)[0] ?? null
 }
 
+export class DamagedServerLoginError extends Error {}
+
+/** Refuses when the row is gone or was changed: it says whether a second step is asked for. */
 export async function getServerLoginAccount(): Promise<Account | null> {
-  const rows = await query<Account>({
-    query: `SELECT ${COLUMNS} FROM _socket_metadata.dashboard_users WHERE is_server_login`,
-  })
-  return rows[0] ?? null
+  const account = await getAccount(SERVER_LOGIN_ID)
+  if (!account && recordsAreProtected(2)) {
+    throw new DamagedServerLoginError(
+      "The record of this login was changed outside Socket. On the server, run ./reset-dashboard-login.sh --two-step-off server, then sign in again."
+    )
+  }
+  return account
+}
+
+type Changes = {
+  username?: string | null
+  first_name?: string
+  last_name?: string
+  password_hash?: string
+  sessions_valid_from_ms?: number
+  totp_secret?: string | null
+  totp_pending_secret?: string | null
+  totp_enabled_at?: string | null
+  totp_last_step?: number | null
+  recovery_codes?: string[]
+}
+
+const VALUE_OF: Partial<Record<keyof Changes, (parameter: string) => string>> = {
+  // Sessions carry the time they started on Studio's clock, so the time before which they no
+  // longer count is taken from the same clock. A session started after this is not affected.
+  sessions_valid_from_ms: (parameter) => `to_timestamp(${parameter}::double precision / 1000)`,
+  totp_enabled_at: (parameter) => `${parameter}::timestamptz`,
+  totp_last_step: (parameter) => `${parameter}::bigint`,
+  recovery_codes: (parameter) => `${parameter}::jsonb`,
+}
+
+/** Changes a login and signs it anew. The signature it had stops counting. */
+async function saveAccount(id: string, changes: Changes): Promise<Account> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const account = await getAccount(id)
+    if (!account) throw new TeamError(404, 'This login no longer exists')
+
+    const parameters: unknown[] = [id, account.signature ?? null, signAccount({ ...account, ...changes })]
+    const sets = (Object.keys(changes) as (keyof Changes)[]).map((column) => {
+      const value = changes[column]
+      parameters.push(column === 'recovery_codes' ? JSON.stringify(value) : value)
+      const target = column === 'sessions_valid_from_ms' ? 'sessions_valid_from' : column
+      const place = `$${parameters.length}`
+      return `${target} = ${VALUE_OF[column]?.(place) ?? place}`
+    })
+    const rows = await query<Account>({
+      query: `UPDATE _socket_metadata.dashboard_users SET ${['signature = $3', ...sets].join(', ')}
+              WHERE gotrue_id = $1 AND signature IS NOT DISTINCT FROM $2 RETURNING ${COLUMNS}`,
+      parameters,
+    })
+    // Another request changed the same login in between: look again
+    if (rows.length === 0) continue
+    retireRecords([account.signature])
+    invalidateDirectory()
+    return rows[0]
+  }
+  throw new TeamError(409, 'This login is being changed at the moment. Try again.')
 }
 
 export async function recordSignIn(id: string): Promise<void> {
@@ -87,19 +163,9 @@ export async function recordSignIn(id: string): Promise<void> {
   })
 }
 
-/**
- * Sessions carry the time they started on Studio's clock, so the time before which they no
- * longer count is taken from the same clock. A session started after this is not affected.
- */
-const CUT_OFF = (parameter: string) => `to_timestamp(${parameter}::double precision / 1000)`
-
 /** Ends every session of this person, on every device. */
 export async function endSessions(id: string): Promise<void> {
-  await query({
-    query: `UPDATE _socket_metadata.dashboard_users SET sessions_valid_from = ${CUT_OFF('$2')} WHERE gotrue_id = $1`,
-    parameters: [id, Date.now()],
-  })
-  invalidateDirectory()
+  await saveAccount(id, { sessions_valid_from_ms: Date.now() })
 }
 
 export async function changeOwnPassword(
@@ -122,14 +188,10 @@ export async function changeOwnPassword(
   if (problem) throw new TeamError(400, problem)
 
   // Every session ends. The caller starts a new one right after this.
-  const passwordHash = await hashPassword(newPassword as string)
-  await query({
-    query: `UPDATE _socket_metadata.dashboard_users
-            SET password_hash = $2, sessions_valid_from = ${CUT_OFF('$3')}
-            WHERE gotrue_id = $1`,
-    parameters: [id, passwordHash, Date.now()],
+  await saveAccount(id, {
+    password_hash: await hashPassword(newPassword as string),
+    sessions_valid_from_ms: Date.now(),
   })
-  invalidateDirectory()
 }
 
 export async function updateOwnProfile(
@@ -154,53 +216,24 @@ export async function updateOwnProfile(
     const taken = await getAccountByLogin(username)
     if (taken && taken.id !== id) throw new TeamError(409, 'That username is taken')
   }
-  const rows = await query<Account>({
-    query: `UPDATE _socket_metadata.dashboard_users
-            SET first_name = coalesce($2, first_name), last_name = coalesce($3, last_name),
-                username = coalesce(nullif($4, ''), username)
-            WHERE gotrue_id = $1 RETURNING ${COLUMNS}`,
-    parameters: [id, text(updates.first_name, 100), text(updates.last_name, 100), username],
+  const saved = await saveAccount(id, {
+    first_name: text(updates.first_name, 100) ?? account.first_name,
+    last_name: text(updates.last_name, 100) ?? account.last_name,
+    username: username || account.username,
   })
   await query({
     query: `UPDATE _socket_metadata.organization_members SET username = $2 WHERE gotrue_id = $1`,
-    parameters: [id, rows[0].username],
+    parameters: [id, saved.username],
   })
-  invalidateDirectory()
-  return rows[0]
+  return saved
 }
 
 // ---------------------------------------------------------------------------
 // The second step: a code from an authenticator app
 // ---------------------------------------------------------------------------
 
-function sealKey(): Buffer {
-  return createHmac('sha256', process.env.AUTH_JWT_SECRET || 'socket-dashboard')
-    .update('socket-dashboard-two-step')
-    .digest()
-}
-
-/** Authenticator secrets are stored encrypted, so that a copy of the table alone is no use. */
-export function seal(text: string): string {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', sealKey(), iv)
-  const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
-  return `s1.${iv.toString('base64url')}.${body.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}`
-}
-
-export function unseal(sealed: string | null | undefined): string | null {
-  const [version, iv, body, tag] = (sealed ?? '').split('.')
-  if (version !== 's1' || !iv || !body || !tag) return null
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', sealKey(), Buffer.from(iv, 'base64url'))
-    decipher.setAuthTag(Buffer.from(tag, 'base64url'))
-    return Buffer.concat([
-      decipher.update(Buffer.from(body, 'base64url')),
-      decipher.final(),
-    ]).toString('utf8')
-  } catch {
-    return null
-  }
-}
+/** Authenticator secrets are stored sealed, and open only for the person they belong to. */
+const twoStepPurpose = (id: string) => `dashboard-two-step:${id}`
 
 export const hasTwoStep = (account: Account) => !!account.totp_enabled_at && !!account.totp_secret
 
@@ -211,10 +244,7 @@ export async function startTwoStep(id: string): Promise<{ secret: string; uri: s
   if (hasTwoStep(account)) throw new TeamError(409, 'Two-step sign-in is already on')
 
   const secret = newTotpSecret()
-  await query({
-    query: `UPDATE _socket_metadata.dashboard_users SET totp_pending_secret = $2 WHERE gotrue_id = $1`,
-    parameters: [id, seal(secret)],
-  })
+  await saveAccount(id, { totp_pending_secret: sealSecret(secret, twoStepPurpose(id)) })
   return { secret, uri: totpUri(secret, account.email) }
 }
 
@@ -224,33 +254,46 @@ export async function confirmTwoStep(id: string, code: unknown): Promise<string[
   if (!account) throw new TeamError(404, 'This login no longer exists')
   if (hasTwoStep(account)) throw new TeamError(409, 'Two-step sign-in is already on')
 
-  const secret = unseal(account.totp_pending_secret)
+  const secret = openSecret(account.totp_pending_secret, twoStepPurpose(id))
   if (!secret) throw new TeamError(400, 'Start again: there is no code waiting to be confirmed')
   const step = matchTotp(secret, code)
   if (step === null)
     throw new TeamError(400, 'That code is not right. Check the app and try again.')
 
   const recoveryCodes = newRecoveryCodes()
-  await query({
-    query: `UPDATE _socket_metadata.dashboard_users
-            SET totp_secret = totp_pending_secret, totp_pending_secret = NULL,
-                totp_enabled_at = NOW(), totp_last_step = $2::bigint, recovery_codes = $3::jsonb
-            WHERE gotrue_id = $1`,
-    parameters: [id, step, JSON.stringify(recoveryCodes.map(hashRecoveryCode))],
+  await saveAccount(id, {
+    // Sealed again rather than moved: what is saved is the secret that was just checked
+    totp_secret: sealSecret(secret, twoStepPurpose(id)),
+    totp_pending_secret: null,
+    totp_enabled_at: new Date().toISOString(),
+    totp_last_step: step,
+    recovery_codes: recoveryCodes.map((item) => storedRecoveryCode(id, item)),
   })
-  invalidateDirectory()
   return recoveryCodes
 }
 
+const recoveryCodeFields = (id: string, code: string) => [id, hashRecoveryCode(code)]
+
+/** Signed, so that nobody can add a code of their own to a login */
+const storedRecoveryCode = (id: string, code: string) =>
+  signRecord('recovery-code', recoveryCodeFields(id, code)) ?? hashRecoveryCode(code)
+
+const isRecoveryCode = (stored: string, id: string, code: string) =>
+  !isRetiredRecord(stored) &&
+  (stored.startsWith('v1:')
+    ? recordIsGenuine(stored, 'recovery-code', recoveryCodeFields(id, code))
+    : !recordsAreProtected(2) && stored === hashRecoveryCode(code))
+
+const NO_TWO_STEP = {
+  totp_secret: null,
+  totp_pending_secret: null,
+  totp_enabled_at: null,
+  totp_last_step: null,
+  recovery_codes: [],
+} satisfies Changes
+
 export async function turnOffTwoStep(id: string): Promise<void> {
-  await query({
-    query: `UPDATE _socket_metadata.dashboard_users
-            SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL,
-                totp_last_step = NULL, recovery_codes = '[]'::jsonb
-            WHERE gotrue_id = $1`,
-    parameters: [id],
-  })
-  invalidateDirectory()
+  await saveAccount(id, NO_TWO_STEP)
 }
 
 /**
@@ -261,7 +304,7 @@ export async function checkSecondStep(
   account: Account,
   code: unknown
 ): Promise<false | 'app' | 'recovery'> {
-  const secret = unseal(account.totp_secret)
+  const secret = openSecret(account.totp_secret, twoStepPurpose(account.id))
   if (!secret) return false
 
   const lastStep = account.totp_last_step === null ? null : Number(account.totp_last_step)
@@ -276,12 +319,17 @@ export async function checkSecondStep(
     return rows.length > 0 ? 'app' : false
   }
 
-  if (looksLikeRecoveryCode(code)) {
+  const stored = looksLikeRecoveryCode(code)
+    ? (account.recovery_codes ?? []).find((item) => isRecoveryCode(item, account.id, code))
+    : undefined
+  if (stored) {
     const rows = await query({
       query: `UPDATE _socket_metadata.dashboard_users SET recovery_codes = recovery_codes - $2::text
               WHERE gotrue_id = $1 AND recovery_codes ? $2::text RETURNING id`,
-      parameters: [account.id, hashRecoveryCode(code)],
+      parameters: [account.id, stored],
     })
+    // It stays used, also when an older copy of the row is put back
+    if (rows.length > 0) retireRecords([stored])
     return rows.length > 0 ? 'recovery' : false
   }
   return false
@@ -301,6 +349,7 @@ async function organizationBySlug(slug: string): Promise<Organization> {
 
 export type TeamMember = {
   id: number
+  organization_id: number
   gotrue_id: string
   primary_email: string
   username: string
@@ -312,8 +361,18 @@ export type TeamMember = {
   last_sign_in_at: string | null
 }
 
+type MemberRow = TeamMember & { signature?: string | null }
+
+/** Rows that this server wrote, without what only the server needs */
+const believedMembers = (rows: MemberRow[]): MemberRow[] =>
+  rows
+    .filter(memberIsGenuine)
+    .map((row) => ({ ...row, is_server_login: row.gotrue_id === SERVER_LOGIN_ID }))
+
+const withoutSignature = ({ signature: _signature, ...member }: MemberRow): TeamMember => member
+
 const MEMBER_QUERY = `
-  SELECT m.id, m.gotrue_id, coalesce(u.email, m.primary_email) AS primary_email,
+  SELECT m.id, m.organization_id, m.signature, m.gotrue_id, coalesce(u.email, m.primary_email) AS primary_email,
          coalesce(u.username, m.username, split_part(m.primary_email, '@', 1)) AS username,
          m.role_id, m.created_at, u.gotrue_id IS NOT NULL AS has_login,
          coalesce(u.is_server_login, false) AS is_server_login,
@@ -324,20 +383,75 @@ const MEMBER_QUERY = `
 
 export async function listMembers(slug: string): Promise<TeamMember[]> {
   const organization = await organizationBySlug(slug)
-  return query<TeamMember>({
+  const rows = await query<MemberRow>({
     query: `${MEMBER_QUERY} WHERE m.organization_id = $1 ORDER BY m.role_id, m.id`,
     parameters: [organization.id],
   })
+  return believedMembers(rows).map(withoutSignature)
 }
 
-async function memberOf(organizationId: number, memberId: string): Promise<TeamMember> {
-  const rows = await query<TeamMember>({
+async function memberOf(organizationId: number, memberId: string): Promise<MemberRow> {
+  const rows = await query<MemberRow>({
     query: `${MEMBER_QUERY} WHERE m.organization_id = $1 AND (m.gotrue_id = $2 OR m.id::text = $2)
-            ORDER BY (m.gotrue_id = $2) DESC LIMIT 1`,
+            ORDER BY (m.gotrue_id = $2) DESC`,
     parameters: [organizationId, memberId],
   })
-  if (!rows[0]) throw new TeamError(404, 'Member not found')
-  return rows[0]
+  const member = believedMembers(rows)[0]
+  if (!member) throw new TeamError(404, 'Member not found')
+  return member
+}
+
+/** Gives a role. A row the person already has in the organization is replaced. */
+async function saveMember(member: {
+  organization_id: number
+  gotrue_id: string
+  email: string
+  role_id: number
+}): Promise<void> {
+  const before = await query<{ signature: string | null }>({
+    query: `SELECT signature FROM _socket_metadata.organization_members
+            WHERE organization_id = $1 AND (primary_email = $2 OR gotrue_id = $3)`,
+    parameters: [member.organization_id, member.email, member.gotrue_id],
+  })
+  await query({
+    query: `DELETE FROM _socket_metadata.organization_members
+            WHERE organization_id = $1 AND gotrue_id = $3 AND primary_email <> $2`,
+    parameters: [member.organization_id, member.email, member.gotrue_id],
+  })
+  await query({
+    query: `INSERT INTO _socket_metadata.organization_members
+              (organization_id, primary_email, username, role_id, gotrue_id, signature)
+            VALUES ($1, $2, split_part($2, '@', 1), $3, $4, $5)
+            ON CONFLICT (organization_id, primary_email)
+            DO UPDATE SET role_id = EXCLUDED.role_id, gotrue_id = EXCLUDED.gotrue_id,
+                          signature = EXCLUDED.signature`,
+    parameters: [
+      member.organization_id,
+      member.email,
+      member.role_id,
+      member.gotrue_id,
+      signMember(member),
+    ],
+  })
+  retireRecords(before.map((row) => row.signature))
+  invalidateDirectory()
+}
+
+/**
+ * A new password or no second step opens everything the person can open. So whoever arranges
+ * that has to be able to manage them in every organization they belong to, not only in one.
+ */
+async function assertMayManageEverywhere(actor: Caller, userId: string): Promise<void> {
+  const roles = (await getDirectory()).roles.get(userId) ?? new Map<number, Role>()
+  for (const [organizationId, role] of roles) {
+    const own = roleIn(actor, organizationId)
+    if (!atLeast(own, ROLE.ADMINISTRATOR) || !atLeast(own, role)) {
+      throw new TeamError(
+        403,
+        "This person also belongs to an organization that you don't manage. Ask somebody who manages all of them, or use the server's own login."
+      )
+    }
+  }
 }
 
 /** A person may only give or take away roles that are not above their own. */
@@ -371,11 +485,12 @@ export async function changeMemberRole(
   assertMayManage(actor, organization.id, member.role_id, role)
 
   await query({
-    query: `UPDATE _socket_metadata.organization_members SET role_id = $1, project_scoped_roles = '[]'::jsonb WHERE id = $2`,
-    parameters: [role, member.id],
+    query: `UPDATE _socket_metadata.organization_members SET role_id = $1, project_scoped_roles = '[]'::jsonb, signature = $3 WHERE id = $2`,
+    parameters: [role, member.id, signMember({ ...member, role_id: role })],
   })
+  retireRecords([member.signature])
   invalidateDirectory()
-  return { ...member, role_id: role }
+  return withoutSignature({ ...member, role_id: role })
 }
 
 /** Removes a member. A login that is left without any organization is deleted with it. */
@@ -396,16 +511,19 @@ export async function removeMember(
     query: `DELETE FROM _socket_metadata.organization_members WHERE id = $1`,
     parameters: [member.id],
   })
+  retireRecords([member.signature])
   if (member.has_login) {
-    await query({
+    const deleted = await query<{ signature: string | null }>({
       query: `DELETE FROM _socket_metadata.dashboard_users u
-              WHERE u.gotrue_id = $1 AND NOT u.is_server_login
-                AND NOT EXISTS (SELECT 1 FROM _socket_metadata.organization_members m WHERE m.gotrue_id = u.gotrue_id)`,
+              WHERE u.gotrue_id = $1 AND u.gotrue_id <> '${SERVER_LOGIN_ID}'
+                AND NOT EXISTS (SELECT 1 FROM _socket_metadata.organization_members m WHERE m.gotrue_id = u.gotrue_id)
+              RETURNING u.signature`,
       parameters: [member.gotrue_id],
     })
+    retireRecords(deleted.map((row) => row.signature))
   }
   invalidateDirectory()
-  return member
+  return withoutSignature(member)
 }
 
 /** An owner or administrator turns off a member's second step, for a lost phone. */
@@ -423,9 +541,9 @@ export async function resetMemberTwoStep(
     )
   }
   assertMayManage(actor, organization.id, member.role_id)
-  await turnOffTwoStep(member.gotrue_id)
-  await endSessions(member.gotrue_id)
-  return member
+  if (!member.is_server_login) await assertMayManageEverywhere(actor, member.gotrue_id)
+  await saveAccount(member.gotrue_id, { ...NO_TWO_STEP, sessions_valid_from_ms: Date.now() })
+  return withoutSignature(member)
 }
 
 // ---------------------------------------------------------------------------
@@ -453,12 +571,68 @@ const INVITATION_QUERY = `
   JOIN _socket_metadata.organizations o ON o.id = i.organization_id
 `
 
+/** The code of an invitation is sealed together with what the invitation gives, and until when. */
+const invitationSeal = (
+  row: Pick<
+    Invitation,
+    'organization_id' | 'invited_email' | 'role_id' | 'resets_password' | 'expires_at'
+  >
+) =>
+  `dashboard-invitation:${JSON.stringify([
+    Number(row.organization_id),
+    row.invited_email,
+    Number(row.role_id),
+    !!row.resets_password,
+    new Date(row.expires_at).getTime(),
+  ])}`
+
+/** The invitation with its code readable, or null for a row that somebody else wrote or ended. */
+function openInvitation(row: Invitation): Invitation | null {
+  const token = readSecret(row.token, invitationSeal(row))
+  return token && !isRetiredRecord(`invitation:${token}`) ? { ...row, token } : null
+}
+
+/** Makes the link and ends an open one for the same person. */
+async function saveInvitation(
+  invitation: Pick<
+    Invitation,
+    'organization_id' | 'invited_email' | 'role_id' | 'resets_password'
+  >,
+  invitedBy: string,
+  days: number
+): Promise<Invitation> {
+  await query({
+    query: `DELETE FROM _socket_metadata.organization_invitations
+            WHERE organization_id = $1 AND invited_email = $2`,
+    parameters: [invitation.organization_id, invitation.invited_email],
+  })
+  const token = randomBytes(24).toString('hex')
+  const expires_at = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+  await query({
+    query: `INSERT INTO _socket_metadata.organization_invitations
+              (organization_id, invited_email, role_id, token, token_hash, invited_by, resets_password, expires_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7::boolean, $8::timestamptz)`,
+    parameters: [
+      invitation.organization_id,
+      invitation.invited_email,
+      invitation.role_id,
+      storeSecret(token, invitationSeal({ ...invitation, expires_at })),
+      hashInvitationToken(token),
+      invitedBy,
+      invitation.resets_password,
+      expires_at,
+    ],
+  })
+  return (await findInvitation(token)) as Invitation
+}
+
 export async function listInvitations(slug: string): Promise<Invitation[]> {
   const organization = await organizationBySlug(slug)
-  return query<Invitation>({
+  const rows = await query<Invitation>({
     query: `${INVITATION_QUERY} WHERE i.organization_id = $1 AND i.status = 'pending' AND i.expires_at > NOW() ORDER BY i.id DESC`,
     parameters: [organization.id],
   })
+  return rows.map(openInvitation).filter((row): row is Invitation => row !== null)
 }
 
 export async function createInvitation(
@@ -479,28 +653,20 @@ export async function createInvitation(
       "That is the server's own login, which already owns every organization"
     )
   }
-  const members = await query({
-    query: `SELECT 1 FROM _socket_metadata.organization_members m
-            JOIN _socket_metadata.dashboard_users u ON u.gotrue_id = m.gotrue_id
-            WHERE m.organization_id = $1 AND u.email = $2`,
-    parameters: [organization.id, invitedEmail],
-  })
-  if (members.length > 0) throw new TeamError(409, 'That person is already a member')
+  if (existing && (await getDirectory()).roles.get(existing.id)?.has(organization.id)) {
+    throw new TeamError(409, 'That person is already a member')
+  }
 
-  // One open invitation per person: a new one replaces the old link
-  await query({
-    query: `DELETE FROM _socket_metadata.organization_invitations
-            WHERE organization_id = $1 AND invited_email = $2 AND status = 'pending'`,
-    parameters: [organization.id, invitedEmail],
-  })
-  const token = randomBytes(24).toString('hex')
-  await query({
-    query: `INSERT INTO _socket_metadata.organization_invitations
-              (organization_id, invited_email, role_id, token, invited_by)
-            VALUES ($1, $2, $3, $4, $5)`,
-    parameters: [organization.id, invitedEmail, role, token, actor.id],
-  })
-  return (await findInvitation(token)) as Invitation
+  return saveInvitation(
+    {
+      organization_id: organization.id,
+      invited_email: invitedEmail,
+      role_id: role,
+      resets_password: false,
+    },
+    actor.id,
+    7
+  )
 }
 
 /**
@@ -520,29 +686,36 @@ export async function createPasswordResetLink(
   if (!member.has_login) throw new TeamError(400, 'This member has no login. Invite them again.')
   assertMayManage(actor, organization.id, member.role_id)
 
-  await query({
-    query: `DELETE FROM _socket_metadata.organization_invitations
-            WHERE organization_id = $1 AND invited_email = $2 AND status = 'pending'`,
-    parameters: [organization.id, member.primary_email],
-  })
-  const token = randomBytes(24).toString('hex')
-  await query({
-    query: `INSERT INTO _socket_metadata.organization_invitations
-              (organization_id, invited_email, role_id, token, invited_by, resets_password, expires_at)
-            VALUES ($1, $2, $3, $4, $5, TRUE, NOW() + INTERVAL '1 day')`,
-    parameters: [organization.id, member.primary_email, member.role_id, token, actor.id],
-  })
-  return (await findInvitation(token)) as Invitation
+  await assertMayManageEverywhere(actor, member.gotrue_id)
+
+  return saveInvitation(
+    {
+      organization_id: organization.id,
+      invited_email: member.primary_email,
+      role_id: member.role_id,
+      resets_password: true,
+    },
+    actor.id,
+    1
+  )
 }
 
-export async function deleteInvitation(slug: string, id: number): Promise<Invitation | null> {
+export async function deleteInvitation(
+  actor: Caller,
+  slug: string,
+  id: number
+): Promise<Invitation | null> {
   const organization = await organizationBySlug(slug)
-  const rows = await query<{ invited_email: string; role_id: number }>({
+  assertMayManage(actor, organization.id)
+  const rows = await query<Invitation>({
     query: `DELETE FROM _socket_metadata.organization_invitations
-            WHERE id = $1 AND organization_id = $2 RETURNING invited_email, role_id`,
+            WHERE id = $1 AND organization_id = $2 RETURNING *`,
     parameters: [id, organization.id],
   })
-  return (rows[0] as unknown as Invitation) ?? null
+  if (!rows[0]) return null
+  const token = readSecret(rows[0].token, invitationSeal(rows[0]))
+  if (token) retireRecords([`invitation:${token}`])
+  return rows[0]
 }
 
 export const isInvitationToken = (value: unknown): value is string =>
@@ -551,10 +724,10 @@ export const isInvitationToken = (value: unknown): value is string =>
 export async function findInvitation(token: string): Promise<Invitation | null> {
   if (!isInvitationToken(token)) return null
   const rows = await query<Invitation>({
-    query: `${INVITATION_QUERY} WHERE i.token = $1`,
-    parameters: [token],
+    query: `${INVITATION_QUERY} WHERE i.token_hash = $1`,
+    parameters: [hashInvitationToken(token)],
   })
-  return rows[0] ?? null
+  return rows.map(openInvitation).find((row) => row?.token === token) ?? null
 }
 
 export const isInvitationOpen = (invitation: Invitation, now = Date.now()) =>
@@ -576,86 +749,101 @@ export async function acceptInvitation(
     throw new TeamError(410, 'This link is no longer valid. Ask for a new one.')
   }
   const existing = await getAccountByLogin(invitation.invited_email)
-  let accountId: string
-  let created = false
-
-  if (existing && !invitation.resets_password) {
-    if (signedInAs !== existing.id) {
-      throw new TeamError(401, `Sign in as ${existing.email} first, then open this link again`)
-    }
-    accountId = existing.id
-  } else {
+  const isNew = !existing
+  if (existing && !invitation.resets_password && signedInAs !== existing.id) {
+    throw new TeamError(401, `Sign in as ${existing.email} first, then open this link again`)
+  }
+  if (invitation.resets_password && (!existing || existing.is_server_login)) {
+    throw new TeamError(400, 'This link cannot be used')
+  }
+  let passwordHash: string | undefined
+  if (isNew || invitation.resets_password) {
     const problem = passwordProblem(input.password)
     if (problem) throw new TeamError(400, problem)
-    const passwordHash = await hashPassword(input.password as string)
-
-    if (existing) {
-      if (existing.is_server_login) throw new TeamError(400, 'This link cannot be used')
-      accountId = existing.id
-      await query({
-        query: `UPDATE _socket_metadata.dashboard_users
-                SET password_hash = $2, sessions_valid_from = ${CUT_OFF('$3')},
-                    totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL,
-                    totp_last_step = NULL, recovery_codes = '[]'::jsonb
-                WHERE gotrue_id = $1`,
-        parameters: [accountId, passwordHash, Date.now()],
-      })
-    } else {
-      const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 100) : '')
-      accountId = randomUUID()
-      created = true
-      await query({
-        query: `INSERT INTO _socket_metadata.dashboard_users (gotrue_id, email, first_name, last_name, password_hash)
-                VALUES ($1, $2, $3, $4, $5)`,
-        parameters: [
-          accountId,
-          invitation.invited_email,
-          text(input.first_name),
-          text(input.last_name),
-          passwordHash,
-        ],
-      })
-    }
+    passwordHash = await hashPassword(input.password as string)
   }
 
-  // Claim the invitation before giving the role, so that a link cannot be used twice at once
+  // Claim the invitation before anything changes, so that a link cannot be used twice at once
   const claimed = await query({
     query: `UPDATE _socket_metadata.organization_invitations SET status = 'accepted'
             WHERE id = $1 AND status = 'pending' RETURNING id`,
     parameters: [invitation.id],
   })
   if (claimed.length === 0) throw new TeamError(410, 'This link was already used')
+  retireRecords([`invitation:${token}`])
+
+  let accountId: string
+  if (existing) {
+    accountId = existing.id
+    if (invitation.resets_password) {
+      await saveAccount(accountId, {
+        ...NO_TWO_STEP,
+        password_hash: passwordHash,
+        sessions_valid_from_ms: Date.now(),
+      })
+    }
+  } else {
+    accountId = await createAccount(invitation.invited_email, passwordHash as string, input)
+  }
 
   if (!invitation.resets_password) {
-    await query({
-      query: `INSERT INTO _socket_metadata.organization_members
-                (organization_id, primary_email, username, role_id, gotrue_id)
-              VALUES ($1, $2, split_part($2, '@', 1), $3, $4)
-              ON CONFLICT (organization_id, primary_email)
-              DO UPDATE SET role_id = EXCLUDED.role_id, gotrue_id = EXCLUDED.gotrue_id`,
-      parameters: [
-        invitation.organization_id,
-        invitation.invited_email,
-        invitation.role_id,
-        accountId,
-      ],
+    await saveMember({
+      organization_id: invitation.organization_id,
+      gotrue_id: accountId,
+      email: invitation.invited_email,
+      role_id: invitation.role_id,
     })
   }
   invalidateDirectory()
-  return { accountId, organizationSlug: invitation.organization_slug, created }
+  return { accountId, organizationSlug: invitation.organization_slug, created: isNew }
+}
+
+async function createAccount(
+  email: string,
+  password_hash: string,
+  names: { first_name?: unknown; last_name?: unknown }
+): Promise<string> {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 100) : '')
+  const id = randomUUID()
+  // A row with this address that Socket did not write is nobody's login, and in the way
+  await query({
+    query: `DELETE FROM _socket_metadata.dashboard_users
+            WHERE email = $1 AND gotrue_id <> '${SERVER_LOGIN_ID}'`,
+    parameters: [email],
+  })
+  await query({
+    query: `INSERT INTO _socket_metadata.dashboard_users
+              (gotrue_id, email, first_name, last_name, password_hash, signature)
+            VALUES ($1, $2, $3, $4, $5, $6)`,
+    parameters: [
+      id,
+      email,
+      text(names.first_name),
+      text(names.last_name),
+      password_hash,
+      signAccount({
+        id,
+        email,
+        username: null,
+        password_hash,
+        totp_secret: null,
+        totp_enabled_at: null,
+        sessions_valid_from_ms: 0,
+      }),
+    ],
+  })
+  return id
 }
 
 /** After someone made an organization: they own it. The server login owns all of them anyway. */
 export async function addOwner(organizationId: number, caller: Caller): Promise<void> {
   if (caller.isServerLogin) return
-  await query({
-    query: `INSERT INTO _socket_metadata.organization_members
-              (organization_id, primary_email, username, role_id, gotrue_id)
-            VALUES ($1, $2, split_part($2, '@', 1), ${ROLE.OWNER}, $3)
-            ON CONFLICT (organization_id, primary_email) DO UPDATE SET role_id = ${ROLE.OWNER}, gotrue_id = EXCLUDED.gotrue_id`,
-    parameters: [organizationId, caller.email, caller.id],
+  await saveMember({
+    organization_id: organizationId,
+    gotrue_id: caller.id,
+    email: caller.email,
+    role_id: ROLE.OWNER,
   })
-  invalidateDirectory()
 }
 
 export type { Role }

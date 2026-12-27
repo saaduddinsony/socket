@@ -6,7 +6,8 @@ import {
   type Invitation,
   listInvitations,
 } from '@/lib/api/self-hosted/team/accounts'
-import { audit, requestRole, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
+import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
+import { roleIn } from '@/lib/api/self-hosted/team/directory'
 import { type Role, roleName } from '@/lib/api/self-hosted/team/roles'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -30,11 +31,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   try {
     if (req.method === 'GET') {
+      const caller = await requireCaller(req)
       const invitations = await listInvitations(slug)
       return res
         .status(200)
         .json({
-          invitations: invitations.map((invitation) => toInvitation(invitation, requestRole(req))),
+          invitations: invitations.map((invitation) => toInvitation(invitation, roleIn(caller, invitation.organization_id))),
         })
     }
 
@@ -46,7 +48,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         action: 'member.invite',
         detail: { member: invitation.invited_email, role: roleName(invitation.role_id) },
       })
-      return res.status(201).json(toInvitation(invitation, requestRole(req)))
+      return res.status(201).json(toInvitation(invitation, roleIn(caller, invitation.organization_id)))
     }
 
     res.setHeader('Allow', ['GET', 'POST'])

@@ -9,6 +9,8 @@ import {
   startProjectCopy,
 } from '@/lib/api/self-hosted/project-copy'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
+import { requireAdministratorOf } from '@/lib/api/self-hosted/team/request'
+import { TeamError } from '@/lib/api/self-hosted/team/team-error'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -33,6 +35,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         if (organizationSlug !== undefined && typeof organizationSlug !== 'string') {
           throw new ProjectCopyError('organization_slug must be the slug of an organization')
         }
+        if (organizationSlug) await requireAdministratorOf(req, organizationSlug)
         return res.status(202).json({ copy: await startProjectCopy({ ref, name, organizationSlug }) })
       }
       default:
@@ -41,7 +44,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   } catch (error: any) {
     const status =
-      error instanceof ProjectCopyError || error instanceof ProvisionerError ? error.status : 500
+      error instanceof ProjectCopyError ||
+      error instanceof ProvisionerError ||
+      error instanceof TeamError
+        ? error.status
+        : 500
     const message = error?.message || 'The project could not be copied'
     return res.status(status).json({ message, error: { message } })
   }

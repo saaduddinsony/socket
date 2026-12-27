@@ -911,8 +911,8 @@ async function restartServices(ref) {
   for (const name of running) await waitReady(name, 180)
 }
 
-/** Takes every connection off a database and gives it another name. */
-const renameSql = (from, to) => `
+/** Takes every connection off a database and lets nobody in. */
+const closeSql = (from) => `
 alter database ${ident(from)} with allow_connections false;
 select pg_terminate_backend(pid) from pg_stat_activity where datname = ${literal(from)};
 do $$ begin
@@ -922,7 +922,10 @@ do $$ begin
     perform pg_stat_clear_snapshot();
   end loop;
 end $$;
-alter database ${ident(from)} rename to ${ident(to)};
+`
+
+/** The same, and gives it another name. */
+const renameSql = (from, to) => `${closeSql(from)}alter database ${ident(from)} rename to ${ident(to)};
 `
 
 const databaseExists = async (name) =>
@@ -1579,7 +1582,17 @@ async function runUndo({ ref }) {
     }
     await status.start('swap')
     // Going back a step does not bring back a login that was removed since the restore either
-    if (ref === 'default') await keepDashboardAccess(record.before)
+    if (ref === 'default') {
+      // Nobody can connect to the data kept from before a restore, this job included
+      await sqlScript(`alter database ${ident(record.before)} with allow_connections true;`, {
+        database: 'template1',
+      })
+      try {
+        await keepDashboardAccess(record.before)
+      } finally {
+        await sqlScript(closeSql(record.before), { database: 'template1' })
+      }
+    }
     const undone = sideDatabaseName(record.database, 'undone', new Date())
     await sqlScript(
       renameSql(record.database, undone) +

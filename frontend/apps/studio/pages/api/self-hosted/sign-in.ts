@@ -19,6 +19,7 @@ import {
 import {
   type Account,
   checkSecondStep,
+  DamagedServerLoginError,
   getAccount,
   getAccountByLogin,
   getServerLoginAccount,
@@ -27,6 +28,7 @@ import {
 } from '@/lib/api/self-hosted/team/accounts'
 import { recordAudit } from '@/lib/api/self-hosted/team/audit'
 import { lastKnownServerLoginTwoStep } from '@/lib/api/self-hosted/team/directory'
+import { applyLoginRequests } from '@/lib/api/self-hosted/team/login-requests'
 import { verifyPassword } from '@/lib/api/self-hosted/team/passwords'
 import { SERVER_LOGIN_ID } from '@/lib/api/self-hosted/team/roles'
 import { IS_PLATFORM } from '@/lib/constants'
@@ -75,6 +77,7 @@ const SERVER_LOGIN_WITHOUT_DATABASE: Account = {
   recovery_codes: [],
   last_sign_in_at: null,
   created_at: '',
+  sessions_valid_from_ms: 0,
 }
 
 const DATABASE_DOWN =
@@ -150,6 +153,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     })
 
   try {
+    // Somebody on the server may just have opened a locked login again
+    await applyLoginRequests().catch((error) => console.error('A login reset failed:', error))
+
     // The second step: the ticket from the first step, and a code
     if (ticket !== undefined) {
       const userId = readTwoStepTicket(ticket)
@@ -208,6 +214,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     record('sign_in', account)
     return res.status(200).json({ success: true })
   } catch (error) {
+    if (error instanceof DamagedServerLoginError) {
+      return res.status(403).json({ error: { message: error.message } })
+    }
     console.error('Could not check a sign-in:', error)
     return res.status(503).json({ error: { message: DATABASE_DOWN } })
   }

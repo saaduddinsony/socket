@@ -8,7 +8,6 @@ const metadata = vi.hoisted(() => ({
   getSocketProjectByRef: vi.fn(),
   getSocketOrganizationBySlug: vi.fn(),
   getSocketOrganizations: vi.fn(),
-  getSocketOrganizationInvitations: vi.fn(async (): Promise<unknown[]> => []),
 }))
 vi.mock('./query', () => ({ executeQuery }))
 vi.mock('./metadata', () => metadata)
@@ -44,17 +43,6 @@ describe('project transfer', () => {
     expect(executeQuery.mock.calls.every(([call]) => !/UPDATE/.test(call.query))).toBe(true)
   })
 
-  it('names open invitations that are about this project', async () => {
-    metadata.getSocketOrganizationInvitations.mockResolvedValue([
-      { role_scoped_projects: ['shop'] },
-      { role_scoped_projects: ['another'] },
-      { role_scoped_projects: null },
-    ])
-    const preview = await previewProjectTransfer(project.ref, 'globex')
-    expect(preview.warnings).toHaveLength(1)
-    expect(preview.warnings[0].message).toContain('One open invitation of Acme names')
-  })
-
   it.each([
     ['default', 'globex', 'default_project'],
     [project.ref, 'acme', 'same_organization'],
@@ -78,7 +66,7 @@ describe('project transfer', () => {
     const result = await transferSocketProject(project.ref, 'globex')
     expect(result).toMatchObject({ from: acme, to: globex, project: { organization_id: 2 } })
     const update = executeQuery.mock.calls.find(([call]) => /UPDATE/.test(call.query))![0]
-    expect(update.parameters).toEqual([project.ref, 2, 1])
+    expect(update.parameters.slice(0, 3)).toEqual([project.ref, 2, 1])
     expect(emitPlatformEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'project.transferred',

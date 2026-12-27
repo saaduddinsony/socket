@@ -3,6 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import { CALLER_HEADER, isDashboardAuthEnabled, readCallerHeader } from '../dashboard-auth'
 import { callerAddresses } from '../login-guard'
+import { getSocketOrganizationBySlug } from '../metadata'
 import { projectRoleOf } from './access-rules'
 import { actionName, type AuditEntry, recordAudit } from './audit'
 import {
@@ -10,9 +11,10 @@ import {
   type Caller,
   callerOf,
   getDirectory,
+  roleIn,
   SERVER_LOGIN_CALLER,
 } from './directory'
-import { isRole, type Role, ROLE_HEADER, roleName, SERVER_LOGIN_ID } from './roles'
+import { atLeast, isRole, ROLE, type Role, ROLE_HEADER, roleName, SERVER_LOGIN_ID } from './roles'
 import { TeamError } from './team-error'
 
 /**
@@ -41,6 +43,21 @@ export async function requireCaller(req: NextApiRequest): Promise<Caller> {
   const caller = await callerFromRequest(req)
   if (!caller) throw new TeamError(401, 'Sign in first')
   return caller
+}
+
+/**
+ * For a request that names a second organization in its body, such as the one a project moves
+ * to. The proxy knows only what is in the address.
+ */
+export async function requireAdministratorOf(req: NextApiRequest, slug: string): Promise<void> {
+  const caller = await requireCaller(req)
+  const organization = await getSocketOrganizationBySlug(slug)
+  if (!organization || !atLeast(roleIn(caller, organization.id), ROLE.ADMINISTRATOR)) {
+    throw new TeamError(
+      403,
+      'Only owners and administrators of an organization can put a project in it'
+    )
+  }
 }
 
 /** The caller's role for what this request is about, as worked out by the proxy. */

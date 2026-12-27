@@ -91,6 +91,9 @@ export const RULES: readonly Rule[] = [
   // The list of waiting links holds the links themselves, and a link is as good as a login.
   // Accepting an invitation is open to whoever holds its link, see PUBLIC_ROUTES.
   ['organization', '/api/platform/organizations/[slug]/members/invitations', 'A', 'A'],
+  // Webhooks hold the secret that their messages are signed with
+  ['organization', '/api/platform/organizations/[slug]/webhooks', 'A', 'A'],
+  ['organization', '/api/platform/organizations/[slug]/webhooks/[...]', 'A', 'A'],
   ['organization', '/api/platform/organizations/[slug]/members/invitations/[x]', 'A', 'A'],
   ['organization', '/api/platform/organizations/[slug]/members', 'R', 'A'],
   ['organization', '/api/platform/organizations/[slug]/members/[...]', 'R', 'A'],
@@ -114,6 +117,20 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/pause', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/restore', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/services', 'R', 'A'],
+  // The routes also check the organization the copy or the project goes to
+  ['project', '/api/platform/projects/[ref]/copy', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/transfer', 'O', 'O'],
+  ['project', '/api/platform/projects/[ref]/transfer/preview', 'O', 'O'],
+  ['project', '/api/platform/projects/[ref]/custom-domain', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/custom-domain/[...]', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/webhooks', 'A', 'A'],
+  ['project', '/api/platform/projects/[ref]/webhooks/[...]', 'A', 'A'],
+  // A notebook runs SQL and keeps the rows it found
+  ['project', '/api/platform/projects/[ref]/notebooks', 'D', 'D'],
+  ['project', '/api/platform/projects/[ref]/notebooks/[...]', 'D', 'D'],
+  // A pipeline sends tables to another server, and holds the login for it
+  ['project', '/api/platform/projects/[ref]/pipelines', 'D', 'A'],
+  ['project', '/api/platform/projects/[ref]/pipelines/[...]', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/settings', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/billing/addons', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/connection', 'D', 'A'],
@@ -181,6 +198,15 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/storage/[ref]/buckets', 'R', 'D'],
   ['project', '/api/platform/storage/[ref]/buckets/[x]', 'R', 'D'],
   ['project', '/api/platform/storage/[ref]/buckets/[x]/empty', 'D', 'D'],
+  ['project', '/api/platform/storage/[ref]/analytics-buckets', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/analytics-buckets/[...]', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/vector-buckets', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/vector-buckets/[...]', 'R', 'D'],
+  // Rules that delete old files by themselves, and earlier versions of files
+  ['project', '/api/platform/storage/[ref]/buckets/[x]/clean-up', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/buckets/[x]/clean-up/preview', 'D', 'D'],
+  ['project', '/api/platform/storage/[ref]/buckets/[x]/versions', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/buckets/[x]/objects/versions/[...]', 'D', 'D'],
   // Names of files are shown to everyone in the organization, the files themselves are not
   ['project', 'POST /api/platform/storage/[ref]/buckets/[x]/objects/list', 'R', 'R'],
   ['project', 'POST /api/platform/storage/[ref]/buckets/[x]/objects/public-url', 'R', 'R'],

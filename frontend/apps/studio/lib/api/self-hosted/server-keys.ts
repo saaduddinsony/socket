@@ -24,7 +24,15 @@ type KeyFile = {
   keys: ServerKey[]
   /** The database whose records are all sealed and signed, see `databaseMark` */
   protected?: string | null
+  /** Up to which version of the list of protected records, see `RECORDS_LEVEL` */
+  level?: number
 }
+
+/**
+ * Raised when records that older versions stored readable or unsigned are protected as well:
+ * 1 is 0.12.1, 2 adds the people of the dashboard and the organization of each project.
+ */
+export const RECORDS_LEVEL = 2
 
 /** Where the copy of the key in the database is. Every module with records of its own runs this. */
 export const SERVER_KEYS_TABLE = `
@@ -42,6 +50,8 @@ export const SERVER_KEYS_TABLE = `
 const FILE = 'server-keys.json'
 /** Written by restore-backup.sh, which puts a database in place without Studio knowing */
 const REPLACED = 'database-replaced'
+/** Fingerprints of signatures that no longer count, see `retireRecords` */
+const RETIRED = 'retired-records.json'
 const SEALED = 'sealed:v2:'
 
 // Read when used, so that tests can set them
@@ -51,6 +61,7 @@ const shared = globalThis as unknown as {
   __socketServerKeys?: { folder: string; file: KeyFile }
   __socketServerKeysReady?: { mark: string; done: Promise<void> }
   __socketDatabaseMark?: { mark: string; at: number }
+  __socketRetired?: { folder: string; list: Set<string> }
 }
 
 const folder = () => env.SOCKET_BACKUP_DIR || undefined
@@ -168,9 +179,9 @@ export function databaseMark(): string {
  * one that is not was put there by someone else, and is not believed. Before that, which is
  * during the update that brings this and after a restore of an older backup, it is accepted.
  */
-export function recordsAreProtected(): boolean {
+export function recordsAreProtected(level = 1): boolean {
   const file = keyFile()
-  return !!file && file.protected === databaseMark()
+  return !!file && file.protected === databaseMark() && (file.level ?? 1) >= level
 }
 
 export function currentDatabaseMark() {
@@ -181,7 +192,7 @@ export function currentDatabaseMark() {
 export function markRecordsProtected(mark: string) {
   const dir = folder()
   const file = keyFile()
-  if (dir && file) writeKeyFile(dir, { ...file, protected: mark })
+  if (dir && file) writeKeyFile(dir, { ...file, protected: mark, level: RECORDS_LEVEL })
 }
 
 /** Whether this server has a place for its own key. Without one, nothing here is in use. */
@@ -228,7 +239,7 @@ async function prepareServerKeys() {
   if (!keys.length) keys.push(newKey())
 
   if (keys.length !== known?.keys.length) {
-    writeKeyFile(dir, { version: 1, protected: known?.protected ?? null, keys })
+    writeKeyFile(dir, { ...known, version: 1, protected: known?.protected ?? null, keys })
   } else {
     shared.__socketServerKeys = { folder: dir, file: known! }
   }
@@ -307,6 +318,64 @@ export function recordIsGenuine(
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual)
 }
 
+function retired(): Set<string> {
+  const dir = folder()
+  if (!dir) return new Set()
+  if (shared.__socketRetired?.folder !== dir) {
+    let list: unknown = []
+    try {
+      list = JSON.parse(fs.readFileSync(path.join(dir, RETIRED), 'utf8'))
+    } catch (error: any) {
+      // Without the list, ended rights would count again, so anything but "none yet" is an error
+      if (error?.code !== 'ENOENT') throw error
+    }
+    shared.__socketRetired = { folder: dir, list: new Set(list as string[]) }
+  }
+  return shared.__socketRetired!.list
+}
+
+const fingerprint = (value: string) => hash(value).toString('base64url').slice(0, 27)
+
+/**
+ * Remembers that these signatures or tokens no longer count. A signature only shows that a row
+ * was once written here. Someone who kept a copy of a row could put it back after a person was
+ * removed or a role was taken away; this list, which is not in the database, prevents that.
+ */
+export function retireRecords(values: (string | null | undefined)[]): void {
+  const dir = folder()
+  const list = retired()
+  const added = values.filter((value): value is string => !!value).map(fingerprint)
+  if (!dir || !hasServerKey() || added.every((value) => list.has(value))) return
+  added.forEach((value) => list.add(value))
+  const draft = path.join(dir, `${RETIRED}.${process.pid}.tmp`)
+  fs.writeFileSync(draft, JSON.stringify([...list]), { mode: 0o600 })
+  fs.renameSync(draft, path.join(dir, RETIRED))
+}
+
+export const isRetiredRecord = (value: string) => retired().has(fingerprint(value))
+
+/**
+ * Like `signRecord`, for rows that can lose their meaning again: every signature is different,
+ * so that ending one does not end a later one with the same content.
+ */
+export function signChangingRecord(purpose: string, fields: unknown[]): string | null {
+  const nonce = crypto.randomBytes(9).toString('base64url')
+  const signature = signRecord(purpose, [...fields, nonce])
+  return signature && `${nonce}~${signature}`
+}
+
+export function changingRecordIsGenuine(
+  signature: string | null | undefined,
+  purpose: string,
+  fields: unknown[],
+  { evenIfRetired = false } = {}
+): boolean {
+  if (!signature) return !recordsAreProtected(2)
+  const [nonce, rest] = signature.split('~')
+  if (!nonce || !rest || (!evenIfRetired && isRetiredRecord(signature))) return false
+  return recordIsGenuine(rest, purpose, [...fields, nonce])
+}
+
 /** A time as it goes into a signature: the database and JavaScript write it differently. */
 export const timeField = (value: string | Date | null | undefined) =>
   value ? new Date(value).toISOString() : null
@@ -328,4 +397,5 @@ export function forgetServerKeysForTests() {
   delete shared.__socketServerKeys
   delete shared.__socketServerKeysReady
   delete shared.__socketDatabaseMark
+  delete shared.__socketRetired
 }

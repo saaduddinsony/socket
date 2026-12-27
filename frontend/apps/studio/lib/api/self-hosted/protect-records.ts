@@ -28,10 +28,22 @@ import {
   hasServerKey,
   isSealedRecord,
   markRecordsProtected,
+  RECORDS_LEVEL,
   recordsAreProtected,
+  retireRecords,
   sealRecord,
 } from './server-keys'
 import { S3_KEY_PURPOSE } from './storage-config'
+import { invalidateDirectory } from './team/directory-cache'
+import {
+  type AccountRecord,
+  type MemberRecord,
+  type ProjectPlace,
+  projectPlaceIsGenuine,
+  signAccount,
+  signMember,
+  signProjectPlace,
+} from './team/records'
 
 async function run<T = any>(query: string, parameters?: unknown[]): Promise<T[]> {
   const { data, error } = await runWithDefaultStack(() => executeQuery<T>({ query, parameters }))
@@ -203,6 +215,60 @@ async function signAll() {
   await sign('app_connection_tokens', 'token_hash', signAppToken)
 }
 
+/** The people of the dashboard, their roles, and which organization each project is in. */
+async function signTeam() {
+  const accounts = await run<AccountRecord & { recovery_codes: string[] }>(
+    `SELECT gotrue_id AS id, email, username, password_hash, totp_secret, totp_enabled_at,
+            (extract(epoch from sessions_valid_from) * 1000)::bigint::text AS sessions_valid_from_ms
+     FROM _socket_metadata.dashboard_users WHERE signature IS NULL`
+  )
+  await change(
+    'dashboard_users',
+    'gotrue_id',
+    'signature',
+    accounts.map((row) => ({ key: row.id, from: null, to: signAccount(row) }))
+  )
+  const members = await run<MemberRecord & { id: number }>(
+    `SELECT id, organization_id, gotrue_id, role_id FROM _socket_metadata.organization_members
+     WHERE signature IS NULL`
+  )
+  await change(
+    'organization_members',
+    'id',
+    'signature',
+    members.map((row) => ({ key: row.id, from: null, to: signMember(row) }))
+  )
+  const places = await run<ProjectPlace>(
+    `SELECT ref, organization_id, slug, previous_slugs, organization_signature
+     FROM _socket_metadata.projects`
+  )
+  await change(
+    'projects',
+    'ref',
+    'organization_signature',
+    places
+      // After a restore a project is where it was on the day of the backup, and that place may
+      // have been left since. It is signed again: whoever restores a backup means that day.
+      .filter(
+        (row) =>
+          !row.organization_signature ||
+          (projectPlaceIsGenuine(row, { evenIfRetired: true }) && !projectPlaceIsGenuine(row))
+      )
+      .map((row) => ({
+        key: row.ref,
+        from: row.organization_signature ?? null,
+        to: signProjectPlace(row),
+      }))
+  )
+  // Links of versions without personal logins let nobody in, and say nothing about until when
+  const old = await run<{ token: string }>(
+    `DELETE FROM _socket_metadata.organization_invitations WHERE token_hash IS NULL OR invited_by IS NULL
+     RETURNING token`
+  )
+  retireRecords(old.map((row) => row.token))
+  invalidateDirectory()
+}
+
 let authSettingsRenamed = false
 
 /** Once per start of Studio, as soon as no update is under way */
@@ -219,14 +285,21 @@ export async function protectRecordsIfDue(): Promise<void> {
   running = true
   try {
     await ensureMetadataSchema()
-    if (!hasServerKey() || recordsAreProtected()) return
+    if (!hasServerKey() || recordsAreProtected(RECORDS_LEVEL)) return
     if (await updateIsUnderWay()) return
     await ensureApiKeysTable()
     await ensureOAuthSchema()
 
     const mark = currentDatabaseMark()
+    if (recordsAreProtected()) {
+      // Everything older is done. Doing it again would sign what somebody put there since.
+      await signTeam()
+      markRecordsProtected(mark)
+      return
+    }
     await sealAll()
     await signAll()
+    await signTeam()
     // The old values are still in the table's file until it is written anew
     for (const table of [
       'projects',

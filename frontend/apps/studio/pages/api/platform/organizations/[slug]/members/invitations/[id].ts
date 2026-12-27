@@ -47,7 +47,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
       }
       const caller = await requireCaller(req)
-      const removed = await deleteInvitation(slug, Number(id))
+      const removed = await deleteInvitation(caller, slug, Number(id))
       if (removed) {
         audit(req, caller, {
           action: 'member.invite_revoke',

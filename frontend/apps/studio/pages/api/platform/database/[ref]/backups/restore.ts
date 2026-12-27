@@ -10,7 +10,12 @@ import {
   undoRestore,
 } from '@/lib/api/self-hosted/backups'
 import { confirms, sendBackupError } from '@/lib/api/self-hosted/backups-http'
-import { createSocketProject, waitForProjectStack } from '@/lib/api/self-hosted/metadata'
+import {
+  createSocketProject,
+  DEFAULT_ORGANIZATION_SLUG,
+  waitForProjectStack,
+} from '@/lib/api/self-hosted/metadata'
+import { requireAdministratorOf } from '@/lib/api/self-hosted/team/request'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -44,6 +49,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         if (body.target === 'new-project') {
           const projectName = String(body.projectName ?? '').trim()
           if (!projectName) throw new Error('The new project needs a name')
+          await requireAdministratorOf(req, body.organizationSlug || DEFAULT_ORGANIZATION_SLUG)
           await restoreToNewProject(what, projectName, async (wanted) => {
             const created = await createSocketProject({
               name: wanted,

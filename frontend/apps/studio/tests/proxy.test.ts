@@ -35,7 +35,9 @@ const directory = (overrides: { twoStep?: boolean; sessionsValidFromMs?: number 
     first_name: '',
     last_name: '',
     is_server_login: isServerLogin,
-    has_two_step: isServerLogin ? !!overrides.twoStep : false,
+    password_hash: null,
+    totp_secret: null,
+    totp_enabled_at: isServerLogin && overrides.twoStep ? '2026-01-01T00:00:00Z' : null,
     sessions_valid_from_ms: id === DEVELOPER ? (overrides.sessionsValidFromMs ?? 0) : 0,
   })
   return buildDirectory({

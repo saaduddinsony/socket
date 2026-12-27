@@ -3,6 +3,7 @@ import type { NextApiResponse } from 'next'
 import { BackupUnavailableError } from './backups'
 import { resolveProjectRef } from './metadata'
 import { ProvisionerError } from './project-stack'
+import { TeamError } from './team/team-error'
 
 /**
  * Whether a request names the project it is about once more, as it must before data is
@@ -17,7 +18,7 @@ export async function confirms(confirm: unknown, ref: string): Promise<boolean> 
 export function sendBackupError(res: NextApiResponse, error: unknown) {
   const message = error instanceof Error ? error.message : 'The request failed'
   const status =
-    error instanceof ProvisionerError
+    error instanceof ProvisionerError || error instanceof TeamError
       ? error.status
       : error instanceof BackupUnavailableError
         ? 409

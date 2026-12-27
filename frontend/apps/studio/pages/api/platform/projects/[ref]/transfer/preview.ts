@@ -3,6 +3,9 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { previewProjectTransfer } from '@/lib/api/self-hosted/project-transfer'
 
+import { requireAdministratorOf } from '@/lib/api/self-hosted/team/request'
+import { TeamError } from '@/lib/api/self-hosted/team/team-error'
+
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -18,10 +21,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
+    await requireAdministratorOf(req, target.trim())
     const preview = await previewProjectTransfer(req.query.ref as string, target.trim())
     return res.status(200).json(preview)
   } catch (error: any) {
     const message = error?.message || 'The project cannot be checked right now'
-    return res.status(500).json({ message, error: { message } })
+    const status = error instanceof TeamError ? error.status : 500
+    return res.status(status).json({ message, error: { message } })
   }
 }

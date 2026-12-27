@@ -7,7 +7,6 @@
 import {
   ensureMetadataSchema,
   getSocketOrganizationBySlug,
-  getSocketOrganizationInvitations,
   getSocketOrganizations,
   getSocketProjectByRef,
   type SocketOrganization,
@@ -17,6 +16,9 @@ import { emitPlatformEvent } from './platform-webhooks/deliver'
 import { organizationData, projectData } from './platform-webhooks/events'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery, type QueryOptions } from './query'
+import { retireRecords } from './server-keys'
+import { invalidateDirectory } from './team/directory-cache'
+import { type ProjectPlace, signProjectPlace } from './team/records'
 
 // Socket's own tables are in the default database, whatever project a request is about
 function metadataQuery<T = unknown>(options: QueryOptions) {
@@ -117,20 +119,6 @@ export async function previewProjectTransfer(
       message:
         'Its address, API keys, data, backups and settings stay the same. Apps that use it keep working, with no downtime.',
     })
-
-    const invitations = source ? await getSocketOrganizationInvitations(source.slug) : []
-    const scoped = invitations.filter((invitation) =>
-      (Array.isArray(invitation.role_scoped_projects)
-        ? invitation.role_scoped_projects
-        : []
-      ).some((id) => id === project.ref || id === project.slug)
-    )
-    if (scoped.length > 0) {
-      warnings.push({
-        key: 'invitations',
-        message: `${scoped.length === 1 ? 'One open invitation' : `${scoped.length} open invitations`} of ${source!.name} ${scoped.length === 1 ? 'names' : 'name'} this project. Invite those people to ${target.name} instead.`,
-      })
-    }
   }
 
   return {
@@ -154,18 +142,37 @@ export async function transferSocketProject(
     throw new ProjectTransferError(errors[0].message, missing ? 404 : 400)
   }
 
+  const { data: places, error: readError } = await metadataQuery<ProjectPlace>({
+    query: `
+      SELECT p.ref, p.organization_id, p.slug, p.previous_slugs, p.organization_signature
+      FROM _socket_metadata.projects p
+      WHERE p.ref = $1 OR p.branch_of = $1
+         OR (p.stack_kind IS NULL AND p.ref IN (${BRANCHES_OF} AND b.project_ref = $1))
+    `,
+    parameters: [ref],
+  })
+  if (readError) throw readError
+  const signed = (places ?? []).map((place) => ({
+    ref: place.ref,
+    signature: signProjectPlace({ ...place, organization_id: Number(target!.id) }),
+  }))
+
   const { data, error } = await metadataQuery<{ ref: string }>({
     // The organization it leaves is part of the condition: two people moving the same project
     // at once do not undo each other without a word
     query: `
       UPDATE _socket_metadata.projects p
-      SET organization_id = $2
+      SET organization_id = $2,
+          organization_signature = (
+            SELECT v.signature FROM jsonb_to_recordset($4::jsonb) AS v(ref TEXT, signature TEXT)
+            WHERE v.ref = p.ref
+          )
       WHERE (p.ref = $1 AND p.organization_id = $3 AND p.removed_at IS NULL)
          OR p.branch_of = $1
          OR (p.stack_kind IS NULL AND p.ref IN (${BRANCHES_OF} AND b.project_ref = $1))
       RETURNING p.ref
     `,
-    parameters: [ref, target!.id, project!.organization_id],
+    parameters: [ref, target!.id, project!.organization_id, JSON.stringify(signed)],
   })
   if (error) throw error
   if (!data?.some((row) => row.ref === ref)) {
@@ -174,6 +181,8 @@ export async function transferSocketProject(
       409
     )
   }
+  retireRecords((places ?? []).map((place) => place.organization_signature))
+  invalidateDirectory()
   const moved = { ...project!, organization_id: target!.id }
   // Both organizations hear of it: the one it left as well as the one it is in now
   await emitPlatformEvent({

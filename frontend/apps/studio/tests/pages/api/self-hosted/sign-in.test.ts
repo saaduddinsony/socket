@@ -41,6 +41,7 @@ const ifUp = <T>(value: T): T => {
   return value
 }
 vi.mock('@/lib/api/self-hosted/team/accounts', () => ({
+  DamagedServerLoginError: class extends Error {},
   hasTwoStep: (account: FakeAccount) => !!account.totp_enabled_at && !!account.totp_secret,
   getServerLoginAccount: async () => ifUp(accounts.get(SERVER_LOGIN) ?? null),
   getAccount: async (id: string) => ifUp(accounts.get(id) ?? null),

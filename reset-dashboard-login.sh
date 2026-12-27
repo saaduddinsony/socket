@@ -24,6 +24,7 @@
 set -euo pipefail
 
 DB=default-db
+STUDIO=default-studio
 
 fail() {
   echo "Error: $*" >&2
@@ -95,28 +96,21 @@ found=$(sql -At <<SQL
 SELECT count(*) FROM _socket_metadata.dashboard_users u WHERE $where;
 SQL
 )
-[ "$found" != 0 ] || fail "No login '$login'. Run the script without options to list the logins."
+[ "$found" != 0 ] || [ "$login" = server ] || fail "No login '$login'. Run the script without options to list the logins."
+
+# Socket believes only what its own dashboard wrote, so the change is left as a request in the
+# folder that this server and the dashboard share, and the dashboard carries it out.
+[ "$(docker inspect -f '{{.State.Running}}' "$STUDIO" 2>/dev/null)" = true ] ||
+  fail "The container $STUDIO is not running. Start Socket first: docker compose up -d"
+json_text() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+name="login-request-$(date +%s)-$$.json"
+printf '{"action":"%s","login":"%s"}' "$action" "$(json_text "$login")" |
+  docker exec -i "$STUDIO" sh -c 'cat > "$SOCKET_BACKUP_DIR/$1.tmp" && mv "$SOCKET_BACKUP_DIR/$1.tmp" "$SOCKET_BACKUP_DIR/$1"' sh "$name" ||
+  fail "The request could not be handed to the dashboard."
 
 if [ "$action" = two-step-off ]; then
-  changes="totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL,
-           recovery_codes = '[]'::jsonb, sessions_valid_from = NOW()"
-  audit_action=two_step.reset
-  done_text="Two-step sign-in is off for '$login', and that login is signed out everywhere."
+  echo "Two-step sign-in is turned off for '$login', and that login is signed out everywhere."
 else
-  changes="sessions_valid_from = NOW()"
-  audit_action=sessions.end
-  done_text="'$login' is signed out everywhere."
+  echo "'$login' is signed out everywhere."
 fi
-
-sql -q <<SQL
-BEGIN;
-INSERT INTO _socket_metadata.dashboard_audit_log (actor_id, actor_email, actor_role, action, detail)
-SELECT NULL, 'server (reset-dashboard-login.sh)', 'Server', '$audit_action',
-       jsonb_build_object('target', CASE WHEN u.is_server_login THEN 'server login' ELSE u.email END)
-FROM _socket_metadata.dashboard_users u WHERE $where;
-UPDATE _socket_metadata.dashboard_users u SET $changes WHERE $where;
-COMMIT;
-SQL
-
-echo "$done_text"
-echo "The dashboard notices within a minute."
+echo "The dashboard does it with the next request it gets."

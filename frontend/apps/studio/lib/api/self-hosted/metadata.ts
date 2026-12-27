@@ -31,6 +31,7 @@ import { organizationData, projectData } from './platform-webhooks/events'
 import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { invalidateDirectory } from './team/directory-cache'
+import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
 import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import {
@@ -39,6 +40,7 @@ import {
   jsonField,
   readSecret,
   recordIsGenuine,
+  retireRecords,
   SERVER_KEYS_TABLE,
   signRecord,
   storeSecret,
@@ -561,6 +563,9 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS signature TEXT;
     ALTER TABLE _socket_metadata.compute_nodes ADD COLUMN IF NOT EXISTS signature TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.dashboard_users ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.organization_members ADD COLUMN IF NOT EXISTS signature TEXT;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS organization_signature TEXT;
     ALTER TABLE _socket_metadata.organization_invitations ADD COLUMN IF NOT EXISTS token_hash TEXT;
     CREATE INDEX IF NOT EXISTS organization_invitations_token_hash_idx
       ON _socket_metadata.organization_invitations (token_hash);
@@ -1223,17 +1228,19 @@ export async function resolveProjectRef(id: string): Promise<string> {
   if (cached && Date.now() - cached.at < (cached.ref ? 60_000 : 5_000)) return cached.ref ?? id
 
   await ensureMetadataSchema()
-  const { data, error } = await executeQuery<{ ref: string }>({
+  const { data, error } = await executeQuery<ProjectPlace>({
     query: `
-      SELECT ref FROM _socket_metadata.projects
+      SELECT ref, organization_id, slug, previous_slugs, organization_signature
+      FROM _socket_metadata.projects
       WHERE ref = $1 OR slug = $1 OR $1 = ANY(previous_slugs)
       ORDER BY (ref = $1) DESC, (slug = $1) DESC
-      LIMIT 1
+      LIMIT 20
     `,
     parameters: [id],
   })
   if (error) return id
-  const ref = data?.[0]?.ref ?? null
+  // Another project's name in a row that Socket did not write leads nowhere
+  const ref = data?.find((row) => row.ref === id || projectPlaceIsGenuine(row))?.ref ?? null
   if (projectRefCache.size > 5000) projectRefCache.clear()
   projectRefCache.set(id, { ref, at: Date.now() })
   return ref ?? id
@@ -1391,9 +1398,10 @@ export async function createSocketProject({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region,
-        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, branch_of, slug, services
+        db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, branch_of, slug, services,
+        organization_signature
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8, $9, $10::jsonb)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8, $9, $10::jsonb, $11)
       RETURNING ${PROJECT_COLUMNS}
     `,
     parameters: [
@@ -1407,6 +1415,7 @@ export async function createSocketProject({
       branchOf ?? null,
       projectSlug,
       offered.length ? JSON.stringify(services) : null,
+      signProjectPlace({ ref, organization_id: orgId, slug: projectSlug }),
     ],
   })
 
@@ -2048,10 +2057,25 @@ export async function updateSocketProject(
     if (problem) throw new InvalidProjectIdError(problem)
   }
 
+  const { data: places } = await executeQuery<ProjectPlace>({
+    query: `SELECT ref, organization_id, slug, previous_slugs, organization_signature
+            FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  const place = places?.[0]
+  if (place && !projectPlaceIsGenuine(place)) {
+    throw new Error(
+      "This project's record was changed outside Socket. Move the project to another organization and back with the server's own login, then change its ID."
+    )
+  }
+  const oldSlugs = new Set([...(place?.previous_slugs ?? []), place?.slug])
+  oldSlugs.delete(nextSlug)
+
   const { data, error } = await executeQuery<SocketProject>({
     query: `
       UPDATE _socket_metadata.projects p
       SET name = COALESCE($1, p.name),
+          organization_signature = $4,
           slug = $3::text,
           previous_slugs = ARRAY(
             SELECT DISTINCT old FROM unnest(array_append(p.previous_slugs, p.slug)) AS old
@@ -2066,7 +2090,17 @@ export async function updateSocketProject(
         )
       RETURNING ${PROJECT_COLUMNS}
     `,
-    parameters: [nextName, ref, nextSlug],
+    parameters: [
+      nextName,
+      ref,
+      nextSlug,
+      place &&
+        signProjectPlace({
+          ...place,
+          slug: nextSlug,
+          previous_slugs: [...oldSlugs].filter((old): old is string => !!old),
+        }),
+    ],
   })
 
   if (error) {
@@ -2077,6 +2111,7 @@ export async function updateSocketProject(
     if (nextSlug && (await isProjectIdTaken(nextSlug, ref))) throw new ProjectIdTakenError(wanted)
     throw new Error('Failed to update project')
   }
+  retireRecords([place?.organization_signature])
 
   const { project } = await openProjectRow(data[0])
   stackCache.delete(ref)
@@ -2143,32 +2178,6 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   return true
 }
 
-export async function getSocketOrganizationMembers(slug: string): Promise<SocketMember[]> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) return []
-
-  const { data, error } = await executeQuery<SocketMember>({
-    query: `
-      SELECT id, organization_id, primary_email, username, role_id,
-             coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-             mfa_enabled, gotrue_id, created_at
-      FROM _socket_metadata.organization_members
-      WHERE organization_id = $1
-      ORDER BY id ASC
-    `,
-    parameters: [org.id],
-  })
-
-  if (error || !data) {
-    console.error('Failed to query organization members:', error)
-    return []
-  }
-
-  return data
-}
-
 type InvitationTerms = Pick<
   SocketInvitation,
   'organization_id' | 'invited_email' | 'role_id' | 'role_scoped_projects'
@@ -2180,312 +2189,6 @@ export const invitationPurpose = (row: InvitationTerms) =>
 
 export const hashInvitationToken = (token: string) =>
   crypto.createHash('sha256').update(token).digest('hex')
-
-export async function getSocketOrganizationInvitations(slug: string): Promise<SocketInvitation[]> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) return []
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `
-      SELECT id, organization_id, invited_email, role_id,
-             coalesce(role_scoped_projects, '[]'::jsonb) as role_scoped_projects,
-             token, invited_at, expires_at, status
-      FROM _socket_metadata.organization_invitations
-      WHERE organization_id = $1 AND status = 'pending' AND expires_at > NOW()
-      ORDER BY id DESC
-    `,
-    parameters: [org.id],
-  })
-
-  if (error || !data) {
-    console.error('Failed to query organization invitations:', error)
-    return []
-  }
-
-  return data.flatMap((row) => {
-    const token = readSecret(row.token, invitationPurpose(row))
-    return token ? [{ ...row, token }] : []
-  })
-}
-
-export async function createSocketOrganizationInvitation(
-  slug: string,
-  email: string,
-  roleId: number,
-  roleScopedProjects: string[] = []
-): Promise<SocketInvitation> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const token = crypto.randomBytes(24).toString('hex')
-  const cleanEmail = email.trim().toLowerCase()
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `
-      INSERT INTO _socket_metadata.organization_invitations (
-        organization_id, invited_email, role_id, role_scoped_projects, token, token_hash
-      )
-      VALUES ($1, $2, $3, $4::jsonb, $5, $6)
-      RETURNING id, organization_id, invited_email, role_id, role_scoped_projects, token, invited_at, expires_at, status
-    `,
-    parameters: [
-      org.id,
-      cleanEmail,
-      roleId,
-      JSON.stringify(roleScopedProjects),
-      storeSecret(
-        token,
-        invitationPurpose({
-          organization_id: org.id,
-          invited_email: cleanEmail,
-          role_id: roleId,
-          role_scoped_projects: roleScopedProjects,
-        })
-      ),
-      hashInvitationToken(token),
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to create invitation')
-  }
-
-  await emitPlatformEvent({
-    type: 'organization.member_invited',
-    organizationIds: [org.id],
-    data: {
-      organization: organizationData(org),
-      member: { email: cleanEmail, role_id: Number(roleId) },
-    },
-  })
-  return { ...data[0], token }
-}
-
-export async function deleteSocketOrganizationInvitation(id: number): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.organization_invitations WHERE id = $1`,
-    parameters: [id],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete invitation')
-  }
-
-  return true
-}
-
-export async function deleteSocketOrganizationMember(
-  slug: string,
-  gotrueIdOrId: string | number
-): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
-
-  const { data: removed, error } = await executeQuery<{ primary_email: string; role_id: number }>({
-    query: `${
-      isNumeric
-        ? `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND id = $2`
-        : `DELETE FROM _socket_metadata.organization_members WHERE organization_id = $1 AND (gotrue_id = $2 OR primary_email = $2)`
-    } RETURNING primary_email, role_id`,
-    parameters: [org.id, gotrueIdOrId],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete member')
-  }
-  for (const member of removed ?? []) {
-    await emitPlatformEvent({
-      type: 'organization.member_removed',
-      organizationIds: [org.id],
-      data: {
-        organization: organizationData(org),
-        member: { email: member.primary_email, role_id: Number(member.role_id) },
-      },
-    })
-  }
-
-  return true
-}
-
-export async function updateSocketOrganizationMemberRole(
-  slug: string,
-  gotrueIdOrId: string | number,
-  roleId: number,
-  projectScopedRoles?: string[]
-): Promise<SocketMember> {
-  await ensureMetadataSchema()
-
-  const org = await getSocketOrganizationBySlug(slug)
-  if (!org) {
-    throw new Error('Organization not found')
-  }
-
-  const isNumeric = typeof gotrueIdOrId === 'number' || /^\d+$/.test(String(gotrueIdOrId))
-
-  const { data, error } = await executeQuery<SocketMember>({
-    query: isNumeric
-      ? `
-        UPDATE _socket_metadata.organization_members
-        SET role_id = $1,
-            project_scoped_roles = CASE WHEN $2::jsonb IS NOT NULL THEN $2::jsonb ELSE project_scoped_roles END
-        WHERE organization_id = $3 AND id = $4
-        RETURNING id, organization_id, primary_email, username, role_id,
-                  coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-                  mfa_enabled, gotrue_id, created_at
-      `
-      : `
-        UPDATE _socket_metadata.organization_members
-        SET role_id = $1,
-            project_scoped_roles = CASE WHEN $2::jsonb IS NOT NULL THEN $2::jsonb ELSE project_scoped_roles END
-        WHERE organization_id = $3 AND (gotrue_id = $4 OR primary_email = $4)
-        RETURNING id, organization_id, primary_email, username, role_id,
-                  coalesce(project_scoped_roles, '[]'::jsonb) as project_scoped_roles,
-                  mfa_enabled, gotrue_id, created_at
-      `,
-    parameters: [
-      roleId,
-      projectScopedRoles !== undefined ? JSON.stringify(projectScopedRoles) : null,
-      org.id,
-      gotrueIdOrId,
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to update member role')
-  }
-
-  return data[0]
-}
-
-export async function getSocketInvitationByToken(token: string) {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{
-    id: number
-    organization_id: number
-    organization_name: string
-    organization_slug: string
-    invited_email: string
-    role_id: number
-    role_scoped_projects: string[]
-    token: string
-    invited_at: string
-    expires_at: string
-    status: string
-  }>({
-    query: `
-      SELECT i.id, i.organization_id, o.name as organization_name, o.slug as organization_slug,
-             i.invited_email, i.role_id, i.token, i.invited_at, i.expires_at, i.status,
-             coalesce(i.role_scoped_projects, '[]'::jsonb) as role_scoped_projects
-      FROM _socket_metadata.organization_invitations i
-      JOIN _socket_metadata.organizations o ON o.id = i.organization_id
-      WHERE i.token_hash = $1 OR i.token = $2
-    `,
-    parameters: [hashInvitationToken(token), token],
-  })
-
-  if (
-    error ||
-    !data ||
-    data.length === 0 ||
-    readSecret(data[0].token, invitationPurpose(data[0])) !== token
-  ) {
-    return { token_does_not_exist: true }
-  }
-
-  const invite = data[0]
-  const isExpired = new Date(invite.expires_at) < new Date() || invite.status !== 'pending'
-  if (isExpired) {
-    return { expired_token: true }
-  }
-
-  const roleNames: Record<number, string> = {
-    1: 'Owner',
-    2: 'Administrator',
-    3: 'Developer',
-    4: 'Read-only',
-  }
-
-  return {
-    token_does_not_exist: false,
-    expired_token: false,
-    email_match: true,
-    organization_name: invite.organization_name,
-    organization_slug: invite.organization_slug,
-    role_name: roleNames[invite.role_id] || 'Developer',
-    invited_email: invite.invited_email,
-  }
-}
-
-export async function acceptSocketInvitation(token: string, userEmail?: string, userId?: string) {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<SocketInvitation>({
-    query: `SELECT * FROM _socket_metadata.organization_invitations WHERE token_hash = $1 OR token = $2`,
-    parameters: [hashInvitationToken(token), token],
-  })
-
-  if (
-    error ||
-    !data ||
-    data.length === 0 ||
-    readSecret(data[0].token, invitationPurpose(data[0])) !== token
-  ) {
-    throw new Error('Invitation not found')
-  }
-
-  const invite = data[0]
-  if (invite.status !== 'pending' || new Date(invite.expires_at) < new Date()) {
-    throw new Error('Invitation has expired or already been accepted')
-  }
-
-  const email = userEmail || invite.invited_email
-  const gotrueId = userId || `user-${Date.now()}`
-  const username = email.split('@')[0]
-  const projectRoles = invite.role_scoped_projects || []
-
-  // Add to members
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.organization_members (
-        organization_id, primary_email, username, role_id, gotrue_id, project_scoped_roles
-      )
-      VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-      ON CONFLICT (organization_id, primary_email)
-      DO UPDATE SET role_id = EXCLUDED.role_id, gotrue_id = EXCLUDED.gotrue_id, project_scoped_roles = EXCLUDED.project_scoped_roles
-    `,
-    parameters: [
-      invite.organization_id,
-      email,
-      username,
-      invite.role_id,
-      gotrueId,
-      JSON.stringify(projectRoles),
-    ],
-  })
-
-  // Mark invite as accepted
-  await executeQuery({
-    query: `UPDATE _socket_metadata.organization_invitations SET status = 'accepted' WHERE id = $1`,
-    parameters: [invite.id],
-  })
-
-  return { success: true }
-}
 
 export interface SocketUserProfile {
   id: number
@@ -2928,9 +2631,9 @@ export async function createSocketBranch({
     query: `
       INSERT INTO _socket_metadata.projects (
         ref, name, organization_id, cloud_provider, status, region, db_schema,
-        jwt_secret, anon_key, service_role_key
+        jwt_secret, anon_key, service_role_key, organization_signature
       )
-      VALUES ($1, $2, $3, $4, 'ACTIVE_HEALTHY', $5, $6, $7, $8, $9)
+      VALUES ($1, $2, $3, $4, 'ACTIVE_HEALTHY', $5, $6, $7, $8, $9, $10)
       ON CONFLICT (ref) DO UPDATE SET db_schema = $6
     `,
     parameters: [
@@ -2943,6 +2646,10 @@ export async function createSocketBranch({
       ...(['jwt_secret', 'anon_key', 'service_role_key'] as const).map((column) => {
         const value = parentProj?.[column]
         return value ? storeProjectSecret(childProjectRef, column, value) : null
+      }),
+      signProjectPlace({
+        ref: childProjectRef,
+        organization_id: parentProj?.organization_id || 1,
       }),
     ],
   })
