@@ -62,6 +62,19 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
+
+**Sign-in tokens, and ID tokens for apps** · **[image]**
+
+- **New: a project can sign the tokens of its users with a key pair** (ES256), next to its secret,
+  under Settings, JWT Keys, Sign-in tokens. Another server then checks a user's token with the
+  public address `/auth/v1/.well-known/jwks.json`, without a secret, and apps that use the project
+  as their login get the ID tokens of OpenID Connect. The `anon` and `service_role` keys stay with
+  the secret. Switching it on, making a new pair, off and end work like the steps for the secret,
+  and nobody is signed out. A project that does not switch it on is unchanged.
+- The data API, Storage, Realtime, the functions runtime and the AI service all check a user's
+  token with the key pair too, each taking the algorithm from the key and never from the token.
+  A third-party sign-in provider cannot publish a key under the project's own name.
+
 **Signing in to the dashboard after a restore** · **[image]**
 
 - **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since

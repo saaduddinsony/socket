@@ -20,6 +20,7 @@ const view: SigningView = {
   oldKeyUse: { anon: null, service: null, user: ago(1) },
   sqlWithOldKey: [],
   linksSafeSince: null,
+  signIns: { pair: null, past: [] },
 }
 
 describe('before the old keys end', () => {

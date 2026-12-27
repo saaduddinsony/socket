@@ -25,6 +25,7 @@ import { ensureServerKeys, recordsAreProtected } from '../server-keys'
 import { serviceConfigAvailable } from '../service-config'
 import { ensureLinkKey, getLinkKey } from '../storage-config'
 import { canWriteProjectKeys, NEEDS_UPDATE } from './files'
+import { endPastPairs, forgetPastPairs, learnPair, newKeyPair, stopPair, startPair } from './pairs'
 import { applyKeys, keepKeys, keysProblem } from './services'
 import {
   acceptedKeys,
@@ -52,7 +53,17 @@ import {
 } from './store'
 import { noteOldKeyUse, type OldKeyUse, readOldKeyUse, sqlWithKey } from './usage'
 
-export const SIGNING_ACTIONS = ['prepare', 'switch', 'retire', 'undo', 'replace'] as const
+export const SIGNING_ACTIONS = [
+  'prepare',
+  'switch',
+  'retire',
+  'undo',
+  'replace',
+  // The key pair for the tokens of people (pairs.ts): use one or a new one, stop, end past ones
+  'pair',
+  'pair_stop',
+  'pair_end',
+] as const
 export type SigningAction = (typeof SIGNING_ACTIONS)[number]
 
 export type SigningKeyView = {
@@ -83,6 +94,13 @@ export type SigningView = {
   sqlWithOldKey: string[]
   /** Links to files made since then go on working when the old key ends */
   linksSafeSince: string | null
+  /** What the tokens of people are signed with */
+  signIns: {
+    /** The pair that signs, or null when the secret does */
+    pair: { id: string; createdAt: string } | null
+    /** Earlier pairs whose tokens are still accepted */
+    past: { id: string; until: string }[]
+  }
 }
 
 const shared = globalThis as unknown as {
@@ -189,6 +207,15 @@ export async function getSigningView(): Promise<SigningView> {
     },
     sqlWithOldKey: ending ? await sqlWithKey(ending).catch(() => []) : [],
     linksSafeSince: (await getLinkKey()).createdAt,
+    signIns: signInsOf(signing),
+  }
+}
+
+function signInsOf(signing: Signing | undefined): SigningView['signIns'] {
+  const { pair, past = [] } = signing?.pairs ?? {}
+  return {
+    pair: pair ? { id: pair.publicKey.kid, createdAt: pair.createdAt } : null,
+    past: past.map(({ publicKey, until }) => ({ id: publicKey.kid, until })),
   }
 }
 
@@ -221,13 +248,13 @@ async function withStackOf<T>(ref: string, run: () => Promise<T>): Promise<T> {
 
 const markApplied = (ref: string) => keepSigning(ref, { ...storedSigning(ref)!, applied: true })
 
+/** The state of the project, also when nothing of it was ever changed. */
+const stateOf = (ref: string): Signing =>
+  readSigning(ref) ?? { step: 'settled', ...keysInUse(), changedAt: new Date().toISOString() }
+
 /** Brings the project's services from one state to the next, or back when one does not follow. */
 async function take(ref: string, next: Signing) {
-  const before: Signing = readSigning(ref) ?? {
-    step: 'settled',
-    ...keysInUse(),
-    changedAt: new Date().toISOString(),
-  }
+  const before = stateOf(ref)
   const accepted = acceptedKeys(next).map((key) => key.kid)
   const ended = acceptedKeys(before).find((key) => !accepted.includes(key.kid))
   await save(ref, next)
@@ -271,6 +298,19 @@ async function run(ref: string, action: SigningAction) {
       if (step !== 'switched') await take(ref, switchOver(signing()))
       return take(ref, retire(signing()))
     }
+    case 'pair': {
+      const before = stateOf(ref)
+      await take(ref, learnPair(before, newKeyPair()))
+      return take(ref, startPair(stateOf(ref))).catch(async (error) => {
+        // Not half of it: a pair that signs nothing is of no use to anyone
+        await take(ref, { ...before, changedAt: new Date().toISOString() }).catch(() => {})
+        throw error
+      })
+    }
+    case 'pair_stop':
+      return take(ref, stopPair(signing()))
+    case 'pair_end':
+      return take(ref, endPastPairs(signing()))
   }
 }
 
@@ -281,6 +321,9 @@ function check(ref: string, action: SigningAction) {
   if (action === 'switch') switchOver(signing)
   if (action === 'retire') retire(signing)
   if (action === 'undo') goBack(signing)
+  if (action === 'pair') learnPair(stateOf(ref), newKeyPair())
+  if (action === 'pair_stop') stopPair(signing)
+  if (action === 'pair_end') endPastPairs(signing)
 }
 
 /**
@@ -354,6 +397,9 @@ async function syncProject(ref: string) {
     await save(ref, forgotten)
     if (applied) markApplied(ref)
   }
+  // The services are told that a past pair has ended: that is a change of what they accept
+  const ended = forgetPastPairs(readSigning(ref)!)
+  if (ended) await save(ref, ended)
   await withStackOf(ref, async () => {
     if (isProjectStackPaused(ref)) return
     if (!storedSigning(ref)?.applied) {

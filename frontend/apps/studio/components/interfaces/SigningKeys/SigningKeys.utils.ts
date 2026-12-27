@@ -68,6 +68,42 @@ export const BUSY_TEXTS: Record<SigningAction, string> = {
   retire: 'Ending the old secret at every service…',
   undo: 'Going one step back at every service…',
   replace: 'Replacing the secret at every service…',
+  pair: 'Every service learns the new key pair, then Auth signs with it…',
+  pair_stop: 'Auth goes back to the secret…',
+  pair_end: 'Ending the earlier key pairs at every service…',
+}
+
+export type PairAction = Extract<SigningAction, `pair${string}`>
+
+/** What the dialog says before a change of the key pair. */
+export const PAIR_STEPS: Record<PairAction, { title: string; label: string; points: string[] }> = {
+  pair: {
+    title: 'Sign the tokens of people with a new key pair',
+    label: 'Use a new key pair',
+    points: [
+      'Tokens from before go on working until they run out. Nobody has to sign in again.',
+      'Your own server refuses the new tokens if it checks them with the secret. Let it use the address of the public keys first, or ask Auth who is signed in.',
+      'Services start again one after the other, a few seconds each.',
+    ],
+  },
+  pair_stop: {
+    title: 'Sign the tokens of people with the secret',
+    label: 'Sign with the secret',
+    points: [
+      'Tokens of the key pair are accepted for 7 more days, longer than any of them lives.',
+      'Apps that ask for an OpenID Connect ID token can no longer sign in with this project.',
+      'Services start again one after the other, a few seconds each.',
+    ],
+  },
+  pair_end: {
+    title: 'End the earlier key pairs now',
+    label: 'End them now',
+    points: [
+      'Do this when a private key may have got out. Otherwise they end by themselves.',
+      'People whose token was signed with one of them are refused until their app renews the session, which most apps do by themselves.',
+      'This cannot be undone.',
+    ],
+  },
 }
 
 export const USE_LABELS = { signs: 'Signs', accepted: 'Accepted', ended: 'Ended' } as const

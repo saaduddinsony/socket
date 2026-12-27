@@ -112,3 +112,73 @@ def test_a_damaged_file_opens_nothing(monkeypatch, tmp_path):
     monkeypatch.setenv("SOCKET_KEYS_FILE", str(path))
     with pytest.raises(ValueError):
         project_keys()
+
+
+def _ec_pair(kid: str):
+    """An EC P-256 private key and its public JWK, as Studio hands them over."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    private = ec.generate_private_key(ec.SECP256R1())
+    numbers = private.public_key().public_numbers()
+    b64 = lambda n: base64.urlsafe_b64encode(n.to_bytes(32, "big")).decode().rstrip("=")
+    return private, {"kid": kid, "x": b64(numbers.x), "y": b64(numbers.y)}
+
+
+def pair_token(private, kid: str, **claims) -> str:
+    return jwt.encode(
+        {"sub": USER, "aud": "authenticated", "exp": int(time.time()) + 60, **claims},
+        private,
+        algorithm="ES256",
+        headers={"kid": kid},
+    )
+
+
+def test_a_pair_signs_the_tokens_of_people(monkeypatch):
+    private, public = _ec_pair("socket-pair-abc")
+    monkeypatch.setenv("JWT_PUBLIC_KEYS", json.dumps([public]))
+    # A token the pair signed is accepted, and tokens of the secret go on working
+    assert decode_jwt(pair_token(private, "socket-pair-abc"))["sub"] == USER
+    assert decode_jwt(user_token(OLD))["sub"] == USER
+    assert decode_jwt(service_key(OLD))["is_service_role"] is True
+
+
+def test_a_pair_token_is_never_a_service_key(monkeypatch):
+    private, public = _ec_pair("socket-pair-abc")
+    monkeypatch.setenv("JWT_PUBLIC_KEYS", json.dumps([public]))
+    assert "is_service_role" not in decode_jwt(pair_token(private, "socket-pair-abc", role="service_role"))
+
+
+def test_the_algorithm_comes_from_the_key_not_the_token(monkeypatch):
+    private, public = _ec_pair("socket-pair-abc")
+    monkeypatch.setenv("JWT_PUBLIC_KEYS", json.dumps([public]))
+    # Another EC key, named like the project's: no public key matches its kid, so it is refused
+    other, _ = _ec_pair("socket-pair-abc")
+    refused(pair_token(other, "socket-pair-abc"))
+    # A pair token whose kid is unknown is refused
+    refused(pair_token(private, "socket-pair-zzz"))
+    # Without any public key, an ES256 token is refused (not checked against a secret)
+    monkeypatch.delenv("JWT_PUBLIC_KEYS", raising=False)
+    monkeypatch.setattr(module, "_read", None)
+    refused(pair_token(private, "socket-pair-abc"))
+
+
+def test_public_keys_come_from_the_file_too(monkeypatch, tmp_path):
+    private, public = _ec_pair("socket-pair-file")
+    path = tmp_path / "keys.json"
+    draft = path.with_suffix(".tmp")
+    draft.write_text(
+        json.dumps(
+            {
+                "serviceKey": service_key(OLD),
+                "acceptedSecrets": [OLD],
+                "acceptedServiceKeys": [service_key(OLD)],
+                "publicKeys": [public],
+            }
+        )
+    )
+    os.replace(draft, path)
+    monkeypatch.setattr(module, "_read", None)
+    monkeypatch.setenv("SOCKET_KEYS_FILE", str(path))
+    assert decode_jwt(pair_token(private, "socket-pair-file"))["sub"] == USER

@@ -15,6 +15,8 @@
 
 import crypto from 'node:crypto'
 
+import { acceptedPublicKeys, type Pairs, type PublicJwk } from './pairs'
+
 export type SigningKey = {
   /** The name of the key, in the header of every token it signs */
   kid: string
@@ -35,6 +37,8 @@ export type Signing = {
   other?: SigningKey
   /** No longer accepted, and kept for a while in case an app was forgotten */
   retired?: SigningKey & { retiredAt: string }
+  /** The key pairs for the tokens of people, when the project uses one */
+  pairs?: Pairs
   changedAt: string
 }
 
@@ -103,6 +107,10 @@ const refuse = (message: string): never => {
 
 const at = (now: Date) => now.toISOString()
 
+/** The steps of the secret leave the key pairs as they are. */
+const samePairs = (signing: object) =>
+  'pairs' in signing && signing.pairs ? { pairs: signing.pairs as Pairs } : {}
+
 /** Step 1: a new key is accepted next to the one in use. */
 export function prepare(
   signing: Signing | { current: SigningKey },
@@ -112,7 +120,13 @@ export function prepare(
   if ('step' in signing && signing.step !== 'settled') {
     refuse('A replacement of this secret is under way already. Finish it or undo it first.')
   }
-  return { step: 'prepared', current: signing.current, other: next, changedAt: at(now) }
+  return {
+    step: 'prepared',
+    current: signing.current,
+    other: next,
+    ...samePairs(signing),
+    changedAt: at(now),
+  }
 }
 
 /** Step 2: new tokens are signed with the new key. */
@@ -120,7 +134,13 @@ export function switchOver(signing: Signing | undefined, now = new Date()): Sign
   if (signing?.step !== 'prepared' || !signing.other) {
     return refuse('There is no new secret to switch to. Prepare one first.')
   }
-  return { step: 'switched', current: signing.other, other: signing.current, changedAt: at(now) }
+  return {
+    step: 'switched',
+    current: signing.other,
+    other: signing.current,
+    ...samePairs(signing),
+    changedAt: at(now),
+  }
 }
 
 /** Step 3: the old key ends. */
@@ -132,21 +152,23 @@ export function retire(signing: Signing | undefined, now = new Date()): Signing 
     step: 'settled',
     current: signing.current,
     retired: { ...signing.other, retiredAt: at(now) },
+    ...samePairs(signing),
     changedAt: at(now),
   }
 }
 
 /** One step back. From the end this accepts the retired key again, while it is kept. */
 export function goBack(signing: Signing | undefined, now = new Date()): Signing {
+  const rest = { ...samePairs(signing ?? {}), changedAt: at(now) }
   if (signing?.step === 'prepared') {
-    return { step: 'settled', current: signing.current, changedAt: at(now) }
+    return { step: 'settled', current: signing.current, ...rest }
   }
   if (signing?.step === 'switched' && signing.other) {
-    return { step: 'prepared', current: signing.other, other: signing.current, changedAt: at(now) }
+    return { step: 'prepared', current: signing.other, other: signing.current, ...rest }
   }
   if (signing?.step === 'settled' && signing.retired && !isForgotten(signing, now)) {
     const { retiredAt: _, ...other } = signing.retired
-    return { step: 'switched', current: signing.current, other, changedAt: at(now) }
+    return { step: 'switched', current: signing.current, other, ...rest }
   }
   return refuse('There is nothing to undo.')
 }
@@ -161,26 +183,36 @@ export function forgetRetired(signing: Signing, now = new Date()): Signing | nul
   return rest
 }
 
-export type Jwk = {
+type SecretJwk = {
   kty: 'oct'
   alg: 'HS256'
   use: 'sig'
   kid: string
   k: string
-  key_ops?: string[]
 }
 
-/** The accepted keys as services take them. `signs` marks the one that signs, for Auth. */
-export function keyList(signing: Signing, { signs = false } = {}): Jwk[] {
-  return acceptedKeys(signing).map((key) => ({
-    kty: 'oct',
-    alg: 'HS256',
-    use: 'sig',
-    kid: key.kid,
-    k: Buffer.from(key.secret).toString('base64url'),
-    ...(signs
-      ? { key_ops: key.kid === signing.current.kid ? ['sign', 'verify'] : ['verify'] }
-      : {}),
+const secretJwk = (key: SigningKey): SecretJwk => ({
+  kty: 'oct',
+  alg: 'HS256',
+  use: 'sig',
+  kid: key.kid,
+  k: Buffer.from(key.secret).toString('base64url'),
+})
+
+/** Every accepted key, as the services take them that only check tokens. */
+export const keyList = (signing: Signing): (SecretJwk | PublicJwk)[] => [
+  ...acceptedKeys(signing).map(secretJwk),
+  ...acceptedPublicKeys(signing),
+]
+
+/** The same for Auth, which signs: with the pair when there is one. Nobody else may get this. */
+export function keyListForAuth(signing: Signing) {
+  const pair = signing.pairs?.pair
+  const signs = pair?.publicKey.kid ?? signing.current.kid
+  return keyList(signing).map((key) => ({
+    ...key,
+    ...(pair && key.kid === signs ? { d: pair.privatePart } : {}),
+    key_ops: key.kid === signs ? ['sign', 'verify'] : ['verify'],
   }))
 }
 
@@ -195,7 +227,8 @@ export function signingForHelper(signing: Signing | undefined) {
     plainSecret: plainSecret(signing),
     acceptedSecrets: accepted.map((key) => key.secret),
     acceptedServiceKeys: accepted.map((key) => key.serviceKey),
-    keys: keyList(signing),
+    keys: accepted.map(secretJwk),
+    publicKeys: acceptedPublicKeys(signing),
   }
 }
 
