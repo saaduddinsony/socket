@@ -34,11 +34,15 @@ const backups = vi.hoisted(() => ({
   copyBackupInto: step('fill', undefined),
   deleteBackup: step('delete backup', undefined),
 }))
-vi.mock('./backups', () => backups)
+vi.mock('./backups', () => ({ ...backups, whenFree: (start: () => unknown) => start() }))
 vi.mock('./auth-config', () => ({ copyAuthConfig: step('auth', true) }))
 vi.mock('./branching/branches', () => ({ foreignSchemas: async () => ['project_old', 'ai'] }))
 const functions = vi.hoisted(() => ({ copyFunctions: vi.fn(async () => {}) }))
 vi.mock('./functions/store', () => functions)
+const place = vi.hoisted(() => ({
+  getStorageLocation: vi.fn(async (): Promise<any> => ({ available: false })),
+}))
+vi.mock('./storage-place', () => place)
 vi.mock('./project-settings', () => ({
   getProjectSetting: async () => ({ max_rows: 5 }),
   setProjectSetting: step('settings', undefined),
@@ -173,6 +177,19 @@ describe('copying a project', () => {
     await refuses({}, 'not set up')
     await expect(startProjectCopy({ ref: shop.ref, name: '  ' })).rejects.toThrow('needs a name')
     await expect(startProjectCopy({ ref: 'nowhere', name: 'x' })).rejects.toThrow('does not exist')
+    expect(metadata.createSocketProject).not.toHaveBeenCalled()
+  })
+
+  it('does not copy the default project without its files', async () => {
+    const copy = () => startProjectCopy({ ref: 'default', name: 'Trial' })
+    place.getStorageLocation.mockResolvedValueOnce({ available: true, job: {}, s3: {} })
+    await expect(copy()).rejects.toThrow('in an S3 bucket')
+    place.getStorageLocation.mockResolvedValueOnce({
+      available: true,
+      job: { state: 'running' },
+      s3: null,
+    })
+    await expect(copy()).rejects.toThrow('are being moved')
     expect(metadata.createSocketProject).not.toHaveBeenCalled()
   })
 
