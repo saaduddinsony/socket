@@ -125,6 +125,11 @@ final class Api
             throw new Fail(404, 'PGRST205', "Could not find the table '{$schema}.{$path}' in the schema cache", hint: $this->guess($schema, $path));
         }
 
+        if ($schema === 'storage' && ! in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+            // A row written by hand could name the contents of somebody else's file
+            throw new Fail(403, '42501', 'Files and buckets are changed through the Storage API');
+        }
+
         return match ($method) {
             'GET', 'HEAD' => $this->read($table),
             'POST', 'PUT' => $this->insert($table),

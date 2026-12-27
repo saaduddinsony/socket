@@ -156,7 +156,6 @@ create table storage.buckets (
   updated_at timestamptz not null default now()
 );
 
--- Every version of a file is a row. The one an app sees has current = true.
 create table storage.objects (
   id uuid primary key default gen_random_uuid(),
   bucket_id varchar(255) not null references storage.buckets (id),
@@ -167,15 +166,33 @@ create table storage.objects (
   version uuid not null default gen_random_uuid(),
   metadata jsonb,
   user_metadata jsonb,
-  current boolean default true,
-  is_delete_marker boolean not null default false,
   place varchar(20) not null default 'disk',
-  archived_at timestamptz,
   last_accessed_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint objects_current unique (bucket_id, name_hash, current)
+  constraint objects_name unique (bucket_id, name_hash)
 );
+create index objects_prefix on storage.objects (bucket_id, name);
+
+-- What a file was before it was replaced or deleted, in a bucket that keeps old versions
+create table storage.object_versions (
+  id uuid primary key default gen_random_uuid(),
+  object_id uuid,
+  bucket_id varchar(255) not null references storage.buckets (id),
+  name text not null,
+  name_hash varchar(64) not null,
+  owner_id text,
+  version uuid not null,
+  metadata jsonb,
+  user_metadata jsonb,
+  is_delete_marker boolean not null default false,
+  place varchar(20) not null default 'disk',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived_at timestamptz
+);
+create index object_versions_name on storage.object_versions (bucket_id, name_hash);
+create index object_versions_archived on storage.object_versions (archived_at);
 
 create table storage.uploads (
   id uuid primary key,
@@ -321,3 +338,8 @@ create table socket.logs (
 );
 create index logs_created_at on socket.logs (created_at);
 create index logs_service on socket.logs (service, id);
+
+-- The policies of an app decide what these show. Without one they are closed.
+grant select, insert, update, delete on storage.objects to anon, authenticated;
+grant select, insert, update, delete on storage.buckets to anon, authenticated;
+grant select, insert on realtime.messages to anon, authenticated;

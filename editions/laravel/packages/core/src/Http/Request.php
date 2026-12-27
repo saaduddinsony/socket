@@ -14,6 +14,7 @@ final class Request
      * @param  string  $query  as sent, because PHP changes dots in names
      * @param  array<string,string>  $headers  names in small letters
      * @param  resource|string|null  $input
+     * @param  ?array{fields:array<string,string>,files:list<array{path:string,type:string,name:string,size:int,error:int}>}  $form  a form that PHP has read already
      */
     public function __construct(
         public readonly string $method,
@@ -22,12 +23,13 @@ final class Request
         public readonly array $headers = [],
         private mixed $input = null,
         public readonly string $ip = '',
+        public readonly ?array $form = null,
     ) {}
 
     /** The same request, seen from below a part of its path */
     public function below(int $length): self
     {
-        return new self($this->method, substr($this->path, $length) ?: '/', $this->query, $this->headers, $this->input, $this->ip);
+        return new self($this->method, substr($this->path, $length) ?: '/', $this->query, $this->headers, $this->input, $this->ip, $this->form);
     }
 
     public function header(string $name, string $default = ''): string
