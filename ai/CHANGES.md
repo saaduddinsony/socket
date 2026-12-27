@@ -19,6 +19,7 @@ New:
   the caller of the run, and keeps what a program wrote in the private bucket `agent-files`, or in
   `agent-files-private` when the project has a public one with the first name.
 - An agent asks a person before every program, unless `ask_first` is `false` on the tool.
+- An agent's query reaches Postgres as it was written, with its colons and percent signs.
 
 Different from before:
 

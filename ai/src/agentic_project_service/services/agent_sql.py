@@ -876,6 +876,8 @@ def agent_transaction(
     with slot, _engine(login).connect() as conn, conn.begin():
         if read_only:
             conn.execute(text("SET TRANSACTION READ ONLY"))
+        # The same string syntax in every database
+        conn.execute(text("SET LOCAL standard_conforming_strings = on"))
         conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
         conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
         if caller.is_end_user:
@@ -999,4 +1001,6 @@ def run_query(
     parsed = parse_select(sql)
     with agent_transaction(caller, agent_id, list(schemas_config), read_only=True) as conn:
         _check_references(conn, parsed, schemas_config)
-        return [dict(row._mapping) for row in conn.execute(text(sql))]
+        # As it was written: text() would rewrite colons in it.
+        rows = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+        return [dict(row._mapping) for row in rows]

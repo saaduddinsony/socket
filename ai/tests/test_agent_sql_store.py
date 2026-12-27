@@ -354,6 +354,15 @@ class TestEndUserRuns:
         with pytest.raises(Exception, match="read-only"):
             _raw(_user(USER_A), agent_id, "SELECT nextval('agent_sql_notes_id_seq')")
 
+    def test_colons_and_percent_signs_reach_postgres_as_written(self, agent_id):
+        rows = _query(
+            _user(USER_A),
+            agent_id,
+            r"SELECT ':a \:b 50%s'::text AS x, 7 % 4 AS y",
+            ["agent_sql_notes"],
+        )
+        assert rows == [{"x": r":a \:b 50%s", "y": 3}]
+
     def test_statement_and_lock_timeouts_are_set(self, agent_id):
         rows = _raw(
             _user(USER_A),
