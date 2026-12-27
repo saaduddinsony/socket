@@ -255,11 +255,13 @@ services:
       - |
         set -eu
         tries=0
-        until version=$$(psql -X -Atc "select case when to_regclass('ai.alembic_version') is null then '' else coalesce((select version_num from ai.alembic_version limit 1), '') end"); do
+        until made=$$(psql -X -Atc "select to_regclass('ai.alembic_version') is not null"); do
           tries=$$((tries + 1))
           if [ "$$tries" -ge 60 ]; then echo "ai-backup: the database did not answer"; exit 1; fi
           sleep 3
         done
+        version=
+        if [ "$$made" = t ]; then version=$$(psql -X -Atc "select version_num from ai.alembic_version limit 1"); fi
         if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
         # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
         psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
