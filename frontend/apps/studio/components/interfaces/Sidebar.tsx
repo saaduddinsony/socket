@@ -287,12 +287,16 @@ const ProjectLinks = () => {
           />
         ))}
       </SidebarGroup>
-      <Separator className="w-[calc(100%-1rem)] mx-auto" />
-      <SidebarGroup className="gap-0.5">
-        {aiRoutes.map((route) => (
-          <SideBarNavLink key={route.key} route={route} active={isAISection(activeRoute)} />
-        ))}
-      </SidebarGroup>
+      {aiRoutes.length > 0 && (
+        <>
+          <Separator className="w-[calc(100%-1rem)] mx-auto" />
+          <SidebarGroup className="gap-0.5">
+            {aiRoutes.map((route) => (
+              <SideBarNavLink key={route.key} route={route} active={isAISection(activeRoute)} />
+            ))}
+          </SidebarGroup>
+        </>
+      )}
       <Separator className="w-[calc(100%-1rem)] mx-auto" />
       <SidebarGroup className="gap-0.5">
         {productRoutes.map((route, i) => (

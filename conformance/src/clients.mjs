@@ -3,7 +3,23 @@ import { createClient } from '@supabase/supabase-js'
 
 import { anonKey, serviceKey, url } from './env.mjs'
 
-const options = { auth: { persistSession: false, autoRefreshToken: false } }
+/**
+ * An install that keeps no WebSocket open serves an add-on for supabase-js, which its apps use
+ * for Realtime. The tests use it as an app would. SOCKET_REALTIME_NATIVE=1 leaves it out.
+ */
+async function realtimeAddOn() {
+  if (process.env.SOCKET_REALTIME_NATIVE) return {}
+  const response = await fetch(`${url}/realtime/v1/client.js`).catch(() => null)
+  if (!response?.ok || !/javascript/.test(response.headers.get('content-type') ?? '')) return {}
+  const code = Buffer.from(await response.text()).toString('base64')
+  const { SocketTransport } = await import(`data:text/javascript;base64,${code}`)
+  return { realtime: { transport: SocketTransport } }
+}
+
+const options = {
+  auth: { persistSession: false, autoRefreshToken: false },
+  ...(await realtimeAddOn()),
+}
 
 /** A client as a visitor's browser would make it. Each call is a separate session. */
 export const anonClient = () => createClient(url, anonKey, options)

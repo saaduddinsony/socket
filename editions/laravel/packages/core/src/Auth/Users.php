@@ -1,0 +1,270 @@
+<?php
+
+namespace Socket\Core\Auth;
+
+use Socket\Core\Data\Own;
+use Socket\Core\Db\DbError;
+use Socket\Core\Fail;
+use Socket\Core\Project;
+use Socket\Core\Support\Json;
+use Socket\Core\Support\Time;
+use Socket\Core\Support\Uuid;
+
+/** The people who can sign in, their identities, and how the API shows them. */
+final class Users
+{
+    private Own $own;
+
+    public function __construct(private Project $project, private Settings $settings)
+    {
+        $this->own = new Own($project);
+    }
+
+    public static function email(mixed $value): string
+    {
+        $email = is_string($value) ? mb_strtolower(trim($value)) : '';
+        if ($email === '') {
+            throw new Fail(400, 'validation_failed', 'An email address is required');
+        }
+        if (strlen($email) > 255 || ! filter_var($email, FILTER_VALIDATE_EMAIL, FILTER_FLAG_EMAIL_UNICODE)) {
+            throw new Fail(400, 'validation_failed', 'Unable to validate email address: invalid format');
+        }
+
+        return $email;
+    }
+
+    public static function phone(mixed $value): string
+    {
+        $phone = ltrim(preg_replace('/[\s()-]/', '', is_scalar($value) ? (string) $value : ''), '+');
+        if (! preg_match('/^[1-9]\d{6,14}$/', $phone)) {
+            throw new Fail(400, 'validation_failed', 'Invalid phone number format (E.164 required)');
+        }
+
+        return $phone;
+    }
+
+    public function checkPassword(mixed $password): string
+    {
+        if (! is_string($password) || $password === '') {
+            throw new Fail(422, 'validation_failed', 'Signup requires a valid password');
+        }
+        $least = max(6, $this->settings->number('PASSWORD_MIN_LENGTH'));
+        if (mb_strlen($password) < $least) {
+            throw new Fail(422, 'weak_password', "Password should be at least {$least} characters.");
+        }
+        // bcrypt reads no further than this
+        if (strlen($password) > 72) {
+            throw new Fail(422, 'validation_failed', 'Password cannot be longer than 72 characters');
+        }
+        foreach (explode(':', (string) $this->settings->get('PASSWORD_REQUIRED_CHARACTERS')) as $set) {
+            if ($set !== '' && strpbrk($password, $set) === false) {
+                throw new Fail(422, 'weak_password', 'Password should contain at least one character of each kind: '.str_replace(':', ', ', (string) $this->settings->get('PASSWORD_REQUIRED_CHARACTERS')));
+            }
+        }
+        if ($this->settings->on('PASSWORD_HIBP_ENABLED')) {
+            // Only the first five digits of the hash leave this server
+            $hash = strtoupper(sha1($password));
+            $answer = \Socket\Core\Support\Net::request('GET', 'https://api.pwnedpasswords.com/range/'.substr($hash, 0, 5), ['add-padding' => 'true'], null, 3000);
+            if ($answer['status'] === 200 && preg_match('/^'.substr($hash, 5).':(?!0\b)/m', $answer['body'])) {
+                throw new Fail(422, 'weak_password', 'Password is known to be weak and easy to guess, please choose a different one.');
+            }
+        }
+
+        return $password;
+    }
+
+    public static function hash(string $password): string
+    {
+        return password_hash($password, PASSWORD_BCRYPT, ['cost' => 10]);
+    }
+
+    public function find(string $id): ?array
+    {
+        $id = Uuid::normal($id);
+
+        return $id === null ? null : $this->own->one('auth.users', ['id' => $id]);
+    }
+
+    public function byEmail(string $email): ?array
+    {
+        return $this->own->one('auth.users', ['email' => $email]);
+    }
+
+    public function byPhone(string $phone): ?array
+    {
+        return $this->own->one('auth.users', ['phone' => $phone]);
+    }
+
+    /**
+     * Makes a user, with an identity for each way they sign in.
+     *
+     * @param  array<string,mixed>  $row
+     * @param  list<array{provider:string,id:string,data:array}>  $identities
+     */
+    public function create(array $row, array $identities): array
+    {
+        $now = Time::now();
+        $providers = array_column($identities, 'provider');
+        $row += [
+            'id' => Uuid::v4(), 'instance_id' => Uuid::NIL, 'aud' => 'authenticated', 'role' => 'authenticated', 'email' => null, 'phone' => null,
+            'raw_app_meta_data' => [], 'raw_user_meta_data' => new \stdClass, 'is_anonymous' => false, 'created_at' => $now, 'updated_at' => $now,
+        ];
+        $app = self::plain($row['raw_app_meta_data']);
+        if ($providers !== []) {
+            $app += ['provider' => $providers[0], 'providers' => $providers];
+        }
+        $row['raw_app_meta_data'] = Json::encode((object) $app);
+        $row['raw_user_meta_data'] = is_string($row['raw_user_meta_data']) ? $row['raw_user_meta_data'] : Json::encode((object) self::plain($row['raw_user_meta_data']));
+        $this->beforeCreated($row);
+        try {
+            return $this->project->db->transaction(function () use ($row, $identities) {
+                $this->own->insert('auth.users', $row);
+                foreach ($identities as $identity) {
+                    $this->addIdentity($row['id'], $identity);
+                }
+
+                return $this->find($row['id']);
+            });
+        } catch (DbError $error) {
+            if ($error->sqlstate === '23505' && $this->isTaken($row)) {
+                throw new Fail(422, $row['email'] !== null && $this->byEmail($row['email']) ? 'email_exists' : 'phone_exists', 'A user with this email address has already been registered');
+            }
+            // A trigger of the app's own made this fail. The owner has to see why.
+            $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
+            throw new Fail(500, 'unexpected_failure', 'Database error saving new user');
+        } catch (\Socket\Core\Sql\SqlError $error) {
+            $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
+            throw new Fail(500, 'unexpected_failure', 'Database error saving new user');
+        }
+    }
+
+    private function isTaken(array $row): bool
+    {
+        return ($row['email'] !== null && $this->byEmail($row['email']) !== null) || ($row['phone'] !== null && $this->byPhone($row['phone']) !== null) || $this->find($row['id']) !== null;
+    }
+
+    private function beforeCreated(array $row): void
+    {
+        if (! $this->settings->on('HOOK_BEFORE_USER_CREATED_ENABLED')) {
+            return;
+        }
+        $answer = (new Hook($this->project))->call((string) $this->settings->get('HOOK_BEFORE_USER_CREATED_URI'), [
+            'metadata' => ['name' => 'before-user-created', 'uuid' => Uuid::v4(), 'time' => Time::zulu(Time::now())],
+            'user' => $this->show($row, []),
+        ], (string) $this->settings->get('HOOK_BEFORE_USER_CREATED_SECRETS'));
+        if (isset($answer['error'])) {
+            throw new Fail((int) ($answer['error']['http_code'] ?? 400), 'hook_error', (string) ($answer['error']['message'] ?? 'Signup is not allowed'));
+        }
+    }
+
+    /** @param array{provider:string,id:string,data:array} $identity */
+    public function addIdentity(string $userId, array $identity): void
+    {
+        $this->own->insert('auth.identities', [
+            'id' => Uuid::v4(), 'provider_id' => $identity['id'], 'user_id' => $userId, 'provider' => $identity['provider'],
+            'identity_data' => Json::encode((object) $identity['data']), 'email' => isset($identity['data']['email']) ? mb_strtolower((string) $identity['data']['email']) : null,
+            'last_sign_in_at' => Time::now(),
+        ]);
+    }
+
+    public static function emailIdentity(string $userId, string $email, bool $verified = false): array
+    {
+        return ['provider' => 'email', 'id' => $userId, 'data' => ['sub' => $userId, 'email' => $email, 'email_verified' => $verified, 'phone_verified' => false]];
+    }
+
+    public function update(string $id, array $set): array
+    {
+        $this->own->update('auth.users', ['id' => $id], $set + ['updated_at' => Time::now()]);
+
+        return $this->find($id) ?? throw new Fail(404, 'user_not_found', 'User not found');
+    }
+
+    /** Metadata: what is given is put over what is there, and null takes a name away */
+    public static function merge(?string $there, mixed $given): string
+    {
+        $now = self::plain(Json::decode($there ?? '{}'));
+        foreach (self::plain($given) as $name => $value) {
+            if ($value === null) {
+                unset($now[$name]);
+            } else {
+                $now[$name] = $value;
+            }
+        }
+
+        return Json::encode((object) $now);
+    }
+
+    /** The names and values of an object, whichever way it was decoded */
+    public static function plain(mixed $value): array
+    {
+        return match (true) {
+            $value instanceof \Socket\Core\Support\JsonObject => $value->fields,
+            $value instanceof \stdClass => get_object_vars($value),
+            is_array($value) => $value,
+            default => [],
+        };
+    }
+
+    public function delete(string $id): void
+    {
+        if ($this->own->delete('auth.users', ['id' => $id]) === 0) {
+            throw new Fail(404, 'user_not_found', 'User not found');
+        }
+    }
+
+    public function identities(string $userId): array
+    {
+        return $this->own->all('auth.identities', ['user_id' => $userId], 'created_at');
+    }
+
+    public function factors(string $userId): array
+    {
+        return $this->own->all('auth.mfa_factors', ['user_id' => $userId], 'created_at');
+    }
+
+    public static function isBanned(array $user): bool
+    {
+        return $user['banned_until'] !== null && Time::unix($user['banned_until']) > time();
+    }
+
+    /** A user as the API gives it */
+    public function show(array $user, ?array $identities = null, ?array $factors = null): array
+    {
+        $time = fn (string $name) => Time::zulu($user[$name] ?? null);
+        $identities ??= $this->identities($user['id']);
+        $factors ??= $this->factors($user['id']);
+        $shown = [
+            'id' => $user['id'], 'aud' => $user['aud'], 'role' => $user['role'], 'email' => $user['email'] ?? '',
+            'email_confirmed_at' => $time('email_confirmed_at'), 'invited_at' => $time('invited_at'), 'phone' => $user['phone'] ?? '',
+            'phone_confirmed_at' => $time('phone_confirmed_at'), 'confirmation_sent_at' => $time('confirmation_sent_at'),
+            'confirmed_at' => $time('email_confirmed_at') ?? $time('phone_confirmed_at'), 'recovery_sent_at' => $time('recovery_sent_at'),
+            'new_email' => ($user['new_email'] ?? '') ?: null, 'email_change_sent_at' => $time('email_change_sent_at'),
+            'new_phone' => ($user['new_phone'] ?? '') ?: null, 'last_sign_in_at' => $time('last_sign_in_at'),
+            'app_metadata' => Json::decode($user['raw_app_meta_data']), 'user_metadata' => Json::decode($user['raw_user_meta_data']),
+            'factors' => $factors === [] ? null : array_map(Mfa::show(...), $factors),
+            'identities' => array_map(self::showIdentity(...), $identities),
+            'created_at' => $time('created_at'), 'updated_at' => $time('updated_at'), 'banned_until' => $time('banned_until'), 'deleted_at' => $time('deleted_at'),
+        ];
+
+        return array_filter($shown, fn ($value) => $value !== null) + ['is_anonymous' => (bool) ($user['is_anonymous'] ?? false)];
+    }
+
+    public static function showIdentity(array $identity): array
+    {
+        return array_filter([
+            'identity_id' => $identity['id'], 'id' => $identity['provider_id'], 'user_id' => $identity['user_id'], 'identity_data' => Json::decode($identity['identity_data']),
+            'provider' => $identity['provider'], 'last_sign_in_at' => Time::zulu($identity['last_sign_in_at']), 'created_at' => Time::zulu($identity['created_at']),
+            'updated_at' => Time::zulu($identity['updated_at']), 'email' => $identity['email'],
+        ], fn ($value) => $value !== null);
+    }
+
+    /** Writes down who did what, for the dashboard's list */
+    public function audit(string $action, ?array $user, string $ip, array $more = []): void
+    {
+        $this->own->insert('auth.audit_log_entries', [
+            'id' => Uuid::v4(), 'ip_address' => substr($ip, 0, 64), 'created_at' => Time::now(),
+            'payload' => Json::encode(['action' => $action, 'actor_id' => $user['id'] ?? Uuid::NIL, 'actor_username' => $user['email'] ?? $user['phone'] ?? '', 'actor_via_sso' => false,
+                'log_type' => str_contains($action, 'token') ? 'token' : (str_starts_with($action, 'user_') ? 'user' : 'account'), 'timestamp' => gmdate('Y-m-d\TH:i:s\Z')] + ($more === [] ? [] : ['traits' => $more])),
+        ]);
+    }
+}

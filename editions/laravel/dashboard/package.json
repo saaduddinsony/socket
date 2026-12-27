@@ -1,0 +1,11 @@
+{
+  "name": "socket-dashboard-files",
+  "private": true,
+  "description": "What the build of the static dashboard adds to it",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "esbuild": "0.25.12",
+    "zod": "3.25.76"
+  }
+}

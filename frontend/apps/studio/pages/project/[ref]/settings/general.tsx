@@ -17,6 +17,7 @@ import { MoveProjectPanel } from '@/components/interfaces/Settings/General/Trans
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import type { NextPageWithLayout } from '@/types'
 
 const ProjectSettings: NextPageWithLayout = () => {
@@ -38,11 +39,16 @@ const ProjectSettings: NextPageWithLayout = () => {
       </PageHeader>
       <PageContainer size="small">
         <General />
-        <ProjectServicesPanel />
-        {!isBranch && <CustomDomainPanel />}
-        <PauseStackProjectPanel />
-        {!isBranch && <CopyProjectPanel />}
-        {!isBranch && <MoveProjectPanel />}
+        {/* These are about containers and proxies, which the edition for shared hosting has none of */}
+        {!IS_PHP_EDITION && (
+          <>
+            <ProjectServicesPanel />
+            {!isBranch && <CustomDomainPanel />}
+            <PauseStackProjectPanel />
+            {!isBranch && <CopyProjectPanel />}
+            {!isBranch && <MoveProjectPanel />}
+          </>
+        )}
         {!isBranch && <DeleteProjectPanel />}
       </PageContainer>
     </>

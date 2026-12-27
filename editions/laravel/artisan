@@ -1,0 +1,20 @@
+#!/usr/bin/env php
+<?php
+
+use App\Socket\Install;
+use App\Socket\NotWritable;
+use Symfony\Component\Console\Input\ArgvInput;
+
+define('LARAVEL_START', microtime(true));
+
+require __DIR__.'/vendor/autoload.php';
+
+$_SERVER['DOCUMENT_ROOT'] ??= '';
+try {
+    Install::boot(__DIR__, basename(__DIR__) === 'system' ? dirname(__DIR__) : __DIR__.'/public');
+} catch (NotWritable $error) {
+    fwrite(STDERR, $error->getMessage()."\n");
+    exit(1);
+}
+
+exit((require __DIR__.'/bootstrap/app.php')->handleCommand(new ArgvInput));

@@ -128,6 +128,10 @@ Access the **Socket Studio Dashboard** at:
 
 Log in using the `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in your `.env`.
 
+### 🏠 Option C: Shared Hosting (cPanel, 20i, Plesk)
+
+No server of your own? The PHP edition runs on ordinary web hosting with PHP 8.3 and a MySQL, MariaDB or Postgres database: upload one zip and follow the setup page. See [Socket on shared hosting](docs/shared-hosting.md).
+
 ---
 
 ### 📦 Option C: Deploy with Dokploy & Coolify

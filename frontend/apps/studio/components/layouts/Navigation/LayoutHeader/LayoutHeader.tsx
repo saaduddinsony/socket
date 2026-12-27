@@ -35,6 +35,7 @@ import { HelpButton } from '@/components/ui/HelpPanel/HelpButton'
 import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { IS_PLATFORM } from '@/lib/constants'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const LayoutHeaderDivider = ({ className, ...props }: React.HTMLProps<HTMLSpanElement>) => (
   <span className={cn('text-border-stronger pr-2', className)} {...props}>
@@ -146,8 +147,12 @@ export const LayoutHeader = ({
                   >
                     <LayoutHeaderDivider />
                     <ProjectDropdown />
-                    <LayoutHeaderDivider />
-                    <BranchDropdown />
+                    {!IS_PHP_EDITION && (
+                      <>
+                        <LayoutHeaderDivider />
+                        <BranchDropdown />
+                      </>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -200,7 +205,7 @@ export const LayoutHeader = ({
             <HelpButton />
             {projectRef && <AdvisorButton projectRef={projectRef} />}
             {projectRef && <InlineEditorButton />}
-            {projectRef && <ProjectCopilotButton />}
+            {projectRef && !IS_PHP_EDITION && <ProjectCopilotButton />}
             <CreditBar />
             <HeaderPlanUpgradeButton />
             <ThemeToggle />

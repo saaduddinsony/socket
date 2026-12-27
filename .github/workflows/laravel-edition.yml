@@ -1,0 +1,66 @@
+name: PHP edition
+
+# Installs the edition for shared hosting on each database it supports, attacks it, and runs the
+# conformance suite against it.
+on:
+  pull_request:
+    paths: ['editions/laravel/**', 'conformance/**', '.github/workflows/laravel-edition.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  edition:
+    name: ${{ matrix.name }} on ${{ matrix.runner == 'ubuntu-latest' && 'x86' || 'ARM' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        name: [MariaDB 10.6, MySQL 8.0, Postgres 16]
+        include:
+          - { name: MariaDB 10.6, image: 'mariadb:10.6', port: 3306, url: 'mysql://root:root@127.0.0.1:3306/socket_test' }
+          - { name: MySQL 8.0, image: 'mysql:8.0', port: 3306, url: 'mysql://root:root@127.0.0.1:3306/socket_test' }
+          - { name: Postgres 16, image: 'postgres:16', port: 5432, url: 'postgres://app:app@127.0.0.1:5432/socket_test' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, pdo_pgsql, mbstring, curl, gd, openssl
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Start the database
+        run: |
+          docker run -d --name db -p ${{ matrix.port }}:${{ matrix.port }} -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=socket_test -e POSTGRES_PASSWORD=root ${{ matrix.image }}
+          for n in $(seq 60); do
+            case '${{ matrix.image }}' in
+              postgres*) docker exec db psql -U postgres -c 'select 1' >/dev/null 2>&1 && break ;;
+              *) docker exec db sh -c 'mysql -h127.0.0.1 -uroot -proot -e "use socket_test" 2>/dev/null || mariadb -h127.0.0.1 -uroot -proot -e "use socket_test"' >/dev/null 2>&1 && break ;;
+            esac
+            sleep 2
+          done
+          # An ordinary user, as a shared host gives one
+          case '${{ matrix.image }}' in postgres*) docker exec db psql -U postgres -c "create role app login password 'app'" -c 'create database socket_test owner app' ;; esac
+
+      - name: Install the PHP packages
+        run: composer install --no-interaction --no-progress --working-dir=editions/laravel
+
+      - name: Attack an install
+        env:
+          SOCKET_TEST_DB: ${{ matrix.url }}
+        run: node --test --test-concurrency=1 editions/laravel/tests/live/*.test.mjs
+
+      - name: Conformance
+        env:
+          SOCKET_TEST_DB: ${{ matrix.url }}
+        run: |
+          npm install --global pnpm@10
+          (cd conformance && pnpm install --frozen-lockfile)
+          node editions/laravel/tests/live/conformance.mjs

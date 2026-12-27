@@ -40,6 +40,7 @@ import utc from 'dayjs/plugin/utc'
 // [Powabase] DevToolbar removed — Supabase-specific dev tooling
 // import { DevToolbar, DevToolbarProvider } from 'dev-tools'
 import Head from 'next/head'
+import { useRouter } from 'next/router'
 import { NuqsAdapter } from 'nuqs/adapters/next/pages'
 import { ErrorInfo, useCallback, type ComponentProps } from 'react'
 import { ErrorBoundary } from 'react-error-boundary'
@@ -55,6 +56,7 @@ import { SystemThemeSync } from '@/components/ui/SystemThemeSync'
 import { CopilotPhysicsOverlay } from '@/components/interfaces/AI/ProjectCopilot/CopilotPhysicsOverlay'
 import { MainScrollContainerProvider } from '@/components/layouts/MainScrollContainerContext'
 import { GlobalErrorBoundaryState } from '@/components/ui/ErrorBoundary/GlobalErrorBoundaryState'
+import { NotInEdition } from '@/components/ui/NotInEdition'
 import { useRootQueryClient } from '@/data/query-client'
 import { customFont, sourceCodePro } from '@/fonts'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
@@ -62,6 +64,7 @@ import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganizati
 import { AuthProvider } from '@/lib/auth'
 import { Clarity } from '@/lib/clarity'
 import { API_URL, BASE_PATH, IS_PLATFORM, useDefaultProvider } from '@/lib/constants'
+import { isInEdition } from '@/lib/edition'
 import { GoogleAnalyticsTag } from '@/lib/google-analytics-tag'
 import { ProfileProvider } from '@/lib/profile'
 import { RedditPixel } from '@/lib/reddit-pixel'
@@ -109,6 +112,7 @@ loader.config({
 
 function CustomApp({ Component, pageProps }: AppPropsWithLayout) {
   const queryClient = useRootQueryClient()
+  const { asPath } = useRouter()
   const { appTitle } = useCustomContent(['app:title'])
 
   const getLayout = Component.getLayout ?? ((page) => page)
@@ -195,7 +199,11 @@ function CustomApp({ Component, pageProps }: AppPropsWithLayout) {
                           <CommandProvider>
                             <FeaturePreviewContextProvider>
                               <MainScrollContainerProvider>
-                                {getLayout(<Component {...pageProps} />)}
+                                {isInEdition(asPath) ? (
+                                  getLayout(<Component {...pageProps} />)
+                                ) : (
+                                  <NotInEdition />
+                                )}
                               </MainScrollContainerProvider>
                               <StudioCommandMenu />
                               <FeaturePreviewModal />

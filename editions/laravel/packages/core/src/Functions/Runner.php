@@ -1,0 +1,260 @@
+<?php
+
+namespace Socket\Core\Functions;
+
+use Socket\Core\Access;
+use Socket\Core\Fail;
+use Socket\Core\Http\Reply;
+use Socket\Core\Http\Request;
+use Socket\Core\Project;
+
+/**
+ * Runs a server function. TypeScript runs in Deno, where the server has it and lets PHP start
+ * programs. PHP functions run inside Socket itself, so they may do whatever the hosting account
+ * may do, and the owner has to switch them on in the dashboard first.
+ */
+final class Runner
+{
+    public function __construct(private Project $project) {}
+
+    public static function isPhp(array $row): bool
+    {
+        return str_ends_with($row['entrypoint'], '.php');
+    }
+
+    public function call(array $row, Request $request): Reply
+    {
+        $store = new Store($this->project);
+        $run = bin2hex(random_bytes(8));
+        $began = microtime(true);
+        $log = fn (string $level, string $message) => $store->log($row['slug'], 'log', $level, $message, null, null, $run);
+        $done = function (int $status) use ($store, $row, $request, $began, $run) {
+            $store->log($row['slug'], 'request', $status >= 500 ? 'error' : 'info', "{$request->method} {$request->path}", $status, (int) round((microtime(true) - $began) * 1000), $run);
+        };
+        try {
+            $reply = self::isPhp($row) ? $this->php($row, $request, $store, $log) : $this->typescript($store->unpack($row), $row, $request, $store, $log);
+        } catch (Fail $fail) {
+            $done($fail->status);
+            throw $fail;
+        } catch (\Throwable $error) {
+            $store->log($row['slug'], 'error', 'error', $error->getMessage().' at '.basename($error->getFile()).':'.$error->getLine(), null, null, $run);
+            $done(500);
+
+            return Reply::json(['code' => 'WORKER_ERROR', 'message' => 'Function exited due to an error (please check logs)'], 500);
+        }
+        $done($reply->status);
+
+        return $reply;
+    }
+
+    // ------------------------------------------------------------------ PHP
+
+    private function php(array $row, Request $request, Store $store, \Closure $log): Reply
+    {
+        if ($this->project->setting('functions.php') !== true) {
+            throw new Fail(503, 'PHP_FUNCTIONS_OFF', 'PHP functions are switched off. The owner can switch them on in the dashboard.');
+        }
+        if (! $store->isAllowed($row)) {
+            throw new Fail(503, 'PHP_FUNCTION_NOT_ALLOWED', 'An owner has to allow this version of the function: open it in the dashboard, read it and save it.');
+        }
+        $folder = $store->unpack($row);
+        $token = Access::bearer($request);
+        $claims = $token === '' ? null : (new Access($this->project))->claims($token);
+        $context = new Context($this->project, $request, $store->environment(), $claims, $log);
+        $level = ob_get_level();
+        ob_start();
+        try {
+            $function = (static fn (string $__file) => require $__file)($folder.'/'.$row['entrypoint']);
+            $result = is_callable($function) ? $function($context) : $function;
+            $printed = (string) ob_get_clean();
+        } catch (\Throwable $error) {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            throw $error;
+        }
+        if ($result instanceof Reply) {
+            return $result;
+        }
+        if (is_string($result)) {
+            return new Reply(200, $result, ['content-type' => 'text/plain; charset=utf-8']);
+        }
+
+        return $result === null || $result === 1 ? new Reply($printed === '' ? 204 : 200, $printed, ['content-type' => 'text/html; charset=utf-8']) : Reply::json($result);
+    }
+
+    // ------------------------------------------------------------------ Deno
+
+    /** Where Deno is, or null. Looked up once in ten minutes. */
+    public static function deno(Project $project): ?string
+    {
+        if (! function_exists('proc_open') || in_array('proc_open', array_map(trim(...), explode(',', (string) ini_get('disable_functions'))), true)) {
+            return null;
+        }
+        $set = $project->setting('functions.deno');
+        $note = $project->path('cache/deno');
+        if (! is_string($set) && is_file($note) && filemtime($note) > time() - 600) {
+            $known = (string) file_get_contents($note);
+
+            return $known === '' ? null : $known;
+        }
+        $found = null;
+        foreach (is_string($set) ? [$set] : [$project->path('bin/deno'), ...array_map(fn ($folder) => "{$folder}/deno", array_filter(explode(PATH_SEPARATOR, (string) getenv('PATH')))), '/usr/local/bin/deno', '/usr/bin/deno'] as $path) {
+            if (@is_file($path) && @is_executable($path)) {
+                $found = $path;
+                break;
+            }
+        }
+        @mkdir(dirname($note), 0700, true);
+        @file_put_contents($note, (string) $found);
+
+        return $found;
+    }
+
+    private function typescript(string $folder, array $row, Request $request, Store $store, \Closure $log): Reply
+    {
+        $deno = self::deno($this->project);
+        if ($deno === null) {
+            throw new Fail(503, 'TYPESCRIPT_UNAVAILABLE', 'This server has no Deno, which TypeScript functions need. The function is stored. It runs once Socket is on a server with Deno, or write it in PHP.');
+        }
+        $limit = min(400, max(1, (int) $this->project->setting('functions.seconds', 60)));
+        $cache = $this->project->path('cache/deno-files');
+        @mkdir($cache, 0700, true);
+        $environment = $store->environment();
+        $wrapper = \Socket\Core\Support\Resource::file($this->project, 'functions.js');
+        // A rented server hands out its own keys at these addresses. A function of an app has no business there.
+        $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', '--deny-net=169.254.169.254,169.254.170.2,[fd00:ec2::254]', '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];
+        $command[] = is_file("{$folder}/deno.json") ? "--config={$folder}/deno.json" : '--no-config';
+        if (is_file("{$folder}/import_map.json")) {
+            $command[] = "--import-map={$folder}/import_map.json";
+        }
+        $url = $this->project->url().'/functions/v1/'.$row['slug'].substr($request->path, strlen('/'.$row['slug'])).($request->query === '' ? '' : "?{$request->query}");
+        array_push($command, $wrapper, "file://{$folder}/{$row['entrypoint']}");
+        // Only what a function may know. Nothing of the server's own environment goes along.
+        $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, $folder, $environment + ['DENO_DIR' => $cache, 'DENO_NO_UPDATE_CHECK' => '1', 'NO_COLOR' => '1']);
+        if (! is_resource($process)) {
+            throw new Fail(503, 'TYPESCRIPT_UNAVAILABLE', 'Deno could not be started');
+        }
+        foreach ($pipes as $pipe) {
+            stream_set_blocking($pipe, false);
+        }
+        $headers = array_diff_key($request->headers, array_flip(['host', 'connection', 'content-length', 'transfer-encoding']));
+        $body = $request->body();
+        $send = json_encode(['method' => $request->method, 'url' => $url, 'headers' => (object) $headers, 'hasBody' => $body !== '' || ! in_array($request->method, ['GET', 'HEAD'], true)], JSON_INVALID_UTF8_SUBSTITUTE)."\n".$body;
+        $run = new class($process, $pipes, $send, microtime(true) + $limit, $log)
+        {
+            public string $out = '';
+
+            private string $errors = '';
+
+            public bool $over = false;
+
+            public function __construct(private $process, private array $pipes, private string $send, private float $until, private \Closure $log) {}
+
+            /** Moves bytes along. @return bool whether more may come */
+            public function step(): bool
+            {
+                if ($this->over) {
+                    return false;
+                }
+                $read = array_filter([$this->pipes[1], $this->pipes[2]], fn ($pipe) => is_resource($pipe) && ! feof($pipe));
+                if ($read === [] || microtime(true) > $this->until) {
+                    if ($read !== []) {
+                        ($this->log)('error', 'The function took too long and was stopped');
+                    }
+                    $this->end();
+
+                    return false;
+                }
+                $write = $this->send !== '' && is_resource($this->pipes[0]) ? [$this->pipes[0]] : [];
+                $none = null;
+                if (@stream_select($read, $write, $none, 0, 200_000)) {
+                    foreach ($write as $pipe) {
+                        $sent = @fwrite($pipe, substr($this->send, 0, 65_536));
+                        $this->send = $sent === false ? '' : substr($this->send, $sent);
+                    }
+                    foreach ($read as $pipe) {
+                        $data = (string) fread($pipe, 65_536);
+                        if ($pipe === $this->pipes[1]) {
+                            $this->out .= $data;
+                        } else {
+                            $this->errors .= $data;
+                            $this->lines(false);
+                        }
+                    }
+                }
+                if ($this->send === '' && is_resource($this->pipes[0])) {
+                    fclose($this->pipes[0]);
+                }
+
+                return true;
+            }
+
+            private function lines(bool $all): void
+            {
+                while (($at = strpos($this->errors, "\n")) !== false || ($all && $this->errors !== '')) {
+                    $line = $at === false ? $this->errors : substr($this->errors, 0, $at);
+                    $this->errors = $at === false ? '' : substr($this->errors, $at + 1);
+                    $note = str_starts_with($line, "\x1e") ? json_decode(substr($line, 1), true) : null;
+                    if ($note !== null) {
+                        ($this->log)($note['level'], $note['message']);
+                    } elseif (trim($line) !== '') {
+                        ($this->log)('error', $line);
+                    }
+                }
+                if (strlen($this->errors) > 1_000_000) {
+                    $this->errors = '';
+                }
+            }
+
+            public function end(): void
+            {
+                if ($this->over) {
+                    return;
+                }
+                $this->over = true;
+                $this->lines(true);
+                foreach ($this->pipes as $pipe) {
+                    is_resource($pipe) && fclose($pipe);
+                }
+                proc_terminate($this->process, 9);
+                proc_close($this->process);
+            }
+
+            public function __destruct()
+            {
+                $this->end();
+            }
+        };
+        while (! str_contains($run->out, "\n") && $run->step());
+        [$head, $rest] = explode("\n", $run->out, 2) + ['', ''];
+        $head = json_decode($head, true);
+        if (! is_array($head)) {
+            $run->end();
+
+            return Reply::json(['code' => 'WORKER_ERROR', 'message' => 'Function exited due to an error (please check logs)'], 500);
+        }
+        $run->out = $rest;
+        $answer = [];
+        foreach ($head['headers'] as [$name, $value]) {
+            if (! in_array($name, ['content-length', 'transfer-encoding', 'connection'], true)) {
+                $answer[$name] = isset($answer[$name]) ? "{$answer[$name]}, {$value}" : $value;
+            }
+        }
+        // A short answer goes out whole. A long or slow one is passed on as it comes.
+        $until = microtime(true) + 0.5;
+        while (strlen($run->out) < 262_144 && microtime(true) < $until && $run->step());
+        if ($run->over) {
+            return new Reply($head['status'], $run->out, $answer);
+        }
+
+        return new Reply($head['status'], function () use ($run) {
+            do {
+                echo $run->out;
+                $run->out = '';
+                flush();
+            } while ($run->step());
+            echo $run->out;
+        }, $answer);
+    }
+}

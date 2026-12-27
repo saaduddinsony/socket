@@ -9,6 +9,7 @@ import {
   INTEGRATIONS,
 } from '@/components/interfaces/Integrations/Landing/Integrations.constants'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { isInEdition } from '@/lib/edition'
 
 export function useIntegrationsGotoCommands(options?: CommandOptions) {
   let { ref } = useParams()
@@ -16,9 +17,11 @@ export function useIntegrationsGotoCommands(options?: CommandOptions) {
 
   const { integrationsWrappers } = useIsFeatureEnabled(['integrations:wrappers'])
 
-  const allIntegrations = integrationsWrappers
-    ? INTEGRATIONS
-    : INTEGRATIONS.filter((x) => !x.id.endsWith('_wrapper'))
+  const allIntegrations = INTEGRATIONS.filter(
+    (x) =>
+      (integrationsWrappers || !x.id.endsWith('_wrapper')) &&
+      isInEdition(`/project/_/integrations/${x.id}`)
+  )
 
   const getName = (integration: IntegrationDefinition) => {
     switch (integration.id) {
