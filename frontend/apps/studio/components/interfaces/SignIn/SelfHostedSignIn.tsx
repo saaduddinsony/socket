@@ -24,8 +24,36 @@ export const SelfHostedSignIn = () => {
   const [code, setCode] = useState('')
   const [error, setError] = useState<string>()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [companyAvailable, setCompanyAvailable] = useState(false)
 
   useEffect(() => setMounted(true), [])
+
+  // Only offer the company button when a provider is set up. The email-and-password form is
+  // always here, so the shared login stays reachable whatever this says.
+  useEffect(() => {
+    let active = true
+    fetch(`${BASE_PATH}/api/self-hosted/company-sign-in/available`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        if (active && body?.available) setCompanyAvailable(true)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // The start and callback routes send the browser back here with one neutral marker on failure.
+  useEffect(() => {
+    if (router.query.company_error) {
+      setError('Company sign-in did not complete. Try again, or use your email and password.')
+    }
+  }, [router.query.company_error])
+
+  const companySignIn = () => {
+    const returnTo = encodeURIComponent(safeReturnTo(router.query.returnTo))
+    window.location.assign(`${BASE_PATH}/api/self-hosted/company-sign-in/start?returnTo=${returnTo}`)
+  }
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -170,6 +198,27 @@ export const SelfHostedSignIn = () => {
               </button>
             )}
           </form>
+
+          {!ticket && companyAvailable && (
+            <div className="mt-6">
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-border" />
+                <span className="text-xs text-foreground-lighter">or</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
+              <Button
+                block
+                type="default"
+                htmlType="button"
+                size="large"
+                className="mt-4 rounded-full"
+                disabled={isSubmitting}
+                onClick={companySignIn}
+              >
+                Sign in with your company
+              </Button>
+            </div>
+          )}
         </div>
 
         <p className="mt-6 text-center text-xs text-foreground-lighter">
