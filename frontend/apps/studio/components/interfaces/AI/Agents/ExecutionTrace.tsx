@@ -5,6 +5,7 @@ import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { hasAiAuth } from "@/lib/ai-api";
 import { storageApi } from "@/lib/ai-api/storage";
 import { CodeBlock } from "ui-patterns/CodeBlock";
+import { ProgramOutput, readProgramResult } from "./ProgramOutput";
 
 export interface TraceStep {
   type: "tool_call" | "tool_result" | "delegation" | "response";
@@ -342,7 +343,10 @@ function ToolCallItem({
   hasExpandableOutput: boolean;
   isMultimodal: boolean;
 }) {
-  const [outputExpanded, setOutputExpanded] = useState(false);
+  const program =
+    step.tool_name === "code_execute" ? readProgramResult(step.fullOutput ?? step.output) : null;
+  // What a program printed and drew is what the reader came for
+  const [outputExpanded, setOutputExpanded] = useState(program !== null);
   const [inputExpanded, setInputExpanded] = useState(false);
   const inputStr = step.input ? JSON.stringify(step.input, null, 2) : null;
   const hasExpandableInput = inputStr != null && inputStr.length > 150;
@@ -429,7 +433,7 @@ function ToolCallItem({
       ) : null}
       {(previewText || fullOutputStr) && (
         <div className="ml-5 mt-0.5">
-          {hasExpandableOutput ? (
+          {hasExpandableOutput || program ? (
             <>
               <button
                 onClick={() => setOutputExpanded(!outputExpanded)}
@@ -442,7 +446,8 @@ function ToolCallItem({
                   → {previewText.slice(0, 150)}
                 </code>
               )}
-              {outputExpanded && (
+              {outputExpanded && program && <ProgramOutput result={program} />}
+              {outputExpanded && !program && (
                 isMultimodal && Array.isArray(step.fullOutput)
                   ? <MultimodalOutput blocks={step.fullOutput as Array<Record<string, unknown>>} />
                   : <pre className={`mt-1 bg-surface-200 px-2 py-1.5 rounded text-[10px] whitespace-pre-wrap break-words max-h-[400px] overflow-y-auto ${hasError ? "text-destructive-600" : "text-foreground-lighter"}`}>

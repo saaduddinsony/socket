@@ -1,6 +1,7 @@
 
 
 import { useState } from "react";
+import { CodeBlock } from "ui-patterns/CodeBlock";
 
 interface ApprovalCardProps {
   runId: string;
@@ -45,6 +46,11 @@ export function ApprovalCard({
     );
   }
 
+  // A person has to be able to read what they say yes to
+  const program =
+    toolName === "code_execute" && typeof toolInput.code === "string" ? toolInput.code : null;
+  const inputs = Object.entries(toolInput).filter(([key]) => program === null || key !== "code");
+
   return (
     <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-lg space-y-3">
       <div className="flex items-center gap-2">
@@ -56,7 +62,16 @@ export function ApprovalCard({
           <span className="text-foreground-muted">Tool:</span>{" "}
           <span className="font-mono text-foreground">{toolName}</span>
         </div>
-        {Object.entries(toolInput).map(([key, value]) => (
+        {program !== null && (
+          <div className="max-h-[320px] overflow-auto rounded text-xs">
+            <CodeBlock
+              language={toolInput.language === "javascript" ? "js" : "python"}
+              hideLineNumbers={false}
+              value={program}
+            />
+          </div>
+        )}
+        {inputs.map(([key, value]) => (
           <div key={key}>
             <span className="text-foreground-muted capitalize">{key}:</span>{" "}
             <code className="text-xs bg-surface-200 px-1 rounded text-foreground">

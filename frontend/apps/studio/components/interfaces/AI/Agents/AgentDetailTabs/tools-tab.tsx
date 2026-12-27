@@ -28,6 +28,7 @@ import {
 } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
 import { JsonSchemaEditor } from "@/components/interfaces/AI/Agents/JsonSchemaEditor";
+import { CodeToolNotice } from "@/components/interfaces/AI/Agents/CodeToolNotice";
 
 type ToolOption = {
   key: string;
@@ -75,10 +76,21 @@ const TOOL_GROUPS: Array<{ category: string; tools: BuiltinToolMeta[] }> = [
   },
 ];
 
+/** Tools an agent could send data out with */
+const WEB_TOOLS = ["http_request", "web_search", "web_scrape"];
 const DB_TOOLS = new Set(["database_query", "database_write"]);
 const BUILTIN_TOOL_NAMES = new Set(TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.name)));
 
 const BUILTIN_TOOL_OPTIONS: Record<string, ToolOption[]> = {
+  code_execute: [
+    {
+      key: "ask_first",
+      label: "Ask a person before every run",
+      description: "The run waits up to 5 minutes for a yes, and goes on without the program if none comes",
+      type: "boolean",
+      default: true,
+    },
+  ],
   web_scrape: [
     {
       key: "include_images",
@@ -645,6 +657,13 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
                           (options ?? []).map((opt) =>
                             renderOption(tool.name, opt, configOverride)
                           )
+                        )}
+                        {tool.name === "code_execute" && (
+                          <CodeToolNotice
+                            projectRef={ref}
+                            asksFirst={configOverride.ask_first !== false}
+                            webTools={WEB_TOOLS.filter(isBuiltinAssigned)}
+                          />
                         )}
                       </div>
                     )}
