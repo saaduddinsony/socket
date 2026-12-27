@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a started Socket stack through what a client does on day one, on whatever
-# processor this machine has: sign in, create a project, store a file, back up, restore.
+# processor this machine has: sign in, create a project, store a file, back up, restore, undo.
 #
 #   tests/stack/check.sh            in the folder with docker-compose.yml and .env
 #
@@ -164,6 +164,47 @@ body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" 
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 echo "row, table list and user are as they were at the backup; the stored file is still there"
+
+step "Restore the same backup from the dashboard, then undo it"
+wait_for_job() { # restore or undo
+  local attempt state
+  for attempt in $(seq 100); do
+    state=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
+      JOB="$1" json "'running' if d['socket']['running'] or d['socket']['job']['type'] != os.environ['JOB'] else d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" || true)
+    [ "$state" = "done None" ] && return 0
+    [ "$state" = running ] || [ -z "$state" ] || fail "the $1: $state"
+    sleep 3
+  done
+  fail "the $1 did not finish in 5 minutes"
+}
+notes_body() {
+  local attempt
+  for attempt in $(seq 40); do
+    answer=$(project GET '/rest/v1/notes?select=body')
+    [ "$(status_of "$answer")" = 200 ] && { body_of "$answer" | json "d[0]['body']"; return 0; }
+    sleep 3
+  done
+  fail "Data API answered $(status_of "$answer")"
+}
+answer=$(sql "update public.notes set body = 'after the backup'")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
+[ "$(status_of "$answer")" = 200 ] || fail "deleting the file answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"wrong\"}")
+[ "$(status_of "$answer")" = 400 ] || fail "a restore without the right confirmation answered $(status_of "$answer")"
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job restore
+[ "$(notes_body)" = "before the backup" ] || fail "the dashboard restore did not bring the row back"
+fetch_file
+cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+answer=$(studio GET "/api/platform/database/$ref/backups")
+[ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
+answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
+[ "$(status_of "$answer")" = 202 ] || fail "undo answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job undo
+[ "$(notes_body)" = "after the backup" ] || fail "the undo did not bring back the data from before the restore"
+echo "restored with the deleted file back, then undone"
 
 step "Back up and restore the default project"
 known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")

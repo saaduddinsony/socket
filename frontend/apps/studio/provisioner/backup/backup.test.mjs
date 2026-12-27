@@ -1,0 +1,509 @@
+import crypto from 'node:crypto'
+import { describe, expect, it } from 'vitest'
+
+import {
+  backupKeyId,
+  decryptBuffer,
+  encryptBuffer,
+  encryptedSize,
+  encryptStream,
+  generateBackupKey,
+  parseBackupKey,
+} from './crypto.mjs'
+import {
+  advance,
+  backupDirOf,
+  backupParts,
+  expiredBackups,
+  filterToc,
+  ident,
+  jobIsAlive,
+  literal,
+  offsiteFileKey,
+  offsiteScope,
+  parseBackupName,
+  sideDatabaseName,
+  toBackupName,
+  UNKNOWN_TO_OLDER_SERVERS,
+} from './lib.mjs'
+import { assertS3Settings, createS3, encodePath, signRequest } from './s3.mjs'
+import { backupJobName, buildBackupJob, checkBackupJobRequest } from './spec.mjs'
+
+const MB = 1024 * 1024
+
+async function streamEncrypt(key, plain, chunk = 70_000) {
+  const stream = encryptStream(key)
+  const out = []
+  stream.on('data', (data) => out.push(data))
+  const done = new Promise((resolve) => stream.on('end', resolve))
+  for (let at = 0; at < plain.length; at += chunk) stream.write(plain.subarray(at, at + chunk))
+  stream.end()
+  await done
+  return Buffer.concat(out)
+}
+
+describe('backup encryption', () => {
+  const key = parseBackupKey(generateBackupKey())
+
+  it.each([0, 1, MB - 1, MB, MB + 1, 3 * MB + 17])(
+    'gives %i bytes back unchanged',
+    async (size) => {
+      const plain = crypto.randomBytes(size)
+      const sealed = await streamEncrypt(key, plain)
+      expect(sealed.length).toBe(encryptedSize(size))
+      expect((await decryptBuffer(key, sealed)).equals(plain)).toBe(true)
+      expect((await decryptBuffer(key, encryptBuffer(key, plain))).equals(plain)).toBe(true)
+    }
+  )
+
+  it('does not contain the plain text', async () => {
+    const plain = Buffer.from('a password nobody may read '.repeat(100))
+    expect(encryptBuffer(key, plain).includes('password')).toBe(false)
+  })
+
+  it('refuses another key, and says so', async () => {
+    const other = parseBackupKey(generateBackupKey())
+    await expect(decryptBuffer(other, encryptBuffer(key, Buffer.from('x')))).rejects.toThrow(
+      /key does not open/
+    )
+  })
+
+  it('refuses a backup that was cut short, at any place', async () => {
+    const sealed = encryptBuffer(key, crypto.randomBytes(2 * MB + 5))
+    const frame = MB + 20
+    for (const length of [10, 16, 16 + 100, 16 + frame, 16 + 2 * frame, sealed.length - 1]) {
+      await expect(decryptBuffer(key, sealed.subarray(0, length))).rejects.toThrow()
+    }
+  })
+
+  it('refuses a backup with one changed byte', async () => {
+    const sealed = encryptBuffer(key, crypto.randomBytes(MB + 5))
+    for (const at of [20, MB, sealed.length - 1]) {
+      const changed = Buffer.from(sealed)
+      changed[at] ^= 1
+      await expect(decryptBuffer(key, changed)).rejects.toThrow()
+    }
+  })
+
+  it('refuses frames in another order', async () => {
+    const sealed = encryptBuffer(key, crypto.randomBytes(2 * MB))
+    const frame = MB + 20
+    const swapped = Buffer.concat([
+      sealed.subarray(0, 16),
+      sealed.subarray(16 + frame, 16 + 2 * frame),
+      sealed.subarray(16, 16 + frame),
+      sealed.subarray(16 + 2 * frame),
+    ])
+    await expect(decryptBuffer(key, swapped)).rejects.toThrow()
+  })
+
+  it('reads only keys of its own form', () => {
+    expect(generateBackupKey()).toMatch(/^sbk1_[A-Za-z0-9_-]{43}$/)
+    for (const bad of ['', 'sbk1_short', 'other_' + 'a'.repeat(43), generateBackupKey() + 'x']) {
+      expect(() => parseBackupKey(bad)).toThrow(/not a Socket backup key/)
+    }
+    expect(backupKeyId(key)).toMatch(/^[a-f0-9]{12}$/)
+    expect(backupKeyId(key)).not.toBe(backupKeyId(parseBackupKey(generateBackupKey())))
+  })
+})
+
+describe('S3 requests', () => {
+  it('signs like the example in the AWS documentation', () => {
+    // "Example: GET Object" in "Signature Calculations for the Authorization Header"
+    const headers = signRequest({
+      method: 'GET',
+      url: new URL('https://examplebucket.s3.amazonaws.com/test.txt'),
+      headers: { range: 'bytes=0-9' },
+      payloadHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      settings: {
+        region: 'us-east-1',
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      },
+      now: new Date('2013-05-24T00:00:00Z'),
+    })
+    expect(headers.authorization).toBe(
+      'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, ' +
+        'SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, ' +
+        'Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41'
+    )
+  })
+
+  it('signs a list request like the example in the AWS documentation', () => {
+    const headers = signRequest({
+      method: 'GET',
+      url: new URL('https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J'),
+      headers: {},
+      payloadHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      settings: {
+        region: 'us-east-1',
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      },
+      now: new Date('2013-05-24T00:00:00Z'),
+    })
+    expect(headers.authorization).toContain(
+      'Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7'
+    )
+  })
+
+  it('encodes object names the way S3 signs them', () => {
+    expect(encodePath('a b/ü+c.txt')).toBe('a%20b/%C3%BC%2Bc.txt')
+    expect(encodePath('a/b', false)).toBe('a%2Fb')
+  })
+
+  const good = {
+    endpoint: 'https://s3.example.com/',
+    bucket: 'my-backups',
+    accessKeyId: 'key',
+    secretAccessKey: 'secret',
+  }
+
+  it('tidies good settings', () => {
+    expect(assertS3Settings({ ...good, prefix: '/socket/prod/' })).toEqual({
+      endpoint: 'https://s3.example.com',
+      bucket: 'my-backups',
+      region: 'us-east-1',
+      prefix: 'socket/prod',
+      accessKeyId: 'key',
+      secretAccessKey: 'secret',
+      pathStyle: true,
+    })
+  })
+
+  it.each([
+    [{ endpoint: 'ftp://x' }, /endpoint/],
+    [{ endpoint: 'not an address' }, /endpoint/],
+    [{ endpoint: 'https://user:pass@s3.example.com' }, /endpoint/],
+    [{ bucket: 'a' }, /bucket/],
+    [{ bucket: 'has space' }, /bucket/],
+    [{ prefix: 'a b' }, /folder/],
+    [{ prefix: '../up' }, /folder/],
+    [{ prefix: 'a//b' }, /folder/],
+    [{ accessKeyId: '' }, /access key ID/],
+    [{ secretAccessKey: '' }, /secret access key/],
+  ])('refuses %o', (change, message) => {
+    expect(() => assertS3Settings({ ...good, ...change })).toThrow(message)
+  })
+
+  it('uploads a large stream in parts and removes the pieces when one fails', async () => {
+    const calls = []
+    let failPart = false
+    const fetchImpl = async (url, init) => {
+      const query = url.searchParams
+      calls.push(`${init.method} ${[...query.keys()].join(',')}`)
+      if (init.method === 'POST' && query.has('uploads')) {
+        return new Response('<r><UploadId>up1</UploadId></r>')
+      }
+      if (init.method === 'PUT' && query.has('partNumber')) {
+        if (failPart && query.get('partNumber') === '2')
+          return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 })
+        return new Response('', { headers: { etag: `"e${query.get('partNumber')}"` } })
+      }
+      if (init.method === 'POST' && query.has('uploadId')) {
+        expect(init.body.toString()).toContain('<PartNumber>3</PartNumber><ETag>"e3"</ETag>')
+        return new Response('<CompleteMultipartUploadResult/>')
+      }
+      return new Response('', { status: init.method === 'DELETE' ? 204 : 200 })
+    }
+    const s3 = createS3(good, { fetchImpl })
+    const stream = async function* () {
+      for (let i = 0; i < 5; i++) yield Buffer.alloc(8 * MB)
+    }
+    expect(await s3.upload('big', stream())).toBe(40 * MB)
+    expect(calls).toEqual([
+      'POST uploads',
+      'PUT partNumber,uploadId',
+      'PUT partNumber,uploadId',
+      'PUT partNumber,uploadId',
+      'POST uploadId',
+    ])
+
+    calls.length = 0
+    failPart = true
+    await expect(s3.upload('big', stream())).rejects.toThrow(/403 AccessDenied/)
+    expect(calls.at(-1)).toBe('DELETE uploadId')
+  }, 60_000)
+
+  it('puts a small stream in one request', async () => {
+    const calls = []
+    const s3 = createS3(
+      { ...good, prefix: 'p' },
+      {
+        fetchImpl: async (url, init) => {
+          calls.push(`${init.method} ${url.pathname}`)
+          return new Response('')
+        },
+      }
+    )
+    await s3.upload('a/b.txt', [Buffer.from('small')])
+    expect(calls).toEqual(['PUT /my-backups/p/a/b.txt'])
+  })
+})
+
+describe('backup names and folders', () => {
+  const now = new Date('2026-12-26T12:00:00.000Z')
+
+  it('reads back the names it writes', () => {
+    const name = toBackupName(now, 'manual')
+    expect(name).toBe('socket-20261226T120000Z-manual.dump')
+    expect(parseBackupName(name)).toEqual({ kind: 'manual', createdAt: now.toISOString() })
+    expect(backupParts(name)).toEqual({
+      dump: name,
+      manifest: 'socket-20261226T120000Z-manual.json',
+      files: 'socket-20261226T120000Z-manual.files',
+    })
+  })
+
+  it.each(['../../etc/passwd', 'socket-20261226T120000Z-manual.dump.partial', 'other.dump', ''])(
+    'refuses %s',
+    (name) => {
+      expect(parseBackupName(name)).toBeNull()
+      expect(() => backupParts(name)).toThrow()
+    }
+  )
+
+  it('keeps each project in a folder of its own', () => {
+    expect(backupDirOf('default')).toBe('')
+    expect(backupDirOf('abcdefghij')).toBe('projects/abcdefghij')
+    expect(offsiteScope('default')).toBe('default')
+    expect(offsiteScope('abcdefghij')).toBe('projects/abcdefghij')
+    for (const bad of ['../x', 'A', 'a/b', '']) expect(() => backupDirOf(bad)).toThrow()
+  })
+
+  it('names files off the server without giving their names away', () => {
+    const key = offsiteFileKey('default', 'docs/passport.pdf/1')
+    expect(key).toMatch(/^default\/files\/[a-f0-9]{64}$/)
+    expect(key).not.toContain('passport')
+    expect(offsiteFileKey('default', 'docs/passport.pdf/2')).not.toBe(key)
+  })
+
+  const backup = (daysAgo, kind = 'scheduled') => {
+    const date = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000)
+    return { name: toBackupName(date, kind), kind, createdAt: date.toISOString() }
+  }
+
+  it('lets scheduled backups expire, oldest first, and never the only one', () => {
+    const backups = [backup(1), backup(8), backup(9), backup(30, 'manual')]
+    expect(expiredBackups(backups, 7, now)).toEqual([backups[2], backups[1]])
+    expect(expiredBackups([backup(100)], 7, now)).toEqual([])
+  })
+
+  it('makes database names that PostgreSQL accepts', () => {
+    const name = sideDatabaseName('postgres', 'before', now)
+    expect(name).toBe('postgres_before_20261226_120000')
+    expect(sideDatabaseName('x'.repeat(63), 'restoring', now).length).toBeLessThanOrEqual(63)
+    expect(ident('a"b')).toBe('"a""b"')
+    expect(literal("a'b")).toBe("'a''b'")
+  })
+})
+
+describe('reading a backup for a restore', () => {
+  const toc = [
+    ';',
+    '; Archive created at 2026-12-26',
+    '10; 2615 2200 SCHEMA - public pg_database_owner',
+    '11; 3079 16389 EXTENSION - pg_graphql ',
+    '12; 1255 16500 FUNCTION graphql_public graphql(text, text, jsonb, jsonb) supabase_admin',
+    '13; 0 0 ACL graphql_public FUNCTION graphql("operationName" text) supabase_admin',
+    '14; 1259 17000 TABLE public notes postgres',
+  ].join('\n')
+
+  it('leaves out what a fresh database has or makes itself', () => {
+    const result = filterToc(toc)
+    expect(result.toc).toContain('TABLE public notes')
+    expect(result.toc).toContain('EXTENSION - pg_graphql')
+    expect(result.toc).not.toContain('graphql_public')
+    expect(result.toc).not.toContain('SCHEMA - public')
+    expect(result.hasGraphql).toBe(true)
+    expect(result.entries).toBe(5)
+  })
+
+  it('drops statements that PostgreSQL 15 does not know', () => {
+    expect(UNKNOWN_TO_OLDER_SERVERS.test('SET transaction_timeout = 0;')).toBe(true)
+    expect(UNKNOWN_TO_OLDER_SERVERS.test('\\restrict abc')).toBe(true)
+    expect(UNKNOWN_TO_OLDER_SERVERS.test('\\unrestrict abc')).toBe(true)
+    expect(UNKNOWN_TO_OLDER_SERVERS.test('SET statement_timeout = 0;')).toBe(false)
+  })
+})
+
+describe('job status', () => {
+  it('moves one step on and leaves the others', () => {
+    const steps = [
+      { key: 'a', state: 'waiting' },
+      { key: 'b', state: 'waiting' },
+    ]
+    expect(advance(steps, 'b', { state: 'running' })).toEqual([
+      { key: 'a', state: 'waiting' },
+      { key: 'b', state: 'running' },
+    ])
+  })
+
+  it('stops calling a job running when its worker went silent', () => {
+    const now = new Date('2026-12-26T12:00:00Z')
+    const job = (secondsAgo, state = 'running') => ({
+      state,
+      startedAt: '2026-12-26T11:00:00Z',
+      updatedAt: new Date(now.getTime() - secondsAgo * 1000).toISOString(),
+    })
+    expect(jobIsAlive(job(5), now)).toBe(true)
+    expect(jobIsAlive(job(200), now)).toBe(false)
+    expect(jobIsAlive(job(5, 'done'), now)).toBe(false)
+    expect(jobIsAlive(null, now)).toBe(false)
+  })
+})
+
+describe('the backup worker container', () => {
+  const env = (map) => Object.entries(map).map(([key, value]) => `${key}=${value}`)
+  const volume = (Name, Destination) => ({ Type: 'volume', Name, Destination })
+  const self = {
+    Image: 'sha256:studio',
+    HostConfig: { Binds: ['/run/user/1000/docker.sock:/var/run/docker.sock'] },
+  }
+  const studio = {
+    Config: {
+      Env: env({
+        SOCKET_BACKUP_DIR: '/app/backups',
+        SOCKET_BACKUP_RETENTION_DAYS: '14',
+        SOCKET_VERSION: '1.2.3',
+        DASHBOARD_PASSWORD: 'not for the worker',
+      }),
+    },
+    Mounts: [
+      volume('app_db-backups', '/app/backups'),
+      volume('app_auth-config', '/app/auth-config'),
+    ],
+  }
+  const stack = (name, password) => ({
+    db: {
+      Name: `/${name}-db`,
+      Config: { Env: env({ POSTGRES_PASSWORD: password, POSTGRES_DB: 'postgres' }) },
+      Mounts: [
+        volume(`${name}-db-config`, '/etc/postgresql-custom'),
+        volume(`${name}-db-data`, '/var/lib/postgresql/data'),
+      ],
+    },
+    storage: {
+      Config: {
+        Env: env({
+          ANON_KEY: 'anon',
+          SERVICE_KEY: 'service',
+          AUTH_JWT_SECRET: 'jwt',
+          TENANT_ID: 'stub',
+          GLOBAL_S3_BUCKET: 'stub',
+        }),
+      },
+      Mounts: [volume(`${name}-storage`, '/var/lib/storage')],
+    },
+  })
+  const build = (request, source = null) =>
+    buildBackupJob({
+      job: checkBackupJobRequest(request),
+      prefix: 'default-',
+      self,
+      studio,
+      target: stack(
+        request.ref === 'default' || !request.ref ? 'default' : `socket-${request.ref}`,
+        'pw-target'
+      ),
+      source,
+      network: 'default-network',
+    })
+
+  it('takes only known jobs, projects and backup names', () => {
+    expect(checkBackupJobRequest({ type: 'backup' })).toMatchObject({
+      ref: 'default',
+      kind: 'manual',
+      usesDocker: false,
+    })
+    expect(checkBackupJobRequest({ type: 'backup', kind: 'scheduled' }).kind).toBe('scheduled')
+    expect(checkBackupJobRequest({ type: 'undo', ref: 'abcdefgh' })).toMatchObject({
+      ref: 'abcdefgh',
+      usesDocker: true,
+    })
+    for (const bad of [
+      { type: 'shell' },
+      { type: 'backup', ref: '../x' },
+      { type: 'backup', ref: 'default; rm -rf /' },
+      { type: 'restore', backup: '../../etc/passwd' },
+      { type: 'restore', backup: 'socket-20261226T120000Z-manual.dump', fromRef: 'a b' },
+      { type: 'delete' },
+    ]) {
+      expect(() => checkBackupJobRequest(bad)).toThrow()
+    }
+    // What a caller sends beyond that is not carried along
+    expect(checkBackupJobRequest({ type: 'backup', image: 'evil', Cmd: ['sh'] })).toEqual({
+      type: 'backup',
+      ref: 'default',
+      usesDocker: false,
+      quiet: false,
+      kind: 'manual',
+    })
+  })
+
+  it('gives a backup the volumes of its project and no way to Docker', () => {
+    const body = build({ type: 'backup', ref: 'default' })
+    expect(body.Image).toBe('sha256:studio')
+    expect(body.Cmd).toEqual(['apps/studio/provisioner/backup/job.mjs'])
+    expect(body.HostConfig.Binds).toEqual([
+      'app_db-backups:/backups',
+      'default-storage:/storage',
+      'default-db-config:/db-config:ro',
+      'app_auth-config:/auth-config:ro',
+    ])
+    expect(body.HostConfig.CapDrop).toEqual(['ALL'])
+    expect(body.HostConfig.ReadonlyRootfs).toBe(true)
+    expect(body.HostConfig.RestartPolicy).toEqual({ Name: 'no' })
+    expect(body.Env).toContain('PGHOST=default-db')
+    expect(body.Env).toContain('PGPASSWORD=pw-target')
+    expect(body.Env).toContain('SOCKET_BACKUP_RETENTION_DAYS=14')
+    expect(body.Env).toContain('SOCKET_VERSION=1.2.3')
+    expect(body.Env.join('\n')).not.toContain('DASHBOARD_PASSWORD')
+    expect(backupJobName('default-', 'default')).toBe('default-backup-job-default')
+  })
+
+  it('gives a restore Docker, where the helper has it, and the folders it writes', () => {
+    const body = build({
+      type: 'restore',
+      ref: 'default',
+      backup: 'socket-20261226T120000Z-manual.dump',
+    })
+    expect(body.HostConfig.Binds).toContain('/run/user/1000/docker.sock:/var/run/docker.sock')
+    expect(body.HostConfig.Binds).toContain('default-db-config:/db-config')
+    expect(body.Env).toContain('SOCKET_JOB_BACKUP=socket-20261226T120000Z-manual.dump')
+    expect(body.Env).toContain('SOCKET_JOB_SOURCE=local')
+  })
+
+  it('reads the files of another project without being able to change them', () => {
+    const body = build(
+      {
+        type: 'restore',
+        ref: 'newproject',
+        fromRef: 'default',
+        backup: 'socket-20261226T120000Z-manual.dump',
+        source: 'offsite',
+      },
+      stack('default', 'pw-source')
+    )
+    expect(body.HostConfig.Binds).toContain('socket-newproject-storage:/storage')
+    expect(body.HostConfig.Binds).toContain('default-storage:/source-storage:ro')
+    expect(body.Env).toContain('PGHOST=socket-newproject-db')
+    expect(body.Env).toContain('SOCKET_JOB_FROM_REF=default')
+    expect(body.Env).toContain('SOCKET_JOB_SOURCE=offsite')
+    expect(body.Env.join('\n')).not.toContain('pw-source')
+  })
+
+  it('says what is missing on a server without the backups volume', () => {
+    expect(() =>
+      buildBackupJob({
+        job: checkBackupJobRequest({ type: 'backup' }),
+        prefix: 'default-',
+        self,
+        studio: { Config: { Env: [] }, Mounts: [] },
+        target: stack('default', 'pw'),
+        source: null,
+        network: 'n',
+      })
+    ).toThrow(/backups volume/)
+  })
+})

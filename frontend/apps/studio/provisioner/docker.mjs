@@ -80,12 +80,13 @@ export function demux(buffer) {
 }
 
 /** Runs a command in a container and returns what it wrote and its exit code. */
-export async function execIn(container, cmd, env = []) {
+export async function execIn(container, cmd, env = [], { user } = {}) {
   const { data } = await docker('POST', `/containers/${encodeURIComponent(container)}/exec`, {
     AttachStdout: true,
     AttachStderr: true,
     Cmd: cmd,
     Env: env,
+    ...(user ? { User: user } : {}),
   })
   const { body } = await dockerRaw('POST', `/exec/${data.Id}/start`, { Detach: false, Tty: false })
   const { data: state } = await docker('GET', `/exec/${data.Id}/json`)

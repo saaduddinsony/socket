@@ -14,7 +14,9 @@
 # Only that project is offline during its restore.
 #
 # The current database is not deleted. It is renamed, so a restore can be undone.
-# Uploaded storage files are not part of a backup and are left as they are.
+# This script restores the database only and leaves uploaded files as they are. The
+# dashboard (Database > Backups) also puts back files, can undo a restore and can read
+# backups from the off-server storage.
 set -euo pipefail
 
 DB=default-db

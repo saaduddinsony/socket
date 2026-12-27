@@ -1,4 +1,4 @@
-import { runBackupIfDue } from './backups'
+import { dropSafetyCopyIfDue, runBackupIfDue } from './backups'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
@@ -21,6 +21,9 @@ export function startScheduler() {
   shared.__socketScheduler = setInterval(() => {
     loadSignedOut()
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
+    dropSafetyCopyIfDue().catch((error) =>
+      console.error('Could not remove the data kept from before a restore:', error)
+    )
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
     )

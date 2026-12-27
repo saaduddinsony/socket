@@ -140,17 +140,26 @@ Point your domain at the **`kong`** service on port **8000**, not at `studio`. K
 
 ## Backups
 
-Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
+Socket backs up every project every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. A backup holds the database (tables, users, sign-in data, Socket's own tables) and the uploaded files. Files are kept as second names for the same data inside the files volume, so they take no extra space.
 
-Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
+Under **Database > Backups** you can:
 
-To restore, run this on the server. Without a name it lists the backups:
+- make a backup now and watch its steps,
+- **restore** a backup into the project. The data from before the restore is kept for 3 days (`SOCKET_RESTORE_UNDO_DAYS`), and **Undo restore** brings it back. Files are only ever added, never removed,
+- restore a backup **into a new project**, to look at it without touching the running one,
+- download or delete a backup.
+
+**Copies off the server.** Backups on the server are lost with the server. On the same page, enter any S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): every backup is then encrypted on the server and copied there. Socket shows the backup key once. Keep it somewhere else, because nobody can read the copies without it. Scheduled copies stay 30 days (`SOCKET_BACKUP_OFFSITE_RETENTION_DAYS`).
+
+**Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
+
+When the dashboard is not reachable, a backup on the server can also be restored from the command line. Without a name it lists the backups:
 
 ```bash
 ./restore-backup.sh socket-20261226T030000Z-scheduled.dump
 ```
 
-The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was.
+The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was. The script restores the database only; the dashboard also puts back files.
 
 When you copy uploaded files to another server, keep their extended attributes: Storage holds each file's content type there, and a file without them answers downloads with a 500 error.
 

@@ -53,6 +53,15 @@ describe('the capabilities document', () => {
     expect(status(emailOnly, 'auth.oauth')).toBe('unavailable')
   })
 
+  it('says what backups can do, also for a project with its own stack', () => {
+    for (const these of [facts, { ...facts, ownStack: true }]) {
+      expect(status(these, 'backups')).toBe('native')
+      expect(status(these, 'backups.restore')).toBe('native')
+      expect(status(these, 'backups.offsite')).toBe('native')
+      expect(status(these, 'backups.point_in_time')).toBe('unavailable')
+    }
+  })
+
   it('reports Auth and storage that do not answer', () => {
     const down = { ...facts, auth: null, storageUp: false }
     for (const id of ['auth.password', 'auth.admin', 'admin.users', 'storage', 'storage.signed_urls']) {
