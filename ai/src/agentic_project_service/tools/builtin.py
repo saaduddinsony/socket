@@ -930,8 +930,10 @@ def storage_write_handler(arguments, context):
 
 
 # Where the files of a program's runs are kept: a private bucket that is made when it is first
-# needed. Every run has a folder of its own with a name nobody can guess.
-CODE_FILES_BUCKET = "agent-files"
+# needed. Every run has a folder of its own with a name nobody can guess. The second one is for
+# a project whose people made a public bucket with the first name: that bucket is theirs, so it
+# is neither used nor changed.
+CODE_FILES_BUCKETS = ("agent-files", "agent-files-private")
 _CODE_LINK_SECONDS = 24 * 3600
 _CODE_STDOUT_CHARS = 20_000
 _CODE_STDERR_CHARS = 5_000
@@ -995,18 +997,36 @@ def _read_program_files(wanted, caller: ToolCaller, agent_id) -> tuple[list[dict
     return files, None
 
 
+def _code_files_bucket(storage) -> tuple[str | None, str | None]:
+    """A bucket that is private now, and what to say when it is not the usual one."""
+    usual = CODE_FILES_BUCKETS[0]
+    for name in CODE_FILES_BUCKETS:
+        # An existing bucket comes back as it is, so what it is counts and not what was asked for
+        if storage.ensure_bucket(name, public=False).get("public"):
+            continue
+        if name == usual:
+            return name, None
+        return name, f"The bucket {usual} of this project is public, so the files are in {name}"
+    return None, (
+        f"The files were not kept: the buckets {' and '.join(CODE_FILES_BUCKETS)} of this project "
+        "are public, so everyone could read them. Make one of them private"
+    )
+
+
 def _keep_program_files(files: list[dict], agent_id) -> tuple[list[dict], str | None]:
-    """Store what a program wrote and return links to it.
+    """Store what a program wrote and return links to it, and what to say about them.
 
     Stored with the service's own key and not as the caller: the folder is new, its name can't
-    be guessed, and only this run is given the links. The bucket is private.
+    be guessed, and only this run is given the links. Nothing is stored in a public bucket.
     """
     if not files:
         return [], None
-    kept = []
+    kept: list[dict] = []
     try:
         storage = get_storage()
-        storage.ensure_bucket(CODE_FILES_BUCKET, public=False)
+        bucket, note = _code_files_bucket(storage)
+        if bucket is None:
+            return [], note
         folder = uuid.uuid4().hex
         for file in files:
             name = file["name"]
@@ -1015,14 +1035,14 @@ def _keep_program_files(files: list[dict], agent_id) -> tuple[list[dict], str | 
             if kind not in _SHOWN_FILE_TYPES:
                 kind = "application/octet-stream"
             path = f"{folder}/{_encode_object_path(name)}"
-            storage.upload(CODE_FILES_BUCKET, path, base64.b64decode(file["base64"]), kind)
+            storage.upload(bucket, path, base64.b64decode(file["base64"]), kind)
             entry = {
                 "name": name,
                 "size": file["size"],
-                "bucket": CODE_FILES_BUCKET,
+                "bucket": bucket,
                 "path": f"{folder}/{name}",
             }
-            link = storage.create_signed_url(CODE_FILES_BUCKET, path, _CODE_LINK_SECONDS)
+            link = storage.create_signed_url(bucket, path, _CODE_LINK_SECONDS)
             # Signed at the address inside the server. People need the one outside.
             public = os.environ.get("SOCKET_PUBLIC_URL", "").rstrip("/")
             if public and link.startswith(storage.storage_url):
@@ -1031,7 +1051,7 @@ def _keep_program_files(files: list[dict], agent_id) -> tuple[list[dict], str | 
     except Exception:
         logger.exception("Could not keep the files of a program of agent %s", agent_id)
         return kept, "Some files could not be stored; the error has been logged"
-    return kept, None
+    return kept, note
 
 
 _SHOWN_FILE_TYPES = frozenset(

@@ -217,6 +217,41 @@ curl -sSf -o "$work/sales.png" "$base$path" || fail "the link does not open"
 code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/storage/v1/object/public/$(sed -E 's#.*/sign/([^?]*)\?.*#\1#' "$work/link")")
 [ "$code" != 200 ] || fail "the chart is open to everyone"
 echo "said yes: it read the table, printed the total and drew a chart that only the link opens"
+
+step "The largest file is kept, and never in a bucket that is public"
+bucket() { # method, path, optional JSON
+  curl -sS -X "$1" -H "Authorization: Bearer $service" -H "apikey: $service" ${3:+-H 'Content-Type: application/json' -d "$3"} "$base/storage/v1/bucket$2"
+}
+keep() { # runs a program that writes 20 MB and keeps the file as an agent's run does
+  docker exec -i code-check-ai python - <<'PY'
+import json
+from agentic_project_service.services import code_runner
+from agentic_project_service.tools.builtin import _keep_program_files
+code = "open('/output/most.bin', 'wb').write(b'socket' * 3_333_333 + b'ab')"
+answer = code_runner.run_program("python", code, [], 30)
+kept, note = _keep_program_files(answer["files"], None)
+print(json.dumps({"status": answer["status"], "files": kept, "note": note}))
+PY
+}
+grep -q '"public":false' <<<"$(bucket GET /agent-files)" || fail "the bucket is not private: $(bucket GET /agent-files)"
+# As if a person had made it for something else
+bucket PUT /agent-files '{"id":"agent-files","name":"agent-files","public":true}' >/dev/null
+keep >"$work/kept"
+[ "$(json '(d["status"], [f["bucket"] for f in d["files"]], "agent-files-private" in (d["note"] or ""))' <"$work/kept")" = "('ok', ['agent-files-private'], True)" ] ||
+  fail "a file of 20 MB: $(head -c 1000 "$work/kept")"
+kept_at=$(json 'd["files"][0]["bucket"] + "/" + d["files"][0]["path"]' <"$work/kept")
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/storage/v1/object/public/$kept_at")
+[ "$code" != 200 ] || fail "the file is open to everyone"
+sum=$(curl -sS -H "Authorization: Bearer $service" -H "apikey: $service" "$base/storage/v1/object/$kept_at" | sha256sum | cut -d' ' -f1)
+[ "$sum" = "$(python3 -c 'import hashlib; print(hashlib.sha256(b"socket" * 3_333_333 + b"ab").hexdigest())')" ] || fail "the file is not whole"
+grep -q '"public":true' <<<"$(bucket GET /agent-files)" || fail "the bucket of the person was changed"
+bucket PUT /agent-files-private '{"id":"agent-files-private","name":"agent-files-private","public":true}' >/dev/null
+keep >"$work/kept"
+[ "$(json '(d["files"], "were not kept" in (d["note"] or ""))' <"$work/kept")" = "([], True)" ] || fail "it was kept in public: $(head -c 1000 "$work/kept")"
+for name in agent-files agent-files-private; do
+  bucket PUT "/$name" "{\"id\":\"$name\",\"name\":\"$name\",\"public\":false}" >/dev/null
+done
+echo "20 MB came back whole, in a bucket of its own, and the public one stayed as it was"
 ai DELETE "/agents/$agent" >/dev/null
 
 step "A project of its own has a runner of its own"

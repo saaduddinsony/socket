@@ -5,6 +5,8 @@
 // are outside: Deno without a single permission, a user with no rights, a read-only system
 // and a container without a network. See README.md.
 
+import { tooLarge } from './collect.js'
+
 const PYODIDE = new URL('../pyodide/', import.meta.url)
 const encoder = new TextEncoder()
 const out = Deno.stdout
@@ -33,15 +35,32 @@ function dropPermissions() {
 }
 
 const MAX_FILES = 20
+/** All files together. The supervisor holds the run to it; here it saves reading for nothing. */
+const MAX_FILE_BYTES = Number(Deno.args[2])
+/** Sent in pieces, so that a large file never takes a multiple of itself in memory. Divisible by 3. */
+const PIECE = 384 * 1024
 
-function sendFiles(entries) {
+/**
+ * @param {{ name: string, size: number, read: (offset: number, length: number) => Uint8Array }[]} files
+ */
+function sendFiles(files) {
+  let left = MAX_FILE_BYTES
   let count = 0
-  for (const [name, bytes] of entries) {
+  for (const { name, size, read } of files) {
+    if (size > left) {
+      send({ t: 'skip', why: tooLarge(name, size, MAX_FILE_BYTES) })
+      continue
+    }
     if (++count > MAX_FILES) {
       send({ t: 'skip', why: `Only the first ${MAX_FILES} files were kept` })
       return
     }
-    send({ t: 'file', name, base64: bytes.toBase64() })
+    left -= size
+    send({ t: 'file', name, size })
+    for (let offset = 0; offset < size; offset += PIECE) {
+      send({ t: 'part', d: read(offset, Math.min(PIECE, size - offset)).toBase64() })
+    }
+    send({ t: 'end' })
   }
 }
 
@@ -132,13 +151,27 @@ async function python() {
           send({ t: 'skip', why: `${name} is a folder. Only files directly in /output are kept` })
           continue
         }
-        made.set(name, py.FS.readFile(`${folder}/${name}`))
+        const path = `${folder}/${name}`
+        made.set(name, {
+          name,
+          size: py.FS.stat(path).size,
+          read(offset, length) {
+            const piece = new Uint8Array(length)
+            const file = py.FS.open(path, 'r')
+            try {
+              const got = py.FS.read(file, piece, 0, length, offset)
+              return piece.subarray(0, got)
+            } finally {
+              py.FS.close(file)
+            }
+          },
+        })
       }
     }
+    sendFiles(made.values())
   } catch (problem) {
     send({ t: 'skip', why: `The files could not be read: ${problem?.message ?? problem}` })
   }
-  sendFiles(made)
   send({ t: 'done', error })
 }
 
@@ -191,7 +224,13 @@ async function javascript() {
     error = text.replaceAll(url, 'program.js').replace(/data:text\/javascript;base64,[^\s:)]*/g, 'program.js')
       .split('\n').filter((line) => !line.includes('/src/run.js')).join('\n').slice(0, 20_000)
   }
-  sendFiles(output)
+  sendFiles(
+    [...output].map(([name, bytes]) => ({
+      name,
+      size: bytes.length,
+      read: (offset, length) => bytes.subarray(offset, offset + length),
+    }))
+  )
   send({ t: 'done', error })
 }
 

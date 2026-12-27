@@ -49,9 +49,51 @@ test('output is cut at its limit, and the run is stopped', () => {
   assert.equal(collector.over, 'output')
 })
 
+const base64 = (bytes) => Buffer.from(bytes).toString('base64')
+const line = (event) => JSON.stringify(event) + '\n'
+
+test('a file is put together from its parts, however the pipe cuts them', () => {
+  const collector = new Collector({ ...limits, outputBytes: 10, fileBytes: 600_000 })
+  const bytes = Buffer.alloc(600_000, 'socket')
+  let sent = line({ t: 'file', name: 'a.bin', size: bytes.length })
+  for (let at = 0; at < bytes.length; at += 300_000) sent += line({ t: 'part', d: base64(bytes.subarray(at, at + 300_000)) })
+  sent += line({ t: 'end' }) + line({ t: 'file', name: 'empty', size: 0 }) + line({ t: 'end' }) + line({ t: 'out', d: '1234567890' })
+  for (let at = 0; at < sent.length; at += 65_521) collector.push(sent.slice(at, at + 65_521))
+  // More than ten times what text may be, and the text next to it is not counted against it
+  assert.equal(collector.over, null)
+  assert.equal(collector.stdout, '1234567890')
+  assert.deepEqual(collector.files.map(({ name, size }) => [name, size]), [['a.bin', 600_000], ['empty', 0]])
+  assert.ok(Buffer.from(collector.files[0].parts.join(''), 'base64').equals(bytes))
+})
+
+test('a file that is too large, incomplete or longer than it said is left out and named', () => {
+  const collector = new Collector({ ...limits, fileBytes: 100 })
+  collector.push(line({ t: 'file', name: 'big', size: 101 }) + line({ t: 'end' }))
+  collector.push(line({ t: 'file', name: 'half', size: 6 }) + line({ t: 'part', d: 'AAAA' }) + line({ t: 'end' }))
+  collector.push(line({ t: 'file', name: 'more', size: 3 }) + line({ t: 'part', d: 'AAAAAAAA' }) + line({ t: 'end' }))
+  collector.push(line({ t: 'file', name: 'odd', size: 5 }) + line({ t: 'part', d: 'AA==' }) + line({ t: 'part', d: 'AAAA' }) + line({ t: 'end' }))
+  collector.push(line({ t: 'file', name: 'good', size: 3 }) + line({ t: 'part', d: 'AAAA' }) + line({ t: 'end' }))
+  assert.deepEqual(collector.files.map(({ name }) => name), ['good'])
+  for (const name of ['big', 'half', 'more', 'odd']) assert.ok(collector.skipped.some((note) => note.startsWith(name)), name)
+})
+
+test('parts of no accepted file count as text, so they end a run that floods', () => {
+  const collector = new Collector({ ...limits, outputBytes: 100_000 })
+  for (let count = 0; count < 100; count++) collector.push(line({ t: 'part', d: 'A'.repeat(20_000) }))
+  assert.equal(collector.over, 'output')
+  const endless = new Collector({ ...limits, outputBytes: 100_000 })
+  for (let count = 0; count < 100; count++) endless.push('A'.repeat(20_000))
+  assert.equal(endless.over, 'output')
+  const files = new Collector(limits)
+  for (let count = 0; count < 300; count++) {
+    files.push(line({ t: 'file', name: `f${count}`, size: limits.fileBytes }) + line({ t: 'part', d: 'A'.repeat(400_000) }))
+  }
+  assert.ok(files.fileBytes <= limits.fileBytes)
+})
+
 test('lines that are not events change nothing', () => {
   const collector = new Collector(limits)
-  collector.push('null\n5\nnot json\n{"t":"out"}\n{"t":"file","name":"../x","base64":""}\n[]\n')
+  collector.push('null\n5\nnot json\n{"t":"out"}\n{"t":"file","name":"../x","size":0}\n{"t":"end"}\n[]\n')
   assert.deepEqual([collector.stdout, collector.files, collector.over, collector.done], ['', [], null, false])
 })
 

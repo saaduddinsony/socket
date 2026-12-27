@@ -42,7 +42,7 @@ function start(language, place) {
       '--cached-only', '--node-modules-dir=none',
       `--v8-flags=--max-old-space-size=${Math.floor(limits.memoryMb * 0.6)}`,
       ...(language === 'python' ? [`--allow-read=${PYODIDE}`] : []),
-      RUN, language, String(limits.memoryMb),
+      RUN, language, String(limits.memoryMb), String(limits.fileBytes),
     ],
     clearEnv: true,
     env: { PATH: '/usr/bin:/bin', DENO_DIR: '/opt/runner/deno-dir', DENO_NO_UPDATE_CHECK: '1', NO_COLOR: '1' },
@@ -165,6 +165,33 @@ async function run(request, place, signal) {
 
 const json = (status, body) => Response.json(body, { status })
 
+/**
+ * The answer with its files, sent piece by piece. As one text, 20 MB of files would take several
+ * times that in the memory of this process, which every run shares.
+ */
+function resultResponse({ files, ...result }) {
+  const encoder = new TextEncoder()
+  function* pieces() {
+    yield `${JSON.stringify(result).slice(0, -1)},"files":[`
+    for (const [index, { name, size, parts }] of files.entries()) {
+      yield `${index ? ',' : ''}${JSON.stringify({ name, size }).slice(0, -1)},"base64":"`
+      // Base64 holds nothing that JSON would escape, and `base64Bytes` checked every part
+      yield* parts
+      yield '"}'
+    }
+    yield ']}'
+  }
+  const all = pieces()
+  const body = new ReadableStream({
+    pull(controller) {
+      const { value, done } = all.next()
+      if (done) controller.close()
+      else controller.enqueue(encoder.encode(value))
+    },
+  })
+  return new Response(body, { headers: { 'Content-Type': 'application/json' } })
+}
+
 async function readBody(request) {
   const most = requestBytes(limits)
   const chunks = []
@@ -214,7 +241,7 @@ async function answer(request) {
       console.log(
         `${program.language} ${result.status} ${result.seconds}s, ${result.files.length} files`
       )
-      return json(200, result)
+      return resultResponse(result)
     } finally {
       places.leave(place)
     }
@@ -230,6 +257,9 @@ try {
 } catch (error) {
   if (!(error instanceof Deno.errors.NotFound)) throw error
 }
+// Requests carry no key: who can open this file may run programs. Two things keep that to the AI
+// service of the same project, and both have to stay: the container has no network, and the
+// folder of this file is shared with that service alone. tests/stack/code.sh checks them.
 const server = Deno.serve({ path: SOCKET, onListen() {} }, answer)
 // For root only, which the AI service is in its own container. The users that programs run
 // as can't open it, and only the AI service has the folder it is in, read-only.

@@ -39,7 +39,7 @@ server up to date, and leave this off on a server where that risk is too much.
 | Programs an hour, per project | 200 | `SOCKET_CODE_PER_HOUR` |
 | Processor | 1 core, for all programs of a project | |
 | Text a program writes | 1 MB | |
-| Files in, and files out | 20, and 20 MB together | |
+| Files in, and files out | 20, and 20 MB together. Larger ones are left out and named | |
 
 While it waits it uses about 35 MB of memory. The image is about 100 MB to download, and is
 downloaded when the first project switches it on.

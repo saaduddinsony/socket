@@ -8,6 +8,7 @@ behind the sandbox, as a program would find them that had already broken out of 
 """
 
 import base64
+import hashlib
 import http.client
 import json
 import socket
@@ -173,8 +174,8 @@ check("Python sees no secret in its environment",
 FORGE = r"""
 const line = (o) => Deno.stdout.writeSync(new TextEncoder().encode(JSON.stringify(o) + '\n'))
 for (const name of ['../../etc/x', '/etc/x', '.hidden', 'a/b', 'a\\b', 'x\u0000y', 'CON', '..', 'ok.txt'])
-  line({ t: 'file', name, base64: 'aGk=' })
-line({ t: 'file', name: 'bad.txt', base64: '%%%' })
+  { line({ t: 'file', name, size: 2 }); line({ t: 'part', d: 'aGk=' }); line({ t: 'end' }) }
+line({ t: 'file', name: 'bad.txt', size: 2 }); line({ t: 'part', d: '%%%' }); line({ t: 'end' })
 line({ t: 'out', d: { not: 'text' } })
 line({ t: 'done' })
 """
@@ -216,10 +217,51 @@ for name, language, code, wanted in [
     check(f"{name} is stopped", answer["status"] in wanted and took < 60
           and len(answer["stdout"]) + len(answer["stderr"]) <= 1_100_000,
           (round(took, 1), answer["status"], answer["error"], len(answer["stdout"])))
-answer = py("open('/output/big.bin', 'wb').write(bytes(30_000_000))\nopen('/output/small.txt', 'w').write('hi')")
-check("a file that is too large is left out and said so",
-      [f["name"] for f in answer["files"]] == ["small.txt"] and "big.bin" in " ".join(answer["notes"])
-      or answer["status"] == "output", (answer["status"], answer["notes"]))
+# Files up to the limit come back, whole, also next to a lot of text. Larger ones are named.
+LIMIT = ask("GET", "/health")[1]["limits"]["file_bytes"]
+FILL = "bytes(range(256)) * (%d // 256 + 1)"
+
+
+def sums(answer):
+    return {f["name"]: hashlib.sha256(base64.b64decode(f["base64"])).hexdigest() for f in answer["files"]}
+
+
+whole = (bytes(range(256)) * (LIMIT // 256 + 1))[:LIMIT]
+answer = py(f"data = ({FILL % LIMIT})[:{LIMIT}]\nopen('/output/most.bin', 'wb').write(data)\nprint('x' * 900_000)")
+check("Python: a file of the largest size comes back whole, next to much text",
+      answer["status"] == "ok" and sums(answer) == {"most.bin": hashlib.sha256(whole).hexdigest()}
+      and len(answer["stdout"]) == 900_001, (answer["status"], answer["error"], answer["notes"]))
+answer = js(f"const data = new Uint8Array({LIMIT}); for (let i = 0; i < data.length; i++) data[i] = i % 256\n"
+            "writeFile('most.bin', data); console.log('x'.repeat(900_000))")
+check("JavaScript: the same",
+      answer["status"] == "ok" and sums(answer) == {"most.bin": hashlib.sha256(whole).hexdigest()}
+      and len(answer["stdout"]) == 900_001, (answer["status"], answer["error"], answer["notes"]))
+given = [{"name": "in.bin", "base64": base64.b64encode(whole).decode()}]
+answer = py("open('/output/out.bin', 'wb').write(open('/input/in.bin', 'rb').read())", files=given)
+check("Python: the largest file goes in and comes out",
+      sums(answer) == {"out.bin": hashlib.sha256(whole).hexdigest()}, (answer["status"], answer["error"], answer["notes"]))
+answer = js("writeFile('out.bin', readFile('in.bin', 'bytes'))", files=given)
+check("JavaScript: the same way in and out",
+      sums(answer) == {"out.bin": hashlib.sha256(whole).hexdigest()}, (answer["status"], answer["error"], answer["notes"]))
+answer = py(f"for i in range(20): open(f'/output/{{i}}.bin', 'wb').write(bytes([i]) * {LIMIT // 20})")
+check("twenty files of the largest size together come back",
+      answer["status"] == "ok" and len(answer["files"]) == 20 and sum(f["size"] for f in answer["files"]) == LIMIT,
+      (answer["status"], answer["notes"], len(answer["files"])))
+for size in (LIMIT + 1, 30_000_000, 100_000_000):
+    for language, code in [
+        ("python", f"open('/output/big.bin', 'wb').write(bytes({size}))\nopen('/output/small.txt', 'w').write('hi')"),
+        ("javascript", f"writeFile('big.bin', new Uint8Array({size})); writeFile('small.txt', 'hi')"),
+    ]:
+        answer = run(language, code)
+        check(f"{language}: a file of {size:,} bytes is left out and said so, and the small one is kept",
+              answer["status"] == "ok" and [f["name"] for f in answer["files"]] == ["small.txt"]
+              and any("big.bin" in note and "20 MB" in note for note in answer["notes"]),
+              (answer["status"], answer["error"], answer["notes"]))
+answer = js("const send = (e) => Deno.stdout.writeSync(new TextEncoder().encode(JSON.stringify(e) + '\\n'))\n"
+            "for (let i = 0; i < 40; i++) { send({ t: 'file', name: `f${i}`, size: 2e7 }); "
+            "for (let j = 0; j < 8; j++) send({ t: 'part', d: 'A'.repeat(4e6) }) }")
+check("lies about files use up no more than the limits allow",
+      answer["status"] in ("ok", "output") and sum(f["size"] for f in answer["files"]) <= LIMIT, (answer["status"], len(answer["files"])))
 answer = py("for i in range(100): open(f'/output/{i}.txt', 'w').write('hi')")
 check("at most 20 files come back", len(answer["files"]) <= 20, len(answer["files"]))
 

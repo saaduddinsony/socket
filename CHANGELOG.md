@@ -44,7 +44,9 @@ untested; the pins are validated together.
   program gets 30 seconds and 640 MB of memory; `SOCKET_CODE_*` in `.env` changes that.
 - **No sandbox is perfect.** `code-runner/README.md` says what holds a program in and what does
   not. Leave it off on a server that holds projects of people who don't know each other.
-- Files that programs make are kept in a private bucket, `agent-files`, until you delete them.
+- Files that programs make, up to 20 MB in a run, are kept in a private bucket, `agent-files`,
+  until you delete them. If you have a public bucket with that name, it stays as it is and the
+  files go to `agent-files-private`.
 - A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
 - The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
 

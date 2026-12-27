@@ -16,7 +16,8 @@ New:
 
 - `code_execute` runs programs in the project's code runner (`code-runner/`), over a socket file
   that only this project's AI service has. It takes `files` from the project's storage, read as
-  the caller of the run, and keeps what a program wrote in the private bucket `agent-files`.
+  the caller of the run, and keeps what a program wrote in the private bucket `agent-files`, or in
+  `agent-files-private` when the project has a public one with the first name.
 - An agent asks a person before every program, unless `ask_first` is `false` on the tool.
 
 Different from before:

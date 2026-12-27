@@ -107,7 +107,9 @@ to the tool to stop the question, for example for an agent that works at night.
 **Files.** The model names files from Storage, which are read with the rights of whoever the run is
 for. What the program writes to `/output` goes to the private bucket `agent-files`, in a folder
 with a name nobody can guess, and the answer has a link that works for 24 hours. The files stay
-until you delete them.
+until you delete them. If your project already has a public bucket called `agent-files`, it is not
+used and not changed: the files go to `agent-files-private` and the answer says so. A run can
+return 20 files and 20 MB together. A larger file is left out and named in `file_notes`.
 
 **What the tool answers:** `status` (`ok`, `error`, `timeout`, `memory`, `output`), `stdout`,
 `stderr`, `error`, `files` with `name`, `size`, `bucket`, `path` and `url`, and `seconds`.

@@ -24,8 +24,9 @@ export function CodeToolNotice({ projectRef, asksFirst, webTools }: CodeToolNoti
     <div className="space-y-1 text-xs text-foreground-muted">
       {data && data.state === "running" && !data.aiOutdated && (
         <p>
-          Programs have no network and no access to the database. Files they write are kept in the
-          private <code>agent-files</code> bucket.
+          Programs have no network and no access to the database. Files they write are kept in a
+          private bucket, <code>agent-files</code>, or <code>agent-files-private</code> if you made
+          the first one public.
         </p>
       )}
       {data && data.state === "starting" && <p>The code runner of this project is starting.</p>}

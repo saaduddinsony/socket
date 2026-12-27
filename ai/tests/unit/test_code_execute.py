@@ -66,6 +66,7 @@ def storage(mocker, monkeypatch):
     stored.create_signed_url.side_effect = lambda bucket, path, seconds: (
         f"{stored.storage_url}/object/sign/{bucket}/{path}?token=t"
     )
+    stored.ensure_bucket.side_effect = lambda name, **_: {"name": name}
     stored.contents = {"files/sales%202026.csv": b"a,b\n1,2\n"}
 
     def stream(bucket, path):
@@ -195,6 +196,7 @@ def test_what_a_program_wrote_is_kept_under_a_name_nobody_can_guess(runner, stor
     runner.answer = {**OK, "files": files}
     first, second = _run()["files"], _run()["files"]
     storage.ensure_bucket.assert_called_with("agent-files", public=False)
+    assert "file_notes" not in _run()
     folder = first[0]["path"].split("/")[0]
     assert len(folder) == 32 and folder != second[0]["path"].split("/")[0]
     assert first[0]["url"] == (
@@ -203,6 +205,26 @@ def test_what_a_program_wrote_is_kept_under_a_name_nobody_can_guess(runner, stor
     kinds = [call.args[3] for call in storage.upload.call_args_list[:2]]
     # A page is never stored as one: it would run at this server's address
     assert kinds == ["image/png", "application/octet-stream"]
+
+
+@pytest.mark.parametrize(
+    ("public", "kept_in", "said"),
+    [
+        (set(), "agent-files", None),
+        ({"agent-files"}, "agent-files-private", "are in agent-files-private"),
+        ({"agent-files", "agent-files-private"}, None, "were not kept"),
+    ],
+)
+def test_nothing_is_kept_in_a_bucket_that_is_public(runner, storage, public, kept_in, said):
+    """A person may have made a public bucket with this name. It is theirs and stays as it is."""
+    storage.ensure_bucket.side_effect = lambda name, **_: {"name": name, "public": name in public}
+    runner.answer = {**OK, "files": [{"name": "a.txt", "size": 2, "base64": "aGk="}]}
+    answer = _run()
+    assert answer["stdout"] == "hi\n"
+    assert {call.args[0] for call in storage.upload.call_args_list} == ({kept_in} - {None})
+    assert [file["bucket"] for file in answer["files"]] == ([kept_in] if kept_in else [])
+    assert said is None or said in answer["file_notes"][0]
+    storage.update_bucket.assert_not_called()
 
 
 def test_a_storage_that_fails_does_not_lose_the_output(runner, storage):
