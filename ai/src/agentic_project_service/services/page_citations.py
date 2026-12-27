@@ -15,6 +15,9 @@ Each knowledge-base citation of a paged document gains:
 * ``pages``: the pages cited; the whole range of the chunk when it is unclear
 * ``page_exact``: whether every marker of this citation has its own page
 * ``page_mentions``: one entry per ``[n]`` in the answer, in order: page or None
+* ``page_excerpts``: for a chunk over several pages, ``{"3": the sentence found
+  on page 3}``. The chunk's own excerpt is its beginning, which can be on
+  another page.
 
 Text and Markdown files have no pages. Their chunks carry numbers of the
 "virtual" pages the extractor made up, and those are never reported.
@@ -39,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 AI_SCHEMA = "ai"
 META_KEY = "citation_pages"
-FIELDS = ("page", "pages", "page_exact", "page_mentions")
+FIELDS = ("page", "pages", "page_exact", "page_mentions", "page_excerpts")
 
 # A chunk over more pages than this keeps its range: telling 40 pages apart by
 # one sentence is guessing, and each page costs a download.
@@ -53,6 +56,7 @@ PAGE_HEAD_CHARS = 60
 MIN_HEAD_CHARS = 12
 # Distinctive words a statement must share with its page; a number is enough.
 MIN_EVIDENCE = 2
+MAX_EXCERPT_CHARS = 240
 
 _VIRTUAL_PAGES_SUFFIX = "-native"
 _SENTENCE_END = re.compile(r"(?<=[.!?。!?।॥])\s+|\n+")
@@ -226,6 +230,14 @@ def best_page(statement: str, segments: dict[int, set[str]]) -> int | None:
     return None
 
 
+def _excerpt(statement: str, page_text: str) -> str:
+    """The sentence of a page that is closest to a statement."""
+    wanted = words(statement)
+    sentences = [" ".join(s.split()) for s in _SENTENCE_END.split(page_text) if s and s.strip()]
+    best = max(sentences, key=lambda sentence: len(words(sentence) & wanted), default="")
+    return best if len(best) <= MAX_EXCERPT_CHARS else best[: MAX_EXCERPT_CHARS - 1].rstrip() + "…"
+
+
 def _is_telling(word: str) -> bool:
     return len(word) >= 4 or not word.isascii() or any(c.isdigit() for c in word)
 
@@ -344,6 +356,7 @@ def _add_pages(db_session, content, citations, texts, storage) -> list[dict[str,
             continue
         said = statements.get(key, [])
         mentions: list[int | None]
+        excerpts: dict[str, str] = {}
         if len(pages) == 1:
             mentions = [pages[0]] * len(said)
         else:
@@ -357,6 +370,9 @@ def _add_pages(db_session, content, citations, texts, storage) -> list[dict[str,
                 split_chunk(texts.get(key, ""), page_texts) if len(page_texts) == len(pages) else {}
             )
             mentions = [best_page(statement, segments) for statement in said]
+            for statement, page in zip(said, mentions, strict=True):
+                if page is not None and str(page) not in excerpts:
+                    excerpts[str(page)] = _excerpt(statement, page_texts[page])
         exact = bool(mentions) and all(page is not None for page in mentions)
         details = {
             "page": pages[0] if len(pages) == 1 else next((p for p in mentions if p), None),
@@ -364,6 +380,8 @@ def _add_pages(db_session, content, citations, texts, storage) -> list[dict[str,
             "page_exact": exact or len(pages) == 1,
             "page_mentions": mentions,
         }
+        if excerpts:
+            details["page_excerpts"] = excerpts
         result.append(
             {**citation, **details, "meta": {**(citation.get("meta") or {}), META_KEY: details}}
         )

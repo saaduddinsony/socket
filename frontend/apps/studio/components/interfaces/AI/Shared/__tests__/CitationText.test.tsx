@@ -24,6 +24,7 @@ const CITATIONS: Citation[] = [
     page: 4,
     pages: [4, 6],
     page_mentions: [4, 6],
+    page_excerpts: { '6': 'Every blender has a warranty of 24 months.' },
   },
   { key: '2', source_id: 'src-2', source_name: 'long.pdf', page: null, pages: [2, 3, 4], page_mentions: [null] },
   { key: '3', source_id: 'src-3', source_name: 'notes.txt' },
@@ -68,7 +69,7 @@ describe.each([true, false])('CitationText, Markdown %s', (renderMarkdown) => {
     fireEvent.click(screen.getByRole('button', { name: 'Citation 1, page 6' }))
     expect(screen.getByText('handbook.pdf')).toBeTruthy()
     expect(screen.getByText('Page 6')).toBeTruthy()
-    expect(screen.getByText('Returns within 30 days.')).toBeTruthy()
+    expect(screen.getByText('Every blender has a warranty of 24 months.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open page 6' }).getAttribute('href')).toBe(
       '/project/default/sources/src-1?page=6'
     )

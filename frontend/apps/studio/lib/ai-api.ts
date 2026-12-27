@@ -385,6 +385,8 @@ export interface Citation {
   page_exact?: boolean
   /** One entry for every mark of this citation in the answer */
   page_mentions?: Array<number | null>
+  /** The sentence found on a page, by page number, when the passage covers several pages */
+  page_excerpts?: Record<string, string>
 }
 
 export type StreamRunEvent =

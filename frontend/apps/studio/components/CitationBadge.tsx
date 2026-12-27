@@ -27,7 +27,9 @@ export function CitationBadge({ citation, nth = 0 }: CitationBadgeProps) {
   const isTool = citation.kind === "tool_call";
   const name =
     citation.source_name || citation.title || (isTool && citation.tool_name) || "Unknown source";
-  const excerpt = citation.text_excerpt || citation.text;
+  // The passage starts on its first page, so with a known page show what was found on it
+  const excerpt =
+    (page != null && citation.page_excerpts?.[page]) || citation.text_excerpt || citation.text;
   const webUrl = /^https?:\/\//i.test(citation.url ?? "") ? citation.url : undefined;
   // The page that is known, or the first of the range
   const openPage = page ?? pages[0];
@@ -39,10 +41,10 @@ export function CitationBadge({ citation, nth = 0 }: CitationBadgeProps) {
         <button
           type="button"
           aria-label={label}
-          className="mx-0.5 inline-flex items-center gap-1 whitespace-nowrap rounded bg-blue-100 px-1.5 align-baseline text-xs font-medium leading-5 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:hover:bg-blue-900/60"
+          className="mx-0.5 inline-flex items-center gap-1 whitespace-nowrap rounded border border-strong bg-surface-100 px-1.5 align-baseline text-xs font-medium leading-5 text-foreground hover:bg-surface-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground-muted"
         >
           {citation.key}
-          {page != null && <span className="font-normal">p. {page}</span>}
+          {page != null && <span className="font-normal text-foreground-light">p. {page}</span>}
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] text-sm" side="top" align="start">

@@ -48,6 +48,10 @@ def test_each_mark_gets_the_page_of_its_own_sentence():
     assert c["page_mentions"] == [4, 6]
     assert (c["page"], c["pages"], c["page_exact"]) == (4, [4, 6], True)
     assert c["meta"][pages.META_KEY]["page"] == 4
+    assert c["page_excerpts"] == {
+        "4": "A customer may return a product within 30 days of delivery.",
+        "6": "Every blender has a warranty of 24 months.",
+    }
 
 
 def test_a_mark_after_the_full_stop_belongs_to_the_sentence_before_it():
@@ -56,6 +60,10 @@ def test_a_mark_after_the_full_stop_belongs_to_the_sentence_before_it():
         session, "Parcels leave Dhaka at 9 in the morning. [1]", [_cite()], {}, storage
     )
     assert c["page_mentions"] == [5]
+
+
+def test_a_long_sentence_is_cut():
+    assert len(pages._excerpt("warranty", "warranty " + "x" * 900)) <= pages.MAX_EXCERPT_CHARS
 
 
 def test_an_unclear_statement_keeps_the_range():

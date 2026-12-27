@@ -15,7 +15,8 @@ Raise the count with every change to this folder, together with the two places i
 New:
 
 - Citations name the page of a PDF: `page`, `pages`, `page_exact` and one entry in
-  `page_mentions` for every mark in the answer. When a passage covers several pages and it
+  `page_mentions` for every mark in the answer, with the sentence found there in
+  `page_excerpts`. When a passage covers several pages and it
   is not clear which one supports the sentence, `page` is empty and `pages` has the range.
 - `context_mode: "auto"` sends the picture of a page only when its text is not enough. A run
   can choose `text`, `image` or `auto` for a knowledge base it brings along.

@@ -407,7 +407,7 @@ docker compose up -d
 Socket stands on the work of two open-source projects, and we are grateful to both.
 
 - **[Supabase](https://github.com/supabase/supabase)** built the foundation: the dashboard that Socket's dashboard descends from, and the Auth, Storage, Realtime and database services that Socket runs. Socket speaks the same API so that the Supabase client libraries work with it.
-- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and still runs Powabase's AI service.
+- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and its AI service (`ai/`) is built on powabase-ai 0.15.0.
 
 Thanks also to PostgreSQL, PostgREST, Kong, Redis and imgproxy, which Socket runs unchanged.
 

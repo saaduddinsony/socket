@@ -30,6 +30,29 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI service** `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` · **[image]**
+
+- **New image name.** The AI service is now built from `ai/` in this repository, for Intel/AMD
+  and ARM, instead of being Powabase's image. It is the same 0.15.0 with Socket's changes, on
+  the same tables: nothing is migrated, and going back works. `docker compose pull` fetches it
+  once (about 0.8 GB). Nothing in `.env` changes. If your firewall lists images by name, add
+  this one.
+- **New: an answer names the page.** Citations of a PDF carry the exact page, and the
+  dashboard shows it and opens the source there. Documents do not have to be indexed again.
+- **New: citations in orchestrations**, also for what earlier answers of the conversation cited.
+- **New: provider keys for one run**, from your own server. They are never stored or logged.
+- **New: context mode "Automatic"** sends the picture of a page only where its text is not enough.
+- **New: tools for the supervisor itself.** The dashboard had this button before, but the tools
+  were ignored. They now work, and there are three built-in ones.
+- **Changed: agents keep their own rules inside an orchestration.** Their temperature, limits,
+  tool rules and hooks used to be ignored there. If an agent of an orchestration has a rule or
+  an approval hook, it now applies: check that nobody is left waiting for an approval.
+- **Changed: the answer of an orchestration is the supervisor's last one**, without what it
+  said before it asked its agents.
+- **Fixed:** the second passage of one page went missing from what the model read, and a
+  document lost its page numbers when Storage was busy while it was indexed.
+- See [docs/ai-runs.md](docs/ai-runs.md).
+
 **Services for every project** · **[image]**
 
 - **New: Realtime, image resizing and AI for each project with a stack of its own.** Each one
