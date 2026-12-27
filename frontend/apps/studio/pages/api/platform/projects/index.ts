@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
+import { postgresMajorFrom } from '@/lib/postgres-versions'
 import {
   createSocketProject,
   getSocketProjects,
@@ -69,7 +70,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, organization_slug, organizationSlug, ref } = req.body || {}
+  const { name, organization_slug, organizationSlug, ref, postgres_engine } = req.body || {}
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
   }
@@ -80,6 +81,7 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
       organizationSlug: organization_slug || organizationSlug,
       // The project ID. Left out, one is made from the name.
       slug: typeof ref === 'string' && ref.trim() ? ref : undefined,
+      postgres: postgresMajorFrom(postgres_engine),
     })
 
     const { db_password: _dbPassword, ...publicProject } = withPublicProjectId(project)

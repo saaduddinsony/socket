@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Button, Input_Shadcn_, Label_Shadcn_ } from 'ui'
+import {
+  Button,
+  Input_Shadcn_,
+  Label_Shadcn_,
+  Select_Shadcn_,
+  SelectContent_Shadcn_,
+  SelectItem_Shadcn_,
+  SelectTrigger_Shadcn_,
+  SelectValue_Shadcn_,
+} from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
@@ -18,6 +27,7 @@ import {
   suggestProjectId,
 } from '@/lib/api/self-hosted/project-id'
 import { IS_PLATFORM } from '@/lib/constants'
+import { NEWEST_POSTGRES, POSTGRES_MAJORS } from '@/lib/postgres-versions'
 
 import { AIProviderKeysInput, AIProviderKeysValue } from './AIProviderKeysInput'
 
@@ -27,6 +37,8 @@ export interface NewProjectFormSubmit {
   computeSizeId: ComputeTierId
   /** Self-hosted: the project ID. Left out, the server makes one from the name. */
   projectId?: string
+  /** Self-hosted: the major version of Postgres */
+  postgresEngine?: string
 }
 
 interface NewProjectFormProps {
@@ -104,6 +116,7 @@ export const NewProjectForm = ({
   const [typedProjectId, setTypedProjectId] = useState<string | null>(null)
   const projectId = typedProjectId ?? suggestProjectId(projectName)
   const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
+  const [postgresMajor, setPostgresMajor] = useState(String(NEWEST_POSTGRES))
   const [aiProviderKeys, setAiProviderKeys] = useState<AIProviderKeysValue>(EMPTY_KEYS)
   const [computeSizeId, setComputeSizeId] = useState<ComputeTierId>('nano')
 
@@ -131,6 +144,7 @@ export const NewProjectForm = ({
       aiProviderKeys: keys,
       computeSizeId,
       ...(!IS_PLATFORM && projectId ? { projectId } : {}),
+      ...(!IS_PLATFORM ? { postgresEngine: postgresMajor } : {}),
     })
   }
 
@@ -261,6 +275,33 @@ export const NewProjectForm = ({
                       : 'Used in the dashboard address and in the API address. Leave it empty and Socket makes one.'}
                   </p>
                 )}
+              </div>
+            )}
+            {!IS_PLATFORM && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="postgresVersion">Postgres version</Label_Shadcn_>
+                <Select_Shadcn_ value={postgresMajor} onValueChange={setPostgresMajor}>
+                  <SelectTrigger_Shadcn_
+                    id="postgresVersion"
+                    className="w-full sm:w-60"
+                    aria-describedby="postgresVersionHelp"
+                  >
+                    <SelectValue_Shadcn_ />
+                  </SelectTrigger_Shadcn_>
+                  <SelectContent_Shadcn_>
+                    {[...POSTGRES_MAJORS].reverse().map((major) => (
+                      <SelectItem_Shadcn_ key={major} value={String(major)}>
+                        Postgres {major}
+                        {major === NEWEST_POSTGRES ? ' (recommended)' : ''}
+                      </SelectItem_Shadcn_>
+                    ))}
+                  </SelectContent_Shadcn_>
+                </Select_Shadcn_>
+                <p id="postgresVersionHelp" className="text-xs text-foreground-light">
+                  {Number(postgresMajor) === NEWEST_POSTGRES
+                    ? 'Fits every new project. Choose 15 only if you need TimescaleDB or functions in JavaScript (PLV8), which 17 does not have.'
+                    : 'For TimescaleDB or functions in JavaScript (PLV8). You can move the project to 17 later, once it no longer uses them.'}
+                </p>
               </div>
             )}
             {computeTierEnabled && (

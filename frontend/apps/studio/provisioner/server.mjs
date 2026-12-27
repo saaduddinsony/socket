@@ -629,6 +629,7 @@ async function projectStatus(ref) {
     .catch(() => ({}))
   return {
     ref,
+    moving: await runningMove(ref),
     containers,
     volumes,
     versions,

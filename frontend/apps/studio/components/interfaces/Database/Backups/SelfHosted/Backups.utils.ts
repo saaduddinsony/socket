@@ -46,6 +46,16 @@ const TITLES: Record<BackupJob['type'], [running: string, done: string, failed: 
     'The project can now go back to any minute',
     'Going back to any minute could not be turned on',
   ],
+  'postgres-move': [
+    'Moving to another Postgres version',
+    'The project runs the new Postgres version',
+    'The project was not moved',
+  ],
+  'postgres-undo': [
+    'Going back to the Postgres version from before',
+    'The project is back on the version from before',
+    'Going back did not finish',
+  ],
 }
 
 export function jobTitle(job: BackupJob) {

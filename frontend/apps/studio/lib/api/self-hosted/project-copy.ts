@@ -10,7 +10,13 @@
 import crypto from 'node:crypto'
 
 import { copyAuthConfig } from './auth-config'
-import { copyBackupInto, createBackup, deleteBackup, getBackupStatus } from './backups'
+import {
+  copyBackupInto,
+  createBackup,
+  deleteBackup,
+  getBackupStatus,
+  postgresMajorOf,
+} from './backups'
 import { foreignSchemas } from './branching/branches'
 import { ensureFunctionTables } from './functions/store'
 import {
@@ -190,6 +196,7 @@ export async function startProjectCopy({
     if (problem) throw new ProjectCopyError(problem, 409)
     target = await createSocketProject({
       name: wanted,
+      postgres: await postgresMajorOf(ref),
       ...(organizationSlug ? { organizationSlug } : { organizationId: source.organization_id }),
     })
     id = crypto.randomUUID()

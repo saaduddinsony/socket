@@ -107,6 +107,11 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           key: 'pooler',
           url: getDatabaseURL('pooler'),
         },
+        {
+          name: 'Postgres version',
+          key: 'postgres-version',
+          url: getDatabaseURL('postgres-version'),
+        },
         // Settings — gated: needs Supabase cloud infra (disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },

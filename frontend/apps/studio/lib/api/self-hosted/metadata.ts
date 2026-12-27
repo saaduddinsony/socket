@@ -1114,6 +1114,7 @@ export async function createSocketProject({
   dbMemoryMb,
   branchOf,
   slug,
+  postgres,
 }: {
   name: string
   organizationSlug?: string
@@ -1123,6 +1124,8 @@ export async function createSocketProject({
   branchOf?: string
   /** The project ID to give it. Left out: one is made from the name. */
   slug?: string
+  /** The major version of Postgres. Left out: the newest one Socket runs. */
+  postgres?: number
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
@@ -1171,6 +1174,7 @@ export async function createSocketProject({
     ref,
     apiExternalUrl: defaultStack().publicUrl,
     dbMemoryMb,
+    ...(postgres ? { postgres } : {}),
     secrets: { jwtSecret, anonKey, serviceKey: serviceRoleKey, dbPassword },
     // An older helper does not know services and ignores them; the next sync sets them
     ...(offered.length ? { services } : {}),
@@ -1278,6 +1282,8 @@ export function isProjectStackPaused(ref: string): boolean {
 type HelperJob = { state: 'running' | 'done' | 'failed'; step: string; error?: string }
 
 type HelperStatus = {
+  /** The job that moves its database to another Postgres version, while one runs */
+  moving?: string | null
   containers: Record<string, { state: string; health: string | null } | null>
   job: HelperJob | null
   /** Missing from a helper older than the service switches */
@@ -1290,6 +1296,8 @@ type HelperStatus = {
 
 export function statusFromHelper(current: string, helper: HelperStatus): string {
   const containers = Object.values(helper.containers)
+  // Its services are stopped for a moment, and the dashboard stays with it
+  if (helper.moving) return current
   if (helper.job?.state === 'running') return 'COMING_UP'
   if (helper.job?.state === 'failed') return 'INIT_FAILED'
   if (containers.some((container) => !container)) {

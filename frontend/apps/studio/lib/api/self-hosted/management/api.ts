@@ -82,7 +82,10 @@ type Route = {
 // A supabase/postgres image the CLI can start for `db diff`, by the version the database
 // reports. The CLI puts this after "supabase/postgres:", so it must be a published tag;
 // an unknown version is left empty and the CLI then uses its own default.
-const POSTGRES_IMAGE_TAG: Record<string, string> = { '15.8': '15.8.1.085' }
+const POSTGRES_IMAGE_TAG: Record<string, string> = {
+  '15.8': '15.8.1.085',
+  '17.6': '17.6.1.136',
+}
 
 const STATUSES = new Set([
   'INACTIVE',

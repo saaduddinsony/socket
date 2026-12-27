@@ -18,6 +18,7 @@ import type { PlanTierId } from '@/data/billing/compute-tiers.display'
 import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creation-eligibility-query'
 import { useFreeProjectLimitCheckQuery } from '@/data/organizations/free-project-limit-check-query'
 import { useOrganizationsQuery } from '@/data/organizations/organizations-query'
+import type { PostgresEngine } from '@/data/projects/new-project.constants'
 import { useProjectCreateMutation } from '@/data/projects/project-create-mutation'
 import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
@@ -92,7 +93,7 @@ const Wizard: NextPageWithLayout = () => {
 
   const isSubmitting = isCreatingNewProject || isSuccessNewProject
 
-  function handleCreate({ name, aiProviderKeys, computeSizeId, projectId }: NewProjectFormSubmit) {
+  function handleCreate({ name, aiProviderKeys, computeSizeId, projectId, postgresEngine }: NewProjectFormSubmit) {
     if (!currentOrg) return toast.error('No organization selected')
     setKeyFieldErrors({})
     createProject(
@@ -103,6 +104,7 @@ const Wizard: NextPageWithLayout = () => {
         aiProviderKeys,
         computeSizeId,
         projectId,
+        postgresEngine: postgresEngine as PostgresEngine | undefined,
       },
       {
         onError: (err) => {
