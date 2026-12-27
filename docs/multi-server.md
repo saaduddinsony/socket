@@ -4,13 +4,13 @@ Socket can run on more than one server. One is the **main server**: it has the d
 the sign-in and the list of everything. The others are **joined servers**, in any region,
 on ARM or Intel/AMD.
 
-This is being built in four steps. **Steps 1 and 2 are built.**
+This is being built in four steps. **Steps 1, 2 and 3 are built.**
 
 | Step | What you can do |
 | --- | --- |
 | 1. Join (built) | Join a server with one command. See every server's health, location, processor type, version and measured delay in one place. Joined servers follow the main server's version. |
 | 2. Place (built) | Create a project on a chosen server, so its database, Auth, API and files run in that region. |
-| 3. Read copy | Give a project's database a live copy on another server, with its real delay shown. |
+| 3. Read copy (built) | Give a project's database a live copy, on the same server or another one, with an address of its own and its real delay shown. |
 | 4. Move and fail over | Move a project between servers. Switch to a copy, by hand, when a server is lost. |
 
 ## What "one Socket" means
@@ -66,15 +66,19 @@ What to know before you rely on it:
   on joined servers.
 - **A project cannot be moved** to another server yet (step 4).
 - **Backups** of such a project are taken by the main server through the link and stored
-  on the main server, like other backups. `restore-backup.sh --project` works only for
-  projects on the main server; it says so and changes nothing otherwise.
+  on the main server, like other backups, with the uploaded files in them. A backup can be
+  restored **into a new project** on the main server from **Database → Backups**. Restoring
+  over the project itself, going back to a chosen minute, and `restore-backup.sh --project`
+  work only for projects on the main server. Socket says so and changes nothing otherwise.
+- **The connection pooler** of such a project runs on the main server, so an app connects
+  to it there and each query pays the delay to the joined server.
 - **Realtime, AI features and custom email templates** are available only for projects on
   the main server for now.
 - A server that runs a project cannot be removed. Delete the project first. A deleted
   project's data is kept for 7 days, and the server has to stay for that time.
 - On the joined server the containers are named `socket-<project ID>-db`, `-auth`,
   `-rest` and `-storage`, on a Docker network `socket-projects`. `SOCKET_MAX_PROJECTS` on
-  the joined server (default 5) limits how many it accepts.
+  the joined server (default 5) limits how many projects and read copies it accepts.
 
 ### How a joined server is kept from running anything else
 
@@ -105,6 +109,81 @@ which sends it through the protected link. It proves itself with a token that is
 for that one project on that one server and cannot be worked out from the database.
 The project's keys and passwords travel only inside the link.
 
+## Read copies
+
+A read copy is a second, live copy of a project's database that apps can only read from. Use
+one to keep heavy reports away from the main database, or to hold the data in a second place.
+It is PostgreSQL's own streaming replication. Nothing runs until you make one.
+
+Open the project's **Database → Read copies** and choose a server. A copy is two containers,
+a database and its Data API (about 90 MB of memory together for a small project), and needs
+as much disk as the database itself.
+
+| | On the main server | On a joined server |
+| --- | --- | --- |
+| Copy of the first project | yes | no |
+| Copy of a project on the main server | yes | yes |
+| Copy of a project on a joined server | yes | yes, on the same one or another |
+
+The first project's database also holds Socket's own records, so it never leaves the main
+server, not even as a copy.
+
+### Read from it
+
+The page shows the copy's address, `https://<your Socket>/projects/<copy ID>/rest/v1`. It
+takes the project's own keys, and the same row level security rules apply. It only reads:
+writing is refused. Auth, files, Realtime, GraphQL and direct database connections stay with
+the project's own address. Requests to a copy enter at the main server, as all requests do.
+
+A copy is a little behind. Read what a person has just saved from the project's own address.
+
+### How far behind it is
+
+The page shows one of these:
+
+- **Up to date**: the copy had everything the database had when it was asked.
+- **At most 3 seconds behind**: an upper limit. The true delay can be lower and is never
+  shown as smaller than it is.
+
+### It cannot fill the main database's disk
+
+While a copy is away, the main database has to keep the changes the copy has not had yet.
+That is limited:
+
+- To **1 GB** for each copy. Change it with `SOCKET_COPY_KEEP_MB` in `.env` (64 to 4096).
+  Socket looks every minute, so a very busy database can pass the number a little.
+- To less when the disk is nearly full: with under 2 GB free, a copy that holds back more
+  than 64 MB is given up.
+- PostgreSQL itself stops at 4 GB, also when nothing of Socket is running to look.
+
+A copy that passes the limit is **given up**: the changes kept for it are deleted, its address
+stops answering, and the page says so. The project goes on as before and loses nothing, because
+a copy never holds data that the database does not have. Socket then makes the copy anew from
+the start by itself, not more often than every six hours, or at once when you press
+**Copy again**. An app that reads from a copy should use the project's own address when the
+copy does not answer.
+
+### What else to know
+
+- A copy runs the same PostgreSQL image as the project. When an update changes that image,
+  the copy is made anew by itself.
+- Removing a copy frees what the main database kept for it. If its server is out of contact,
+  its containers are deleted there when it is back.
+- Pausing a project pauses its copies. Deleting a project deletes them.
+- A copy is not a backup: what is deleted in the database is deleted in the copy a moment later.
+- A copy cannot take over from a lost database yet (step 4).
+
+### How a copy is kept from becoming a way in
+
+- Copies sign in with a login that the PostgreSQL image reserves. A project's own SQL can
+  neither change its password nor use it. The password is worked out from a secret that is in
+  no database, and it is off while a project has no copy.
+- The login is let in from the containers' own networks only, and no port is published.
+- A copy on a joined server never calls the main server's database. The main server keeps a
+  connection waiting inside the protected link, lets only that copy's own replication through,
+  and ends the connection at anything else. It never sends the first project's data.
+- A server that holds a copy holds all data of that project. Join only servers you trust.
+
 ## How the link is protected
 
 - The joined server calls the main server at its normal address, path `/socket-link/v1`.
@@ -114,8 +193,10 @@ The project's keys and passwords travel only inside the link.
   HTTP and behind a proxy or CDN.
 - Each server has its own key. Keys are derived from a master secret that lives in the
   `socket-cluster` Docker volume. They are not in the database.
-- A joined server answers two requests: report health, and move to a version number. It
-  never runs text it is sent as a command, and it only ever pulls the image it already runs.
+- A joined server answers a short list of requests: report health, move to a version number,
+  and make, start, stop or delete the containers of projects and read copies, each checked as
+  described above. It never runs text it is sent as a command, and to update itself it only
+  ever pulls the image it already runs.
 - The service that accepts links has no access to Docker and none to the database. The
   dashboard talks to it with a random token of its own, kept in a small volume, and not
   with anything that can be read from the database.
@@ -149,9 +230,10 @@ servers. Protect the dashboard login accordingly.
 | --- | --- | --- |
 | `SOCKET_CLUSTER_VOLUME` | main server `.env` | Name of the volume with the keys and the server list. Default `socket-cluster`. |
 | `SOCKET_SERVER_LOCATION`, `SOCKET_SERVER_COORDINATES` | main server `.env` | Where the main server is, for its card and the map. |
+| `SOCKET_COPY_KEEP_MB` | main server `.env` | How many MB of changes a database keeps for a read copy that is behind. Default 1024, from 64 to 4096. |
 | `SOCKET_HUB` | joined server, set by the command | The main server's address. |
 | `SOCKET_JOIN_TOKEN` | joined server, set by the command | Used once, to join. |
-| `SOCKET_MAX_PROJECTS` | joined server | Most projects it accepts. Default 5. |
+| `SOCKET_MAX_PROJECTS` | joined server | Most projects and read copies it accepts. Default 5. |
 | `SOCKET_NODE_IMAGES` | joined server | Image names it may run, separated by commas. Default: Socket's own four. |
 
 ## The older compute worker
