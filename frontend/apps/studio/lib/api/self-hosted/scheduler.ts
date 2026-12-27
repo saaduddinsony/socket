@@ -8,6 +8,7 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
+import { protectRecordsIfDue } from './protect-records'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -36,6 +37,12 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
+  const protectRecords = () =>
+    protectRecordsIfDue().catch((error) =>
+      console.error("Could not seal Socket's own records yet:", error)
+    )
+  protectRecords()
+
   let ticks = 0
   shared.__socketScheduler = setInterval(() => {
     if (ticks++ % KEYS_EVERY === 0) {
@@ -47,6 +54,7 @@ export function startScheduler() {
       )
     }
     loadSignedOut()
+    protectRecords()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
       .catch((error) => console.error('Scheduled backup failed:', error))
