@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createSocketBranch,
   deleteSocketBranch,
+  foreignSchemaGrants,
   InvalidProjectIdError,
   ProjectIdTakenError,
   projectAliases,
@@ -10,180 +11,219 @@ import {
   testSocketMySQLConnector,
   updateSocketProject,
   withPublicProjectId,
-} from './metadata'
-import { executeQuery } from './query'
+} from "./metadata";
+import { executeQuery } from "./query";
 
-vi.mock('./query', () => ({ executeQuery: vi.fn() }))
+vi.mock("./query", () => ({ executeQuery: vi.fn() }));
 
-type Answer = { data?: unknown[]; error?: Error }
-const answers: Record<string, Answer> = {}
-const queries = () => vi.mocked(executeQuery).mock.calls.map(([{ query }]) => query)
+type Answer = { data?: unknown[]; error?: Error };
+const answers: Record<string, Answer> = {};
+const queries = () =>
+  vi.mocked(executeQuery).mock.calls.map(([{ query }]) => query);
 
-describe('self-hosted metadata', () => {
+describe("self-hosted metadata", () => {
   beforeEach(() => {
-    for (const key of Object.keys(answers)) delete answers[key]
-    vi.mocked(executeQuery).mockReset()
-    vi.mocked(executeQuery).mockImplementation((async ({ query }: { query: string }) => {
-      const match = Object.keys(answers).find((part) => query.includes(part))
-      return { data: [], error: undefined, ...(match && answers[match]) }
-    }) as unknown as typeof executeQuery)
-  })
+    for (const key of Object.keys(answers)) delete answers[key];
+    vi.mocked(executeQuery).mockReset();
+    vi.mocked(executeQuery).mockImplementation((async ({
+      query,
+    }: {
+      query: string;
+    }) => {
+      const match = Object.keys(answers).find((part) => query.includes(part));
+      return { data: [], error: undefined, ...(match && answers[match]) };
+    }) as unknown as typeof executeQuery);
+  });
 
   const branch = {
-    id: 'b1',
-    project_ref: 'shop',
-    name: 'dev',
-    db_schema: 'branch_dev',
-  }
+    id: "b1",
+    project_ref: "shop",
+    name: "dev",
+    db_schema: "branch_dev",
+  };
 
-  it('drops the schema of a deleted branch', async () => {
-    answers['is_default, db_schema'] = { data: [branch] }
-    expect(await deleteSocketBranch('b1')).toBe(true)
-    expect(queries()).toContain('DROP SCHEMA IF EXISTS "branch_dev" CASCADE;')
-  })
-
-  it('keeps the schema that a branch of another project uses too', async () => {
-    answers['is_default, db_schema'] = { data: [branch] }
-    answers['db_schema = $1 AND id <> $2'] = { data: [{ id: 'b2' }] }
-    expect(await deleteSocketBranch('b1')).toBe(true)
-    expect(queries().filter((query) => query.includes('DROP SCHEMA'))).toEqual([])
-  })
-
-  it('does not guess between branches of the same name', async () => {
-    answers['is_default, db_schema'] = {
-      data: [branch, { ...branch, id: 'b2', project_ref: 'blog' }],
+  it("gives imported MySQL tables to the service role only, and takes them from app users", () => {
+    const sql = foreignSchemaGrants("shop_mysql");
+    expect(sql).toContain(
+      'REVOKE ALL ON ALL TABLES IN SCHEMA "shop_mysql" FROM anon, authenticated;',
+    );
+    expect(sql).toContain(
+      'REVOKE ALL ON SCHEMA "shop_mysql" FROM anon, authenticated;',
+    );
+    const grants = sql.split("\n").filter((line) => line.startsWith("GRANT"));
+    expect(grants).toHaveLength(2);
+    for (const line of grants) {
+      expect(line).toMatch(/TO postgres, service_role;$/);
+      expect(line).not.toMatch(/anon|authenticated/);
     }
-    await expect(deleteSocketBranch('dev')).rejects.toThrow('Several branches')
-    expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([])
-  })
+  });
 
-  describe('project IDs', () => {
+  it("drops the schema of a deleted branch", async () => {
+    answers["is_default, db_schema"] = { data: [branch] };
+    expect(await deleteSocketBranch("b1")).toBe(true);
+    expect(queries()).toContain('DROP SCHEMA IF EXISTS "branch_dev" CASCADE;');
+  });
+
+  it("keeps the schema that a branch of another project uses too", async () => {
+    answers["is_default, db_schema"] = { data: [branch] };
+    answers["db_schema = $1 AND id <> $2"] = { data: [{ id: "b2" }] };
+    expect(await deleteSocketBranch("b1")).toBe(true);
+    expect(queries().filter((query) => query.includes("DROP SCHEMA"))).toEqual(
+      [],
+    );
+  });
+
+  it("does not guess between branches of the same name", async () => {
+    answers["is_default, db_schema"] = {
+      data: [branch, { ...branch, id: "b2", project_ref: "blog" }],
+    };
+    await expect(deleteSocketBranch("dev")).rejects.toThrow("Several branches");
+    expect(queries().filter((query) => /DROP|DELETE/.test(query))).toEqual([]);
+  });
+
+  describe("project IDs", () => {
     const row = {
       id: 7,
-      ref: 'abcdefghij',
-      name: 'Shop',
+      ref: "abcdefghij",
+      name: "Shop",
       organization_id: 1,
-      cloud_provider: 'localhost',
-      status: 'ACTIVE_HEALTHY',
-      region: 'local',
-      inserted_at: '2026-01-01',
-      slug: 'my-shop',
-      previous_slugs: ['old-shop'],
-    }
+      cloud_provider: "localhost",
+      status: "ACTIVE_HEALTHY",
+      region: "local",
+      inserted_at: "2026-01-01",
+      slug: "my-shop",
+      previous_slugs: ["old-shop"],
+    };
     const updates = () =>
       vi
         .mocked(executeQuery)
         .mock.calls.map(([options]) => options)
-        .filter(({ query }) => query.includes('UPDATE _socket_metadata.projects p'))
+        .filter(({ query }) =>
+          query.includes("UPDATE _socket_metadata.projects p"),
+        );
 
-    it('shows the dashboard the ID people chose and keeps the internal one beside it', () => {
+    it("shows the dashboard the ID people chose and keeps the internal one beside it", () => {
       expect(withPublicProjectId(row)).toMatchObject({
-        ref: 'my-shop',
-        internal_ref: 'abcdefghij',
-        previous_refs: ['old-shop'],
-      })
-      const untouched = { ...row, slug: null, previous_slugs: [] }
+        ref: "my-shop",
+        internal_ref: "abcdefghij",
+        previous_refs: ["old-shop"],
+      });
+      const untouched = { ...row, slug: null, previous_slugs: [] };
       expect(withPublicProjectId(untouched)).toMatchObject({
-        ref: 'abcdefghij',
-        internal_ref: 'abcdefghij',
+        ref: "abcdefghij",
+        internal_ref: "abcdefghij",
         previous_refs: [],
-      })
-      expect(projectAliases(row)).toEqual(['my-shop', 'old-shop'])
-      expect(projectAliases({ ref: 'default', slug: null, previous_slugs: null })).toEqual([])
-    })
+      });
+      expect(projectAliases(row)).toEqual(["my-shop", "old-shop"]);
+      expect(
+        projectAliases({ ref: "default", slug: null, previous_slugs: null }),
+      ).toEqual([]);
+    });
 
-    it('finds a project by its ID, an earlier ID or its internal ID', async () => {
-      answers['ORDER BY (ref = $1) DESC'] = { data: [{ ref: 'abcdefghij' }] }
-      expect(await resolveProjectRef('my-shop-lookup')).toBe('abcdefghij')
+    it("finds a project by its ID, an earlier ID or its internal ID", async () => {
+      answers["ORDER BY (ref = $1) DESC"] = { data: [{ ref: "abcdefghij" }] };
+      expect(await resolveProjectRef("my-shop-lookup")).toBe("abcdefghij");
       // The second time is answered from memory
-      const before = vi.mocked(executeQuery).mock.calls.length
-      expect(await resolveProjectRef('my-shop-lookup')).toBe('abcdefghij')
-      expect(vi.mocked(executeQuery).mock.calls.length).toBe(before)
-    })
+      const before = vi.mocked(executeQuery).mock.calls.length;
+      expect(await resolveProjectRef("my-shop-lookup")).toBe("abcdefghij");
+      expect(vi.mocked(executeQuery).mock.calls.length).toBe(before);
+    });
 
-    it('hands back an ID nobody has, and never looks up the default project', async () => {
-      expect(await resolveProjectRef('nobody-has-this')).toBe('nobody-has-this')
-      const before = vi.mocked(executeQuery).mock.calls.length
-      expect(await resolveProjectRef('default')).toBe('default')
-      expect(vi.mocked(executeQuery).mock.calls.length).toBe(before)
-    })
+    it("hands back an ID nobody has, and never looks up the default project", async () => {
+      expect(await resolveProjectRef("nobody-has-this")).toBe(
+        "nobody-has-this",
+      );
+      const before = vi.mocked(executeQuery).mock.calls.length;
+      expect(await resolveProjectRef("default")).toBe("default");
+      expect(vi.mocked(executeQuery).mock.calls.length).toBe(before);
+    });
 
-    it('changes only the ID people see: the internal one is what the row is found by', async () => {
-      answers['UPDATE _socket_metadata.projects p'] = {
-        data: [{ ...row, slug: 'store' }],
-      }
-      const updated = await updateSocketProject('abcdefghij', {
-        name: 'Store',
-        slug: ' store ',
-      })
-      expect(updated.ref).toBe('abcdefghij')
-      const [update] = updates()
-      expect(update.parameters).toEqual(['Store', 'abcdefghij', 'store'])
+    it("changes only the ID people see: the internal one is what the row is found by", async () => {
+      answers["UPDATE _socket_metadata.projects p"] = {
+        data: [{ ...row, slug: "store" }],
+      };
+      const updated = await updateSocketProject("abcdefghij", {
+        name: "Store",
+        slug: " store ",
+      });
+      expect(updated.ref).toBe("abcdefghij");
+      const [update] = updates();
+      expect(update.parameters).toEqual(["Store", "abcdefghij", "store"]);
       // The ID it had is kept, and an ID of another project is never taken over
-      expect(update.query).toContain('array_append(p.previous_slugs, p.slug)')
-      expect(update.query).toContain('NOT EXISTS')
-      expect(update.query.split('WHERE p.ref')[0]).not.toMatch(/\bref\s*=/)
-    })
+      expect(update.query).toContain("array_append(p.previous_slugs, p.slug)");
+      expect(update.query).toContain("NOT EXISTS");
+      expect(update.query.split("WHERE p.ref")[0]).not.toMatch(/\bref\s*=/);
+    });
 
-    it('goes back to the internal ID when that is asked for', async () => {
-      answers['UPDATE _socket_metadata.projects p'] = {
+    it("goes back to the internal ID when that is asked for", async () => {
+      answers["UPDATE _socket_metadata.projects p"] = {
         data: [{ ...row, slug: null }],
-      }
-      await updateSocketProject('default', { slug: 'default' })
-      expect(updates()[0].parameters).toEqual([null, 'default', null])
-    })
+      };
+      await updateSocketProject("default", { slug: "default" });
+      expect(updates()[0].parameters).toEqual([null, "default", null]);
+    });
 
-    it('refuses an ID that is malformed or a word of Socket, before touching anything', async () => {
-      for (const slug of ['My Shop', 'a', 'new', 'default', '../x', 'shop/', 'a--b']) {
-        await expect(updateSocketProject('abcdefghij', { slug })).rejects.toBeInstanceOf(
-          InvalidProjectIdError
-        )
+    it("refuses an ID that is malformed or a word of Socket, before touching anything", async () => {
+      for (const slug of [
+        "My Shop",
+        "a",
+        "new",
+        "default",
+        "../x",
+        "shop/",
+        "a--b",
+      ]) {
+        await expect(
+          updateSocketProject("abcdefghij", { slug }),
+        ).rejects.toBeInstanceOf(InvalidProjectIdError);
       }
-      expect(updates()).toEqual([])
-    })
+      expect(updates()).toEqual([]);
+    });
 
-    it('refuses an ID another project has or had', async () => {
-      answers['ref IS DISTINCT FROM $2::text'] = {
-        data: [{ ref: 'otherproject' }],
-      }
-      await expect(updateSocketProject('abcdefghij', { slug: 'taken' })).rejects.toBeInstanceOf(
-        ProjectIdTakenError
-      )
-    })
-
-    it('leaves the ID alone when only the name is sent', async () => {
-      answers['SET name = COALESCE($1, name)'] = { data: [row] }
-      await updateSocketProject('abcdefghij', { name: 'Shop 2' })
-      expect(updates()).toEqual([])
-    })
-
-    it('does not let a branch take an address a project answers to', async () => {
-      answers['WHERE slug = $1 OR $1 = ANY(previous_slugs)'] = {
-        data: [{ ref: 'abcdefghij' }],
-      }
+    it("refuses an ID another project has or had", async () => {
+      answers["ref IS DISTINCT FROM $2::text"] = {
+        data: [{ ref: "otherproject" }],
+      };
       await expect(
-        createSocketBranch({ projectRef: 'default', branchName: 'dev' })
-      ).rejects.toThrow(/Give the branch another name/)
-      expect(queries().some((query) => query.includes('CREATE SCHEMA'))).toBe(false)
-    })
-  })
+        updateSocketProject("abcdefghij", { slug: "taken" }),
+      ).rejects.toBeInstanceOf(ProjectIdTakenError);
+    });
 
-  it('does not call a MySQL connection successful when it was never made', async () => {
+    it("leaves the ID alone when only the name is sent", async () => {
+      answers["SET name = COALESCE($1, name)"] = { data: [row] };
+      await updateSocketProject("abcdefghij", { name: "Shop 2" });
+      expect(updates()).toEqual([]);
+    });
+
+    it("does not let a branch take an address a project answers to", async () => {
+      answers["WHERE slug = $1 OR $1 = ANY(previous_slugs)"] = {
+        data: [{ ref: "abcdefghij" }],
+      };
+      await expect(
+        createSocketBranch({ projectRef: "default", branchName: "dev" }),
+      ).rejects.toThrow(/Give the branch another name/);
+      expect(queries().some((query) => query.includes("CREATE SCHEMA"))).toBe(
+        false,
+      );
+    });
+  });
+
+  it("does not call a MySQL connection successful when it was never made", async () => {
     const connector = {
-      host: 'db',
-      database_name: 'shop',
-      username: 'u',
-      password: 'p',
-    }
+      host: "db",
+      database_name: "shop",
+      username: "u",
+      password: "p",
+    };
     expect(await testSocketMySQLConnector(connector)).toMatchObject({
       success: false,
-      message: expect.stringContaining('mysql_fdw'),
-    })
-    answers['pg_available_extensions'] = { data: [{ name: 'mysql_fdw' }] }
-    answers['IMPORT FOREIGN SCHEMA'] = { error: new Error('Access denied') }
+      message: expect.stringContaining("mysql_fdw"),
+    });
+    answers["pg_available_extensions"] = { data: [{ name: "mysql_fdw" }] };
+    answers["IMPORT FOREIGN SCHEMA"] = { error: new Error("Access denied") };
     expect(await testSocketMySQLConnector(connector)).toMatchObject({
       success: false,
-      message: 'Access denied',
-    })
-  })
-})
+      message: "Access denied",
+    });
+  });
+});

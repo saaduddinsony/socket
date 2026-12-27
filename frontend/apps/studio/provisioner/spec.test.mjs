@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
-import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin } from './kong.mjs'
+import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, readSignInGuard } from './kong.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
@@ -204,6 +206,9 @@ describe('buildProjectContainers', () => {
   })
 })
 
+// The gateway file of this repository, which has the sign-in limit
+const REAL_KONG = readFileSync(resolve(process.cwd(), '../../../volumes/api/kong.yml'), 'utf8')
+
 const KONG = `_format_version: '2.1'
 
 consumers:
@@ -266,6 +271,36 @@ describe('mergeKongConfig', () => {
     )
     expect(rest).toContain('            - p_acmeshop_admin\n            - p_acmeshop_anon')
     expect(rest).not.toMatch(/^\s+- (admin|anon)$/m)
+  })
+
+  it('copies the sign-in limit of the default Auth route onto a project', () => {
+    const guard = readSignInGuard(REAL_KONG)
+    expect(guard).toContain('- name: pre-function')
+    expect(guard).toContain('socket_signin_keys')
+    const merged = mergeKongConfig(REAL_KONG, [project])
+    const auth = merged.slice(
+      merged.indexOf('- name: p-acmeshop-auth\n'),
+      merged.indexOf('- name: p-acmeshop-rest')
+    )
+    expect(auth).toContain(guard)
+    // the copy is a plugin of the service, not of the one before it
+    expect(auth.indexOf(guard)).toBeGreaterThan(auth.indexOf('- p_acmeshop_anon'))
+  })
+
+  it('adds no sign-in limit when the gateway file has none', () => {
+    expect(readSignInGuard(KONG)).toBe('')
+    expect(mergeKongConfig(KONG, [project])).not.toContain('socket_signin_keys')
+  })
+
+  it('gives the list of tables and functions of a project to its service key only', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    const root = merged.slice(
+      merged.indexOf('- name: p-acmeshop-rest-root\n'),
+      merged.indexOf('- name: p-acmeshop-rest\n')
+    )
+    expect(root).toContain("          - '/projects/acmeshop/rest/v1/?$'\n")
+    expect(root).toContain('            - p_acmeshop_admin')
+    expect(root).not.toContain('p_acmeshop_anon')
   })
 
   it('tells browsers not to run scripts in files from a project', () => {

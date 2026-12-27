@@ -279,6 +279,14 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
 33. **A platform that starts containers itself gets the launcher, not the stack**: never adapt `docker-compose.yml` to OpenShip, and never put `environment:` values, relative mounts or more services into `deploy/openship/docker-compose.yml` (`tests/test_openship_launcher.py`). The launcher must stay unable to delete: it only starts, and it writes a secret exactly once.
+34. **App users' sign-in attempts are counted in the gateway, not in Auth**:
+   A `pre-function` plugin on the `auth-v1` service in `volumes/api/kong.yml` counts failed password sign-ins in Kong's shared memory (`kong_rate_limiting_counters`) and answers 429 past `SOCKET_SIGNIN_MAX_FAILURES`. The provisioner copies the plugin onto project stack routes from the text between the `socket-signin-guard` marker lines (`readSignInGuard` in `provisioner/kong.mjs`), so keep those lines. The Lua must hold no double quotes, dollar signs or backticks; the one `${SOCKET_SIGNIN_MAX_FAILURES}` is filled in on purpose by the shell that reads the file.
+35. **The project helper's token is not made from the JWT secret**:
+   The JWT secret is readable through SQL (`app.settings.jwt_secret`) and the database can send requests (`pg_net`), so the helper (`provisioner/secret.mjs`) writes a random secret to `SOCKET_PROVISIONER_TOKEN_FILE` in the volume `default_helper-secret`, which Studio mounts read-only (`provisionerSecret` in `project-stack.ts`). Never mount that volume into another service, and never fall back to the JWT secret when the file variable is set.
+36. **A dollar sign in generated gateway text**:
+   `mergeKongConfig` splices text with `String.replace`. Pass a function as the replacement, or `$'` and `$&` in a route (the exact-match route `/rest/v1/?$`) are read as patterns and the route is cut short. In `volumes/api/kong.yml` the same sign is written `\$`, because the file goes through a shell.
+37. **The root of the Data API is its own route**:
+   `rest-v1-root` (`/rest/v1/?$`, service key only) sits beside `rest-v1`. Kong tries the exact route first. Keep both when changing the Data API routes, also in `provisioner/kong.mjs`.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
