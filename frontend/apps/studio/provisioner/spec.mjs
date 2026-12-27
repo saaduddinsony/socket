@@ -46,6 +46,9 @@ export function projectNames(ref) {
     dbData: `${prefix}-db-data`,
     dbConfig: `${prefix}-db-config`,
     storageData: `${prefix}-storage-data`,
+    // Only on a joined server, where the Auth settings cannot come from Studio's volume
+    authConfig: `${prefix}-auth-config`,
+    relay: `${prefix}-relay`,
   }
 }
 
@@ -93,6 +96,9 @@ function networking(network, name) {
  * @param {{jwtSecret: string, anonKey: string, serviceKey: string, dbPassword: string}} input.secrets
  * @param {string} input.apiExternalUrl  the public address of the default API
  * @param {number} [input.dbMemoryMb]
+ * @param {boolean} [input.remote]  for a joined server: nothing may point at a folder or a
+ *   volume of this server. The database's start scripts and the Auth settings are sent
+ *   as files instead (see `/projects/plan` in server.mjs).
  * @returns {{role: string, name: string, body: object}[]}  in the order they must start
  */
 export function buildProjectContainers({
@@ -102,6 +108,7 @@ export function buildProjectContainers({
   secrets,
   apiExternalUrl,
   dbMemoryMb = 512,
+  remote = false,
 }) {
   const names = projectNames(ref)
   const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
@@ -146,6 +153,7 @@ export function buildProjectContainers({
         !mount.Destination.endsWith('ai-schema.sql')
     )
     .map((mount) => `${mount.Source}:${mount.Destination}:ro,z`)
+  if (remote) scripts.length = 0
   const db = common('db', base.db, dbEnv, {
     Binds: [
       ...scripts,
@@ -168,9 +176,13 @@ export function buildProjectContainers({
   // Studio writes a project's Auth settings into a folder of its own in the shared volume
   const authConfig = (base.auth.Mounts || []).find((mount) => mount.Destination === '/etc/auth.d')
   const auth = common('auth', base.auth, authEnv, {
-    Binds: authConfig?.Name ? [`${authConfig.Name}:/etc/auth-config:ro`] : [],
+    Binds: remote
+      ? [`${names.authConfig}:/etc/auth-config/projects/${ref}`]
+      : authConfig?.Name
+        ? [`${authConfig.Name}:/etc/auth-config:ro`]
+        : [],
   })
-  if (authConfig?.Name) auth.body.Cmd = ['auth', '-d', `/etc/auth-config/projects/${ref}`]
+  if (remote || authConfig?.Name) auth.body.Cmd = ['auth', '-d', `/etc/auth-config/projects/${ref}`]
 
   const restEnv = envToMap(base.rest.Config.Env)
   restEnv.set('PGRST_DB_URI', dbUrl('authenticator'))
@@ -196,6 +208,54 @@ export function buildProjectContainers({
   })
 
   return [db, auth, rest, storage]
+}
+
+/** The start scripts of the default database that a project's database does not get. */
+export const SKIPPED_INIT_SCRIPTS = ['ai-schema.sql']
+
+/** The command that packs the database's start scripts, for a project on a joined server. */
+export function initScriptsCommand() {
+  const skip = SKIPPED_INIT_SCRIPTS.map((name) => `--exclude=${name}`).join(' ')
+  return ['sh', '-c', `tar -c ${skip} -C /docker-entrypoint-initdb.d . | base64 | tr -d '\\n'`]
+}
+
+/** What the relay container of a project on a joined server looks like. */
+export function buildRelayContainer({ ref, serverId, token, image, network, hub = 'cluster:3005' }) {
+  const names = projectNames(ref)
+  if (!/^srv_[a-f0-9]{12}$/.test(String(serverId))) throw new Error('Not a server id')
+  if (!/^[a-f0-9]{64}$/.test(String(token))) throw new Error('Not a relay token')
+  return {
+    name: names.relay,
+    body: {
+      Image: image,
+      User: 'nextjs',
+      WorkingDir: '/app',
+      Entrypoint: ['node'],
+      Cmd: ['apps/studio/cluster/relay.mjs'],
+      Env: [
+        `SOCKET_RELAY_HUB=${hub}`,
+        `SOCKET_RELAY_SERVER=${serverId}`,
+        `SOCKET_RELAY_REF=${ref}`,
+        `SOCKET_RELAY_TOKEN=${token}`,
+      ],
+      Healthcheck: { Test: ['NONE'] },
+      Labels: { 'socket.project': ref, 'socket.role': 'relay', 'socket.server': serverId },
+      HostConfig: {
+        RestartPolicy: { Name: 'unless-stopped' },
+        NetworkMode: network,
+        ReadonlyRootfs: true,
+        CapDrop: ['ALL'],
+        SecurityOpt: ['no-new-privileges:true'],
+        Memory: 128 * 1024 * 1024,
+      },
+      // The names the project's own containers would have had on this server
+      NetworkingConfig: {
+        EndpointsConfig: {
+          [network]: { Aliases: PROJECT_ROLES.map((role) => names[role]) },
+        },
+      },
+    },
+  }
 }
 
 /** How many projects with a stack of their own a server may hold, when the operator sets nothing. */

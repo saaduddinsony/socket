@@ -149,6 +149,9 @@ COPY --from=builder /app/apps/studio/.next/standalone ./
 COPY --from=builder /app/apps/studio/.next/static ./apps/studio/.next/static
 # The project helper: plain Node, no dependencies. It runs as its own service from this image.
 COPY --from=builder /app/apps/studio/provisioner ./apps/studio/provisioner
+# The links between servers: the main server's side (cluster/hub.mjs) and the agent a
+# joined server runs (cluster/node.mjs). Plain Node as well.
+COPY --from=builder /app/apps/studio/cluster ./apps/studio/cluster
 # Docker Compose as one program, for the updater (provisioner/update.mjs). It restarts the
 # services with the same tool that started them. Studio itself never runs it.
 COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-compose
@@ -162,6 +165,7 @@ RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config
 
 # The pooler keeps its certificate here, in a volume of its own (same ownership rule as above).
 RUN mkdir -p /var/lib/socket-pooler && chown nextjs:nodejs /var/lib/socket-pooler
+RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/cluster-data /app/cluster-token
 
 RUN chown -R nextjs:nodejs /app
 USER nextjs

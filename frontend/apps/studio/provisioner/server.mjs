@@ -31,6 +31,8 @@ import {
   assertProjectRef,
   assertRestartableService,
   buildProjectContainers,
+  buildRelayContainer,
+  initScriptsCommand,
   maxProjects,
   projectRefsFromContainerNames,
   projectNames,
@@ -689,6 +691,54 @@ async function route(request) {
     }
     if (method === 'GET' && parts.length === 3 && parts[2] === 'certificate') {
       return [200, await poolerCertificate(ref)]
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
+  // A project on a joined server: this server only works out what its containers are, and
+  // runs a small relay that stands in for them on this server's network.
+  if (method === 'POST' && url.pathname === '/projects/plan') {
+    const body = await readBody(request)
+    const ref = assertProjectRef(body.ref)
+    const { base } = await baseStack()
+    const containers = buildProjectContainers({ ...body, ref, base, network: 'unused', remote: true })
+    const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
+    if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
+      throw new HttpError(502, "The database's start scripts could not be read")
+    }
+    return [200, { ref, containers, initFiles: packed.output.trim() }]
+  }
+
+  if (parts[0] === 'relays') {
+    if (method === 'POST' && parts.length === 1) {
+      const body = await readBody(request)
+      const ref = assertProjectRef(body.ref)
+      const { network } = await baseStack()
+      // A relay takes the names of the project's containers on this network
+      const local = await inspectContainer(projectNames(ref).db)
+      if (local?.NetworkSettings?.Networks?.[network])
+        throw new HttpError(409, `Project ${ref} has a stack on this server`)
+      const self = await inspectContainer(SELF)
+      if (!self) throw new HttpError(503, 'This service could not find its own container')
+      const relay = buildRelayContainer({ ...body, ref, image: self.Image, network })
+      const existing = await inspectContainer(relay.name)
+      const same =
+        existing &&
+        relay.body.Env.every((entry) => (existing.Config.Env ?? []).includes(entry)) &&
+        existing.Image === self.Image
+      if (existing && !same) {
+        await docker('DELETE', `/containers/${relay.name}?force=true`, undefined, { allow: [404] })
+      }
+      if (!existing || !same) await docker('POST', `/containers/create?name=${relay.name}`, relay.body)
+      await docker('POST', `/containers/${relay.name}/start`, undefined, { allow: [304] })
+      return [200, { ref, relay: relay.name }]
+    }
+    if (method === 'DELETE' && parts.length === 2) {
+      const ref = assertProjectRef(parts[1])
+      await docker('DELETE', `/containers/${projectNames(ref).relay}?force=true`, undefined, {
+        allow: [404],
+      })
+      return [200, { ref, removed: true }]
     }
     throw new HttpError(404, 'Not found')
   }

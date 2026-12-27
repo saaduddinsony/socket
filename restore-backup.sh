@@ -78,6 +78,10 @@ if [ -n "$project" ]; then
   BACKUP_DIR=/app/backups/projects/$project
   what="Project $project"
   services_pattern="^socket-$project-(auth|rest|storage)\$"
+  # A project placed on a joined server has only a stand-in container here
+  if docker inspect "socket-$project-relay" >/dev/null 2>&1; then
+    fail "Project $project runs on a joined server. This script restores only projects that run on this server. Nothing was changed."
+  fi
   docker inspect "$DB" >/dev/null 2>&1 ||
     fail "No project with a stack of its own has the ID $project on this server."
   [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||

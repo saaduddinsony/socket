@@ -31,6 +31,8 @@ export type ProjectStack = {
   anonKey: string
   serviceKey: string
   jwtSecret: string
+  /** The joined server this project's containers run on. Null: this server. */
+  serverId: string | null
 }
 
 /** A project row that has a stack of its own */
@@ -42,7 +44,12 @@ export type StackProjectRow = {
   jwt_secret?: string | null
   anon_key?: string | null
   service_role_key?: string | null
+  server_id?: string | null
 }
+
+/** The joined server a project runs on, or null when it runs on this one. */
+export const remoteServerOf = (project: { server_id?: string | null } | null | undefined) =>
+  project?.server_id && project.server_id !== 'main' ? project.server_id : null
 
 const storage = new AsyncLocalStorage<ProjectStack>()
 
@@ -62,6 +69,7 @@ export function defaultStack(): ProjectStack {
     anonKey: process.env.SUPABASE_ANON_KEY || '',
     serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
     jwtSecret: process.env.AUTH_JWT_SECRET || '',
+    serverId: null,
   }
 }
 
@@ -97,6 +105,8 @@ export function stackOfProject(project: StackProjectRow): ProjectStack {
     anonKey: project.anon_key!,
     serviceKey: project.service_role_key!,
     jwtSecret: project.jwt_secret!,
+    // The address stays the same: a relay on this server answers under the project's names
+    serverId: remoteServerOf(project),
   }
 }
 

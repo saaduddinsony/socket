@@ -30,6 +30,18 @@ status_of() { tail -n 1 <<<"$1"; }
 body_of() { sed '$d' <<<"$1"; }
 json() { python3 -c "import json,os,sys; d=json.load(sys.stdin); print($1)"; }
 
+# Starts a backup of project $1. A scheduled backup of a new project can be running
+# at that moment, so "already running" is waited out.
+start_backup() {
+  local attempt answer
+  for attempt in $(seq 30); do
+    answer=$(studio POST "/api/platform/database/$1/backups")
+    [ "$(status_of "$answer")" = 409 ] || break
+    sleep 2
+  done
+  [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+}
+
 step "Machine: $(uname -m), $(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
 
 step "Every container runs an image built for this processor"
@@ -64,6 +76,59 @@ answer=$(studio POST /api/self-hosted/sign-in "$login")
 [ "$(status_of "$answer")" = 200 ] || fail "sign-in answered $(status_of "$answer")"
 answer=$(studio GET /api/platform/projects)
 [ "$(status_of "$answer")" = 200 ] || fail "project list answered $(status_of "$answer") after sign-in"
+
+step "A second server joins over the encrypted link"
+# The second server is a container on this machine. It calls the gateway the way a
+# server elsewhere would, by the gateway's name on the Docker network.
+network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' default-kong | awk '{print $1}')
+docker rm -f socket-node >/dev/null 2>&1 || true
+docker volume rm socket-node >/dev/null 2>&1 || true
+answer=$(studio POST /api/self-hosted/servers '{"name":"Stack check server","location":"Frankfurt, Germany","coordinates":"50.11,8.68","hub":"http://default-kong:8000"}')
+[ "$(status_of "$answer")" = 201 ] || fail "adding a server answered $(status_of "$answer"): $(body_of "$answer")"
+server=$(body_of "$answer" | json "d['server']['id']")
+command=$(body_of "$answer" | json "d['command']")
+[[ $command == "docker run -d --name socket-node "* ]] || fail "unexpected join command"
+# Exactly the command the dashboard shows, plus the network that makes this machine's gateway reachable
+eval "${command/docker run -d/docker run -d --network $network}" >/dev/null
+for attempt in $(seq 30); do
+  listed=$(body_of "$(studio GET /api/self-hosted/servers)")
+  state=$(json "next((s['state'] for s in d['servers'] if s['id'] == '$server'), 'missing')" <<<"$listed")
+  health=$(json "next((bool(s['health']) for s in d['servers'] if s['id'] == '$server'), False)" <<<"$listed")
+  [ "$state" = connected ] && [ "$health" = True ] && break
+  [ "$attempt" -lt 30 ] || { docker logs --tail 20 socket-node; docker logs --tail 20 default-cluster; fail "the server is $state after a minute"; }
+  sleep 2
+done
+json "next('%s: %s, %s cores, %s MB memory, %s ms away' % (s['name'], s['health']['arch'], s['health']['cpu']['cores'], s['health']['memory']['total'] // 1048576, s['delayMs']) for s in d['servers'] if s['id'] == '$server')" <<<"$listed"
+[ "$(json "d['servers'][0]['role']" <<<"$listed")" = main ] || fail "the main server is not listed first"
+[ "$(json "next(s['health']['docker'] is not None for s in d['servers'] if s['id'] == '$server')" <<<"$listed")" = True ] ||
+  fail "the joined server did not report its Docker version"
+
+step "The link refuses everyone without a key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/socket-link/v1")
+[ "$code" = 404 ] || fail "a plain request to the link answered $code"
+# Anything below the link's address is not the link: it lands on the dashboard, which asks for a login
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/socket-link/v1/servers")
+[ "$code" = 401 ] || [ "$code" = 404 ] || fail "the control door answered through the gateway ($code)"
+# The join token was used up: the same command on another machine gets nothing
+docker run --rm --network "$network" --user root -e SOCKET_HUB=http://default-kong:8000 \
+  -e SOCKET_JOIN_TOKEN="$(sed -n 's/.*SOCKET_JOIN_TOKEN=\([^ ]*\).*/\1/p' <<<"$command")" \
+  -e SOCKET_NODE_DATA=/tmp/second --entrypoint timeout \
+  "$(docker inspect -f '{{.Config.Image}}' socket-node)" 25 node apps/studio/cluster/node.mjs >"$work/second.log" 2>&1 || true
+grep -q "did not accept the join token" "$work/second.log" || { cat "$work/second.log"; fail "a used join token was not refused"; }
+echo "plain requests, the control door and a used token are refused"
+
+step "A removed server loses its link at once"
+answer=$(studio DELETE "/api/self-hosted/servers/$server")
+[ "$(status_of "$answer")" = 200 ] || fail "removing the server answered $(status_of "$answer")"
+for attempt in $(seq 45); do
+  docker logs socket-node 2>&1 | grep -q "did not accept this server" && break
+  [ "$attempt" -lt 45 ] || { docker logs --tail 20 socket-node; fail "the removed server was not refused"; }
+  sleep 2
+done
+[ "$(body_of "$(studio GET /api/self-hosted/servers)" | json "any(s['id'] == '$server' for s in d['servers'])")" = False ] || fail "the removed server is still listed"
+docker rm -f socket-node >/dev/null
+docker volume rm socket-node >/dev/null
+echo "removed and refused"
 
 step "The default project's API answers with its key"
 anon=$(env_value ANON_KEY)
@@ -365,8 +430,13 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
 done
-answer=$(studio GET "/api/platform/projects/$ref/status")
-[ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
+# The restore restarts the services Studio reads through; give them a moment to answer
+for attempt in $(seq 12); do
+  answer=$(studio GET "/api/platform/projects/$ref/status")
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 12 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
+  sleep 5
+done
 echo "default project restored; the new project is still listed"
 
 step "Restore the default project from the dashboard, then undo it"
@@ -449,5 +519,84 @@ done
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 echo "paused, resumed with its data, deleted"
+
+step "A project runs on a joined server and is used through the main server"
+docker rm -f socket-node >/dev/null 2>&1 || true
+docker volume rm socket-node >/dev/null 2>&1 || true
+answer=$(studio POST /api/self-hosted/servers "{\"name\":\"Stack check region $(date +%s)\",\"location\":\"Frankfurt, Germany\",\"coordinates\":\"50.11,8.68\",\"hub\":\"http://default-kong:8000\"}")
+[ "$(status_of "$answer")" = 201 ] || fail "adding a server answered $(status_of "$answer"): $(body_of "$answer")"
+server=$(body_of "$answer" | json "d['server']['id']")
+command=$(body_of "$answer" | json "d['command']")
+eval "${command/docker run -d/docker run -d --network $network}" >/dev/null
+for attempt in $(seq 30); do
+  state=$(body_of "$(studio GET /api/self-hosted/servers)" | json "next((s['state'] for s in d['servers'] if s['id'] == '$server'), 'missing')")
+  [ "$state" = connected ] && break
+  [ "$attempt" -lt 30 ] || { docker logs --tail 20 socket-node; fail "the server is $state after a minute"; }
+  sleep 2
+done
+answer=$(studio POST /api/platform/projects "{\"name\":\"Stack check far\",\"organization_slug\":\"default-org-slug\",\"server_id\":\"$server\"}")
+case $(status_of "$answer") in 200 | 201) ;; *) fail "create on the joined server answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
+ref=$(body_of "$answer" | json "d['ref']")
+internal=$(body_of "$answer" | json "d.get('internal_ref') or d['ref']")
+[ "$(body_of "$answer" | json "d['region']")" = "Frankfurt, Germany" ] || fail "the project does not show its server's location"
+for attempt in $(seq 60); do
+  state=$(body_of "$(studio GET "/api/platform/projects/$ref/status")" | json "d.get('status')" || true)
+  [ "$state" = ACTIVE_HEALTHY ] && break
+  [ "$attempt" -lt 60 ] || { docker ps -a --filter "name=socket-$internal"; docker logs --tail 20 socket-node; fail "project is $state after 5 minutes"; }
+  sleep 5
+done
+# Its services are on the joined server's own network. On the main server's network
+# there is only the stand-in that forwards to them.
+networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "socket-$internal-db")
+[ "$networks" = "socket-projects " ] || fail "the project's database is on: $networks"
+[ "$(docker inspect -f '{{.State.Running}}' "socket-$internal-relay")" = true ] || fail "the stand-in does not run"
+key=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+api=$base/projects/$ref
+answer=$(sql "create table public.notes (id int primary key, body text); insert into public.notes values (1, 'far away'); notify pgrst, 'reload schema';")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 20); do
+  answer=$(project GET '/rest/v1/notes?select=body')
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "Data API answered $(status_of "$answer"): $(body_of "$answer")"
+  sleep 3
+done
+[ "$(body_of "$answer" | json "d[0]['body']")" = "far away" ] || fail "Data API returned $(body_of "$answer")"
+[ "$(docker exec "socket-$internal-db" psql -U postgres -Atc 'select body from notes')" = "far away" ] || fail "the row is not in the joined server's database"
+answer=$(project POST /auth/v1/admin/users -H 'Content-Type: application/json' \
+  -d '{"email":"someone@example.com","password":"a-long-test-password","email_confirm":true}')
+[ "$(status_of "$answer")" = 200 ] || fail "creating a user answered $(status_of "$answer"): $(body_of "$answer")"
+head -c 5000000 /dev/urandom >"$work/file.bin"
+answer=$(project POST /storage/v1/bucket -H 'Content-Type: application/json' -d '{"id":"files","name":"files","public":false}')
+[ "$(status_of "$answer")" = 200 ] || fail "creating a bucket answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(project POST /storage/v1/object/files/folder/file.bin -H 'Content-Type: application/octet-stream' --data-binary "@$work/file.bin")
+[ "$(status_of "$answer")" = 200 ] || fail "upload answered $(status_of "$answer"): $(body_of "$answer")"
+fetch_file
+cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
+start_backup "$ref"
+for attempt in $(seq 30); do
+  listed=$(body_of "$(studio GET "/api/platform/database/$ref/backups")")
+  [ "$(json "bool(d['socket']['backups']) and not d['socket']['running']" <<<"$listed")" = True ] && break
+  [ "$attempt" -lt 30 ] || fail "no backup after a minute: $(json "d['socket']['lastError']" <<<"$listed")"
+  sleep 2
+done
+[ "$(json "d['socket']['backups'][0]['sizeBytes'] > 10000" <<<"$listed")" = True ] || fail "the backup is empty"
+echo "table, user, 5 MB file and backup work through the link"
+answer=$(studio DELETE "/api/self-hosted/servers/$server")
+[ "$(status_of "$answer")" = 409 ] || fail "removing a server that runs a project answered $(status_of "$answer")"
+[ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
+[ -z "$(docker ps -q --filter "name=socket-$internal-db")" ] || fail "the paused project's database still runs"
+[ "$(status_of "$(studio POST "/api/platform/projects/$ref/restore")")" = 200 ] || fail "resume failed"
+for attempt in $(seq 40); do
+  answer=$(project GET '/rest/v1/notes?select=body')
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 40 ] || fail "Data API answered $(status_of "$answer") after resume"
+  sleep 3
+done
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
+[ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
+# Its data is kept for 7 days, so the server is kept too
+answer=$(studio DELETE "/api/self-hosted/servers/$server")
+[ "$(status_of "$answer")" = 409 ] || fail "removing a server that holds a deleted project's data answered $(status_of "$answer")"
+echo "the server is kept while it runs or holds a project; paused, resumed, deleted"
 
 printf '\nAll checks passed on %s.\n' "$(uname -m)"
