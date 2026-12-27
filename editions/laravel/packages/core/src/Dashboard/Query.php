@@ -32,7 +32,7 @@ final class Query
             $rows = [];
             foreach (array_reverse($done['results']) as $result) {
                 if (($result['rows'] ?? []) !== []) {
-                    $rows = array_map(fn ($row) => self::show($row, $result['cols']), $result['rows']);
+                    $rows = array_map(fn ($row) => self::show($row, $result['cols'], $this->project->db->mysql), $result['rows']);
                     break;
                 }
             }
@@ -50,7 +50,7 @@ final class Query
     }
 
     /** Values the way the pages know them from Postgres: numbers and JSON as such, times as text with a space */
-    private static function show(array $row, array $types): array
+    private static function show(array $row, array $types, bool $mysql): array
     {
         $shown = [];
         foreach ($row as $name => $value) {
@@ -60,7 +60,7 @@ final class Query
                 $value === null => null,
                 $kind === 'json', $kind === 'array' => is_string($value) ? json_decode($value, false, 512, JSON_BIGINT_AS_STRING) : $value,
                 $kind === 'tstz', $kind === 'ts' => is_string($text = Values::toPhp($value, $type)) ? preg_replace(['/T/', '/\+00:00$/'], [' ', '+00'], $text, 1) : $text,
-                $kind === 'num' && ! is_float($value) => (string) Values::toText($value, $type),
+                $kind === 'num' && ! is_float($value) => $mysql ? (string) Values::toText($value, $type) : (string) $value,
                 default => Values::toPhp($value, $type),
             };
         }

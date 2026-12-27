@@ -113,6 +113,9 @@ final class PostgresScript
     private function settle(): void
     {
         $postgres = new Postgres($this->db);
+        if (! $this->changed && $postgres->print() === $this->catalog->print) {
+            return;
+        }
         $postgres->fill($this->catalog, true);
         $postgres->close($this->catalog);
         $this->catalog->print = $postgres->print();
@@ -160,14 +163,16 @@ final class PostgresScript
             $is('commit|end') => $this->commit(),
             $is('rollback|abort') => $this->rollback(),
             $is('set|reset') => $this->set($sql),
+            $is('alter') && preg_match('/\sowner\s+to\s+\S+\s*$/i', $sql) === 1 => null,
             $is('create policy|alter policy|drop policy') => $this->policy(Parser::statement($sql)),
             $is('grant|revoke|alter default privileges') => $this->rights($sql),
             $is('create role|create user|alter role|alter user|drop role|drop user|create group|alter database|reassign owned|vacuum|set session authorization') => null,
             $is('create extension') => $this->extension($sql),
+            $is('drop extension') => $this->dropExtension(Parser::statement($sql)),
             $is('create event trigger') => $this->keep('event trigger', explode(' ', $words)[3] ?? 'event trigger', $sql, 'Only a superuser of the database can make an event trigger'),
+            $is('alter publication|drop publication') => $this->publication($sql),
             $is('do') => $this->block($sql),
             $is('alter table') && preg_match('/\brow\s+level\s+security\b/i', $sql) === 1 => $this->closedAnyway($sql),
-            $is('alter') && preg_match('/\sowner\s+to\s+\S+\s*$/i', $sql) === 1 => null,
             $is('create( unique)? index concurrently|drop index concurrently|reindex') => $this->plain(preg_replace('/\bconcurrently\b/i', '', $sql, 1)),
             $is('select|insert|update|delete|with|values|table|merge|explain|show') => $this->rows($sql),
             default => $this->plain($sql),
@@ -177,6 +182,13 @@ final class PostgresScript
     private function plain(string $sql): void
     {
         $this->db->raw($sql);
+    }
+
+    /** What is announced from now on, the rest of this script included */
+    private function publication(string $sql): void
+    {
+        $this->plain($sql);
+        $this->settle();
     }
 
     /** Every table is closed until a policy opens it, whatever a script says */
@@ -293,7 +305,8 @@ final class PostgresScript
             return $work();
         }
         $caller = new Caller($role === '' ? 'service_role' : $role, $claims + ($role === '' ? [] : ['role' => $role]), $more);
-        $this->look();
+        // What the script made so far has to be closed before somebody else looks at it
+        $this->db->reading ? $this->look() : $this->settle();
         $this->project->useCatalog($this->catalog);
         $this->engine->mayOrFail($caller, $sql);
 
@@ -399,6 +412,20 @@ final class PostgresScript
                 return;
             }
             $this->keep('extension', $name, $sql, 'This host does not offer it: '.$error->getMessage());
+        }
+    }
+
+    private function dropExtension(array $node): void
+    {
+        foreach ($node['names'] as $name) {
+            $name = $name[1];
+            $standsIn = ! empty($this->catalog->extensions[$name]['stands_in']);
+            unset($this->catalog->extensions[$name]);
+            $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => $item['kind'] !== 'extension' || $item['name'] !== $name));
+            $this->changed = true;
+            if (! $standsIn) {
+                $this->plain('drop extension '.($node['if'] ? 'if exists ' : '').Db::quote($name).($node['cascade'] ? ' cascade' : ''));
+            }
         }
     }
 

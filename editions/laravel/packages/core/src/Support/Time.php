@@ -58,6 +58,9 @@ final class Time
         if ($value === self::ALWAYS || $value === self::NEVER) {
             return $value === self::ALWAYS ? 'infinity' : '-infinity';
         }
+        if (str_ends_with($value, 'infinity')) {
+            return $value;
+        }
         // Postgres adds the zone, which is always UTC here
         $text = preg_replace('/\+00$/', '', str_replace(' ', 'T', $value));
         if (str_contains($text, '.')) {

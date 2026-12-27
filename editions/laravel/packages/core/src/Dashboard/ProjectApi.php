@@ -11,6 +11,7 @@ use Socket\Core\Functions\Store;
 use Socket\Core\Http\Reply;
 use Socket\Core\Http\Request;
 use Socket\Core\Project;
+use Socket\Core\Schema\Catalog;
 use Socket\Core\Schema\Dump;
 use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
@@ -309,22 +310,46 @@ final class ProjectApi
     }
 
     /**
-     * The whole schema as Postgres SQL. On MySQL the dashboard loads it into a small Postgres in
-     * the browser, which then answers the pages' questions about tables, policies and the rest.
+     * The whole schema as Postgres SQL, the way a Supabase project has it. The dashboard loads it
+     * into a small Postgres in the browser, which then answers the pages' questions about tables,
+     * policies and the rest. MySQL has no such catalog, and in the Postgres of a shared host the
+     * roles are missing.
      */
     private function schema(): Reply
     {
         $catalog = $this->project->catalog();
-        $mysql = $this->project->db->mysql;
         $same = $this->request->param('version') === (string) $catalog->version;
 
-        return Reply::json(['version' => $catalog->version, 'mysql' => $mysql, 'sizes' => $mysql ? $this->sizes() : (object) [],
-            'buckets' => $mysql ? array_map(fn ($row) => ['id' => $row['id'], 'name' => $row['name'], 'public' => (bool) $row['public']], $this->project->db->all($this->project->sql('select id, name, public from {storage.buckets}'))) : []] + ($mysql && ! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
+        return Reply::json(['version' => $catalog->version, 'sizes' => $this->sizes(), 'extensions' => $this->extensions(),
+            'buckets' => array_map(fn ($row) => ['id' => $row['id'], 'name' => $row['name'], 'public' => (bool) $row['public']], $this->project->db->all($this->project->sql('select id, name, public from {storage.buckets}')))] + (! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
+    }
+
+    /** @return list<array{name:string,version:string,comment:string,schema:?string}> what can be switched on, and what is */
+    private function extensions(): array
+    {
+        $list = array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], Catalog::STAND_INS);
+        if ($this->project->db->mysql) {
+            $list += array_map(fn ($comment) => ['version' => '1.0', 'comment' => $comment], ['pgcrypto' => 'Cryptographic functions', 'citext' => 'Text that does not tell big letters from small ones']);
+        } else {
+            foreach ($this->project->db->all("select e.name, e.default_version as version, coalesce(e.comment, '') as comment from pg_available_extensions as e where e.name <> 'plpgsql'
+                and (e.installed_version is not null or exists (select 1 from pg_available_extension_versions as v where v.name = e.name and v.trusted))") as $row) {
+                $list[$row['name']] = ['version' => $row['version'], 'comment' => $row['comment']];
+            }
+        }
+        ksort($list);
+        $on = $this->project->catalog()->extensions;
+
+        return array_map(fn ($name, $item) => ['name' => $name, 'schema' => isset($on[$name]) ? ($on[$name]['schema'] ?? 'extensions') : null] + $item, array_keys($list), $list);
     }
 
     /** About how many rows and bytes each table has, as the database remembers it */
     private function sizes(): object
     {
+        if (! $this->project->db->mysql) {
+            $rows = $this->project->db->all("select n.nspname || '.' || c.relname as n, pg_total_relation_size(c.oid)::bigint as d, greatest(c.reltuples, 0)::bigint as r from pg_class as c join pg_namespace as n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'm') and n.nspname !~ '^(pg_|information_schema$)'");
+
+            return (object) array_map(fn ($row) => [(int) $row['d'], (int) $row['r']], array_column($rows, null, 'n'));
+        }
         $by = [];
         foreach ($this->project->db->all('select table_name as n, table_rows as r, data_length as d, index_length as i from information_schema.tables where table_schema = database()') as $row) {
             $by[$row['n']] = [(int) $row['d'] + (int) $row['i'], (int) $row['r']];

@@ -58,7 +58,7 @@ final class Postgres
     public function fill(Catalog $catalog, bool $script = false): void
     {
         $old = clone $catalog;
-        foreach (['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'columnGrants', 'triggers', 'publication', 'sequences'] as $part) {
+        foreach (['schemas', 'tables', 'enums', 'types', 'functions', 'policies', 'grants', 'columnGrants', 'triggers', 'publication', 'sequences'] as $part) {
             $catalog->{$part} = [];
         }
         $byReal = [];
@@ -75,6 +75,14 @@ final class Postgres
         }
         foreach ($this->db->all('select n.nspname, o.typname, e.enumlabel from pg_type as o join pg_namespace as n on n.oid = o.typnamespace join pg_enum as e on e.enumtypid = o.oid where '.self::NOT_OURS.' and '.self::NO_EXTENSION.' order by o.oid, e.enumsortorder') as $row) {
             $catalog->enums["{$row['nspname']}.{$row['typname']}"][] = $row['enumlabel'];
+        }
+        $types = $this->db->all("select n.nspname, o.typname, o.typtype::text as kind, format_type(o.typbasetype, o.typtypmod) as base, o.typnotnull, o.typdefault,
+            (select string_agg('constraint ' || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), ' ' order by c.oid) from pg_constraint as c where c.contypid = o.oid and c.contype = 'c') as checks,
+            (select string_agg(quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) from pg_attribute as a where a.attrelid = o.typrelid and a.attnum > 0 and not a.attisdropped) as fields
+            from pg_type as o join pg_namespace as n on n.oid = o.typnamespace left join pg_class as r on r.oid = o.typrelid where (o.typtype = 'd' or (o.typtype = 'c' and r.relkind = 'c')) and ".self::NOT_OURS.' and '.self::NO_EXTENSION.' order by o.oid');
+        foreach ($types as $row) {
+            $catalog->types["{$row['nspname']}.{$row['typname']}"] = ($row['kind'] === 'd' ? 'create domain ' : 'create type ').Dump::name($row['nspname'], $row['typname']).' as '.($row['kind'] === 'd'
+                ? $row['base'].($row['typdefault'] === null ? '' : " default {$row['typdefault']}").($row['typnotnull'] ? ' not null' : '').($row['checks'] === null ? '' : " {$row['checks']}") : "({$row['fields']})");
         }
         $names = $this->tables($catalog, $old, $byReal, $script);
         $this->constraints($catalog, $names);
@@ -162,7 +170,7 @@ final class Postgres
                 $catalog->grants[$key] = $view ? array_map(fn ($list) => array_values(array_intersect(['select'], $list)), $rights) : $rights;
             }
         }
-        $columns = $this->db->all('select a.attrelid::bigint as oid, a.attname, '.self::typeSql('a.atttypid', 'a.atttypmod')." as type, a.attnotnull, a.attidentity::text as identity, a.attgenerated::text as generated, pg_get_expr(d.adbin, d.adrelid) as def, col_description(a.attrelid, a.attnum) as comment,
+        $columns = $this->db->all('select a.attrelid::bigint as oid, a.attnum, a.attname, '.self::typeSql('a.atttypid', 'a.atttypmod')." as type, a.attnotnull, a.attidentity::text as identity, a.attgenerated::text as generated, pg_get_expr(d.adbin, d.adrelid) as def, col_description(a.attrelid, a.attnum) as comment,
             exists (select 1 from pg_depend as q join pg_class as s on s.oid = q.objid and s.relkind = 'S' where q.refobjid = a.attrelid and q.refobjsubid = a.attnum and q.deptype = 'a') as serial
             from pg_attribute as a join pg_class as o on o.oid = a.attrelid join pg_namespace as n on n.oid = o.relnamespace left join pg_attrdef as d on d.adrelid = a.attrelid and d.adnum = a.attnum
             where a.attnum > 0 and not a.attisdropped and o.relkind in ('r', 'p', 'v', 'm', 'f') and ".self::NOT_OURS.' order by a.attrelid, a.attnum');
@@ -176,8 +184,20 @@ final class Postgres
                 'name' => $row['attname'], 'type' => $row['type'], 'nullable' => ! $row['attnotnull'],
                 'default' => $row['generated'] !== '' || $serial ? null : self::plainDefault($row['def']),
                 'identity' => ['a' => 'always', 'd' => 'by default'][$row['identity']] ?? ($serial ? 'by default' : null),
-                'generated' => $row['generated'] === '' ? null : self::unwrap($row['def']),
+                'generated' => $row['generated'] === '' ? null : self::unwrap($row['def']), 'num' => (int) $row['attnum'],
             ] + ($row['comment'] === null ? [] : ['comment' => $row['comment']]);
+        }
+
+        // A right on a column stays with it when it gets another name
+        foreach ($catalog->columnGrants as $key => $roles) {
+            $was = $byReal[$catalog->tables[$key]['real']] ?? $key;
+            $before = array_column($old->tables[$was]['columns'] ?? [], 'num', 'name');
+            $now = array_column($catalog->tables[$key]['columns'], 'name', 'num');
+            foreach ($roles as $role => $rights) {
+                foreach ($rights as $right => $list) {
+                    $catalog->columnGrants[$key][$role][$right] = array_values(array_filter(array_map(fn ($name) => $now[$before[$name] ?? 0] ?? null, $list), fn ($name) => $name !== null));
+                }
+            }
         }
 
         return $names;
@@ -446,6 +466,11 @@ final class Postgres
         $parts = explode('-- After the tables', (string) file_get_contents(dirname(__DIR__, 2).'/resources/postgres.sql'), 2);
         foreach (\Socket\Core\Sql\Lexer::statements($parts[$tables ? 1 : 0]) as $sql) {
             $this->db->raw($sql);
+        }
+        try {
+            $tables || $this->db->transaction(fn () => $this->db->raw('create extension if not exists pgcrypto with schema extensions'));
+        } catch (DbError) {
+            // Only the vault needs it, and says so
         }
         if (! $tables && ! $this->db->value("select count(*) from pg_publication where pubname = 'supabase_realtime'")) {
             try {

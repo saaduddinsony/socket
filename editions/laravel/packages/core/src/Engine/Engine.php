@@ -46,7 +46,7 @@ interface Engine
     /** Looks at the schema again, when it may have changed behind Socket's back */
     public function refresh(): bool;
 
-    /** Puts rows in as the owner, with their own ids. @param list<array<string,mixed>> $rows values as the database holds them @return int how many are new */
+    /** Puts rows in as the owner, with their own ids. @param list<array<string,mixed>> $rows as MySQL holds them, or as the JSON they came as on Postgres @return int how many are new */
     public function load(array $table, array $rows, bool $skip): int;
 
     /** Runs a script and then the work, both or neither. Foreign keys are not checked while rows arrive. */

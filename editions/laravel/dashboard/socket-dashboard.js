@@ -167,8 +167,7 @@
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? 'The schema could not be read')
       const news = await response.json()
       this.checked = Date.now()
-      this.mysql = news.mysql
-      if (!news.mysql || news.version === this.version) {
+      if (news.version === this.version) {
         this.version = news.version
         this.wanted = Math.max(this.wanted ?? 0, news.version)
         if (this.db) await this.fill(news)
@@ -187,6 +186,15 @@
         await this.db.exec(
           `set client_min_messages = error; set allow_system_table_mods = on;
            create table pg_catalog.socket_sizes (name text primary key, bytes bigint, rows bigint);
+           create table pg_catalog.socket_extensions (name name primary key, version text, comment text, schema text);
+           alter view pg_catalog.pg_available_extensions rename to socket_had_extensions;
+           alter function pg_catalog.pg_available_extensions() rename to socket_had_extensions;
+           create view pg_catalog.pg_available_extensions as
+             select e.name, e.version as default_version, x.extversion as installed_version, e.comment from
+               (select name, version, comment from pg_catalog.socket_extensions union all select 'plpgsql', '1.0', 'PL/pgSQL procedural language') as e
+               left join pg_catalog.pg_extension as x on x.extname = e.name;
+           create function pg_catalog.pg_available_extensions(out name name, out default_version text, out comment text) returns setof record language sql stable as
+             'select e.name, e.default_version, e.comment from pg_catalog.pg_available_extensions as e';
            create table pg_catalog.socket_said (id int generated always as identity, sql text);
            create table pg_catalog.pg_stat_statements (userid oid, dbid oid, queryid bigint, query text, calls bigint, rows bigint,
              total_exec_time float8, total_plan_time float8, mean_plan_time float8, plans bigint, stddev_exec_time float8, mean_exec_time float8, min_exec_time float8, max_exec_time float8, shared_blks_hit bigint, shared_blks_read bigint);`
@@ -216,7 +224,7 @@
     }
 
     /** The little that is told about what the tables hold: their sizes, and the names of the buckets */
-    async fill({ sizes = {}, buckets = [] }) {
+    async fill({ sizes = {}, buckets = [], extensions = [] }) {
       const rows = Object.entries(sizes)
       await this.db
         .query(
@@ -225,6 +233,17 @@
            insert into storage.buckets (id, name, public) select id, name, public from new
            on conflict (id) do update set name = excluded.name, public = excluded.public`,
           [JSON.stringify(buckets)]
+        )
+        .catch((error) => console.debug('[socket]', error.message))
+      await this.db
+        .query(
+          `with new as (select * from jsonb_to_recordset($1::jsonb) as x(name text, version text, comment text, schema text)),
+           known as (insert into pg_catalog.socket_extensions select * from new on conflict (name) do update set version = excluded.version, comment = excluded.comment),
+           gone as (delete from pg_catalog.pg_extension where extname not in (select name from new where schema is not null union all select 'plpgsql'))
+           insert into pg_catalog.pg_extension (oid, extname, extowner, extnamespace, extrelocatable, extversion)
+           select 9000 + row_number() over (), new.name, 10, n.oid, false, new.version from new join pg_catalog.pg_namespace as n on n.nspname = new.schema
+           where not exists (select 1 from pg_catalog.pg_extension as e where e.extname = new.name)`,
+          [JSON.stringify(extensions)]
         )
         .catch((error) => console.debug('[socket]', error.message))
       await this.db.query(
@@ -252,7 +271,7 @@
 
   /** The rows of a query, from this tab where that will do and else from the server */
   const answer = async (schema, sql, ask) => {
-    if (typeof sql === 'string' && schema.mysql !== false && isCatalogQuery(sql)) {
+    if (typeof sql === 'string' && isCatalogQuery(sql)) {
       try {
         const rows = await schema.ask(sql)
         if (rows !== null) return json(rows)
@@ -261,13 +280,13 @@
         return failed(error)
       }
     }
-    const split = typeof sql === 'string' && schema.mysql !== false && catalog.test(bare(sql)) ? parts(sql) : null
+    const split = typeof sql === 'string' && catalog.test(bare(sql)) ? parts(sql) : null
     if (split) {
       const answers = await Promise.all(split.map((part) => answer(schema, part, () => ask(part))))
       const wrong = answers.find((one) => !one.ok)
       return wrong ?? json([Object.assign({}, ...(await Promise.all(answers.map((one) => one.json()))).map((rows) => rows[0]))])
     }
-    const block = typeof sql === 'string' && schema.mysql !== false ? rewritten(sql) : null
+    const block = typeof sql === 'string' ? rewritten(sql) : null
     if (block) {
       try {
         const said = await schema.record(block)

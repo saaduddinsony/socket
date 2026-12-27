@@ -34,6 +34,9 @@ final class Catalog
     /** @var array<string,list<string>> */
     public array $enums = [];
 
+    /** @var array<string,string> domains and row types, on Postgres only, as the SQL that makes them */
+    public array $types = [];
+
     /** @var array<string,list<array>> */
     public array $functions = [];
 
@@ -70,7 +73,7 @@ final class Catalog
     /** What Postgres::print() said when the catalog was read, to see whether it still holds */
     public string $print = '';
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
+    private const PARTS = ['schemas', 'tables', 'enums', 'types', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
 
     public static function fromArray(array $data, int $version = 0): self
     {
@@ -94,6 +97,12 @@ final class Catalog
 
         return $data;
     }
+
+    /** Extensions of a Supabase project whose work Socket does itself */
+    public const STAND_INS = [
+        'pg_cron' => 'Job scheduler for Postgres, done by Socket', 'pg_net' => 'Async HTTP requests, done by Socket', 'supabase_vault' => 'Secrets for functions and jobs, done by Socket',
+        'uuid-ossp' => 'Generate universally unique identifiers', 'moddatetime' => 'Functions for tracking the last change of a row',
+    ];
 
     public static function isReserved(string $schema): bool
     {

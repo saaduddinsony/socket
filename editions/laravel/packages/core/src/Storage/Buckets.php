@@ -135,8 +135,8 @@ final class Buckets
             $this->project->db->transaction(function () use ($engine, $caller, $table, $action, $row) {
                 $values = array_map(fn ($value) => $value, array_intersect_key($row, array_flip(['id', 'name', 'public', 'owner_id'])));
                 $touched = match ($action) {
-                    'insert' => count($engine->insert($caller, $table, [$values], array_keys($values), null, true)),
-                    'update' => count($engine->update($caller, $table, 't.id = '.Literal::text($row['id']), ['updated_at' => Time::json(Time::now())])),
+                    'insert' => count($engine->insert($caller, $table, [$values], array_keys($values), null, true, false)),
+                    'update' => count($engine->update($caller, $table, 't.id = '.Literal::text($row['id']), ['updated_at' => Time::json(Time::now())], false)),
                     'delete' => $engine->delete($caller, $table, 't.id = '.Literal::text($row['id'])),
                 };
                 throw new Tried($touched);

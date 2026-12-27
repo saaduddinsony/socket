@@ -183,14 +183,23 @@ begin
 end
 $$;
 
--- Secrets, sealed with a key that is not in the database. Without the extension pgcrypto there are none.
+-- Secrets, sealed with a key that is not in the database. They need the extension pgcrypto.
+create or replace function vault.seal(secret text) returns text
+language plpgsql set search_path = extensions, public as $$
+begin
+  return encode(pgp_sym_encrypt(secret, current_setting('socket.vault')), 'base64');
+exception when undefined_function then
+  raise exception 'Secrets need the extension pgcrypto, which this database does not have' using errcode = '0A000';
+end
+$$;
+
 create or replace function vault.create_secret(new_secret text, new_name text default null, new_description text default '', new_key_id uuid default null) returns uuid
 language plpgsql set search_path = extensions, public as $$
 declare
   made uuid;
 begin
   insert into vault.secrets (name, description, secret)
-  values (new_name, coalesce(new_description, ''), encode(pgp_sym_encrypt(new_secret, current_setting('socket.vault')), 'base64')) returning id into made;
+  values (new_name, coalesce(new_description, ''), vault.seal(new_secret)) returning id into made;
   return made;
 end
 $$;
@@ -199,7 +208,7 @@ create or replace function vault.update_secret(secret_id uuid, new_secret text d
 language plpgsql set search_path = extensions, public as $$
 begin
   update vault.secrets as s set name = coalesce(new_name, s.name), description = coalesce(new_description, s.description), updated_at = now(),
-    secret = case when new_secret is null then s.secret else encode(pgp_sym_encrypt(new_secret, current_setting('socket.vault')), 'base64') end
+    secret = case when new_secret is null then s.secret else vault.seal(new_secret) end
   where s.id = secret_id;
 end
 $$;

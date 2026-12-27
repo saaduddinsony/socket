@@ -135,7 +135,7 @@ final class Rows
         ]);
     }
 
-    /** @param list<mixed> $rows @return list<array<string,mixed>> values as the database holds them */
+    /** @param list<mixed> $rows @return list<array<string,mixed>> values as the engine takes them, see Engine::load() */
     private function ready(array $table, array $rows, bool $loose = false): array
     {
         $catalog = $this->project->catalog();
@@ -154,7 +154,7 @@ final class Rows
                     }
                     throw self::refuse("\"{$name}\" is computed by the database and cannot be written");
                 }
-                $values[$name] = Values::fromJson($value, $column['type'], $catalog->enumOf($column['type']));
+                $values[$name] = $this->project->db->mysql ? Values::fromJson($value, $column['type'], $catalog->enumOf($column['type'])) : $value;
             }
             $ready[] = $values;
         }

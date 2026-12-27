@@ -51,16 +51,22 @@ final class PostgresEngine implements Engine
         foreach ($this->settings($from) as $name => $value) {
             $settings += [$name => ''];
         }
-        if (! $this->keyed) {
-            $this->project->db->raw("select set_config('socket.vault', ".Literal::text(self::vaultKey($this->project)).', false)');
-            $this->keyed = true;
-        }
+        $this->unlock();
         $this->project->db->raw('select '.implode(', ', array_map(fn ($name, $value) => 'set_config('.Literal::text($name).', '.Literal::text($value).', true)', array_keys($settings), $settings)));
         $this->now = $caller;
         if ($caller !== null) {
             foreach ($caller->live as $name => $value) {
                 $this->project->db->raw('select set_config('.Literal::text((string) $name).', '.Literal::text((string) $value).', true)');
             }
+        }
+    }
+
+    /** Tells this connection the key of the vault */
+    private function unlock(): void
+    {
+        if (! $this->keyed) {
+            $this->project->db->raw("select set_config('socket.vault', ".Literal::text(self::vaultKey($this->project)).', false)');
+            $this->keyed = true;
         }
     }
 
@@ -95,9 +101,11 @@ final class PostgresEngine implements Engine
         $tokens = Lexer::tokens($sql);
         $name = fn (int $at) => in_array($tokens[$at][0] ?? '', ['id', 'qid'], true) ? $tokens[$at][1] : null;
         $op = fn (int $at, string $text) => ($tokens[$at][0] ?? '') === 'op' && $tokens[$at][1] === $text;
-        $aliases = $closed = $with = [];
+        $word = fn (int $at, string ...$words) => ($tokens[$at][0] ?? '') === 'id' && in_array($tokens[$at][1], $words, true);
+        // Columns that may not be read, by table, and the places where a column is only written
+        $aliases = $closed = $with = $written = [];
         foreach ($tokens as $at => $token) {
-            if ($token[0] === 'id' && $token[1] === 'as' && $op($at + 1, '(') && $name($at - 1) !== null) {
+            if ($word($at, 'as') && $op($at + 1, '(') && $name($at - 1) !== null) {
                 $with[] = $name($at - 1);
             }
         }
@@ -107,41 +115,66 @@ final class PostgresEngine implements Engine
                 continue;
             }
             $pair = $op($at + 1, '.') ? $name($at + 2) : null;
-            $before = $tokens[$at - 1] ?? ['', ''];
-            if ($pair !== null && isset($catalog->functions["{$first}.{$pair}"]) && $op($at + 3, '(')) {
-                $this->mayCall($caller, $catalog->functions["{$first}.{$pair}"], $pair);
+            $end = $at + ($pair !== null ? 3 : 1);
+            if ($op($end, '(')) {
+                if ($pair !== null && in_array($first, ['vault', 'cron', 'net'], true)) {
+                    throw new SqlError("permission denied for function {$pair}", '42501');
+                }
+                $overloads = $catalog->functions[$pair !== null ? "{$first}.{$pair}" : "public.{$first}"] ?? null;
+                if ($overloads !== null) {
+                    $this->mayCall($caller, $overloads, $pair ?? $first);
 
-                continue;
-            }
-            if ($pair === null && $op($at + 1, '(') && $token[0] !== 'op' && isset($catalog->functions["public.{$first}"])) {
-                $this->mayCall($caller, $catalog->functions["public.{$first}"], $first);
-
-                continue;
+                    continue;
+                }
+                if (! $word($at - 1, 'into')) {
+                    continue;
+                }
             }
             $key = $pair !== null ? "{$first}.{$pair}" : "public.{$first}";
-            $place = $before[0] === 'id' && in_array($before[1], ['from', 'join', 'into', 'update', 'only', 'using', 'table'], true) || $before[0] === 'op' && $before[1] === ',';
-            if (! isset($catalog->tables[$key]) || ($pair === null && (! $place || in_array($first, $with, true)))) {
+            $place = $word($at - 1, 'from', 'join', 'into', 'update', 'only', 'using', 'table') || $op($at - 1, ',');
+            if (! isset($catalog->tables[$key])) {
+                if ($pair !== null && $place && Catalog::isReserved($first) && ! str_starts_with($first, 'pg_') && $first !== 'information_schema') {
+                    throw new SqlError("permission denied for relation {$pair}", '42501');
+                }
+
+                continue;
+            }
+            if ($pair === null && (! $place || in_array($first, $with, true))) {
                 continue;
             }
             $right = match (true) {
-                $before[1] === 'into' && $before[0] === 'id' => 'insert',
-                $before[1] === 'update' && $before[0] === 'id' && ($tokens[$at - 2][1] ?? '') !== 'for' => 'update',
-                $before[1] === 'from' && $before[0] === 'id' && ($tokens[$at - 2][1] ?? '') === 'delete' => 'delete',
+                $word($at - 1, 'into') => 'insert',
+                $word($at - 1, 'update') && ! $word($at - 2, 'for') => 'update',
+                $word($at - 1, 'from') && $word($at - 2, 'delete') => 'delete',
                 default => 'select',
             };
-            $may = $catalog->grantedColumns($key, $caller->role, $right);
-            if ($may === null) {
-                continue;
-            }
             $table = $catalog->tables[$key];
+            $may = $catalog->grantedColumns($key, $caller->role, $right);
             if ($may === []) {
                 $this->denied($table);
             }
-            $next = $at + ($pair !== null ? 3 : 1);
-            $next += ($tokens[$next][0] ?? '') === 'id' && $tokens[$next][1] === 'as' ? 1 : 0;
-            $aliases[$name($next) ?? $table['name']] = $key;
-            $aliases[$table['name']] = $key;
-            $closed[$key] = array_diff(array_map(strval(...), array_keys($table['columns'])), $may);
+            $end += $word($end, 'as') ? 1 : 0;
+            $alias = $word($end, 'set', 'where', 'returning', 'on', 'order', 'group', 'limit', 'values', 'select', 'default') ? null : $name($end);
+            $aliases[$alias ?? $table['name']] = $key;
+            $targets = $right === 'insert' ? $this->targets($tokens, $end + ($alias === null ? 0 : 1), false) : ($right === 'update' ? $this->targets($tokens, $end, true) : []);
+            if ($may !== null && array_diff($targets, $may) !== []) {
+                $this->denied($table);
+            }
+            $written += $targets;
+            if ($right === 'insert') {
+                // … on conflict (id) do update set name = excluded.name
+                for ($more = $end; $more < $count && ! ($word($more, 'do') && $word($more + 1, 'update')); $more++);
+                $targets = $more < $count ? $this->targets($tokens, $more, true) : [];
+                $may = $catalog->grantedColumns($key, $caller->role, 'update');
+                if ($targets !== [] && $may !== null && array_diff($targets, $may) !== []) {
+                    $this->denied($table);
+                }
+                $written += $targets;
+            }
+            $may = $catalog->grantedColumns($key, $caller->role, 'select');
+            if ($may !== null) {
+                $closed[$key] = array_diff(array_map(strval(...), array_keys($table['columns'])), $may);
+            }
         }
         if ($closed === []) {
             return;
@@ -149,14 +182,90 @@ final class PostgresEngine implements Engine
         $all = array_merge(...array_values($closed));
         foreach ($tokens as $at => $token) {
             $owner = $op($at - 1, '.') ? $aliases[$name($at - 2) ?? ''] ?? null : null;
-            if ($token[0] === 'op' && $token[1] === '*' && ($op($at - 1, '.') ? $owner !== null : in_array($tokens[$at - 1][1] ?? '', ['select', ',', 'returning'], true))) {
+            if ($token[0] === 'op' && $token[1] === '*' && ($op($at - 1, '.') ? isset($closed[$owner ?? '']) : $word($at - 1, 'select', 'returning', 'distinct', 'all') || $op($at - 1, ','))) {
                 $this->denied($catalog->tables[$owner ?? array_key_first($closed)]);
             }
             $column = $name($at);
-            if ($column !== null && ! $op($at + 1, '.') && ($owner !== null ? in_array($column, $closed[$owner], true) : (! $op($at - 1, '.') && in_array($column, $all, true)))) {
-                $this->denied($catalog->tables[$owner ?? array_key_first(array_filter($closed, fn ($list) => in_array($column, $list, true)))]);
+            if ($column === null || $op($at + 1, '.') || isset($written[$at])) {
+                continue;
+            }
+            if ($owner !== null) {
+                if (in_array($column, $closed[$owner] ?? [], true)) {
+                    $this->denied($catalog->tables[$owner]);
+                }
+            } elseif (! $op($at - 1, '.')) {
+                // The name of the table itself stands for the whole row
+                $whole = isset($aliases[$column]) && isset($closed[$aliases[$column]]) && ! $word($at - 1, 'from', 'join', 'into', 'update', 'only', 'using', 'table', 'as') && ! ($op($at - 1, ',') && $this->inFrom($tokens, $at)) && ! ($name($at - 1) !== null && ! $word($at - 1, 'select', 'returning', 'where', 'and', 'or', 'not', 'on', 'by', 'distinct', 'when', 'then', 'else', 'in', 'case'));
+                if ($whole || in_array($column, $all, true)) {
+                    $this->denied($catalog->tables[$whole ? $aliases[$column] : array_key_first(array_filter($closed, fn ($list) => in_array($column, $list, true)))]);
+                }
             }
         }
+    }
+
+    /** Whether a comma at this place goes on with a list of tables */
+    private function inFrom(array $tokens, int $at): bool
+    {
+        for ($depth = 0; $at-- > 0;) {
+            [$type, $text] = $tokens[$at];
+            $depth += $type !== 'op' ? 0 : ($text === ')' ? 1 : ($text === '(' ? -1 : 0));
+            if ($depth < 0) {
+                return false;
+            }
+            if ($depth === 0 && $type === 'id' && in_array($text, ['from', 'select', 'where', 'returning', 'by', 'set', 'using'], true)) {
+                return in_array($text, ['from', 'using'], true);
+            }
+        }
+
+        return false;
+    }
+
+    /** The columns that are written: a list in brackets, or what stands left of each "=" after SET. @return array<int,string> by place */
+    private function targets(array $tokens, int $at, bool $set): array
+    {
+        $is = fn (int $at, string $text) => ($tokens[$at][0] ?? '') === 'op' && $tokens[$at][1] === $text;
+        $found = [];
+        $list = function (int &$at) use (&$found, $tokens, $is) {
+            for ($at++; isset($tokens[$at]) && ! $is($at, ')') && $tokens[$at][0] !== 'end'; $at++) {
+                if (in_array($tokens[$at][0], ['id', 'qid'], true)) {
+                    $found[$at] = $tokens[$at][1];
+                }
+            }
+        };
+        if (! $set) {
+            if ($is($at, '(') && ! in_array($tokens[$at + 1][1], ['select', 'with', 'values'], true)) {
+                $list($at);
+            }
+
+            return $found;
+        }
+        while ($tokens[$at][0] !== 'end' && ! ($tokens[$at][0] === 'id' && $tokens[$at][1] === 'set')) {
+            $at++;
+        }
+        $start = true;
+        for ($at++, $depth = 0; isset($tokens[$at]) && $tokens[$at][0] !== 'end'; $at++) {
+            [$type, $text] = $tokens[$at];
+            if ($depth === 0 && $type === 'id' && in_array($text, ['from', 'where', 'returning'], true)) {
+                break;
+            }
+            if ($start) {
+                $start = false;
+                if ($is($at, '(')) {
+                    $list($at);
+                } else {
+                    $found[$at] = $text;
+                }
+
+                continue;
+            }
+            $depth += $type !== 'op' ? 0 : ($text === '(' ? 1 : ($text === ')' ? -1 : 0));
+            if ($depth < 0) {
+                break;
+            }
+            $start = $depth === 0 && $type === 'op' && $text === ',';
+        }
+
+        return $found;
     }
 
     private function denied(array $table): never
@@ -245,7 +354,7 @@ final class PostgresEngine implements Engine
         $rows = $width === 0 ? [] : $statement->fetchAll(\PDO::FETCH_NUM);
         foreach ($rows as $index => $row) {
             foreach ($row as $at => $value) {
-                $row[$at] = $value === null ? null : self::plain($value, $types[$names[$at]]);
+                $row[$at] = $value === null || $types[$names[$at]] === 'void' ? null : self::plain($value, $types[$names[$at]]);
             }
             $rows[$index] = array_combine($names, $row);
         }
@@ -444,6 +553,7 @@ final class PostgresEngine implements Engine
 
     public function script(string $sql, bool $dry = false): array
     {
+        $this->unlock();
         $done = (new PostgresScript($this->project, $this))->run($sql, $dry);
         $this->webhooks();
 

@@ -132,6 +132,18 @@ final class Dump
             "create function auth.uid() returns uuid language sql stable as 'select null::uuid'", "create function auth.role() returns text language sql stable as 'select null::text'", "create function auth.email() returns text language sql stable as 'select null::text'", "create function auth.jwt() returns jsonb language sql stable as 'select null::jsonb'",
             "create function storage.foldername(name text) returns text[] language sql immutable as 'select null::text[]'", "create function storage.filename(name text) returns text language sql immutable as 'select null::text'", "create function storage.extension(name text) returns text language sql immutable as 'select null::text'", "create function realtime.topic() returns text language sql stable as 'select null::text'",
             'create schema if not exists supabase_functions', "create function supabase_functions.http_request() returns trigger language plpgsql as 'begin return new; end'", 'create publication supabase_realtime'];
+        // Types of extensions that the browser's Postgres does not have look right there, and that is enough
+        $used = [];
+        foreach ($this->catalog->tables as $table) {
+            foreach ($table['columns'] as $column) {
+                $used[] = \Socket\Core\Sql\Types::base(str_replace('[]', '', $column['type']));
+            }
+        }
+        foreach (array_intersect(['vector', 'halfvec', 'sparsevec', 'citext', 'ltree', 'hstore', 'geometry', 'geography'], $used) as $type) {
+            array_push($first, "create type extensions.{$type}", "create function extensions.{$type}_in(cstring) returns extensions.{$type} language internal immutable strict as 'textin'", "create function extensions.{$type}_out(extensions.{$type}) returns cstring language internal immutable strict as 'textout'",
+                "create type extensions.{$type} (input = extensions.{$type}_in, output = extensions.{$type}_out, typmod_in = varchartypmodin, typmod_out = varchartypmodout, internallength = variable)");
+        }
+        $first[] = 'set search_path = public, extensions';
         $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'supabase_migrations', 'public', ...$this->catalog->schemas]));
         $statements = array_map(fn ($part) => trim($part), \Socket\Core\Sql\Lexer::statements($this->sql(array_values(array_diff($schemas, ['socket'])), true)));
         $last = array_map(function (string $key) {
@@ -170,6 +182,11 @@ final class Dump
         foreach ($this->sorted($this->catalog->enums) as $key => $values) {
             if ($in($key)) {
                 $sql[] = 'create type '.self::name(...explode('.', $key, 2)).' as enum ('.implode(', ', array_map(self::text(...), $values)).');';
+            }
+        }
+        foreach ($this->catalog->types as $key => $text) {
+            if ($in($key)) {
+                $sql[] = "{$text};";
             }
         }
         foreach ($this->sorted($this->catalog->sequences) as $key => $start) {

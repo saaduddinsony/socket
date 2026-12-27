@@ -199,7 +199,8 @@ final class Db
                         $callback();
                     }
                 } else {
-                    $this->pdo->exec("release savepoint {$point}");
+                    // … and its savepoints with it
+                    (! $this->mysql || $this->pdo->inTransaction()) && $this->pdo->exec("release savepoint {$point}");
                 }
 
                 return $result;
