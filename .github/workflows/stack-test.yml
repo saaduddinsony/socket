@@ -161,6 +161,10 @@ jobs:
             NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
             SOCKET_VERSION=${{ steps.version.outputs.version }}
 
+      # The AI service of this commit, too: a tag that is not released yet exists nowhere
+      - name: Build the AI image for this machine
+        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
+
       - name: Move it and look whether everything is still there
         env:
           SOCKET_STACK_CHECK: throwaway
