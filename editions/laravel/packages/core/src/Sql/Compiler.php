@@ -344,7 +344,7 @@ final class Compiler
     {
         self::open($source['cols'][$name]);
 
-        return new X(($source['sql'] === '' ? '' : $source['sql'].'.').Db::quote($name), $source['cols'][$name]);
+        return new X(($source['sql'] === '' ? '' : $source['sql'].'.').Db::quote($name), $source['cols'][$name], solid: in_array($name, $source['solid'] ?? [], true));
     }
 
     private function wholeRow(array $source): X
@@ -619,7 +619,7 @@ final class Compiler
         return "(convert({$sql} using utf8mb4) collate {$this->db->collation})";
     }
 
-    private function add(string $op, X $l, X $r): X
+    public function add(string $op, X $l, X $r): X
     {
         $constant = $l->constant && $r->constant;
         if ($l->type === 'unknown' && $r->interval === null && in_array($r->kind(), ['ts', 'tstz', 'date'], true)) {
@@ -1359,8 +1359,19 @@ final class Compiler
     {
         $scope = new Scope($outer);
         $from = [];
-        foreach ($query['from'] as $item) {
-            $from[] = $this->from($item, $scope);
+        $only = count($query['from']) === 1 && $query['from'][0]['k'] === 'table' && ! isset($query['from'][0]['columns']) ? $query['from'][0] : null;
+        $locked = null;
+        if ($only !== null && isset($query['lock'])) {
+            // Rows are locked in the table itself, so what the caller may see goes into the conditions
+            [$from[0], $locked] = $this->lockable($only, $scope) ?? [$this->from($only, $scope), null];
+        } else {
+            foreach ($query['from'] as $item) {
+                $from[] = $this->from($item, $scope);
+            }
+        }
+        $table = $only === null ? null : $this->plainTable($only, $scope);
+        if ($table !== null) {
+            $scope->tables[$only['as'] ?? $only['name']]['solid'] = array_keys(array_filter($table['columns'], fn ($column) => ! $column['nullable']));
         }
         if (isset($query['distinct_on'])) {
             return $this->distinctOn($query, $outer);
@@ -1374,8 +1385,9 @@ final class Compiler
         if ($from !== []) {
             $sql .= ' from '.implode(', ', $from);
         }
-        if ($query['where'] !== null) {
-            $sql .= ($from === [] ? ' from dual' : '').' where '.$this->condition($query['where'], $scope);
+        $where = array_filter([$query['where'] === null ? null : $this->condition($query['where'], $scope), $locked]);
+        if ($where !== []) {
+            $sql .= ($from === [] ? ' from dual' : '').' where '.implode(' and ', $where);
         }
         if ($query['group'] !== []) {
             $sql .= ' group by '.implode(', ', array_map(fn ($node) => $this->position($node, $columns, $scope)->sql, $query['group']));
@@ -1478,10 +1490,11 @@ final class Compiler
     {
         $direction = $desc ? 'desc' : 'asc';
         $first = $nulls === null ? $desc : $nulls === 'first';
+        $solid = $x->solid;
         $x = $this->settle($x);
         $parts = [];
         // MySQL's own order is nulls first going up and last going down
-        if ($first === $desc) {
+        if ($first === $desc && ! $solid) {
             $parts[] = "({$x->sql} is null) ".($first ? 'desc' : 'asc');
         }
         if ($x->kind() === 'text' && Types::base($x->type) !== 'citext') {
@@ -1719,6 +1732,38 @@ final class Compiler
         }
 
         return $scope;
+    }
+
+    /** The table that a name in FROM stands for, unless it is a view or the result of a WITH */
+    private function plainTable(array $item, Scope $scope): ?array
+    {
+        for ($at = $scope; $at !== null; $at = $at->parent) {
+            if ($item['schema'] === null && isset($at->vars['with '.$item['name']])) {
+                return null;
+            }
+        }
+        $table = $this->catalog->find($item['schema'], $item['name']);
+
+        return $table === null || $table['kind'] !== 'table' ? null : $table;
+    }
+
+    /** A table whose rows a query locks, and the condition that leaves the rows the caller may see and change @return ?array{0:string,1:?string} */
+    private function lockable(array $item, Scope $scope): ?array
+    {
+        $table = $this->plainTable($item, $scope);
+        if ($table === null) {
+            return null;
+        }
+        $this->source($table);
+        $key = $table['schema'].'.'.$table['name'];
+        if ($this->enforce && $this->catalog->grantedColumns($key, $this->caller->role, 'update') === []) {
+            throw new SqlError("permission denied for table {$table['name']}", '42501');
+        }
+        $alias = $item['as'] ?? $item['name'];
+        $tests = array_filter([$this->policy($table, 'select', $alias), $this->policy($table, 'update', $alias)], fn ($test) => $test !== null);
+        $this->claim($scope, $alias)->table($alias, $this->close($table, array_map(fn ($column) => $column['type'], $table['columns'])));
+
+        return [Db::quote($table['phys']).' as '.Db::quote($alias), $tests === [] ? null : implode(' and ', $tests)];
     }
 
     private function fromTable(array $item, Scope $scope): string

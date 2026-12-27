@@ -91,7 +91,7 @@ final class Lexer
                 throw new SqlError('Unexpected "$"', '42601');
             }
             if (ctype_digit($c) || ($c === '.' && ctype_digit($sql[$i + 1] ?? ''))) {
-                preg_match('/\G(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/', $sql, $m, 0, $i);
+                preg_match('/\G(\d++(?:(?!\.\.)\.\d*)?|\.\d+)([eE][+-]?\d+)?/', $sql, $m, 0, $i);
                 $i += strlen($m[0]);
                 $tokens[] = ['num', $m[0], $start, $i];
                 continue;

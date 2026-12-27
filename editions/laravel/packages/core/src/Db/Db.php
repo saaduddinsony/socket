@@ -49,6 +49,7 @@ final class Db
             $pdo->exec("set names utf8mb4 collate {$this->collation}");
             $pdo->exec("set session sql_mode = 'ANSI_QUOTES,STRICT_ALL_TABLES,STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', time_zone = '+00:00', group_concat_max_len = 1073741824");
             $pdo->exec('set session transaction isolation level read committed');
+            $pdo->exec('set session '.($this->maria ? 'max_recursive_iterations' : 'cte_max_recursion_depth').' = 1000000');
         } else {
             $this->maria = false;
             $this->version = preg_match('/^[\d.]+/', (string) $pdo->getAttribute(PDO::ATTR_SERVER_VERSION), $m) ? $m[0] : '';
@@ -106,7 +107,7 @@ final class Db
             }
             $statement = $this->pdo->prepare($sql);
             foreach (array_values($params) as $index => $value) {
-                $statement->bindValue($index + 1, $value, match (true) {
+                $statement->bindValue($index + 1, $value instanceof Bytes ? $value->value : $value, match (true) {
                     is_int($value) => PDO::PARAM_INT,
                     is_bool($value) => $this->mysql ? PDO::PARAM_INT : PDO::PARAM_BOOL,
                     $value === null => PDO::PARAM_NULL,
@@ -114,7 +115,9 @@ final class Db
                     default => PDO::PARAM_STR,
                 });
             }
-            $statement->execute();
+            if (! $statement->execute()) {
+                throw new DbError('The database did not take a statement', 'XX000');
+            }
 
             return $statement;
         } catch (PDOException $error) {

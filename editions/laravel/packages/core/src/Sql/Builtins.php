@@ -874,13 +874,14 @@ final class Builtins
             case 'generate_series':
                 [$from, $to] = [$this->c->as($args[0], $args[0]->type === 'unknown' ? 'integer' : $args[0]->type), $args[1]];
                 if ($from->kind() !== 'int') {
-                    throw SqlError::unsupported('generate_series() of dates');
+                    return $this->series($call['args'], $from, $alias, $column, $scope);
                 }
                 $step = isset($args[2]) ? $args[2]->sql : '1';
+                $down = ($call['args'][2]['k'] ?? '') === 'lit' && str_starts_with((string) $call['args'][2]['v'], '-') ? '>=' : '<=';
                 $this->c->claim($scope, $alias)->table($alias, [$column => $from->type]);
                 $name = Db::quote($column);
 
-                return "(with recursive s (n) as (select {$from->sql} union all select n + {$step} from s where n + {$step} <= {$to->sql} limit 1000000) select n as {$name} from s where n <= {$to->sql}) as ".Db::quote($alias);
+                return "(with recursive s (n) as (select {$from->sql} union all select n + {$step} from s where n + {$step} {$down} {$to->sql}) select n as {$name} from s where n {$down} {$to->sql}) as ".Db::quote($alias);
             case 'unnest':
             case 'jsonb_array_elements':
             case 'json_array_elements':
@@ -937,6 +938,24 @@ final class Builtins
         $this->c->claim($scope, $alias)->table($alias, $types);
 
         return '('.$this->c->rowsSql($rows, $types).') as '.Db::quote($alias);
+    }
+
+    /** generate_series() of dates and times */
+    private function series(array $args, X $from, string $alias, string $column, Scope $scope): string
+    {
+        $type = $from->kind() === 'date' ? 'timestamp with time zone' : $from->type;
+        $to = $this->c->as($this->c->expr($args[1], $scope), $type);
+        $step = $this->c->expr($args[2] ?? throw new SqlError('function generate_series does not exist with these arguments', '42883'), $scope);
+        $step = $step->interval === null ? $this->c->cast($step, 'interval') : $step;
+        if ($step->interval === null || isset($step->interval[3])) {
+            throw SqlError::unsupported('generate_series() with a step of changing length');
+        }
+        $next = $this->c->add('+', new X('n', $type), $step)->sql;
+        $compare = $step->interval[0] * 30 * 86_400_000_000 + $step->interval[1] * 86_400_000_000 + $step->interval[2] < 0 ? '>=' : '<=';
+        $this->c->claim($scope, $alias)->table($alias, [$column => $type]);
+        $start = $this->c->as($from, $type)->sql;
+
+        return "(with recursive s (n) as (select cast({$start} as datetime(6)) union all select {$next} from s where {$next} {$compare} {$to->sql}) select n as ".Db::quote($column)." from s where n {$compare} {$to->sql}) as ".Db::quote($alias);
     }
 
     private function ownTable(array $overloads, array $call, array $item, string $alias, Scope $scope): string

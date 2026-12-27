@@ -19,7 +19,8 @@ final class Store
     public function exists(): bool
     {
         try {
-            $this->db->value("select version from {$this->table()} where id = 1");
+            // In a transaction of its own: on Postgres a query that fails ends the one around it
+            $this->db->transaction(fn () => $this->db->value("select version from {$this->table()} where id = 1"), 1);
 
             return true;
         } catch (DbError) {

@@ -22,6 +22,8 @@ final class X
         /** @var ?list<X> the items of a list written out */
         public ?array $items = null,
         public bool $aggregate = false,
+        /** never null, so an index can sort it */
+        public bool $solid = false,
     ) {}
 
     public function kind(): string
