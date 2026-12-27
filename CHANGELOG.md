@@ -96,6 +96,11 @@ untested; the pins are validated together.
 - **Changed: the gateway asks for a service's address again after one second**
   (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
   had been started again.
+**Studio** · **[image]**
+
+- **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
+  to run again. Queries only read unless you allow changes. Notebooks download and import
+  as Markdown files. See `docs/notebooks.md`.
 
 **Stack** · **[config]** **[image]**
 

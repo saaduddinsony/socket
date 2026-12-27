@@ -124,6 +124,8 @@
 31. `platform_webhook_endpoints`, `platform_webhook_deliveries` (addresses that are told about projects and organizations, their signing secret and headers sealed, and every message with its attempts, kept 30 days; created by `platform-webhooks/store.ts`)
 32. `custom_domains` (one row per project: the name, where it stands, a token that proves a request arrived; created by `custom-domains/store.ts`)
 33. `project_copies` (each copy of a project with its step and result; created by `project-copy.ts`)
+19. `notebooks` (queries, charts and notes per project; created by `notebooks.ts`)
+20. `app_connections`, `app_connection_codes`, `app_connection_tokens`, `app_clients` (apps that signed in with Socket; created by `lib/api/self-hosted/oauth/store.ts`; codes and tokens are stored as SHA-256 hashes only)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -218,6 +220,14 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **In the forms**: on the create page and under Project Settings, General, the ID follows the name while it is typed, until the ID is edited by hand. Settings shows what changes before saving. `restore-backup.sh --project` accepts any of a project's IDs.
 - **Organization slugs work the same way**: `_socket_metadata.organizations.previous_slugs` holds the slugs an organization had, they keep leading to it (in the API through `organizationSlugMatch`, in the dashboard through a redirect to the current address) and stay reserved for it. The rules are in `lib/api/self-hosted/organization-slug.ts`. A new organization can be given a slug; without one the server makes one.
 - **One field for both** (`components/ui/FollowingIdField.tsx`): while the slug or ID follows the name it is plain text that types itself along a moment behind (at once with reduced motion), with Copy beside it. A click, or Edit, turns it into a field, and it then keeps what was typed until "Follow name" is pressed. Copy gives the saved value, and the field says so while a new one is not saved. Used on organization settings, project settings and both create pages. Nothing changes before Save.
+
+### Notebooks
+- **What it is**: queries, charts and notes on one page (`pages/project/[ref]/notebooks/`, `components/interfaces/Notebooks/`). Results are never saved. User guide and file format: `docs/notebooks.md`.
+- **The format** (`lib/notebooks/notebook.ts`, shared by the browser and the server): what a cell is, the Markdown file, and reading dates and numbers the way Postgres writes them. A change to the file needs a new `NOTEBOOK_FILE_VERSION` when older versions of Socket would misread it.
+- **Saving** (`lib/api/self-hosted/notebooks.ts`): one row per notebook in `_socket_metadata.notebooks` in the default database, made on first use. Each save names the version it replaces, and a 409 makes the page ask which copy to keep. `autosave.ts` sends one save at a time.
+- **Running**: `POST .../notebooks/run` uses the read-only database user (`supabase_read_only_user`) unless the page allows changes. That is the protection, not a check of the SQL text.
+- **Ask** (`notebooks-ask.ts`): proposes cells through OpenAI from table and column names. It saves and runs nothing.
+- **Not built**: cells that read logs, and pulling or pushing notebooks from a command line.
 
 ### The Socket Contract (December 2026)
 - **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.
