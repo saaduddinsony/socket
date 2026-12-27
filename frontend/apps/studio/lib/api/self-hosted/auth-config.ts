@@ -2,9 +2,12 @@ import { generateKeyPairSync } from 'node:crypto'
 import {
   accessSync,
   constants,
+  existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
@@ -25,7 +28,10 @@ export type AuthConfig = Record<string, AuthValue>
 /** A problem with the request that its sender can solve. The message is shown as is. */
 export class AuthConfigError extends Error {}
 
-const SETTINGS_FILE = 'studio-settings.json'
+/** Not `.json`: the Auth service reads such files of this folder too, and refuses this one. */
+const SETTINGS_FILE = 'studio-settings.saved'
+/** What releases before 0.13.0 called it. Where it exists, one of them wrote it last. */
+const OLD_SETTINGS_FILE = 'studio-settings.json'
 /** GoTrue loads every `*.env` file of the folder, again whenever one changes. */
 const ENV_FILE = '50-studio.env'
 
@@ -105,12 +111,30 @@ function getBaseConfig(): AuthConfig {
 function readSaved(): AuthConfig {
   const dir = getDir()
   if (!dir) return {}
-  try {
-    return JSON.parse(readFileSync(path.join(dir, SETTINGS_FILE), 'utf8'))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-    // Treating a damaged file as empty would drop every setting at the next save
-    throw error
+  for (const file of [OLD_SETTINGS_FILE, SETTINGS_FILE]) {
+    try {
+      return JSON.parse(readFileSync(path.join(dir, file), 'utf8'))
+    } catch (error) {
+      // Treating a damaged file as empty would drop every setting at the next save
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return {}
+}
+
+/**
+ * Gives the saved settings of every project the name this release uses. While the old name is
+ * there, the Auth service keeps the settings it started with and refuses changes. Not to be
+ * called before an update is over: the release before this one knows the old name only.
+ */
+export function renameSavedAuthSettings(): void {
+  const root = process.env.AUTH_CONFIG_DIR
+  if (!root) return
+  const projects = path.join(root, 'projects')
+  const folders = existsSync(projects) ? readdirSync(projects) : []
+  for (const dir of [root, ...folders.map((name) => path.join(projects, name))]) {
+    const old = path.join(dir, OLD_SETTINGS_FILE)
+    if (existsSync(old)) renameSync(old, path.join(dir, SETTINGS_FILE))
   }
 }
 
@@ -366,6 +390,7 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
 
   const dir = getDir()!
   writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
+  rmSync(path.join(dir, OLD_SETTINGS_FILE), { force: true })
   writeAtomically(path.join(dir, ENV_FILE), toEnvFile(saved))
   return next
 }
@@ -382,6 +407,7 @@ export function copyAuthConfig(from: ProjectStack, to: ProjectStack): boolean {
     if (!dir) return false
     mkdirSync(dir, { recursive: true })
     writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
+    rmSync(path.join(dir, OLD_SETTINGS_FILE), { force: true })
     writeAtomically(path.join(dir, ENV_FILE), toEnvFile(saved))
     return true
   })

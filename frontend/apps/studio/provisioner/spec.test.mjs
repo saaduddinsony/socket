@@ -11,6 +11,7 @@ import {
   projectNames,
   projectRefsFromContainerNames,
   projectVolumes,
+  STORAGE_PREPARE_SQL,
 } from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
@@ -90,6 +91,9 @@ const base = {
     'DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres',
     'ENABLE_IMAGE_TRANSFORMATION=true',
     'FILE_STORAGE_BACKEND_PATH=/var/lib/storage',
+    'VECTOR_ENABLED=true',
+    'VECTOR_DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public',
+    'ICEBERG_ENABLED=true',
   ]),
 }
 
@@ -204,6 +208,48 @@ describe('buildProjectContainers', () => {
     expect(env(storage).AUTH_JWT_SECRET).toBe(secrets.jwtSecret)
     expect(env(storage).ENABLE_IMAGE_TRANSFORMATION).toBe('false')
     expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
+  })
+
+  it("keeps vector buckets in the project's own database", () => {
+    const storage = build()[3]
+    expect(env(storage).VECTOR_DATABASE_URL).toBe(
+      `postgres://supabase_storage_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres?options=-c%20search_path%3Dstorage,extensions,public`
+    )
+    expect(JSON.stringify(storage.body)).not.toContain('default-password')
+  })
+
+  it('gives Storage the catalog of analytics buckets to read, and the start command that loads it', () => {
+    const cmd = ['node', '--import', 'data:text/javascript,1', 'dist/start/server.js']
+    const storage = build({
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Config: { ...base.storage.Config, Cmd: cmd },
+          Mounts: [
+            {
+              Type: 'volume',
+              Name: 'socket-storage',
+              Destination: '/var/lib/storage',
+            },
+            {
+              Type: 'volume',
+              Name: 'default_default_storage-catalog',
+              Destination: '/opt/socket',
+            },
+          ],
+        },
+      },
+    })[3]
+    expect(storage.body.HostConfig.Binds).toEqual([
+      'socket-acmeshop-storage-data:/var/lib/storage',
+      'default_default_storage-catalog:/opt/socket:ro',
+    ])
+    expect(storage.body.Cmd).toEqual(cmd)
+  })
+
+  it('prepares a database for Storage with statements that can run again', () => {
+    for (const sql of STORAGE_PREPARE_SQL) expect(sql).toMatch(/^CREATE \w+ IF NOT EXISTS |^GRANT |GRANT CREATE ON DATABASE %I/)
   })
 
   it('refuses weak secrets and a database too small to start', () => {

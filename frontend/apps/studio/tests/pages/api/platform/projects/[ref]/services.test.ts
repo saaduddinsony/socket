@@ -14,6 +14,7 @@ vi.mock('@/lib/api/self-hosted/metadata', () => ({
   updateSocketProjectStack: (...args: unknown[]) => updateStack(...args),
   getProjectStack: async () => ({ kind: 'stack', ref: 'abcdefghij' }),
   isProjectStackPaused: () => false,
+  resolveProjectRef: async (id: string) => id,
   ProjectRemovedError: class extends Error {},
 }))
 

@@ -40,10 +40,11 @@ def test_storage_reads_its_saved_settings_on_every_start():
     # Storage must not fill the new volume first: Studio could not write it afterwards
     assert mount["volume"]["nocopy"] is True
     script = _script("storage")
-    assert ". /etc/socket-config/storage.env" in script
-    # The image's own start, with the image's own command
+    assert "for f in /etc/socket-config/storage.env /etc/socket-config/storage-place.env; do" in script
+    # The image's own start, with the image's own command, after the catalog of analytics buckets
     assert script.rstrip().endswith('exec docker-entrypoint.sh "$@"')
-    assert storage["command"] == ["node", "dist/start/server.js"]
+    assert storage["command"][0] == "node"
+    assert storage["command"][-1] == "dist/start/server.js"
 
 
 def test_the_start_script_runs_with_and_without_a_saved_file(tmp_path):
@@ -52,7 +53,7 @@ def test_the_start_script_runs_with_and_without_a_saved_file(tmp_path):
     stub = tmp_path / "docker-entrypoint.sh"
     stub.write_text('#!/bin/sh\necho "limit=$FILE_SIZE_LIMIT args=$*"\n')
     stub.chmod(0o755)
-    script = script.replace("/etc/socket-config/storage.env", str(saved))
+    script = script.replace("/etc/socket-config", str(tmp_path))
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "FILE_SIZE_LIMIT": "52428800"}
 
     def run():

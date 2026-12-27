@@ -22,23 +22,16 @@ import {
   SheetTitle,
   SheetTrigger,
 } from 'ui'
-import { Admonition } from 'ui-patterns'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import z from 'zod'
 
-import { inverseValidBucketNameRegex } from '../CreateBucketModal.utils'
-import { useS3VectorsWrapperInstance } from './useS3VectorsWrapperInstance'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
-import { DocsButton } from '@/components/ui/DocsButton'
-import { useFDWImportForeignSchemaMutation } from '@/data/fdw/fdw-import-foreign-schema-mutation'
 import { useVectorBucketIndexCreateMutation } from '@/data/storage/vector-bucket-index-create-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL } from '@/lib/constants'
 
-const isStagingLocal = process.env.NEXT_PUBLIC_ENVIRONMENT !== 'prod'
-
-const BUCKET_INDEX_NAME_REGEX = /^[a-z0-9](?:[a-z0-9.-]{1,61})?[a-z0-9]$/
+/** The largest vector the index in Postgres takes */
+const MAX_DIMENSION = 4000
 
 const DISTANCE_METRICS = [
   {
@@ -59,36 +52,30 @@ const FormSchema = z.object({
     .string()
     .trim()
     .min(3, 'Name must be at least 3 characters')
-    .max(63, 'Name must be below 63 characters')
-    .refine(
-      (value) => value !== 'public',
-      '"public" is a reserved name. Please choose another name'
-    )
-    .superRefine((name, ctx) => {
-      if (!BUCKET_INDEX_NAME_REGEX.test(name)) {
-        const [match] = name.match(inverseValidBucketNameRegex) ?? []
-        ctx.addIssue({
-          path: [],
-          code: z.ZodIssueCode.custom,
-          message: !!match
-            ? `Bucket name cannot contain the "${match}" character`
-            : 'Bucket name contains an invalid special character',
-        })
-      }
-    }),
+    .max(45, 'Name must be at most 45 characters')
+    .regex(/^[a-z0-9.-]*$/, 'Name may only contain lowercase letters, numbers, hyphens and dots')
+    .regex(/^[a-z0-9].*[a-z0-9]$/, 'Name must begin and end with a lowercase letter or number'),
   dimension: z
     .number()
     .int('Dimension must be an integer')
     .min(1, 'Dimension must be at least 1')
-    .max(4096, 'Dimension must be at most 4096'),
+    .max(MAX_DIMENSION, `Dimension must be at most ${MAX_DIMENSION}`),
   distanceMetric: z.enum(['cosine', 'euclidean'], {
     required_error: 'Please select a distance metric',
   }),
   metadataKeys: z
     .array(
       z.object({
-        value: z.string().min(1, 'The metadata key needs to be at least 1 character long'),
+        value: z
+          .string()
+          .min(1, 'The metadata key needs to be at least 1 character long')
+          .max(63, 'The metadata key must be at most 63 characters'),
       })
+    )
+    .max(10, 'At most 10 keys')
+    .refine(
+      (keys) => new Set(keys.map(({ value }) => value)).size === keys.length,
+      'Name each key once'
     )
     .default([]),
 })
@@ -110,14 +97,6 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
   )
   const { can: canCreateBuckets } = useAsyncCheckPermissions(PermissionAction.STORAGE_WRITE, '*')
 
-  const { data: wrapperInstance } = useS3VectorsWrapperInstance({ bucketId: bucketName })
-  const schema = (wrapperInstance?.server_options ?? [])
-    .find((x) => x.startsWith('supabase_target_schema'))
-    ?.split('supabase_target_schema=')[1]
-
-  // [Joshen] Can remove this once this restriction is removed
-  const showIndexCreationNotice = isStagingLocal && !!project && project?.region !== 'us-east-1'
-
   const defaultValues = {
     name: '',
     dimension: undefined,
@@ -135,14 +114,8 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
     name: 'metadataKeys',
   })
 
-  const { mutateAsync: createVectorBucketTable, isPending: isCreatingVectorBucketTable } =
-    useVectorBucketIndexCreateMutation()
-
-  const { mutateAsync: importForeignSchema, isPending: isImportingForeignSchema } =
-    useFDWImportForeignSchemaMutation({
-      onError: () => {},
-    })
-  const isCreating = isCreatingVectorBucketTable || isImportingForeignSchema
+  const { mutateAsync: createVectorBucketTable, isPending: isCreating } =
+    useVectorBucketIndexCreateMutation({ onError: () => {} })
 
   const onSubmit: SubmitHandler<CreateVectorTableForm> = async (values) => {
     if (!project?.ref) return console.error('Project ref is required')
@@ -163,22 +136,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
       return
     }
 
-    try {
-      if (wrapperInstance && !!schema) {
-        await importForeignSchema({
-          projectRef: project.ref,
-          connectionString: project?.connectionString,
-          serverName: wrapperInstance.server_name,
-          sourceSchema: schema,
-          targetSchema: schema,
-          schemaOptions: [`bucket_name '${bucketName}'`],
-        })
-      }
-    } catch (error: any) {
-      toast.warning(`Failed to connect vector table to the database: ${error.message}`)
-    }
-
-    toast.success(`Successfully created vector table “${values.name}”`)
+    toast.success(`Created table “${values.name}”`)
     form.reset()
 
     setVisible(false)
@@ -210,23 +168,14 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             },
           }}
         >
-          Create table
+          New table
         </ButtonTooltip>
       </SheetTrigger>
 
       <SheetContent size="default" className="flex flex-col gap-0 p-0">
         <SheetHeader>
-          <SheetTitle>Create vector table</SheetTitle>
+          <SheetTitle>New table</SheetTitle>
         </SheetHeader>
-
-        {showIndexCreationNotice && (
-          <Admonition
-            type="warning"
-            className="border-x-0 border-t-0 rounded-none"
-            title="Vector table creation is currently only supported for projects in us-east-1"
-            description={`This is only applicable to projects on local/staging (Project is currently in ${project.region})`}
-          />
-        )}
 
         <Form_Shadcn_ {...form}>
           <form
@@ -243,7 +192,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                   <FormItemLayout
                     name="name"
                     label="Name"
-                    description="Must be between 3–63 characters. Valid characters are a-z, 0-9, hyphens, and periods."
+                    description="3 to 45 characters: lowercase letters, numbers, hyphens and dots."
                     layout="horizontal"
                   >
                     <FormControl_Shadcn_>
@@ -271,7 +220,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                   <FormItemLayout
                     name="dimension"
                     label="Dimension"
-                    description="Must be an integer between 1–4096."
+                    description={`A whole number from 1 to ${MAX_DIMENSION}. It must match the model that makes your embeddings.`}
                     layout="horizontal"
                   >
                     <FormControl_Shadcn_>
@@ -329,10 +278,13 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             <Separator />
             <SheetSection className="space-y-4">
               <div className="flex items-center justify-between">
-                <label className="text-sm text-foreground">Metadata keys</label>
-                <DocsButton
-                  href={`${DOCS_URL}/guides/storage/vector/storing-vectors#metadata-best-practices`}
-                />
+                <div>
+                  <p className="text-sm text-foreground">Metadata you will not filter by</p>
+                  <p className="text-sm text-foreground-lighter">
+                    Name keys that hold long text. They are kept and returned, and left out of
+                    filters. This cannot be changed later.
+                  </p>
+                </div>
               </div>
               <div className="space-y-2">
                 {fields.map((field, index) => (
@@ -345,9 +297,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                           <FormItemLayout
                             name={`metadataKeys.${index}.value`}
                             description={
-                              index === fields.length - 1
-                                ? 'Must be between 1–63 characters and unique within this table.'
-                                : undefined
+                              index === fields.length - 1 ? '1 to 63 characters' : undefined
                             }
                             layout="vertical"
                           >
@@ -373,6 +323,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                       className="w-[34px] h-[34px]" // Match the height of the input
                       size="tiny"
                       icon={<Trash2 size={12} />}
+                      aria-label="Remove key"
                       onClick={() => remove(index)}
                     />
                   </div>
@@ -397,7 +348,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             loading={isCreating}
             disabled={isCreating || !bucketName}
           >
-            Create
+            Create table
           </Button>
         </SheetFooter>
       </SheetContent>

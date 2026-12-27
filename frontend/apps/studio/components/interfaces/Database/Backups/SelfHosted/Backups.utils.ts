@@ -63,6 +63,9 @@ export function showJob(job: BackupJob | null, now: Date) {
 
 export function whatIsInside(backup: BackupFile) {
   if (!backup.local) return 'Database and files'
+  if (backup.filesOutside) {
+    return `Database, ${formatSize(backup.sizeBytes)} · without files, these are in S3`
+  }
   if (!backup.files) return `Database, ${formatSize(backup.sizeBytes)}`
   const files = backup.files.count === 1 ? '1 file' : `${backup.files.count.toLocaleString()} files`
   return `Database, ${formatSize(backup.sizeBytes)} · ${files}, ${formatSize(backup.files.bytes)}`

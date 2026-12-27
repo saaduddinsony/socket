@@ -14,8 +14,9 @@
 # Only that project is offline during its restore.
 #
 # The current database is not deleted. It is renamed, so a restore can be undone.
-# This script restores the database only and leaves uploaded files as they are. The
-# dashboard (Database > Backups) also puts back files, can undo a restore and can read
+# Uploaded files and analytics tables that were deleted since a backup on this server come
+# back too. Files are only ever added. With a downloaded backup the script restores the
+# database only. The dashboard (Database > Backups) can also undo a restore and read
 # backups from the off-server storage.
 set -euo pipefail
 
@@ -31,7 +32,7 @@ fail() {
 db_psql() { # database, then psql arguments
   local database=$1
   shift
-  docker exec -i "$DB" psql -X -q -At -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" "$@"
+  docker exec -i -e PGOPTIONS='-c search_path=pg_catalog' "$DB" psql -X -q -At -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" "$@"
 }
 
 command -v docker >/dev/null || fail "docker is not installed."
@@ -104,6 +105,8 @@ else
   case $backup in */*) fail "File not found: $backup" ;; esac
   docker cp "$STUDIO:$BACKUP_DIR/$backup" "$work_dir/backup.dump" >/dev/null 2>&1 ||
     fail "No backup named $backup. Run $0 without arguments to list them."
+  # The files that belong to it. An older backup has no such list.
+  docker cp "$STUDIO:$BACKUP_DIR/${backup%.dump}.files" "$work_dir/backup.files" >/dev/null 2>&1 || true
 fi
 
 database=$(docker exec "$DB" printenv POSTGRES_DB)
@@ -126,10 +129,27 @@ dump=/tmp/socket-restore.dump
 toc=/tmp/socket-restore.toc
 pg_restore --list $dump >$toc.all
 grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' $toc.all >$toc
-rm $toc.all
+# Event triggers and publications of a project's owner need a hand: see withOwners in
+# provisioner/backup/lib.mjs
+owned='^[0-9]+; [0-9]+ [0-9]+ (COMMENT - )?(EVENT TRIGGER|PUBLICATION|PUBLICATION TABLE|PUBLICATION TABLES IN SCHEMA) '
+grep -E "$owned" $toc >$toc.owned || true
+grep -vE "$owned" $toc >$toc.all
+mv $toc.all $toc
 pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
+if [ -s $toc.owned ]; then
+  pg_restore --use-list=$toc.owned --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )' |
+    node -e 'import("/app/apps/studio/provisioner/backup/lib.mjs").then(({ withOwners }) => {
+      const sql = require("node:fs").readFileSync(0, "utf8")
+      process.stdout.write(withOwners ? withOwners(sql) : sql)
+    })'
+fi
+rm -f $toc.owned
 if grep -q ' EXTENSION - pg_graphql ' $toc; then
   echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
+  # The right to use its schema counts as part of the extension, so a backup leaves it
+  # out, unless a person changed it (graphqlTail in provisioner/backup/lib.mjs)
+  grep -q ' ACL - SCHEMA graphql_public ' $toc ||
+    echo 'grant usage on schema graphql_public to anon, authenticated, service_role;'
 fi
 SH
 [ -s "$work_dir/restore.sql" ] || fail "This is not a readable backup. Nothing was changed."
@@ -216,6 +236,10 @@ SQL
 
   docker exec "$DB" psql -X -q -At -v ON_ERROR_STOP=1 --single-transaction -o /dev/null \
     -U supabase_admin -d "$database" -f /tmp/socket-restore.sql || return 1
+  # A backup leaves out who owns the schema public. Without it the owner of the project could
+  # not make tables there.
+  public_owner=$(db_psql "$old_database" -c "select nspowner::regrole from pg_namespace where nspname = 'public'") || return 1
+  [ -z "$public_owner" ] || db_psql "$database" -c "alter schema public owner to $public_owner" || return 1
   docker exec "$DB" psql -X -q -c 'analyze' -U supabase_admin -d "$database"
 }
 restore_database || undo
@@ -226,7 +250,48 @@ for _ in $(seq 60); do
   if docker exec "$DB" pg_isready -q -h localhost; then break; fi
   sleep 1
 done
+# A backup from before vector and analytics buckets lacks what Storage needs for them.
+# The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs).
+for statement in \
+  'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' \
+  'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin'; do
+  docker exec "$DB" psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" \
+    -c "set client_min_messages = warning; $statement" </dev/null ||
+    echo "Storage may miss a kind of bucket: $statement failed." >&2
+done
 start_services
+
+# Every backup keeps second names for the files it lists, in the storage volume. One that is
+# missing where Storage looks for it gets its name back. '#analytics/' stands for the folder
+# of analytics tables (storedFile in frontend/apps/studio/provisioner/backup/lib.mjs).
+if [ -s "$work_dir/backup.files" ]; then
+  docker exec -i -u 0 "${DB%-db}-storage" node -e '
+    const fs = require("fs"), path = require("path"), env = process.env
+    const root = env.FILE_STORAGE_BACKEND_PATH || "/var/lib/storage"
+    const uploads = path.join(root, env.TENANT_ID || "stub", env.GLOBAL_S3_BUCKET || "stub")
+    let back = 0, lost = 0
+    for (const line of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+      const { p } = JSON.parse(line)
+      const target = p.startsWith("#analytics/")
+        ? path.join(root, "warehouse--table-s3", p.slice("#analytics/".length))
+        : path.join(uploads, p)
+      if (fs.existsSync(target)) continue
+      const kept = path.join(root, ".socket-backups/files", p)
+      if (!fs.existsSync(kept)) { lost++; continue }
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.linkSync(kept, target)
+      back++
+    }
+    console.log(`Files put back: ${back}.` + (lost ? ` Not kept any more: ${lost}.` : ""))
+  ' <"$work_dir/backup.files" || echo "Deleted files could not be put back. The database is restored." >&2
+fi
+# Socket seals its own records in this database again. It does that when it sees this file.
+if [ -z "$project" ]; then
+  docker exec "$STUDIO" sh -c "date > $BACKUP_DIR/database-replaced" ||
+    echo "Could not write $BACKUP_DIR/database-replaced in $STUDIO. Access tokens in this backup may need to be made again." >&2
+fi
 echo "Done. $what now runs on $backup."
 echo "The previous database is kept as '$old_database'. When you no longer need it:"
 echo "  docker exec $DB psql -U supabase_admin -d template1 -c 'drop database \"$old_database\"'"

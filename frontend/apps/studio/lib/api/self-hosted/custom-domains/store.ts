@@ -2,8 +2,17 @@
 
 import crypto from 'node:crypto'
 
+import { projectSecretPurpose } from '../metadata'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery, type QueryOptions } from '../query'
+import {
+  databaseMark,
+  ensureServerKeys,
+  readSecret,
+  recordIsGenuine,
+  SERVER_KEYS_TABLE,
+  signRecord,
+} from '../server-keys'
 
 /**
  * dns          the name does not point at this server yet
@@ -56,12 +65,17 @@ async function rawQuery<T>(options: QueryOptions): Promise<T[]> {
   return data ?? []
 }
 
-const shared = globalThis as unknown as { __socketDomainTable?: Promise<void> }
+const shared = globalThis as unknown as {
+  /** Per database, see `databaseMark`: a restore can bring one without the table */
+  __socketDomainTable?: { mark: string; done: Promise<void> }
+}
 
 function ensureTable(): Promise<void> {
-  shared.__socketDomainTable ??= rawQuery({
+  const mark = databaseMark()
+  if (shared.__socketDomainTable?.mark === mark) return shared.__socketDomainTable.done
+  const done = rawQuery({
     query: `
-      CREATE SCHEMA IF NOT EXISTS _socket_metadata;
+      ${SERVER_KEYS_TABLE}
       CREATE TABLE IF NOT EXISTS _socket_metadata.custom_domains (
         hostname TEXT PRIMARY KEY,
         project_ref TEXT UNIQUE NOT NULL,
@@ -71,19 +85,19 @@ function ensureTable(): Promise<void> {
         detail TEXT,
         served_since TIMESTAMPTZ,
         checked_at TIMESTAMPTZ,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        -- Which project a name leads to is signed by Studio, see server-keys.ts
+        signature TEXT
       );
-      GRANT ALL ON _socket_metadata.custom_domains TO postgres, service_role;
-      REVOKE ALL ON _socket_metadata.custom_domains FROM anon, authenticated;
+      REVOKE ALL ON _socket_metadata.custom_domains
+        FROM postgres, service_role, anon, authenticated;
     `,
-  }).then(
-    () => undefined,
-    (error) => {
-      shared.__socketDomainTable = undefined
-      throw error
-    }
-  )
-  return shared.__socketDomainTable
+  }).then(ensureServerKeys)
+  shared.__socketDomainTable = { mark, done }
+  done.catch(() => {
+    if (shared.__socketDomainTable?.done === done) shared.__socketDomainTable = undefined
+  })
+  return done
 }
 
 async function domainQuery<T = unknown>(options: QueryOptions): Promise<T[]> {
@@ -91,12 +105,18 @@ async function domainQuery<T = unknown>(options: QueryOptions): Promise<T[]> {
   return rawQuery<T>(options)
 }
 
-const COLUMNS = `d.hostname, d.project_ref, d.proxied, d.token, d.state, d.detail, d.served_since,
+const signedFields = (hostname: string, ref: string) => [hostname, ref]
+
+/** A row that was put into the database by someone else than Studio leads nowhere. */
+const isGenuine = (row: DomainRow & { signature: string | null }) =>
+  recordIsGenuine(row.signature, 'custom-domain', signedFields(row.hostname, row.project_ref))
+
+const COLUMNS = `d.signature, d.hostname, d.project_ref, d.proxied, d.token, d.state, d.detail, d.served_since,
   d.checked_at, d.created_at`
 
 /** The domains of all projects that still exist. */
-export const listDomains = () =>
-  domainQuery<DomainWithProject>({
+export async function listDomains(): Promise<DomainWithProject[]> {
+  const rows = await domainQuery<DomainWithProject & { signature: string | null }>({
     query: `
       SELECT ${COLUMNS}, p.slug, p.previous_slugs, p.anon_key, p.stack_kind, p.status
       FROM _socket_metadata.custom_domains d
@@ -104,25 +124,42 @@ export const listDomains = () =>
       ORDER BY d.hostname
     `,
   })
+  return rows.filter(isGenuine).map(({ signature: _, ...row }) => ({
+    ...row,
+    anon_key: row.anon_key
+      ? (readSecret(row.anon_key, projectSecretPurpose(row.project_ref, 'anon_key')) ?? null)
+      : null,
+  }))
+}
 
 export async function getDomain(ref: string): Promise<DomainRow | null> {
-  const rows = await domainQuery<DomainRow>({
+  const [row] = await domainQuery<DomainRow & { signature: string | null }>({
     query: `SELECT ${COLUMNS} FROM _socket_metadata.custom_domains d WHERE d.project_ref = $1`,
     parameters: [ref],
   })
-  return rows[0] ?? null
+  if (!row || !isGenuine(row)) return null
+  const { signature: _, ...domain } = row
+  return domain
 }
 
 export async function insertDomain(ref: string, hostname: string, proxied: boolean) {
   const token = crypto.randomBytes(16).toString('hex')
+  // The table comes first: with it comes the key that signs
+  await ensureTable()
   const rows = await domainQuery<{ hostname: string }>({
     query: `
-      INSERT INTO _socket_metadata.custom_domains (hostname, project_ref, proxied, token)
-      VALUES ($1, $2, $3, $4)
+      INSERT INTO _socket_metadata.custom_domains (hostname, project_ref, proxied, token, signature)
+      VALUES ($1, $2, $3, $4, $5)
       ON CONFLICT DO NOTHING
       RETURNING hostname
     `,
-    parameters: [hostname, ref, proxied, token],
+    parameters: [
+      hostname,
+      ref,
+      proxied,
+      token,
+      signRecord('custom-domain', signedFields(hostname, ref)),
+    ],
   })
   if (rows.length > 0) return
   const existing = await getDomain(ref)

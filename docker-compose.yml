@@ -65,7 +65,7 @@ services:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -171,7 +171,7 @@ services:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
     environment:
-      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong-internal:8002
@@ -261,6 +261,18 @@ services:
           sleep 3
         done
         if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
+        # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
+        psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
+          for item in select case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end as kind, c.oid::regclass as name
+            from pg_class c where c.relnamespace = 'ai'::regnamespace and c.relowner = 'supabase_admin'::regrole
+              and (c.relkind in ('r', 'p', 'v', 'm') or (c.relkind = 'S' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype in ('a', 'i') and d.refobjsubid > 0)))
+          loop execute format('alter %s %s owner to postgres', item.kind, item.name); end loop;
+          for item in select t.oid::regtype as name from pg_type t left join pg_class c on c.oid = t.typrelid
+            where t.typnamespace = 'ai'::regnamespace and t.typowner = 'supabase_admin'::regrole and (t.typtype in ('e', 'd', 'r') or c.relkind = 'c')
+          loop execute format('alter type %s owner to postgres', item.name); end loop;
+          for item in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'ai'::regnamespace and p.proowner = 'supabase_admin'::regrole
+          loop execute format('alter routine %s owner to postgres', item.name); end loop;
+        end \$$\$$"
         if [ "$$version" = "$$AI_SCHEMA_HEAD" ]; then echo "ai-backup: the AI tables are current ($$version), nothing to save"; exit 0; fi
         mkdir -p /backups/ai
         file="ai-$$(date -u +%Y%m%dT%H%M%SZ)-from-$$version.dump"
@@ -323,8 +335,8 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
-      # On a first start the gateway is asked for Studio before Studio exists. By default it
-      # would go on answering "the dashboard is closed" for 30 seconds after Studio is there.
+      # A container that was stopped for a moment, or has not started yet, is not found. By default
+      # the gateway would go on answering 503 for 30 seconds after it is there.
       KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
@@ -372,7 +384,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.13.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -492,7 +504,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.13.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -725,7 +737,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.13.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -1071,12 +1083,68 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Prepares the database for Storage: makes the two schemas that vector and analytics
+  # buckets keep their tables in, owned by Storage's own database user, and lets that user
+  # make schemas, which its background jobs (clean-up rules) need for their list, pgboss_v12.
+  # Safe to run again on every start. It always ends without an error: a failure here must
+  # never keep Storage from starting, and is in its log.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "15"
+    entrypoint: ["sh", "-c"]
+    # The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs)
+    command:
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -c "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'" || echo "storage-prepare: FAILED: background jobs"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' || echo "storage-prepare: FAILED: vector extension"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' || echo "storage-prepare: FAILED: use of the vector extension"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: vector buckets"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: analytics buckets"
+        exit 0
+
+  # Hands Storage the catalog that analytics buckets need: one file from the Studio
+  # image, copied into a small volume on every start, so it is always the one of this
+  # release. Storage loads it into its own process (see its command).
+  storage-catalog:
+    container_name: default-storage-catalog
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    user: root
+    network_mode: none
+    volumes:
+      - default_storage-catalog:/out
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cp /app/apps/studio/provisioner/iceberg-catalog.mjs /out/next.mjs && mv /out/next.mjs /out/iceberg-catalog.mjs || echo "storage-catalog: FAILED: analytics buckets stay as they were"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
     restart: unless-stopped
+    # Loads the catalog of analytics buckets first. It answers on the loopback address of
+    # this container only. Without the file, Storage starts with analytics buckets off.
+    command:
+      - node
+      - --import
+      - "data:text/javascript,await import('file:///opt/socket/iceberg-catalog.mjs').catch((e)=>{process.env.ICEBERG_ENABLED='false';console.error('analytics buckets are off:',e.message)})"
+      - dist/start/server.js
     volumes:
       - storage-data:/var/lib/storage
+      - default_storage-catalog:/opt/socket:ro
       - type: volume
         source: default_service-config
         target: /etc/socket-config
@@ -1086,13 +1154,13 @@ services:
           nocopy: true
     # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
     # service-config volume. They are read here, after the values below, on every start.
-    # Without the file the service runs with the values below.
+    # Without the file the service runs with the values below. storage-place.env says where the
+    # files are: in the volume above (no file), or in an S3 bucket (storage-move.mjs).
     entrypoint:
       - sh
       - -c
-      - 'if [ -r /etc/socket-config/storage.env ]; then set -a; . /etc/socket-config/storage.env; set +a; fi; exec docker-entrypoint.sh "$$@"'
+      - 'for f in /etc/socket-config/storage.env /etc/socket-config/storage-place.env; do if [ -r $$f ]; then set -a; . $$f; set +a; fi; done; exec docker-entrypoint.sh "$$@"'
       - socket-start
-    command: ["node", "dist/start/server.js"]
     healthcheck:
       test:
         [
@@ -1116,6 +1184,10 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
+      storage-catalog:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -1128,11 +1200,42 @@ services:
       FILE_SIZE_LIMIT: 52428800
       STORAGE_BACKEND: file
       FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      # Old versions of files and clean-up rules. This only makes them available: a
+      # bucket keeps old versions after someone switches that on for it. The rules run
+      # as background jobs, which Storage lists in the database (see storage-prepare).
+      # Socket sends no webhooks from Storage, so uploads must not queue a job for one.
+      STORAGE_VERSIONING_ENABLED: "true"
+      PG_QUEUE_ENABLE: "true"
+      WEBHOOKS_ENABLED: "false"
+      # With background jobs on, Storage answers "empty this bucket" before the files are
+      # gone, and an app that deletes the bucket next is refused. This runs that one job
+      # at once, as Storage does without background jobs. What a very large bucket has left
+      # after 10 seconds goes on in the background. %20 is a space.
+      NODE_OPTIONS: "--import=data:text/javascript,import%20m%20from'node:module';const%20load=m._load;m._load=function(...a){const%20x=load.apply(this,a);if(String(a[0]).endsWith('/object-admin-delete-all-before.js')){m._load=load;const%20e=x.ObjectAdminDeleteAllBefore;const%20queue=e.send.bind(e);e.send=(p,o)=>e.invoke(p).catch((r)=>{if(r.name==='InlineCascadeError')return%20queue(p,o);throw%20r})}return%20x}"
       TENANT_ID: stub
       REGION: stub
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy-internal:5001
+      # Vector buckets: kept in this project's own Postgres, schema storage_vectors.
+      # storage-prepare makes the schema, so a failure there cannot stop Storage.
+      VECTOR_ENABLED: "true"
+      VECTOR_BUCKET_PROVIDER: pgvector
+      VECTOR_DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?options=-c%20search_path%3Dstorage,extensions,public
+      VECTOR_DATABASE_CREATE: "false"
+      VECTOR_STORE_MIGRATIONS_ENABLED: "false"
+      VECTOR_MAX_BUCKETS: 100
+      VECTOR_MAX_INDEXES: 100
+      # Analytics buckets: Apache Iceberg tables, as files in the storage-data volume.
+      # The catalog sets its own address and secret when it starts.
+      ICEBERG_ENABLED: "true"
+      ICEBERG_S3_DELETE_ENABLED: "true"
+      ICEBERG_MAX_CATALOGS: 100
+      ICEBERG_MAX_NAMESPACES: 100
+      ICEBERG_MAX_TABLES: 1000
+      SOCKET_CATALOG_IN_STORAGE: "true"
+      # Restarts Storage with the catalog of the release it came with
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.18.0}
     networks:
       - default
       - internal
@@ -1175,7 +1278,8 @@ services:
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
-      PG_META_DB_USER: supabase_admin
+      # The owner of a project, no superuser. Studio names the role itself in every request.
+      PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
     healthcheck:
@@ -1192,6 +1296,15 @@ services:
   realtime:
     container_name: default-realtime
     image: supabase/realtime:v2.190.20
+    # What Realtime stores in the database is encrypted with a key made from this
+    # server's own secrets. On every start it writes its settings again, so the
+    # key can change. No dollar signs in the script: compose would read them as
+    # variables.
+    entrypoint: ["/usr/bin/tini", "-s", "-g", "--", "/bin/bash", "-c"]
+    command:
+      - |
+        export DB_ENC_KEY=`printenv SECRET_KEY_BASE API_JWT_SECRET DB_PASSWORD | openssl dgst -sha256 -binary | base64 | head -c 16`
+        exec /app/run.sh /app/bin/server
     restart: unless-stopped
     networks:
       default:
@@ -1224,7 +1337,6 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_NAME: postgres
       DB_AFTER_CONNECT_QUERY: 'SET search_path TO _realtime'
-      DB_ENC_KEY: subabaserealtime
       API_JWT_SECRET: ${JWT_SECRET}
       SECRET_KEY_BASE: ${SECRET_KEY_BASE}
       # Required by newer Realtime; protects its /metrics endpoint
@@ -1240,7 +1352,7 @@ services:
       RUN_JANITOR: "true"
       # Bump this to make `docker compose up -d` start Realtime again, which puts
       # its stored settings back to the values above.
-      SOCKET_REALTIME_REVISION: "1"
+      SOCKET_REALTIME_REVISION: "2"
 
   # The database volumes are named after the compose project. When the app is
   # deleted on the deployment platform and set up again under another name, the
@@ -1525,6 +1637,8 @@ volumes:
   # Settings saved in Studio, written out for the services that only read them on start.
   # Studio writes it again from the database, so it may be lost without losing a setting.
   default_service-config:
+  # Holds one program file, written again on every start. Nothing to back up.
+  default_storage-catalog:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
   # helper writes a new one when the volume is empty.
   default_helper-secret:

@@ -698,6 +698,8 @@ export function parseBundle(envelope: unknown): ParsedBundle {
 export const RESERVED_SCHEMAS = new Set([
   'auth',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'realtime',
   '_realtime',
   'extensions',
@@ -706,6 +708,8 @@ export const RESERVED_SCHEMAS = new Set([
   'vault',
   'pgsodium',
   'pgsodium_masks',
+  // Background jobs of the Storage service
+  'pgboss_v12',
   'pgbouncer',
   'net',
   'cron',
@@ -720,7 +724,7 @@ export const RESERVED_SCHEMAS = new Set([
 ])
 
 export const isReservedSchema = (schema: string) =>
-  RESERVED_SCHEMAS.has(schema) || schema.startsWith('pg_')
+  RESERVED_SCHEMAS.has(schema) || schema.startsWith('pg_') || schema.startsWith('_socket')
 
 const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 

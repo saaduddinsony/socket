@@ -13,11 +13,15 @@ const mocks = vi.hoisted(() => ({
   applyAndTrackMigrations: vi.fn(),
 }))
 
+vi.mock('../read-only-access', () => ({
+  assertReadOnlyAccess: vi.fn(async () => {}),
+  ReadOnlyAccessError: class extends Error {},
+}))
 vi.mock('../access-tokens', async (original) => ({
   ...(await original<typeof import('../access-tokens')>()),
   verifyAccessToken: mocks.verifyAccessToken,
 }))
-vi.mock('../query', () => ({ executeQuery: mocks.executeQuery }))
+vi.mock('../project-role', () => ({ executeProjectSql: mocks.executeQuery }))
 vi.mock('../generate-types', () => ({ generateTypescriptTypes: mocks.generateTypescriptTypes }))
 vi.mock('../migrations', () => ({
   applyAndTrackMigrations: mocks.applyAndTrackMigrations,

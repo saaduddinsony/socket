@@ -12,6 +12,8 @@ import {
 } from './crypto.mjs'
 import {
   advance,
+  ANALYTICS_FILES,
+  analyticsFolder,
   archiveScript,
   assertMoment,
   backupDirOf,
@@ -19,6 +21,7 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
+  graphqlTail,
   ident,
   jobIsAlive,
   literal,
@@ -33,8 +36,10 @@ import {
   settingsTime,
   sideDatabaseName,
   storageRootOf,
+  storedFile,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
+  withOwners,
   walSettings,
 } from './lib.mjs'
 import { assertS3Settings, createS3, encodePath, signRequest } from './s3.mjs'
@@ -309,6 +314,39 @@ describe('backup names and folders', () => {
   })
 })
 
+describe('files in a backup', () => {
+  const table = '0b6f2c1e-0000-4000-8000-000000000001/0b6f2c1e-0000-4000-8000-000000000002'
+
+  it('finds uploads and the files of analytics tables, each in its own folder', () => {
+    expect(storedFile('/storage', 'stub/stub', 'photos/cat.png/v1')).toBe(
+      '/storage/stub/stub/photos/cat.png/v1'
+    )
+    expect(storedFile('/storage', 'stub/stub', `${ANALYTICS_FILES}/${table}/data/a.parquet`)).toBe(
+      `/storage/warehouse--table-s3/${table}/data/a.parquet`
+    )
+  })
+
+  it('never mistakes an upload for a file of a table: Storage takes no # in a bucket name', () => {
+    expect(ANALYTICS_FILES).toMatch(/^#/)
+    expect(storedFile('/s', 'stub/stub', `${ANALYTICS_FILES}s/a`)).toBe(
+      `/s/stub/stub/${ANALYTICS_FILES}s/a`
+    )
+  })
+
+  it('takes the folder of a table from its location, and nothing else', () => {
+    expect(analyticsFolder(`s3://warehouse--table-s3/${table}`)).toBe(`${ANALYTICS_FILES}/${table}`)
+    for (const other of [
+      `s3://other/${table}`,
+      's3://warehouse--table-s3/../../etc',
+      `s3://warehouse--table-s3/${table}/..`,
+      '',
+      null,
+    ]) {
+      expect(analyticsFolder(other)).toBeNull()
+    }
+  })
+})
+
 describe('reading a backup for a restore', () => {
   it('finds the uploaded files of a container that also has a volume with settings', () => {
     const Mounts = [
@@ -354,13 +392,54 @@ describe('reading a backup for a restore', () => {
     ]
     const early = [
       '27; 1255 16560 FUNCTION extensions grant_pg_cron_access() supabase_admin',
-      '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin',
       '29; 0 0 TABLE DATA public cron postgres',
     ]
-    const result = filterToc([toc, ...cron, ...early].join('\n'))
+    const owned = '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin'
+    const result = filterToc([toc, ...cron, ...early, owned].join('\n'))
     expect(result.late.trim().split('\n')).toEqual(cron)
     for (const line of early) expect(result.toc).toContain(line)
+    expect(result.toc).not.toContain(owned)
+    expect(result.owned).toBe(`${owned}\n`)
     expect(result.entries).toBe(5)
+  })
+
+
+  it('lets the owner of a project keep event triggers and publications', () => {
+    const sql = withOwners(
+      [
+        'CREATE EVENT TRIGGER watch ON ddl_command_end',
+        '   EXECUTE FUNCTION public.watch();',
+        '',
+        'ALTER EVENT TRIGGER watch ENABLE ALWAYS;',
+        'ALTER EVENT TRIGGER watch OWNER TO postgres;',
+        'CREATE EVENT TRIGGER own ON sql_drop',
+        '   EXECUTE FUNCTION extensions.own();',
+        'ALTER EVENT TRIGGER own OWNER TO supabase_admin;',
+        `ALTER PUBLICATION "My list" OWNER TO "it's";`,
+      ].join('\n')
+    )
+    expect(sql.split('\n').slice(0, 9)).toEqual([
+      'SET ROLE postgres;',
+      'CREATE EVENT TRIGGER watch ON ddl_command_end',
+      '   EXECUTE FUNCTION public.watch();',
+      '',
+      'ALTER EVENT TRIGGER watch ENABLE ALWAYS;',
+      'RESET ROLE;',
+      'CREATE EVENT TRIGGER own ON sql_drop',
+      '   EXECUTE FUNCTION extensions.own();',
+      'ALTER EVENT TRIGGER own OWNER TO supabase_admin;',
+    ])
+    expect(sql).toContain(`pubname = (pg_catalog.parse_ident('"My list"'))[1]`)
+    expect(sql).toContain(`owner pg_catalog.oid := '"it''s"'::pg_catalog.regrole`)
+    expect(sql).not.toMatch(/superuser/i)
+  })
+
+  it('gives apps the right to use GraphQL again, unless a person changed that right', () => {
+    const grant = 'grant usage on schema graphql_public to anon, authenticated, service_role'
+    expect(graphqlTail(toc)).toContain(grant)
+    const changed = `${toc}\n4500; 0 0 ACL - SCHEMA graphql_public supabase_admin`
+    expect(graphqlTail(changed)).not.toContain('grant')
+    expect(graphqlTail(changed)).toContain('create extension pg_graphql')
   })
 
   it('drops statements that PostgreSQL 15 does not know', () => {
@@ -504,6 +583,25 @@ describe('the backup worker container', () => {
     expect(body.Env).toContain('SOCKET_VERSION=1.2.3')
     expect(body.Env.join('\n')).not.toContain('DASHBOARD_PASSWORD')
     expect(backupJobName('default-', 'default')).toBe('default-backup-job-default')
+  })
+
+  it('can see whether the files are in an S3 bucket, and cannot change that', () => {
+    const target = stack('default', 'pw')
+    target.storage.Mounts.unshift(volume('default-service-config', '/etc/socket-config'))
+    const body = buildBackupJob({
+      job: checkBackupJobRequest({
+        type: 'restore',
+        backup: 'socket-20261226T120000Z-manual.dump',
+      }),
+      prefix: 'default-',
+      self,
+      studio,
+      target,
+      source: null,
+      network: 'default-network',
+    })
+    expect(body.HostConfig.Binds).toContain('default-service-config:/service-config:ro')
+    expect(body.HostConfig.Binds).toContain('default-storage:/storage')
   })
 
   it('gives a restore Docker, where the helper has it, and the folders it writes', () => {

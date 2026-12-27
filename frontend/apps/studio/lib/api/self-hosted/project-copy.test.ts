@@ -22,6 +22,7 @@ const metadata = vi.hoisted(() => ({
   createSocketProject: step('create', { ref: 'newproject', slug: 'shop-copy', name: 'Shop copy' }),
   waitForProjectStack: step('wait', undefined),
   discardUnfinishedProject: step('delete project', true),
+  copyServiceSecrets: step('service secrets', undefined),
   setSocketProjectServices: step('services', undefined),
 }))
 vi.mock('./metadata', () => metadata)
@@ -36,7 +37,10 @@ const backups = vi.hoisted(() => ({
 vi.mock('./backups', () => backups)
 vi.mock('./auth-config', () => ({ copyAuthConfig: step('auth', true) }))
 vi.mock('./branching/branches', () => ({ foreignSchemas: async () => ['project_old', 'ai'] }))
-vi.mock('./functions/store', () => ({ ensureFunctionTables: async () => {} }))
+const functions = vi.hoisted(() => ({ copyFunctions: step('functions', 0) }))
+vi.mock('./functions/store', () => functions)
+const place = vi.hoisted(() => ({ getStorageLocation: vi.fn(async (): Promise<any> => ({ available: false })) }))
+vi.mock('./storage-place', () => place)
 vi.mock('./project-settings', () => ({
   getProjectSetting: async () => ({ max_rows: 5 }),
   setProjectSetting: step('settings', undefined),
@@ -104,6 +108,8 @@ describe('copying a project', () => {
       'auth',
       'fill',
       'settings',
+      'functions',
+      'service secrets',
       'services',
       'delete backup',
     ])
@@ -116,10 +122,8 @@ describe('copying a project', () => {
     expect(backups.copyBackupInto.mock.calls[0].at(-1)).toEqual([])
     // Only what differs is switched
     expect(metadata.setSocketProjectServices).toHaveBeenCalledWith('newproject', { ai: true })
+    expect(functions.copyFunctions).toHaveBeenCalledWith(shop.ref, 'newproject')
     expect(await getProjectCopy(shop.ref)).toMatchObject({ state: 'done', notes: [] })
-    // Schedules arrive switched off
-    const functions = executeQuery.mock.calls.find(([{ query }]) => /function_schedules/.test(query))
-    expect(functions![0].query).toMatch(/SELECT \$2, slug, cron, body, FALSE/)
   })
 
   it('leaves the lists of the server out of a copy of the default project', async () => {

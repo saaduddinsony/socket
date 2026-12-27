@@ -37,6 +37,7 @@ untested; the pins are validated together.
   an address and keys of its own. Its scheduled jobs start switched off, and roles you made
   have no password in it. The project you copy keeps running. A copy needs as much disk space
   as the project and about 250 MB of memory, and counts toward `SOCKET_MAX_PROJECTS`.
+  The default project cannot be copied while its files are in an outside S3 bucket.
 - **New: Transfer project** moves a project to another organization of the same server. Its
   address, keys and data stay the same. The default project cannot move.
 - **New: a domain for each project** (Project Settings, General). Type the name, set the DNS
@@ -55,17 +56,8 @@ untested; the pins are validated together.
   addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
 - **Fixed: links in the emails of a project with its own stack** led to the default project, and
   such a project sent the email texts of the default project instead of its own.
-- **Fixed: requests to a project under the ID you see** were filed under the default project in
-  Logs. They now show in the logs of their own project.
-- **Fixed: "The dashboard is closed"** could still be shown for half a minute after the first
-  start of a new server.
-- **Fixed: the connection pooler** could stay without its database for up to ten minutes after an
-  update or anything else that gave the database container a new address. It now follows
-  within seconds.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
-- **Fixed: restoring the default project from the dashboard** failed at its last step, and a
-  database with scheduled jobs (`pg_cron`) could not be restored from the dashboard at all.
 - **Fixed: a restore into a new project** brings the roles and the Vault key of the project
   the backup is from, so Vault secrets can be read there.
 
@@ -80,6 +72,33 @@ untested; the pins are validated together.
   project's database first, and a version that does not start is taken back.
 - **Kept apart:** image resizers are on a network of their own that no database is on, and
   each project's AI queue asks for a password.
+**Storage in an S3 bucket** · **[config]** **[image]**
+
+- **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
+  MinIO and others) instead of on this server: Storage, Settings, "Where files are kept".
+  The dashboard tries the connection, copies every file and old version while Storage goes
+  on working, stops Storage for a moment to copy the rest and to check each file, and only
+  then switches. The files on this server stay until someone removes them, and the same page
+  moves everything back. Nothing changes until someone uses it.
+- **Backups made while the files are in a bucket hold the database only**, and say so on the
+  Backups page. The bucket has to be protected at the S3 service. Older backups keep the
+  files they hold: a restore puts them back, and into the bucket.
+- **After a lost server**, a new one can take over its bucket: restore the database first, then
+  turn on "Take over the files of a lost server" in the same form.
+- **Added: signed links can have a key of their own**, which can be changed (same page).
+  Changing it stops every link made with the key before it. Links from before the first key
+  are signed with the JWT secret and work until they expire.
+- **Changed: the gateway asks for a service's address again after one second**
+  (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
+  had been started again.
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
 
 **Stack** · **[config]** **[image]**
 
@@ -206,6 +225,23 @@ untested; the pins are validated together.
   Take the new `docker-compose.yml` together with the image; `docker compose up -d`
   creates the volume. A server that keeps an older compose file keeps the old token and
   the helper says so in its log.
+
+**Storage** · **[config]** **[image]**
+
+- **Added: old versions of files.** A bucket can keep the copy that was there when a file
+  is replaced or deleted. It is off until someone turns it on for a bucket: open the
+  bucket, then Edit bucket, Old versions and clean-up. Old copies are listed in the
+  preview of a file, deleted files in the same panel, and both can be brought back.
+  Old versions take room on the disk like any other file.
+- **Added: clean-up rules.** A bucket can remove old versions a number of days after they
+  were replaced, and always keep the newest few. There is no rule until someone saves
+  one, the dashboard shows first what it would remove, and the current copy of a file is
+  never removed.
+- Take the new `docker-compose.yml` together with the image. It adds the one-time service
+  `storage-prepare` and turns on Storage's background jobs, which it lists in the new
+  database schema `pgboss_v12`. Stored files are not touched. Projects that have a stack
+  of their own get this when they are created on this release or their containers are
+  replaced; until then the panel says that it is not available for them.
 
 **Studio** · **[image]**
 

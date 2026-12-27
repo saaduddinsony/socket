@@ -1,0 +1,247 @@
+// Seals and signs the records that an older version, or an older backup, left in the database.
+//
+// Runs once after an update and after a restore. Until it is done, records in the old form are
+// accepted, see `recordsAreProtected` in server-keys.ts. It waits while an update is under way:
+// if that update fails, the version before it comes back and has to be able to read them.
+
+import { renameSavedAuthSettings } from './auth-config'
+import {
+  ensureMetadataSchema,
+  hashComputeToken,
+  hashInvitationToken,
+  invitationPurpose,
+  mysqlPurpose,
+  PROJECT_SECRETS,
+  projectSecretPurpose,
+  signComputeNode,
+  signComputeTask,
+  storageGatewayPurpose,
+} from './metadata'
+import { signAccessToken } from './access-tokens'
+import { apiKeyPurpose, ensureApiKeysTable } from './api-keys'
+import { ensureOAuthSchema, signAppToken, signCode, signConnection } from './oauth/store'
+import { openSecret, sealSecret, signProjectSetting } from './project-settings'
+import { callProvisioner, provisionerConfigured, runWithDefaultStack } from './project-stack'
+import { executeQuery } from './query'
+import {
+  currentDatabaseMark,
+  hasServerKey,
+  isSealedRecord,
+  markRecordsProtected,
+  recordsAreProtected,
+  sealRecord,
+} from './server-keys'
+import { S3_KEY_PURPOSE } from './storage-config'
+
+async function run<T = any>(query: string, parameters?: unknown[]): Promise<T[]> {
+  const { data, error } = await runWithDefaultStack(() => executeQuery<T>({ query, parameters }))
+  if (error) throw error
+  return data ?? []
+}
+
+/** Changes a column of some rows, each only if it still holds what was read. */
+async function change(
+  table: string,
+  key: string,
+  column: string,
+  rows: { key: unknown; from: string | null; to: string | null }[]
+) {
+  const changed = rows.filter((row) => row.to !== null && row.to !== row.from)
+  if (!changed.length) return
+  await run(
+    `UPDATE _socket_metadata.${table} t SET ${column} = v.to_value
+     FROM jsonb_to_recordset($1::jsonb) AS v(row_key TEXT, from_value TEXT, to_value TEXT)
+     WHERE t.${key}::text = v.row_key AND t.${column}::text IS NOT DISTINCT FROM v.from_value`,
+    [
+      JSON.stringify(
+        changed.map((row) => ({
+          row_key: String(row.key),
+          from_value: row.from,
+          to_value: row.to,
+        }))
+      ),
+    ]
+  )
+}
+
+const seal = (value: string | null, purpose: string) =>
+  value && !isSealedRecord(value) ? (sealRecord(value, purpose) ?? null) : null
+
+async function updateIsUnderWay() {
+  if (!provisionerConfigured()) return false
+  const job = await callProvisioner<{ state?: string }>('GET', '/update')
+  return job.state === 'running'
+}
+
+async function sealAll() {
+  const projects = await run(
+    `SELECT id, ref, ${PROJECT_SECRETS.join(', ')} FROM _socket_metadata.projects WHERE ref <> 'default'`
+  )
+  for (const column of PROJECT_SECRETS) {
+    await change(
+      'projects',
+      'id',
+      column,
+      projects.map((row) => ({
+        key: row.id,
+        from: row[column],
+        to: seal(row[column], projectSecretPurpose(row.ref, column)),
+      }))
+    )
+  }
+  // Keys that very old versions made up for the default project. It uses the ones in .env.
+  await run(
+    `UPDATE _socket_metadata.projects SET jwt_secret = NULL, anon_key = NULL, service_role_key = NULL
+     WHERE ref = 'default' AND coalesce(jwt_secret, anon_key, service_role_key) IS NOT NULL`
+  )
+
+  const mysql = await run(`SELECT * FROM _socket_metadata.remote_mysql_servers`)
+  await change(
+    'remote_mysql_servers',
+    'id',
+    'password',
+    mysql.map((row) => ({
+      key: row.id,
+      from: row.password,
+      to: seal(row.password, mysqlPurpose(row)),
+    }))
+  )
+
+  const gateways = await run(`SELECT * FROM _socket_metadata.remote_storage_gateways`)
+  await change(
+    'remote_storage_gateways',
+    'id',
+    'secret_key',
+    gateways.map((row) => ({
+      key: row.id,
+      from: row.secret_key,
+      to: seal(row.secret_key, storageGatewayPurpose(row)),
+    }))
+  )
+
+  const invitations = await run(
+    `SELECT * FROM _socket_metadata.organization_invitations WHERE token_hash IS NULL`
+  )
+  for (const row of invitations.filter((item) => !isSealedRecord(item.token))) {
+    await run(
+      `UPDATE _socket_metadata.organization_invitations SET token = $2, token_hash = $3 WHERE id = $1`,
+      [row.id, seal(row.token, invitationPurpose(row)), hashInvitationToken(row.token)]
+    )
+  }
+
+  const nodes = await run(
+    `SELECT id, project_ref, auth_token FROM _socket_metadata.compute_nodes WHERE signature IS NULL`
+  )
+  for (const row of nodes) {
+    const token = row.auth_token.startsWith('sha256:')
+      ? row.auth_token
+      : hashComputeToken(row.auth_token)
+    await run(
+      `UPDATE _socket_metadata.compute_nodes SET auth_token = $2, signature = $3 WHERE id = $1`,
+      [row.id, token, signComputeNode({ project_ref: row.project_ref, auth_token: token })]
+    )
+  }
+
+  const keys = await run(
+    `SELECT id, project_ref, type, key_sealed FROM _socket_metadata.api_keys`
+  )
+  await change(
+    'api_keys',
+    'id',
+    'key_sealed',
+    keys.map((row) => {
+      const key = isSealedRecord(row.key_sealed)
+        ? undefined
+        : openSecret(row.key_sealed, apiKeyPurpose(row))
+      return {
+        key: row.id,
+        from: row.key_sealed,
+        to: key ? sealSecret(key, apiKeyPurpose(row)) : null,
+      }
+    })
+  )
+}
+
+/** Adds signatures to rows that have none. A wrong one is never replaced. */
+async function signAll() {
+  const settings = await run(
+    `SELECT project_ref, key, value, updated_at::text AS updated_at
+     FROM _socket_metadata.project_settings WHERE signature IS NULL`
+  )
+  for (const row of settings) {
+    let value = row.value
+    if (row.key === 'storage_s3' && value?.secret_key && !isSealedRecord(value.secret_key)) {
+      const secret = openSecret(value.secret_key, S3_KEY_PURPOSE)
+      if (secret) value = { ...value, secret_key: sealSecret(secret, S3_KEY_PURPOSE) }
+    }
+    await run(
+      `UPDATE _socket_metadata.project_settings SET value = $3::jsonb, signature = $4
+       WHERE project_ref = $1 AND key = $2 AND updated_at::text = $5 AND signature IS NULL`,
+      [
+        row.project_ref,
+        row.key,
+        JSON.stringify(value),
+        signProjectSetting({ ...row, value }),
+        row.updated_at,
+      ]
+    )
+  }
+
+  const sign = async (table: string, key: string, signature: (row: any) => string | null) => {
+    const rows = await run(`SELECT * FROM _socket_metadata.${table} WHERE signature IS NULL`)
+    await change(
+      table,
+      key,
+      'signature',
+      rows.map((row) => ({ key: row[key], from: null, to: signature(row) }))
+    )
+  }
+  await sign('personal_access_tokens', 'id', signAccessToken)
+  await sign('compute_tasks', 'id', signComputeTask)
+  await sign('app_connections', 'id', signConnection)
+  await sign('app_connection_codes', 'code_hash', signCode)
+  await sign('app_connection_tokens', 'token_hash', signAppToken)
+}
+
+let authSettingsRenamed = false
+
+/** Once per start of Studio, as soon as no update is under way */
+export async function settleAuthSettingsIfDue(): Promise<void> {
+  if (authSettingsRenamed || (await updateIsUnderWay())) return
+  renameSavedAuthSettings()
+  authSettingsRenamed = true
+}
+
+let running = false
+
+export async function protectRecordsIfDue(): Promise<void> {
+  if (running) return
+  running = true
+  try {
+    await ensureMetadataSchema()
+    if (!hasServerKey() || recordsAreProtected()) return
+    if (await updateIsUnderWay()) return
+    await ensureApiKeysTable()
+    await ensureOAuthSchema()
+
+    const mark = currentDatabaseMark()
+    await sealAll()
+    await signAll()
+    // The old values are still in the table's file until it is written anew
+    for (const table of [
+      'projects',
+      'remote_mysql_servers',
+      'remote_storage_gateways',
+      'organization_invitations',
+      'compute_nodes',
+      'api_keys',
+      'project_settings',
+    ]) {
+      await run(`VACUUM FULL _socket_metadata.${table}`)
+    }
+    markRecordsProtected(mark)
+    console.log("Socket's own records in the database are sealed and signed")
+  } finally {
+    running = false
+  }
+}

@@ -27,7 +27,9 @@ import {
   runWithProjectStack,
   type ProjectStack,
 } from '../project-stack'
+import { executeProjectSql } from '../project-role'
 import { executeQuery as executeProjectQuery } from '../query'
+import { recordIsGenuine, signRecord } from '../server-keys'
 import { buildPlan, type MergePlan, type Resolution } from './plan'
 import { takeSnapshot, type SchemaSnapshot } from './snapshot'
 
@@ -56,12 +58,13 @@ export type BranchRow = {
   merged_at: string | null
   created_at: string
   updated_at: string
+  signature?: string | null
 }
 
 export type MergeDirection = 'merge' | 'update'
 
 const BRANCH_COLUMNS = `id, project_ref, name, git_branch, is_default, status, db_schema, with_data,
-  kind, stack_ref, status_detail, merged_at, created_at, updated_at`
+  kind, stack_ref, status_detail, merged_at, created_at, updated_at, signature`
 
 export const BRANCH_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/
 
@@ -96,8 +99,18 @@ export async function getBranchRow(idOrRef: string): Promise<BranchRow | null> {
      ORDER BY (id = $1) DESC LIMIT 1`,
     [idOrRef]
   )
+  if (rows[0] && !isGenuineBranch(rows[0])) {
+    throw new BranchError(409, 'The record of this branch was changed outside the dashboard.')
+  }
   return rows[0] ?? null
 }
+
+type BranchLink = Pick<BranchRow, 'id' | 'project_ref' | 'stack_ref' | 'signature'>
+const branchFields = (row: BranchLink) => [row.id, row.project_ref, row.stack_ref]
+
+/** Which stack is a branch of which project is signed: merging and deleting rely on it */
+export const isGenuineBranch = (row: BranchLink) =>
+  !row.stack_ref || recordIsGenuine(row.signature, 'branch', branchFields(row))
 
 export const isStackBranch = (branch: Pick<BranchRow, 'kind' | 'stack_ref'> | null | undefined) =>
   !!branch && branch.kind === 'stack' && !!branch.stack_ref
@@ -213,9 +226,18 @@ export async function createStackBranch({
     await query(
       `INSERT INTO _socket_metadata.branches (
          id, project_ref, name, git_branch, is_default, status, preview_project_status,
-         db_schema, persistent, with_data, kind, stack_ref, status_detail
-       ) VALUES ($1, $2, $3, $4, FALSE, 'CREATING_PROJECT', 'COMING_UP', 'public', TRUE, $5, 'stack', $6, $7)`,
-      [id, projectRef, name, gitBranch || name, withData, project.ref, 'Starting the database']
+         db_schema, persistent, with_data, kind, stack_ref, status_detail, signature
+       ) VALUES ($1, $2, $3, $4, FALSE, 'CREATING_PROJECT', 'COMING_UP', 'public', TRUE, $5, 'stack', $6, $7, $8)`,
+      [
+        id,
+        projectRef,
+        name,
+        gitBranch || name,
+        withData,
+        project.ref,
+        'Starting the database',
+        signRecord('branch', branchFields({ id, project_ref: projectRef, stack_ref: project.ref })),
+      ]
     )
   } catch (error) {
     await deleteSocketProject(project.ref).catch(() => {})
@@ -442,7 +464,8 @@ async function copyFiles({
   for (let at = 0; at < owned.length; at += 500) {
     const chunk = owned.slice(at, at + 500)
     await runWithProjectStack(branchStack, () =>
-      executeProjectQuery({
+      // A trigger that a person put on this table runs with it
+      executeProjectSql({
         query: `
           UPDATE storage.objects o SET owner_id = v.owner_id, owner = v.owner_id::uuid
           FROM jsonb_to_recordset($1::jsonb) AS v(bucket_id text, name text, owner_id text)

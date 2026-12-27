@@ -10,6 +10,7 @@ import { runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { restoreRealtimeSettings } from './realtime-config'
 import { serviceConfigAvailable } from './service-config'
 import { syncStorageService } from './storage-config'
+import { syncStoragePlace } from './storage-place'
 
 async function step(name: string, run: () => Promise<boolean>) {
   try {
@@ -30,4 +31,5 @@ export async function syncSavedSettings(): Promise<void> {
   }
   await step('Realtime limits', () => runWithDefaultStack(restoreRealtimeSettings))
   if (serviceConfigAvailable()) await step('storage settings', syncStorageService)
+  await step('the place of stored files', syncStoragePlace)
 }

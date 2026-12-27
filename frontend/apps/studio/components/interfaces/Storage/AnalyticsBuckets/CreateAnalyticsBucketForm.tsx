@@ -4,7 +4,6 @@ import { SubmitHandler, useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import {
   Button,
-  cn,
   DialogFooter,
   DialogSection,
   Form_Shadcn_,
@@ -14,25 +13,18 @@ import {
   SheetFooter,
   SheetSection,
 } from 'ui'
-import { Admonition } from 'ui-patterns'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import z from 'zod'
 
-import { useIcebergWrapperExtension } from './AnalyticsBucketDetails/useIcebergWrapper'
 import {
   reservedPrefixes,
   reservedSuffixes,
   validBucketNameRegex,
 } from './CreateAnalyticsBucketForm.utils'
-import { InlineLink } from '@/components/ui/InlineLink'
-import { useDatabaseExtensionEnableMutation } from '@/data/database-extensions/database-extension-enable-mutation'
 import { useAnalyticsBucketCreateMutation } from '@/data/storage/analytics-bucket-create-mutation'
 import { useAnalyticsBucketsQuery } from '@/data/storage/analytics-buckets-query'
-import { useIcebergWrapperCreateMutation } from '@/data/storage/iceberg-wrapper-create-mutation'
 import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
-import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL } from '@/lib/constants'
 
 const FormSchema = z
   .object({
@@ -120,28 +112,15 @@ export const CreateAnalyticsBucketForm = ({
 }: CreateAnalyticsBucketFormProps) => {
   const { ref } = useParams()
   const { data: org } = useSelectedOrganizationQuery()
-  const { data: project } = useSelectedProjectQuery()
-  const { extension: wrappersExtension, state: wrappersExtensionState } =
-    useIcebergWrapperExtension()
-
   const { data: buckets = [] } = useAnalyticsBucketsQuery({ projectRef: ref })
-  const wrappersExtensionNeedsUpgrading = wrappersExtensionState === 'needs-upgrade'
 
   const { mutate: sendEvent } = useSendEventMutation()
 
-  const { mutateAsync: createAnalyticsBucket, isPending: isCreatingAnalyticsBucket } =
+  const { mutateAsync: createAnalyticsBucket, isPending: isCreating } =
     useAnalyticsBucketCreateMutation({
       // [Joshen] Silencing the error here as it's being handled in onSubmit
       onError: () => {},
     })
-
-  const { mutateAsync: createIcebergWrapper, isPending: isCreatingIcebergWrapper } =
-    useIcebergWrapperCreateMutation()
-
-  const { mutateAsync: enableExtension, isPending: isEnablingExtension } =
-    useDatabaseExtensionEnableMutation()
-
-  const isCreating = isEnablingExtension || isCreatingIcebergWrapper || isCreatingAnalyticsBucket
 
   const form = useForm<CreateAnalyticsBucketForm>({
     resolver: zodResolver(FormSchema),
@@ -150,8 +129,6 @@ export const CreateAnalyticsBucketForm = ({
 
   const onSubmit: SubmitHandler<CreateAnalyticsBucketForm> = async (values) => {
     if (!ref) return console.error('Project ref is required')
-    if (!project) return console.error('Project details is required')
-    if (!wrappersExtension) return console.error('Unable to find wrappers extension')
 
     const hasExistingBucket = buckets.some((x) => x.name === values.name)
     if (hasExistingBucket) return toast.error('Bucket name already exists')
@@ -161,18 +138,6 @@ export const CreateAnalyticsBucketForm = ({
         projectRef: ref,
         bucketName: values.name,
       })
-
-      if (wrappersExtensionState === 'not-installed') {
-        await enableExtension({
-          projectRef: project?.ref,
-          connectionString: project?.connectionString,
-          name: wrappersExtension.name,
-          schema: wrappersExtension.schema ?? 'extensions',
-          version: wrappersExtension.default_version,
-        })
-      }
-
-      await createIcebergWrapper({ bucketName: values.name })
 
       sendEvent({
         action: 'storage_bucket_created',
@@ -222,42 +187,6 @@ export const CreateAnalyticsBucketForm = ({
                 </FormItemLayout>
               )}
             />
-
-            {wrappersExtensionNeedsUpgrading ? (
-              <Admonition
-                type="warning"
-                className={cn('border-x-0 rounded-none', type === 'dialog' && 'border-b-0')}
-                title="Wrappers extension must be updated for Iceberg Wrapper support"
-              >
-                <p className="prose max-w-full text-sm !leading-normal">
-                  Update the <code className="text-code-inline">wrappers</code> extension by
-                  upgrading your project from your{' '}
-                  <InlineLink href={`/project/${ref}/settings/infrastructure`}>
-                    project settings
-                  </InlineLink>{' '}
-                  before creating an Analytics bucket.{' '}
-                  <InlineLink href={`${DOCS_URL}/guides/database/extensions/wrappers/iceberg`}>
-                    Learn more
-                  </InlineLink>
-                  .
-                </p>
-              </Admonition>
-            ) : (
-              <Admonition
-                type="default"
-                className={cn('border-x-0 rounded-none', type === 'dialog' && 'border-b-0')}
-              >
-                <p className="!leading-normal">
-                  Supabase will install the{' '}
-                  {wrappersExtensionState !== 'installed' ? 'Wrappers extension and ' : ''}
-                  Iceberg Wrapper integration on your behalf.{' '}
-                  <InlineLink href={`${DOCS_URL}/guides/database/extensions/wrappers/iceberg`}>
-                    Learn more
-                  </InlineLink>
-                  .
-                </p>
-              </Admonition>
-            )}
           </form>
         </Form_Shadcn_>
       </Section>
@@ -266,12 +195,7 @@ export const CreateAnalyticsBucketForm = ({
         <Button type="default" disabled={isCreating} onClick={() => onOpenChange(false)}>
           Cancel
         </Button>
-        <Button
-          form={formId}
-          htmlType="submit"
-          loading={isCreating}
-          disabled={wrappersExtensionNeedsUpgrading || isCreating}
-        >
+        <Button form={formId} htmlType="submit" loading={isCreating} disabled={isCreating}>
           Create bucket
         </Button>
       </Footer>

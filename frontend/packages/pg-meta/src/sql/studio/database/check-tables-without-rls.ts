@@ -41,7 +41,7 @@ export const getUnsafeEntitiesInApiSql = ({ schemas }: { schemas: Array<string> 
         '_timescaledb_cache', '_timescaledb_catalog', '_timescaledb_config',
         '_timescaledb_internal', 'auth', 'cron', 'extensions', 'graphql',
         'graphql_public', 'information_schema', 'net', 'pgmq', 'pgroonga',
-        'pgsodium', 'pgsodium_masks', 'pgtle', 'pgbouncer', 'pg_catalog',
+        'pgsodium', 'pgsodium_masks', 'pgtle', 'pgboss_v12', 'pgbouncer', 'pg_catalog',
         'realtime', 'repack', 'storage', 'supabase_functions',
         'supabase_migrations', 'tiger', 'topology', 'vault'
       )

@@ -1,3 +1,4 @@
+import { stackEnv } from './project-stack'
 import { executeQuery } from './query'
 import { THIRD_PARTY_AUTH_SETUP } from './third-party-auth.sql'
 
@@ -51,6 +52,9 @@ const PUBLIC_MEMBERS: Record<string, string[]> = {
 
 const COLUMNS = `id, type, issuer as oidc_issuer_url, jwks_url, jwks as resolved_jwks,
   resolved_at, inserted_at, updated_at`
+
+/** Hands the keys of every provider to the data API, next to the project's own secret. */
+const apply = () => run(`select _socket_auth.apply($1)`, [stackEnv().AUTH_JWT_SECRET ?? ''])
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '')
 
@@ -215,7 +219,7 @@ export async function createThirdPartyIssuer(body: {
     [issuerType(issuer), issuer, jwksUrl, JSON.stringify({ keys })]
   )
   try {
-    await run(`select _socket_auth.apply()`)
+    await apply()
   } catch (error) {
     // Without its keys in the data API the provider would be listed and not work
     await run(`delete from _socket_auth.third_party_issuers where id = $1`, [created.id])
@@ -234,7 +238,7 @@ export async function deleteThirdPartyIssuer(id: unknown): Promise<void> {
     [id]
   )
   if (removed.length === 0) throw new ThirdPartyAuthError('This provider does not exist', 404)
-  await run(`select _socket_auth.apply()`)
+  await apply()
 }
 
 /**
@@ -261,5 +265,5 @@ export async function refreshThirdPartyKeys(now = Date.now()): Promise<void> {
       console.error(`Could not refresh the keys of ${issuer.oidc_issuer_url}:`, error)
     }
   }
-  await run(`select _socket_auth.apply()`)
+  await apply()
 }

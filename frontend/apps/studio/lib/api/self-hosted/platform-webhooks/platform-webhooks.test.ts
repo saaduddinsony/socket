@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { emitPlatformEvent, outcome, RETRY_AFTER } from './deliver'
 import { EVENT_TYPES, eventBody, newSigningSecret, projectData, signMessage } from './events'
 import { checkEndpointUrl, headerProblem, sendMessage } from './send'
-import { checkEndpointInput, openHeaders } from './store'
+import { checkEndpointInput } from './store'
 import { mswServer } from '@/tests/lib/msw'
 
 const executeQuery = vi.hoisted(() => vi.fn())
@@ -73,7 +73,7 @@ describe('webhook endpoints', () => {
     expect(checkEndpointUrl('http://n8n:5678/hook').hostname).toBe('n8n')
   })
 
-  it('keeps custom headers sealed and refuses the ones Socket sets', () => {
+  it('leaves out empty custom headers and refuses the ones Socket sets', () => {
     const input = checkEndpointInput('project', {
       url,
       eventTypes: ['project.updated', 'project.updated'],
@@ -83,8 +83,7 @@ describe('webhook endpoints', () => {
       ],
     })
     expect(input.eventTypes).toEqual(['project.updated'])
-    expect(input.customHeaders).not.toContain('secret-value')
-    expect(openHeaders(input.customHeaders)).toEqual([{ key: 'X-Token', value: 'secret-value' }])
+    expect(input.customHeaders).toEqual([{ key: 'X-Token', value: 'secret-value' }])
     for (const name of ['Host', 'webhook-signature', 'Content-Length', 'bad name', 'a\r\nb']) {
       expect(headerProblem(name, 'x')).not.toBeNull()
     }

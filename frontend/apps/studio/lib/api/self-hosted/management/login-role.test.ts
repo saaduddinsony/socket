@@ -4,6 +4,10 @@ import { createLoginRole, dropLoginRolesOfToken, LOGIN_ROLE_TTL_SECONDS } from '
 
 const { executeQuery } = vi.hoisted(() => ({ executeQuery: vi.fn() }))
 
+vi.mock('../read-only-access', () => ({
+  assertReadOnlyAccess: vi.fn(async () => {}),
+  ReadOnlyAccessError: class extends Error {},
+}))
 vi.mock('../query', () => ({ executeQuery }))
 vi.mock('../metadata', () => ({ getProjectStack: vi.fn(), getSocketProjects: vi.fn() }))
 

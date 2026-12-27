@@ -1,4 +1,3 @@
-import { Source_Code_Pro } from 'next/font/google'
 import localFont from 'next/font/local'
 
 export const customFont = localFont({
@@ -44,10 +43,12 @@ export const customFont = localFont({
   ],
 })
 
-export const sourceCodePro = Source_Code_Pro({
-  subsets: ['latin'],
+// Kept here and not fetched from Google while building: a build must not depend on another
+// site answering. Letters outside latin.woff2 come from source-code-pro/other-letters.css.
+export const sourceCodePro = localFont({
+  src: './source-code-pro/latin.woff2',
   fallback: ['Source Code Pro', 'Office Code Pro', 'Menlo', 'monospace'],
   variable: '--font-source-code-pro',
   display: 'swap',
-  weight: ['400', '500', '600', '700'],
+  weight: '200 900',
 })

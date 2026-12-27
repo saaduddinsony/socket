@@ -4,30 +4,18 @@ import { ChevronRight, Search } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { parseAsBoolean, useQueryState } from 'nuqs'
 import { useState } from 'react'
-import {
-  Card,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from 'ui'
+import { Card, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ui'
 import { TimestampInfo } from 'ui-patterns'
 import { Input } from 'ui-patterns/DataInputs/Input'
 import { PageContainer } from 'ui-patterns/PageContainer'
 import { PageSection, PageSectionContent, PageSectionTitle } from 'ui-patterns/PageSection'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
+import { BucketTypeUnavailable, isBucketTypeUnavailable } from '../BucketTypeUnavailable'
 import { EmptyBucketState } from '../EmptyBucketState'
 import { CreateBucketButton } from '../NewBucketButton'
 import { CreateAnalyticsBucketModal } from './CreateAnalyticsBucketModal'
 import AlertError from '@/components/ui/AlertError'
-import { AlphaNotice } from '@/components/ui/AlphaNotice'
-import { useProjectStorageConfigQuery } from '@/data/config/project-storage-config-query'
 import { useAnalyticsBucketsQuery } from '@/data/storage/analytics-buckets-query'
 import { createNavigationHandler } from '@/lib/navigation'
 
@@ -41,9 +29,6 @@ export const AnalyticsBuckets = () => {
     'new',
     parseAsBoolean.withDefault(false).withOptions({ history: 'push', clearOnDefault: true })
   )
-
-  const { data: config } = useProjectStorageConfigQuery({ projectRef: ref })
-  const maxAnalyticsBuckets = config?.features.icebergCatalog.maxCatalogs ?? 2
 
   const {
     data: buckets = [],
@@ -67,16 +52,14 @@ export const AnalyticsBuckets = () => {
       <PageContainer>
         <PageSection>
           <PageSectionContent className="flex flex-col gap-y-8">
-            <AlphaNotice
-              entity="Analytics buckets"
-              feedbackUrl="https://github.com/orgs/supabase/discussions/40116"
-            />
-
             {isLoadingBuckets && <GenericSkeletonLoader />}
 
-            {isErrorBuckets && (
-              <AlertError error={bucketsError} subject="Failed to retrieve analytics buckets" />
-            )}
+            {isErrorBuckets &&
+              (isBucketTypeUnavailable(bucketsError) ? (
+                <BucketTypeUnavailable />
+              ) : (
+                <AlertError error={bucketsError} subject="Failed to retrieve analytics buckets" />
+              ))}
 
             {isSuccessBuckets && (
               <>
@@ -87,22 +70,7 @@ export const AnalyticsBuckets = () => {
                   />
                 ) : (
                   <div className="flex flex-col gap-y-4">
-                    <div className="flex flex-row items-center gap-x-2">
-                      <PageSectionTitle>Buckets</PageSectionTitle>
-                      {analyticsBuckets.length > 0 && (
-                        <Tooltip>
-                          <TooltipTrigger>
-                            <span className="bg-surface-200 rounded-full px-2 py-1 leading-none text-xs text-foreground-lighter tracking-widest">
-                              {analyticsBuckets.length}/{maxAnalyticsBuckets}
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent side="bottom" className="w-72 text-center">
-                            Each project can only have up to {maxAnalyticsBuckets} buckets while
-                            analytics buckets are in alpha{' '}
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
-                    </div>
+                    <PageSectionTitle>Buckets</PageSectionTitle>
                     <div className="flex flex-grow flex-wrap justify-between gap-2 items-center">
                       <Input
                         size="tiny"
@@ -137,7 +105,7 @@ export const AnalyticsBuckets = () => {
                           <TableBody>
                             {analyticsBuckets.length === 0 && filterString.length > 0 && (
                               <TableRow className="[&>td]:hover:bg-inherit">
-                                <TableCell colSpan={3}>
+                                <TableCell colSpan={4}>
                                   <p className="text-sm text-foreground">No results found</p>
                                   <p className="text-sm text-foreground-light">
                                     Your search for "{filterString}" did not return any results

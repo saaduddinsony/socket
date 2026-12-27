@@ -92,6 +92,26 @@ export function networking(network, name) {
 }
 
 /**
+ * What a database needs before Storage starts on it, run as supabase_admin. Vector and
+ * analytics buckets keep their tables in schemas of their own, and Storage's background jobs
+ * (clean-up rules) make one for their list, which needs the first statement: without it a
+ * Storage with those jobs on stops again and again. So whatever creates or replaces a
+ * project's Storage container runs prepareForStorage() before it. Every statement can run
+ * again, and a failure of one must never keep Storage from starting. The service storage-prepare in docker-compose.yml runs
+ * the same statements for the default project.
+ */
+export const STORAGE_PREPARE_SQL = [
+  "DO 'BEGIN EXECUTE format(''GRANT CREATE ON DATABASE %I TO supabase_storage_admin'', current_database()); END'",
+  'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions',
+  'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin',
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin',
+  'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin',
+]
+
+/** Where Storage finds the catalog of analytics buckets, in a volume all projects share. */
+const CATALOG_FOLDER = '/opt/socket'
+
+/**
  * @param {object} input
  * @param {string} input.ref
  * @param {{db: object, auth: object, rest: object, storage: object}} input.base  `docker inspect` of the default containers
@@ -202,11 +222,22 @@ export function buildProjectContainers({
   // project never inherits the default project's secret from the copied settings.
   storageEnv.set('AUTH_JWT_SECRET', jwtSecret)
   storageEnv.set('DATABASE_URL', dbUrl('supabase_storage_admin'))
+  // Vector buckets live in the project's own database. Never the default project's: without
+  // an address of its own the feature is left out.
+  const vectorUrl = storageEnv.get('VECTOR_DATABASE_URL')
+  if (vectorUrl) {
+    const options = vectorUrl.includes('?') ? vectorUrl.slice(vectorUrl.indexOf('?')) : ''
+    storageEnv.set('VECTOR_DATABASE_URL', dbUrl('supabase_storage_admin') + options)
+  }
   // The image resizer reads the default project's files only
   storageEnv.set('ENABLE_IMAGE_TRANSFORMATION', 'false')
   const storagePath = storageEnv.get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
+  const catalog = (base.storage.Mounts || []).find((mount) => mount.Destination === CATALOG_FOLDER)
   const storage = common('storage', base.storage, storageEnv, {
-    Binds: [`${names.storageData}:${storagePath}`],
+    Binds: [
+      `${names.storageData}:${storagePath}`,
+      ...(catalog?.Name ? [`${catalog.Name}:${CATALOG_FOLDER}:ro`] : []),
+    ],
   })
 
   return [db, auth, rest, storage]
@@ -291,4 +322,59 @@ export function assertRestartableService(name) {
     throw new Error(`Only these services can be started again: ${RESTARTABLE_SERVICES.join(', ')}`)
   }
   return name
+}
+
+/** What a request may ask the helper to do with Storage's files. */
+export const STORAGE_MOVE_STARTS = ['check', 'move', 'clear']
+
+/**
+ * The container that works on Storage's files: Storage's own image, volumes, network and
+ * database access, with the program storage-move.mjs instead of the service.
+ * @param {object} storage  `docker inspect` of the Storage container
+ * @param {string} program  the text of storage-move.mjs
+ * @param {string} pass     what to do, see storage-move.mjs
+ * @param {string} network  the network with the database and a way out, for the S3 service
+ */
+export function buildStorageMoveContainer({ storage, program, pass, network }) {
+  const mounts = storage.Mounts ?? []
+  const config = mounts.find((mount) => mount.Destination === '/etc/socket-config')
+  if (!config) {
+    throw new Error(
+      'This server cannot move files yet. Update docker-compose.yml to the current release and run docker compose up -d.'
+    )
+  }
+  return {
+    Image: storage.Image,
+    WorkingDir: storage.Config.WorkingDir || '/app',
+    Entrypoint: ['node'],
+    Cmd: ['--input-type=module', '-e', program],
+    Env: [
+      // Without NODE_OPTIONS: those are for the service
+      ...(storage.Config.Env ?? []).filter((line) => !line.startsWith('NODE_OPTIONS=')),
+      'SOCKET_CONFIG_DIR=/etc/socket-config',
+      `SOCKET_STORAGE_PASS=${pass}`,
+    ],
+    Labels: { 'socket.storage-move': pass },
+    HostConfig: {
+      Binds: mounts.map((mount) => `${mount.Name ?? mount.Source}:${mount.Destination}`),
+      NetworkMode: network,
+      RestartPolicy: { Name: 'no' },
+      SecurityOpt: ['no-new-privileges:true'],
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '1m', 'max-file': '1' } },
+    },
+  }
+}
+
+/** The last thing the program said, from the container's log. */
+export function readMoveLog(log) {
+  const lines = log.split('\n').reverse()
+  for (const line of lines) {
+    if (!line.startsWith('{')) continue
+    try {
+      return JSON.parse(line)
+    } catch {
+      // cut off, or not from the program
+    }
+  }
+  return null
 }

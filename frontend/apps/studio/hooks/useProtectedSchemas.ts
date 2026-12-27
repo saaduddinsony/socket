@@ -17,6 +17,8 @@ import { useFDWsQuery } from '@/data/fdw/fdws-query'
  * A list of system schemas that users should not interact with
  */
 export const INTERNAL_SCHEMAS = [
+  '_socket_guard',
+  '_socket_metadata',
   'auth',
   'cron',
   'etl',
@@ -25,11 +27,14 @@ export const INTERNAL_SCHEMAS = [
   'net',
   'pgsodium',
   'pgsodium_masks',
+  'pgboss_v12',
   'pgbouncer',
   'pgtle',
   'pgmq',
   'realtime',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'supabase_functions',
   'supabase_migrations',
   'vault',

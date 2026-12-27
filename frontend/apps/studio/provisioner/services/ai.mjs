@@ -41,7 +41,8 @@ function serviceEnv(ctx, source) {
   const key = encryptionKey(ctx)
   const env = envToMap(source.Config.Env)
   const queue = `redis://:${queuePassword(ctx)}@${ctx.resource('ai-redis')}:6379/0`
-  env.set('DATABASE_URL', ctx.dbUrl('supabase_admin'))
+  // The owner of the project, as for the first project: no superuser
+  env.set('DATABASE_URL', ctx.dbUrl('postgres'))
   env.set('JWT_SECRET', ctx.secrets.jwtSecret)
   env.set('SERVICE_ROLE_KEY', ctx.secrets.serviceKey)
   // Files go through the gateway with this project's key, so they land in its storage
@@ -115,7 +116,7 @@ export default {
         '-p',
         String(ctx.dbPort),
         '-U',
-        'supabase_admin',
+        'postgres',
         '-d',
         ctx.dbName,
       ]
