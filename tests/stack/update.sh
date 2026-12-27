@@ -9,7 +9,8 @@
 # The "release" is this checkout under the number 99.0.0, served from this machine, with
 # the Studio image that already runs under that tag. Nothing is downloaded from GitHub.
 # SOCKET_RELEASE_SOURCE=<folder> builds the release from another checkout instead, to
-# update an install of an older version to the files of a newer one.
+# update an install of an older version to the files of a newer one, and SOCKET_RELEASE_IMAGE=
+# <image> names the Studio image of that newer one.
 # It replaces docker-compose.yml in place, so it is for a throwaway install only.
 # NEVER run it on a server that holds real data.
 set -euo pipefail
@@ -58,7 +59,7 @@ step "Machine: $(uname -m)"
 
 step "Build release $version from this checkout and serve it from this machine"
 image=$(docker inspect -f '{{.Config.Image}}' default-studio)
-docker tag "$image" "${image%:*}:$version"
+docker tag "${SOCKET_RELEASE_IMAGE:-$image}" "${image%:*}:$version"
 python3 "$source/.github/scripts/build-release-bundle.py" "$version" "$work/v$version" \
   --url "https://github.com/saaduddinsony/socket/releases/tag/v$version" >/dev/null
 mkdir -p "$work/latest"
