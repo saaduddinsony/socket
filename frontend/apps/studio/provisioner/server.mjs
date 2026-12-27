@@ -1042,6 +1042,8 @@ async function route(request) {
       if (error instanceof HttpError || error instanceof DockerError) throw error
       throw new HttpError(400, error.message)
     }
+  }
+
   if (method === 'GET' && url.pathname === '/services') {
     const { base } = await baseStack()
     return [200, { services: describeServices(base) }]
