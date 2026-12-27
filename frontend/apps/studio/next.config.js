@@ -460,15 +460,18 @@ const nextConfig = {
           },
           {
             key: 'X-Content-Type-Options',
-            value: 'no-sniff',
+            value: 'nosniff',
           },
-          {
-            key: 'Strict-Transport-Security',
-            value:
-              process.env.NEXT_PUBLIC_IS_PLATFORM === 'true' && process.env.VERCEL === '1'
-                ? 'max-age=31536000; includeSubDomains; preload'
-                : '',
-          },
+          // Only where the build knows it is served over HTTPS. A self-hosted server may
+          // run on plain HTTP, and an empty header is not valid, so it is left out there.
+          ...(process.env.NEXT_PUBLIC_IS_PLATFORM === 'true' && process.env.VERCEL === '1'
+            ? [
+                {
+                  key: 'Strict-Transport-Security',
+                  value: 'max-age=31536000; includeSubDomains; preload',
+                },
+              ]
+            : []),
           {
             key: 'Content-Security-Policy',
             value:
