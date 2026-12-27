@@ -8,6 +8,7 @@ import {
   forgetRetired,
   goBack,
   keyList,
+  keyListForAuth,
   newSigningKey,
   plainSecret,
   prepare,
@@ -135,7 +136,7 @@ describe('undo', () => {
 describe('what services are given', () => {
   it('marks the key that signs, for Auth', () => {
     const uses = (signing: typeof prepared) =>
-      keyList(signing, { signs: true }).map((key) => [key.kid, key.key_ops])
+      keyListForAuth(signing).map((key) => [key.kid, key.key_ops])
     expect(uses(prepared)).toEqual([
       [first.kid, ['sign', 'verify']],
       [next.kid, ['verify']],

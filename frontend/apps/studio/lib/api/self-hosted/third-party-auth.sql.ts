@@ -9,8 +9,14 @@
  *   it from its role's settings, which every login can read: read-only SQL is off for a
  *   project with providers, see read-only-access.ts.
  * - `check_request()`: runs before every data API request. A token signed with the
- *   project's own secret passes untouched. Any other token must name a listed provider,
- *   and is then treated as a signed-in user whatever role it asks for.
+ *   project's own secret, or with a key pair of the project, passes untouched. Any other token
+ *   must name a listed provider, and is then treated as a signed-in user whatever role it asks
+ *   for.
+ *
+ * A token of the project's own key pair (signing/pairs.ts) is known by the name of the key,
+ * from `own_key_names`. So no provider may have a key that such a token could be checked with:
+ * `apply_keys()` leaves out a provider's key with one of these names, and gives a name to a key
+ * that has none, because that one could be tried for every token.
  */
 export const THIRD_PARTY_AUTH_SETUP = /* SQL */ `
 create schema if not exists _socket_auth;
@@ -26,10 +32,13 @@ create table if not exists _socket_auth.third_party_issuers (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists _socket_auth.own_key_names (name text primary key);
+
 revoke all on schema _socket_auth from public;
 revoke all on all tables in schema _socket_auth from public, anon, authenticated;
 grant usage on schema _socket_auth to anon, authenticated, service_role;
 grant select (issuer) on _socket_auth.third_party_issuers to anon, authenticated, service_role;
+grant select on _socket_auth.own_key_names to anon, authenticated, service_role;
 
 create or replace function _socket_auth.check_request() returns void
 language plpgsql
@@ -38,6 +47,7 @@ as $fn$
 declare
   bearer text := current_setting('request.headers', true)::json ->> 'authorization';
   head text;
+  header jsonb;
   claims jsonb;
 begin
   if bearer is null or bearer !~* '^bearer +[A-Za-z0-9_-]+\\.' then
@@ -45,7 +55,10 @@ begin
   end if;
   head := translate(split_part(regexp_replace(bearer, '^bearer +', '', 'i'), '.', 1), '-_', '+/');
   head := rpad(head, (length(head) + 3) / 4 * 4, '=');
-  if convert_from(decode(head, 'base64'), 'utf8')::jsonb ->> 'alg' = 'HS256' then
+  header := convert_from(decode(head, 'base64'), 'utf8')::jsonb;
+  if header ->> 'alg' = 'HS256' or exists (
+    select 1 from _socket_auth.own_key_names where name = header ->> 'kid'
+  ) then
     return;
   end if;
 
@@ -72,13 +85,25 @@ security definer
 set search_path = ''
 as $fn$
 declare
+  own_names text[];
   provider_keys jsonb;
   wanted text;
   current_keys text;
   current_check text;
 begin
-  select jsonb_agg(key) into provider_keys
-  from _socket_auth.third_party_issuers, jsonb_array_elements(jwks -> 'keys') as key;
+  select coalesce(array_agg(key ->> 'kid'), '{}') into own_names
+  from jsonb_array_elements(coalesce(own_keys, '[]')) as key
+  where key ->> 'kty' = 'EC' and key ->> 'kid' <> '';
+
+  select jsonb_agg(
+    case
+      when own_names = '{}' or coalesce(item.key ->> 'kid', '') <> '' then item.key
+      else item.key || jsonb_build_object('kid', 'provider-' || issuer.id || '-' || item.number)
+    end
+  ) into provider_keys
+  from _socket_auth.third_party_issuers issuer,
+    jsonb_array_elements(issuer.jwks -> 'keys') with ordinality as item (key, number)
+  where not coalesce(item.key ->> 'kid', '') = any (own_names);
 
   select
     max(substring(setting from '^pgrst\\.jwt_secret=(.*)$')),
@@ -104,6 +129,9 @@ begin
   end if;
 
   wanted := jsonb_build_object('keys', own_keys || provider_keys)::text;
+
+  delete from _socket_auth.own_key_names where name <> all (own_names);
+  insert into _socket_auth.own_key_names select unnest(own_names) on conflict do nothing;
 
   if current_keys is not distinct from wanted
     and current_check is not distinct from '_socket_auth.check_request' then

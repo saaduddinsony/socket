@@ -692,6 +692,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 
 - **0.27.2 (role visibility)**: a Read-only member (and a Developer on the first project) now sees saved queries by name only, running queries and database webhooks without their text, address and headers, and cannot search the logs chart.
 
+- **Sign-in tokens (ID tokens)**: `claude/id-tokens`, on top of pull request 70 (signing). A project can sign user tokens with an ES256 key pair beside the secret; every service checks it (alg from the key), Auth issues OpenID ID tokens, and a third-party provider cannot use the project\'s own key name. Its own pull request; depends on 70. Needs a new socket-ai image (ai/ changed).
+
 ### Phase 1 — Build & Deploy Hygiene
 - Ensure HEAD (`f83aa72`) and subsequent commits are built and published into `ghcr.io/saaduddinsony/powabase-studio:latest` via `build-studio.yml` or local/host builds.
 - Keep `pytest tests/` passing across all 8 test files.

@@ -61,3 +61,29 @@ days. After that they are erased.
 
 The keys are sealed with a key of the server in `signing.json`, next to the backups, with a copy in
 Socket's own database for the backups. Each step is in the audit log, without the keys.
+
+## Sign-in tokens (a key pair)
+
+By default a project signs the tokens of its users with its secret, which only the project's own
+services hold. Switch on **sign-in tokens** and the project also signs them with a public and
+private key pair (ES256). Another server can then check a user's token with the public address,
+without any secret of yours, and apps that use your project as their login receive the ID tokens of
+OpenID Connect. The `anon` and `service_role` keys go on being signed with the secret.
+
+**Settings > JWT Keys > Sign-in tokens**, for owners and administrators.
+
+| Action | What signs the tokens of users | What is accepted |
+|---|---|---|
+| On | the key pair | the key pair and the secret |
+| Off | the secret again | the secret, and the key pair for 7 days |
+| End | the secret | the secret only |
+
+Pressed **On** the first time, every service of the project first learns the public key, and only
+then does Auth sign with it, so no one is signed out. Pressed again, it starts a new pair and keeps
+the old one accepted for 7 days, the longest a sign-in token lives. **Off** returns to the secret,
+and the public key stays accepted for 7 days so tokens already out keep working. **End** stops the
+earlier pairs at once; use it if a private key may have got out, and people with such a token sign
+in again. **Undo** goes one step back, as for the secret.
+
+The public key is at **`/auth/v1/.well-known/jwks.json`**. Hand that address to another server; it
+needs nothing else. A project that never switches this on is unchanged.
