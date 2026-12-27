@@ -130,8 +130,40 @@ if [ "$(env_value SOCKET_COPY_KEEP_MB)" = 64 ]; then
   echo "given up at the limit, the database and the other copy went on, and it was made anew"
 fi
 
+echo "-- what a project on a joined server has, and what it says it has not"
+storage() { # method, path, json: with the project's own key
+  curl -sS -m 30 -X "$1" "$base/projects/$ref/storage/v1$2" -H "apikey: $key" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d "$3"
+}
+storage POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
+storage POST /vector/CreateIndex '{"vectorBucketName":"embeddings","indexName":"docs","dataType":"float32","dimension":3,"distanceMetric":"cosine"}' >/dev/null
+storage POST /vector/PutVectors '{"vectorBucketName":"embeddings","indexName":"docs","vectors":[{"key":"near","data":{"float32":[1,0,0]}},{"key":"far","data":{"float32":[0,1,0]}}]}' >/dev/null
+found=$(storage POST /vector/QueryVectors '{"vectorBucketName":"embeddings","indexName":"docs","queryVector":{"float32":[1,0.1,0]},"topK":1}')
+[[ $found == *'"near"'* && $found != *'"far"'* ]] || fail "a vector bucket on a joined server answered: $found"
+answer=$(studio GET "/api/platform/projects/$ref/services")
+[ "$(body_of "$answer" | json "(d['onJoinedServer'], any(s['available'] or s['enabled'] for s in d['services']), d['outdated'])")" = "(True, False, [])" ] ||
+  fail "the services answered $(body_of "$answer")"
+answer=$(studio PATCH "/api/platform/projects/$ref/services" '{"services":{"realtime":true}}')
+[[ $(status_of "$answer") = 409 && $(body_of "$answer") == *"another server"* ]] || fail "switching Realtime on answered $(status_of "$answer"): $(body_of "$answer")"
+echo "vectors found; Realtime and the other services are refused with the reason"
+
 echo "-- the backup of that project, with its file, becomes a new project here"
-listed=$(body_of "$(studio GET "/api/platform/database/$ref/backups")")
+versions=/api/platform/storage/$ref/buckets/files
+[ "$(status_of "$(studio PATCH "$versions/versions" '{"on":true}')")" = 200 ] || fail "turning on old versions failed"
+curl -sS -f -o /dev/null -X PUT "$base/projects/$ref/storage/v1/object/files/folder/file.bin" -H "apikey: $key" -H "Authorization: Bearer $key" \
+  -H 'Content-Type: application/octet-stream' --data-binary 'replaced' || fail "replacing the file failed"
+before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "d['socket']['backups'][0]['name']")
+for attempt in $(seq 30); do
+  answer=$(studio POST "/api/platform/database/$ref/backups")
+  [ "$(status_of "$answer")" = 409 ] || break
+  sleep 2
+done
+case $(status_of "$answer") in 2*) ;; *) fail "starting a backup answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
+for attempt in $(seq 40); do
+  listed=$(body_of "$(studio GET "/api/platform/database/$ref/backups")")
+  [ "$(json "d['socket']['backups'][0]['name'] != '$before' and not d['socket']['running']" <<<"$listed")" = True ] && break
+  [ "$attempt" -lt 40 ] || fail "no second backup: $(json "d['socket']['lastError']" <<<"$listed")"
+  sleep 3
+done
 name=$(json "d['socket']['backups'][0]['name']" <<<"$listed")
 answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$name\",\"confirm\":\"$ref\"}")
 case $(status_of "$answer") in 4*) ;; *) fail "restoring in place on a joined server answered $(status_of "$answer")" ;; esac
@@ -151,9 +183,13 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "the file or the row did not come along (file: $code)"
   sleep 3
 done
-cmp "$SOCKET_WORK/home.bin" "$SOCKET_WORK/file.bin" || fail "the file differs after the restore"
+[ "$(cat "$SOCKET_WORK/home.bin")" = replaced ] || fail "the file differs after the restore"
+versions=/api/platform/storage/$home/buckets/files/objects/versions
+old=$(body_of "$(studio GET "$versions?path=folder/file.bin")" | json "next(v['versionId'] for v in d['versions'] if not v['current'])")
+code=$(curl -sS -b "$SOCKET_JAR" -o "$SOCKET_WORK/old.bin" -w '%{http_code}' "$base$versions/download?path=folder/file.bin&versionId=$old")
+[ "$code" = 200 ] && cmp "$SOCKET_WORK/old.bin" "$SOCKET_WORK/file.bin" || fail "the old version of the file differs after the restore ($code)"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$home")")" = 200 ] || fail "deleting the new project failed"
-echo "row and 5 MB file are the same"
+echo "row, file and its old version of 5 MB are the same"
 
 echo "-- the pooler of a project on a joined server"
 answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{}}')

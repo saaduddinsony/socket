@@ -1674,7 +1674,7 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
     if (remoteServerOf(project)) return false
     throw error
   }
-  if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}`)
+  if (remoteServerOf(project)) await callProvisioner('DELETE', `/relays/${ref}?data=delete`)
   await executeQuery({
     query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
     parameters: [ref],
