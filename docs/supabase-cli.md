@@ -107,6 +107,8 @@ supabase functions deploy hello --project-ref <ID from the list> --use-api
 supabase secrets set STRIPE_KEY=... --project-ref <ID from the list>
 ```
 
+This was tested with version 3.8 of the CLI, which also takes `--remote=<ID>` for the project.
+
 `--use-api` sends the files as they are. Without it the CLI may build a bundle for Supabase's
 own servers first, which Socket refuses with this advice. Files your function imports from
 beside its folder, such as `_shared/`, come along, and so do `deno.json` and `import_map.json`.
