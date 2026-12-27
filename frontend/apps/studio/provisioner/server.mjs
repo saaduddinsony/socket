@@ -356,6 +356,7 @@ async function refreshPoolers() {
 let appliedHash = null
 
 async function syncGateway(projects, defaults = {}) {
+  tellLogCollector(projects)
   const first = projects[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
   const plain = !first && !defaultKeys.length && defaults.legacy !== false
@@ -756,6 +757,19 @@ export function startProvisioner({
   return server
 }
 
+let collector = null
+let projectAliases = null
+
+/** The log collector files the gateway's lines by project, and addresses carry the IDs people see. */
+function tellLogCollector(projects) {
+  const next = projects.flatMap((project) =>
+    (Array.isArray(project?.aliases) ? project.aliases : []).map((alias) => [alias, project.ref])
+  )
+  if (JSON.stringify(next) === JSON.stringify(projectAliases)) return
+  projectAliases = next
+  if (collector?.connected) collector.send({ aliases: next })
+}
+
 /**
  * The log collector reads container output, which needs Docker. It runs here, as a child
  * with a memory cap, so that no other service needs access to Docker and a fault in it
@@ -769,6 +783,8 @@ export function startLogCollector() {
       execArgv: ['--max-old-space-size=96'],
       stdio: 'inherit',
     })
+    collector = child
+    if (projectAliases) child.send({ aliases: projectAliases })
     child.on('exit', () => setTimeout(start, 10_000))
   }
   start()
