@@ -87,7 +87,7 @@ export const ThirdPartyAuthForm = () => {
                 </InlineLink>
               </>
             ) : (
-              'Accept the sign-in tokens of another auth provider on the data API of this project. A user signed in there counts as a signed-in user here, and your row level security policies can read the token with auth.jwt(). Storage and Realtime do not accept these tokens yet.'
+              'Accept the sign-in tokens of another auth provider on the data API of this project. A user signed in there counts as a signed-in user here, and your row level security policies can read the token with auth.jwt(). Storage and Realtime do not accept these tokens yet, and access tokens and connected apps cannot run read-only SQL on a project with a provider.'
             )}
           </PageSectionDescription>
         </PageSectionSummary>

@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   applyAndTrackMigrations: vi.fn(),
 }))
 
+vi.mock('../read-only-access', () => ({
+  assertReadOnlyAccess: vi.fn(async () => {}),
+  ReadOnlyAccessError: class extends Error {},
+}))
 vi.mock('../access-tokens', async (original) => ({
   ...(await original<typeof import('../access-tokens')>()),
   verifyAccessToken: mocks.verifyAccessToken,

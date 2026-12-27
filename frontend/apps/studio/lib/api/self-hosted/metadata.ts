@@ -34,6 +34,7 @@ import { invalidateDirectory } from './team/directory-cache'
 import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
 import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
 import {
   databaseMark,
   ensureServerKeys,
@@ -1995,6 +1996,19 @@ export async function refreshProjectThirdPartyKeys(): Promise<void> {
       (error) =>
         console.error(`Could not refresh the provider keys of project ${project.ref}:`, error)
     )
+  }
+}
+
+/** Gets every running project ready for tokens and apps that may only read. */
+export async function prepareReadOnlyAccessOfProjects(): Promise<void> {
+  await prepareDefaultProject()
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY') continue
+    await runWithProjectStack(stackOfProject(project), () =>
+      prepareReadOnlyAccessInBackground(project.ref)
+    ).catch((error) => console.error(`Could not prepare project ${project.ref}:`, error))
   }
 }
 

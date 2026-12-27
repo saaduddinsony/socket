@@ -76,6 +76,11 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/sign-in.sh
 
+      - name: Read everything a read-only login can see
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/read-only.sh
+
       # The same steps as the Update button, with this checkout as the release
       - name: Install an update from the dashboard
         env:
