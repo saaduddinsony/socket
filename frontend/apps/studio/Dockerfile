@@ -176,7 +176,7 @@ COPY --from=wal-g /out ./wal-g
 # named volume mounted here then inherits that ownership on first mount (a fresh
 # volume would otherwise be root-owned → EACCES / 500 on the first save).
 # The same goes for the backups and the Auth settings.
-RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config /app/cluster-data /app/cluster-token
+RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config /app/project-keys /app/cluster-data /app/cluster-token
 
 # The pooler keeps its certificate here, in a volume of its own (same ownership rule as above).
 RUN mkdir -p /var/lib/socket-pooler && chown nextjs:nodejs /var/lib/socket-pooler

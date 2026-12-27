@@ -272,6 +272,18 @@ async function prepareServerKeys() {
 const deriveKey = (key: ServerKey, use: 'seal' | 'sign') =>
   crypto.createHmac('sha256', Buffer.from(key.key, 'base64url')).update(use).digest()
 
+/**
+ * A key for something else than records, made from this server's own one. Undefined on a server
+ * that has no place for it.
+ */
+export function keyFor(use: string): Buffer | undefined {
+  const key = keyFile()?.keys[0]
+  return (
+    key &&
+    crypto.createHmac('sha256', Buffer.from(key.key, 'base64url')).update(`for:${use}`).digest()
+  )
+}
+
 export const isSealedRecord = (value: unknown): value is string =>
   typeof value === 'string' && value.startsWith(SEALED)
 

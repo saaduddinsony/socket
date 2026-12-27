@@ -32,6 +32,8 @@ import {
   stackOfProject,
 } from './project-stack'
 import { executeQuery } from './query'
+import { type Signing, signingForHelper } from './signing/state'
+import { readSigning } from './signing/store'
 
 export type CopyRecord = {
   id: string
@@ -371,13 +373,29 @@ export const allCopies = async () => (await readList()).copies
 function atCopy<T = any>(
   copy: Pick<CopyRecord, 'id' | 'server'>,
   method: 'GET' | 'POST' | 'DELETE',
-  action = ''
+  action = '',
+  body?: unknown
 ): Promise<T> {
   if (copy.server === MAIN_SERVER_ID)
-    return callProvisioner<T>(method, `/copies/${copy.id}${action}`)
-  return callCluster<T>(method, `/servers/${copy.server}/projects/${copy.id}${action}`, undefined, {
+    return callProvisioner<T>(method, `/copies/${copy.id}${action}`, body)
+  return callCluster<T>(method, `/servers/${copy.server}/projects/${copy.id}${action}`, body, {
     timeoutMs: 60_000,
   })
+}
+
+/**
+ * Tells the Data API of every read copy of a project which keys to accept. A copy that cannot
+ * be reached now must not keep the old ones for good, so that is an error.
+ */
+export async function giveCopiesKeys(stack: ProjectStack, signing: Signing): Promise<void> {
+  if (!process.env.SOCKET_CLUSTER_URL) return
+  for (const copy of (await readList()).copies) {
+    if (copy.ref !== stack.ref || copy.lost) continue
+    await atCopy(copy, 'POST', '/signing', {
+      signing: signingForHelper(signing),
+      jwtSecret: stack.jwtSecret,
+    })
+  }
 }
 
 async function sql<T>(query: string): Promise<T[]> {
@@ -749,8 +767,10 @@ async function copyRequest(copy: CopyRecord, { project, stack }: Target, passwor
     dbImage,
     secrets: {
       password,
-      ...(copy.ref === 'default' ? {} : { dbPassword: stack.postgresPassword, jwtSecret: stack.jwtSecret }),
+      jwtSecret: stack.jwtSecret,
+      ...(copy.ref === 'default' ? {} : { dbPassword: stack.postgresPassword }),
     },
+    signing: signingForHelper(readSigning(copy.ref)),
   }
 }
 

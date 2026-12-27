@@ -141,6 +141,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/billing/addons', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/connection', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/databases', 'D', 'A'],
+  ['project', '/api/platform/projects/[ref]/signing-keys', 'A', 'A'],
+  ['project', '/api/platform/projects/[ref]/signing-keys/newest', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/config', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/config/[...]', 'D', 'A'],
   // A short-lived key the dashboard asks for to upload files and the like

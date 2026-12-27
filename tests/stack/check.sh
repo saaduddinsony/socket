@@ -1442,6 +1442,18 @@ grep -q "^API_EXTERNAL_URL=.*/projects/$internal\"$" <<<"$given" ||
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
 
+step "Its signing secret is replaced over the link, also for its read copy"
+SOCKET_URL=$base "$(dirname "$0")/signing-secret.sh" "$ref" "$internal" joined
+old_key=$key
+key=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+on_copy() { curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$base/projects/$(cat "$work/copy-left")/rest/v1/notes?select=body" || true; }
+for attempt in $(seq 20); do
+  answers="$(on_copy "$key") $(on_copy "$old_key")"
+  [ "$answers" = "200 401" ] && break
+  [ "$attempt" -lt 20 ] || fail "the read copy answers the new and the old key with $answers"
+  sleep 3
+done
+
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")
 [ "$(status_of "$answer")" = 409 ] || fail "removing a server that runs a project answered $(status_of "$answer")"

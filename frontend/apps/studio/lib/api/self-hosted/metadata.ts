@@ -54,6 +54,9 @@ import {
   storeSecret,
 } from './server-keys'
 import { writeServiceFile } from './service-config'
+import { acceptedKeys, signingForHelper } from './signing/state'
+import { AUTH_KEYS_FILE } from './signing/files'
+import { dropSigning, readSigning } from './signing/store'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
@@ -980,8 +983,36 @@ async function secretsOfContainers(
   }
 }
 
-/** A row as the database returned it, with its secrets opened. */
+/** The keys the default project works with, under the names of a project's row. */
+function defaultKeys() {
+  const { jwtSecret, anonKey, serviceKey } = defaultStack()
+  return {
+    jwt_secret: jwtSecret || undefined,
+    anon_key: anonKey || undefined,
+    service_role_key: serviceKey || undefined,
+  }
+}
+
+/**
+ * A row as the database returned it, with its secrets opened. The keys are the ones in use:
+ * once a project's signing secret was replaced, those of the row are only what its containers
+ * were made with. See signing/state.ts.
+ */
 async function openProjectRow(
+  row: SocketProject
+): Promise<{ project: SocketProject; readable: boolean }> {
+  const { project, readable } = await openStoredRow(row)
+  // A project of the old kind is a part of the default one and uses its keys
+  const current = readSigning(row.stack_kind === 'stack' ? row.ref : 'default')?.current
+  if (current && readable) {
+    project.jwt_secret = current.secret
+    project.anon_key = current.anonKey
+    project.service_role_key = current.serviceKey
+  }
+  return { project, readable }
+}
+
+async function openStoredRow(
   row: SocketProject
 ): Promise<{ project: SocketProject; readable: boolean }> {
   const project = { ...row }
@@ -997,9 +1028,7 @@ async function openProjectRow(
   if (readable || row.stack_kind !== 'stack') {
     if (!readable) {
       // A project of the old kind is a schema of the default database and uses its keys
-      project.jwt_secret = process.env.AUTH_JWT_SECRET
-      project.anon_key = process.env.SUPABASE_ANON_KEY
-      project.service_role_key = process.env.SUPABASE_SERVICE_KEY
+      Object.assign(project, defaultKeys())
     }
     return { project, readable: true }
   }
@@ -1093,8 +1122,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
         status: 'ACTIVE_HEALTHY',
         region: 'local',
         db_schema: 'public',
-        anon_key: process.env.SUPABASE_ANON_KEY,
-        service_role_key: process.env.SUPABASE_SERVICE_KEY,
+        ...defaultKeys(),
         inserted_at: new Date().toISOString(),
       },
     ]
@@ -1130,9 +1158,7 @@ export async function getSocketProjectByRef(
         status: 'ACTIVE_HEALTHY',
         region: 'local',
         db_schema: 'public',
-        anon_key: process.env.SUPABASE_ANON_KEY,
-        service_role_key: process.env.SUPABASE_SERVICE_KEY,
-        jwt_secret: process.env.AUTH_JWT_SECRET,
+        ...defaultKeys(),
         inserted_at: new Date().toISOString(),
       }
     }
@@ -1144,14 +1170,12 @@ export async function getSocketProjectByRef(
 
   // The default project is the stack itself, so its keys are the ones Kong, Auth and PostgREST were
   // started with. Never generate keys for it: the gateway would reject them. Rows written by older
-  // versions can hold such generated keys, so the environment always wins.
+  // versions can hold such generated keys, so what the stack runs with always wins.
   if (project.ref === 'default') {
     return {
       ...project,
       db_schema: project.db_schema || 'public',
-      anon_key: process.env.SUPABASE_ANON_KEY,
-      service_role_key: process.env.SUPABASE_SERVICE_KEY,
-      jwt_secret: process.env.AUTH_JWT_SECRET,
+      ...defaultKeys(),
     }
   }
 
@@ -1394,9 +1418,9 @@ const pushedAuthConfig = new Map<string, string>()
 export async function pushRemoteAuthConfig(ref: string, serverId: string): Promise<void> {
   const dir = projectAuthConfigDir(ref)
   if (!dir) return
-  // One file there, in the order that the Auth service reads the two files here
+  // One file there, in the order that the Auth service reads the files here
   const parts = await Promise.all(
-    ['40-address.env', '50-studio.env'].map((name) =>
+    ['40-address.env', '50-studio.env', AUTH_KEYS_FILE].map((name) =>
       fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
     )
   )
@@ -1664,6 +1688,8 @@ export function statusFromHelper(current: string, helper: HelperStatus): string 
     (container) => container!.state === 'running' && (container!.health ?? 'healthy') === 'healthy'
   )
   if (ready) return 'ACTIVE_HEALTHY'
+  // New keys or services start containers again, one after the other
+  if (helper.serviceJob?.state === 'running') return current
   return current === 'COMING_UP' || current === 'RESTORING' ? current : 'UNKNOWN'
 }
 
@@ -1708,21 +1734,40 @@ function syncGateway(projects: SocketProject[]): Promise<void> {
   gatewayTurn = mine.catch(() => {})
   return mine
 }
+
+/** While a project's signing secret is being replaced, the gateway accepts two pairs of keys. */
+function otherKeysForGateway(ref: string) {
+  const signing = readSigning(ref)
+  if (!signing?.other) return {}
+  const { kid, anonKey, serviceKey } = signing.other
+  return {
+    other: { kid, anon: anonKey, service: serviceKey },
+    newest: acceptedKeys(signing).at(-1)!.kid,
+  }
+}
+
 async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
+  const first = readSigning('default')?.current
   writeServiceFile('kong', {
     SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+    ...(first ? { SUPABASE_ANON_KEY: first.anonKey, SUPABASE_SERVICE_KEY: first.serviceKey } : {}),
   })
   await callProvisioner('POST', '/gateway', {
-    default: defaults,
+    default: {
+      ...defaults,
+      ...(first ? { signing: { anonKey: first.anonKey, serviceKey: first.serviceKey } } : {}),
+      ...otherKeysForGateway('default'),
+    },
     projects: projects
       .filter((project) => !project.removed_at)
       .map((project) => ({
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        ...otherKeysForGateway(project.ref),
         legacy: keys.get(project.ref)?.legacy ?? true,
         keys: keys.get(project.ref)?.keys ?? [],
         // The project ID and the ones before it: other addresses of the same services
@@ -1796,6 +1841,7 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   const forget = {
     functions: () => deleteFunctionsOf(ref),
     settings: () => deleteProjectSettingsOf(ref),
+    'signing keys': async () => dropSigning(ref),
     reports: () => deleteSavedContentOf(ref),
     'MySQL connections': async () => {
       const { error } = await executeQuery({
@@ -1950,7 +1996,8 @@ export async function copyServiceSecrets(from: string, to: string): Promise<void
 
 /** The public key in a project's row, for a query that reads the row itself */
 export const openAnonKey = (ref: string, stored: string | null | undefined) =>
-  stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined
+  readSigning(ref)?.current.anonKey ??
+  (stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined)
 
 /**
  * The secrets the services of a project need beside the project's own, made the first time
@@ -1980,17 +2027,33 @@ async function serviceSecretsFor(
   return secrets
 }
 
-function helperInput(project: SocketProject, services: Record<string, boolean>) {
+async function helperInput(project: SocketProject, services: Record<string, boolean>) {
+  const first = await firstKeysOf(project.ref)
   return {
     apiExternalUrl: defaultStack().publicUrl,
+    // What its containers were made with, which never changes
     secrets: {
-      jwtSecret: project.jwt_secret,
-      anonKey: project.anon_key,
-      serviceKey: project.service_role_key,
+      jwtSecret: first.jwt_secret,
+      anonKey: first.anon_key,
+      serviceKey: first.service_role_key,
       dbPassword: project.db_password,
     },
+    signing: signingForHelper(readSigning(project.ref)),
     services,
   }
+}
+
+/** The keys a project with a stack of its own was made with, whichever it works with now. */
+async function firstKeysOf(ref: string) {
+  const { data } = await executeQuery<SocketProject>({
+    query: `SELECT ${PROJECT_COLUMNS} FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  const { project, readable } = data?.[0]
+    ? await openStoredRow(data[0])
+    : { project: undefined, readable: false }
+  if (!project || !readable) throw new ProjectKeysUnreadableError(ref)
+  return project
 }
 
 async function saveServiceSwitches(
@@ -2104,7 +2167,7 @@ export async function updateSocketProjectStack(ref: string): Promise<ProjectServ
     )
   }
   await callProvisioner('POST', `/projects/${ref}/update`, {
-    ...helperInput(project, services),
+    ...(await helperInput(project, services)),
     serviceSecrets: await serviceSecretsFor(ref, services),
   })
   return getSocketProjectServices(ref)
@@ -2158,7 +2221,7 @@ export async function setSocketProjectServices(
   }
 
   await callProvisioner('POST', `/projects/${ref}/services`, {
-    ...helperInput(project, services),
+    ...(await helperInput(project, services)),
     serviceSecrets: await serviceSecretsFor(ref, services),
   })
   // A switch a person has set no longer carries Socket's own reason for leaving it off
@@ -2168,6 +2231,45 @@ export async function setSocketProjectServices(
   // The routes of a service are added now. Until it answers, they answer "not ready".
   await syncGateway(await listStackProjects()).catch(() => {})
   return getSocketProjectServices(ref)
+}
+
+/**
+ * Brings the containers of a project to its signing keys in use, see signing/services.ts. Auth
+ * and Storage read theirs from files; this is for the Data API and the optional services, which
+ * start again. Waits until they run.
+ */
+export async function giveProjectKeys(ref: string): Promise<void> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project || !hasOwnStack(project)) throw new Error('Project not found')
+  const input = await helperInput(project, project.services ?? {})
+  const server = remoteServerOf(project)
+  if (server) {
+    await callCluster(
+      'POST',
+      `/servers/${server}/projects/${ref}/signing`,
+      { signing: input.signing, jwtSecret: input.secrets.jwtSecret },
+      { timeoutMs: 220_000 }
+    )
+    return
+  }
+  const services = project.services ?? {}
+  await callProvisioner('POST', `/projects/${ref}/signing`, {
+    ...input,
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  const deadline = Date.now() + 10 * 60 * 1000
+  for (;;) {
+    const { serviceJob } = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+    if (serviceJob?.state === 'failed') throw new Error(serviceJob.error || serviceJob.step)
+    if (serviceJob?.state !== 'running') return
+    if (Date.now() > deadline) throw new Error('The services of the project did not start in time')
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+}
+
+/** What Studio remembers about the keys and state of a project is read again. */
+export function forgetProjectStack(ref: string) {
+  stackCache.delete(ref)
 }
 
 /** The keys of other services that were kept for a project, and what was set up with them. */

@@ -14,6 +14,8 @@ from urllib.parse import quote
 from anyascii import anyascii
 import httpx
 
+from ..project_keys import service_role_key
+
 logger = logging.getLogger(__name__)
 
 # Socket: Storage refuses a download for a moment when it is busy or restarting.
@@ -123,7 +125,7 @@ class SupabaseStorage:
         key still goes in ``apikey`` for the gateway, which only checks that a
         project key is present.
         """
-        self.service_key = service_key or os.getenv("SERVICE_ROLE_KEY")
+        self.service_key = service_key or service_role_key()
 
         if not self.service_key:
             raise ValueError("SERVICE_ROLE_KEY is required for storage operations")
@@ -467,7 +469,8 @@ _storage_client: SupabaseStorage | None = None
 def get_storage() -> SupabaseStorage:
     """Get the storage client singleton."""
     global _storage_client
-    if _storage_client is None:
+    # Socket: the key changes when the project's signing secret is replaced
+    if _storage_client is None or _storage_client.service_key != service_role_key():
         _storage_client = SupabaseStorage()
     return _storage_client
 

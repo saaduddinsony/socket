@@ -84,7 +84,32 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
+**Signing in to the dashboard after a restore** · **[image]**
 
+- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
+  0.23.0 when the backup of the first project was older than the last change of the server's own
+  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
+  minute after the restore, with the settings it had on the day of the backup, and its password
+  is the one in `.env` as always. Projects and their data were never affected.
+- A server that is in this state comes out of it with this update. On an older version, run
+  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
+- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
+  is wrong and what to do.
+
+**Replace a project's signing secret** · **[config]** · **[image]**
+
+- **New: Settings, JWT Keys** replaces the secret that signs a project's tokens and its anon and
+  service_role keys, for every project. In three steps, so that nobody is locked out: the new keys
+  first work next to the old ones, then they sign, and at last the old ones end. Until then every
+  step can be undone, and for 7 days after it too. When a secret got out, one button does all
+  three at once. See [docs/signing-secret.md](docs/signing-secret.md).
+- `.env` keeps the secret the server was installed with, also after it was replaced. Do not change
+  `JWT_SECRET`, `ANON_KEY` or `SERVICE_ROLE_KEY` there: the dashboard's keys win, and they stay in
+  use through an update and a redeploy.
+- `docker-compose.yml` has a small service `keys-init` that runs once at every start, and a volume
+  for the keys. Both are needed by the Data API: update the file and the images together.
+- The dashboard signs its own sessions with a key of the server, no longer with the secret of the
+  first project. Nobody is signed out by the update.
 **Every project gets what the first one has** · **[image]**
 
 - **New: storage settings for every project.** The upload size limit, the S3 access key, the key

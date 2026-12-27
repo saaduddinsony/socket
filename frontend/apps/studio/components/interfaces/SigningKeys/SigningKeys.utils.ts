@@ -1,0 +1,105 @@
+import type { OldKeyUse } from '@/lib/api/self-hosted/signing/usage'
+import type { SigningAction, SigningView } from '@/data/config/signing-keys-query'
+
+type Step = SigningView['step']
+
+/** What the project does now, in one line and one sentence. */
+export const STATE_TEXTS: Record<Step, { title: string; text: string }> = {
+  first: {
+    title: 'The project signs with the secret it was made with',
+    text: 'Replace it when it may have been seen by someone who should not have it. Users, files and passwords stay as they are.',
+  },
+  prepared: {
+    title: 'Step 1 of 3 is done: the new keys work next to the old ones',
+    text: 'New tokens are still signed with the old secret. Put the new keys into your apps and servers now.',
+  },
+  switched: {
+    title: 'Step 2 of 3 is done: new tokens are signed with the new secret',
+    text: 'The old keys still work. End them when nothing uses them any more.',
+  },
+  settled: {
+    title: 'The project signs with one secret',
+    text: 'Only the keys made with it are accepted.',
+  },
+}
+
+/** The button that leads on, for each state. */
+export const NEXT_STEP: Record<Step, { action: SigningAction; label: string; text: string }> = {
+  first: {
+    action: 'prepare',
+    label: 'Prepare new keys',
+    text: 'Makes a new secret with a new anon and service_role key, which work next to the ones in use. Nobody notices.',
+  },
+  settled: {
+    action: 'prepare',
+    label: 'Prepare new keys',
+    text: 'Makes a new secret with a new anon and service_role key, which work next to the ones in use. Nobody notices.',
+  },
+  prepared: {
+    action: 'switch',
+    label: 'Sign with the new secret',
+    text: 'New tokens are signed with the new secret from then on. The old keys go on working, and people stay signed in.',
+  },
+  switched: {
+    action: 'retire',
+    label: 'End the old keys',
+    text: 'Only the new secret counts from then on. Whatever still uses the old anon or service_role key is refused.',
+  },
+}
+
+export const UNDO_TEXTS: Partial<Record<Step, { label: string; text: string }>> = {
+  prepared: {
+    label: 'Drop the new keys',
+    text: 'The new secret and its keys stop working. The project goes on with the old ones.',
+  },
+  switched: {
+    label: 'Sign with the old secret again',
+    text: 'Both secrets stay accepted. This goes back to step 1.',
+  },
+  settled: {
+    label: 'Accept the old keys again',
+    text: 'For an app that was forgotten. The project goes on signing with the new secret.',
+  },
+}
+
+export const BUSY_TEXTS: Record<SigningAction, string> = {
+  prepare: 'Making the new keys and handing them to every service…',
+  switch: 'Changing every service to the new secret…',
+  retire: 'Ending the old secret at every service…',
+  undo: 'Going one step back at every service…',
+  replace: 'Replacing the secret at every service…',
+}
+
+export const USE_LABELS = { signs: 'Signs', accepted: 'Accepted', ended: 'Ended' } as const
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** What still came with the old keys while both were accepted. */
+export function describeOldUse(use: OldKeyUse) {
+  return [
+    { id: 'anon', label: 'Old anon key', at: use.anon },
+    { id: 'service', label: 'Old service_role key', at: use.service },
+    { id: 'user', label: 'Tokens of people who signed in before', at: use.user },
+  ]
+}
+
+/**
+ * Whether ending the old keys now is likely to stop something. People's old tokens do not
+ * count: their apps get new ones by themselves.
+ */
+export function stillInUse(view: SigningView, now = Date.now()): boolean {
+  const recent = (at: string | null | undefined) => !!at && now - new Date(at).getTime() < 7 * DAY
+  return (
+    recent(view.oldKeyUse?.anon) || recent(view.oldKeyUse?.service) || view.sqlWithOldKey.length > 0
+  )
+}
+
+/** Whether both keys were accepted long enough to say that nothing uses the old ones. */
+export function quietForAWeek(view: SigningView, now = Date.now()): boolean {
+  return (
+    view.step === 'switched' &&
+    !stillInUse(view, now) &&
+    !!view.changedAt &&
+    now - new Date(view.changedAt).getTime() >= 7 * DAY
+  )
+}

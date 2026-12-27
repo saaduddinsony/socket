@@ -17,6 +17,7 @@ import { projectData } from '../platform-webhooks/events'
 import { refreshAuthEnvFile } from '../auth-config'
 import {
   callProvisioner,
+  defaultStack,
   hasOwnStack,
   provisionerConfigured,
   runWithProjectStack,
@@ -339,7 +340,7 @@ async function publicKeysOf(rows: DomainWithProject[]) {
       const known = made.get(row.project_ref)
       const first =
         row.project_ref === 'default'
-          ? process.env.SUPABASE_ANON_KEY
+          ? defaultStack().anonKey
           : openAnonKey(row.project_ref, row.anon_key)
       const key =
         known?.legacy === false ? known.keys.find((entry) => entry.role === 'anon')?.key : first

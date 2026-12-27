@@ -16,6 +16,7 @@ from agentic.agent.tools import BuiltinTool
 from agentic.execution.context import ExecutionContext
 
 from ..db import db, AI_SCHEMA
+from ..project_keys import service_role_key
 from .ai_provider_keys_resolver import resolve_api_key_or_raise_for_drop
 from . import billing_port as billing
 from .settings_registry import get_setting
@@ -1048,14 +1049,13 @@ def _internal_api(
     import httpx
 
     base_url = os.getenv("PROJECT_SERVICE_URL", "http://localhost:5000")
-    service_role_key = os.getenv("SERVICE_ROLE_KEY", "")
 
     try:
         resp = httpx.request(
             method,
             f"{base_url}{path}",
             json=json_body,
-            headers={"Authorization": f"Bearer {service_role_key}"},
+            headers={"Authorization": f"Bearer {service_role_key()}"},
             timeout=timeout,
         )
     except httpx.ConnectError:

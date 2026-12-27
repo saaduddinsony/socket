@@ -8,6 +8,7 @@ import { restorePostgrestSettings } from './postgrest-config'
 import { listProjectSettings, type ProjectSettingKey } from './project-settings'
 import { runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { restoreRealtimeSettings } from './realtime-config'
+import { syncSigningKeys } from './signing'
 import { serviceConfigAvailable } from './service-config'
 import { syncStorageService } from './storage-config'
 import { syncStoragePlace } from './storage-place'
@@ -42,6 +43,11 @@ async function forProjectsWith(
 }
 
 export async function syncSavedSettings(): Promise<void> {
+  // First: the other settings of Storage and Realtime are applied together with these
+  await syncSigningKeys().catch((error) =>
+    console.error('Saved settings: could not check the signing keys:', error)
+  )
+
   await step('Data API', () => runWithDefaultStack(restorePostgrestSettings))
   await forProjectsWith(['postgrest'], 'Data API', restorePostgrestSettings)
 

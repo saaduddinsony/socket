@@ -108,6 +108,7 @@ import {
   STORAGE_PREPARE_SQL,
   storageInitScript,
 } from './spec.mjs'
+import { checkSigning, dataApiEnv } from './signing.mjs'
 import { isOutside, parseEnvFile } from './storage-move.mjs'
 import {
   checkSettingsFiles,
@@ -129,6 +130,7 @@ const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
 const KEYLESS_NETWORK = `${PREFIX}project-images`
 const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
 const UPDATER = `${PREFIX}updater`
+const REALTIME_KEYS_FILE = '/etc/socket-keys/realtime.env'
 const COMPOSE_BIN = process.env.SOCKET_COMPOSE_BIN || '/usr/local/bin/docker-compose'
 
 class HttpError extends Error {
@@ -178,15 +180,25 @@ function base64url(value) {
   return Buffer.from(value).toString('base64url')
 }
 
-/** A short-lived token for the default stack's own services, signed like its service key. */
-function defaultToken() {
+/**
+ * What Realtime's management checks tokens with: the secret from .env, until that was
+ * replaced. Realtime then starts with the one in this file (lib/api/self-hosted/signing).
+ */
+async function realtimeSecret() {
+  const read = await execIn(`${PREFIX}realtime`, ['cat', REALTIME_KEYS_FILE]).catch(() => null)
+  const saved = read?.exitCode === 0 ? parseEnvFile(read.output.trim()) : {}
+  return saved.API_JWT_SECRET || process.env.JWT_SECRET || ''
+}
+
+/** A short-lived token for the default stack's own services. */
+async function defaultToken() {
   const now = Math.floor(Date.now() / 1000)
   const head = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
   const body = base64url(
     JSON.stringify({ role: 'service_role', iss: 'socket-provisioner', iat: now, exp: now + 300 })
   )
   const signature = crypto
-    .createHmac('sha256', process.env.JWT_SECRET || '')
+    .createHmac('sha256', await realtimeSecret())
     .update(`${head}.${body}`)
     .digest('base64url')
   return `${head}.${body}.${signature}`
@@ -535,6 +547,52 @@ async function switchServices(input) {
   serviceJobs.set(input.ref, job)
   try {
     await applyServices(input, job)
+    job.state = 'done'
+    job.step = 'Ready'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
+  }
+}
+
+/**
+ * Gives a Data API the keys it checks tokens with. It is made again when it has others, which
+ * takes a second or two, and gets the ones from before back when it does not start with them.
+ * @returns whether it was made again
+ */
+async function giveDataApiKeys(name, env, { wait = true } = {}) {
+  const info = await inspectContainer(name)
+  if (!info) throw new HttpError(404, `The container ${name} was not found`)
+  const patch = envDifference(info, env)
+  if (!Object.keys(patch).length) return false
+  const { network } = await baseStack()
+  const replace = async (body) => {
+    if (wait) return replaceContainer(name, body, 90)
+    await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+    await docker('POST', `/containers/create?name=${name}`, body)
+    if (info.State.Running) await docker('POST', `/containers/${name}/start`)
+  }
+  try {
+    await replace(containerWithEnv(info, patch, network))
+  } catch (error) {
+    await replace(containerWithEnv(info, {}, network)).catch(() => {})
+    throw new Error(`The Data API did not start with the new keys and has the ones from before. ${error.message}`)
+  }
+  return true
+}
+
+/**
+ * Brings the services of a project to the signing keys in use. Auth and Storage are not here:
+ * they read theirs from files that Studio writes.
+ */
+async function changeSigningKeys(input) {
+  const job = { state: 'running', step: 'Telling the Data API' }
+  serviceJobs.set(input.ref, job)
+  try {
+    const env = dataApiEnv(checkSigning(input.signing), input.secrets.jwtSecret)
+    await giveDataApiKeys(projectNames(input.ref).rest, env)
+    const wanted = normalizeServices(input.services)
+    if (['realtime', 'functions', 'ai'].some((name) => wanted[name])) await applyServices(input, job)
     job.state = 'done'
     job.step = 'Ready'
   } catch (error) {
@@ -938,7 +996,9 @@ async function copyContainers(body, { remote }) {
       source: nextToIt ? { host: databaseAddress(ref), port: 5432 } : FEED_SOURCE,
       // The copy runs what its database runs, which is not always what the default one runs
       dbImage: local?.Config?.Image ?? body.dbImage,
-      secrets: body.secrets ?? {},
+      // Studio of an older version names no secret for a copy of the first project
+      secrets: { jwtSecret: process.env.JWT_SECRET, ...body.secrets },
+      signing: body.signing,
       dbMemoryMb: body.dbMemoryMb,
     }),
   }
@@ -1037,6 +1097,11 @@ async function copyRequest(method, parts, request) {
     // The Data API reads the tables of its database again. A copy's cannot be told by SQL.
     await docker('POST', `/containers/${projectNames(id).rest}/kill?signal=SIGUSR1`)
     return [200, { ref: id, reloaded: true }]
+  }
+  if (method === 'POST' && parts.length === 3 && parts[2] === 'signing') {
+    const { signing, jwtSecret } = await readBody(request)
+    const env = dataApiEnv(checkSigning(signing), jwtSecret || process.env.JWT_SECRET)
+    return [200, { ref: id, changed: await giveDataApiKeys(projectNames(id).rest, env, { wait: false }) }]
   }
   throw new HttpError(404, 'Not found')
 }
@@ -1329,24 +1394,27 @@ async function applyGateway(projects, defaults = {}, copies = []) {
   // still has them
   const first = projects[0] ?? copies[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
-  const plain = !first && !defaultKeys.length && defaults.legacy !== false
+  const extra = defaultKeys[0]?.role ?? (defaults.other ? 'anon' : null)
+  const plain = !first && !extra && !defaults.signing && defaults.legacy !== false
   const hash = crypto
     .createHash('sha256')
-    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false, copies]))
+    .update(
+      JSON.stringify([projects, { ...defaults, keys: defaultKeys }, defaults.legacy !== false, copies])
+    )
     .digest('hex')
   if (hash === appliedHash) {
     // The gateway forgets project routes and dashboard keys when it restarts
     if (plain) return { applied: false }
     const probe = first
       ? `services/p-${first.ref}-rest`
-      : defaultKeys.length
-        ? `consumers/socket_keys_${defaultKeys[0].role === 'service' ? 'service' : 'anon'}`
+      : extra
+        ? `consumers/socket_keys_${extra === 'service' ? 'service' : 'anon'}`
         : null
     if (probe) {
       const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/${probe}`])
       if (check.exitCode === 0) return { applied: false }
     } else {
-      // Only "first keys turned off": the gateway reads that from kong.env on its own start
+      // Only the first keys, off or replaced: the gateway reads them from kong.env at its start
       return { applied: false }
     }
   } else if (plain && appliedHash === null) {
@@ -2201,7 +2269,7 @@ async function route(request) {
     await waitForSettle(ref)
     refuseWhileFilesMove(ref)
   }
-  if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
+  if (method === 'POST' && ['services', 'signing'].includes(parts[2]) && parts.length === 3) {
     const body = await readBody(request)
     if (
       [jobs, serviceJobs, updateJobs, storageJobs].some((running) => running.get(ref)?.state === 'running')
@@ -2211,12 +2279,17 @@ async function route(request) {
     const database = await inspectContainer(projectNames(ref).db)
     if (!database) throw new HttpError(404, `Project ${ref} has no stack`)
     if (!database.State.Running) {
-      throw new HttpError(409, 'This project is paused. Resume it, then switch its services.')
+      throw new HttpError(409, 'This project is paused. Resume it first.')
     }
     // Fail on bad input now, not in the background
     const { base, network } = await baseStack()
     const wanted = checkServices({ ...body, ref }, base, network)
-    void switchServices({ ...body, ref })
+    if (parts[2] === 'signing') {
+      checkSigning(body.signing)
+      void changeSigningKeys({ ...body, ref })
+    } else {
+      void switchServices({ ...body, ref })
+    }
     return [202, { ref, started: true, services: wanted }]
   }
   if (method === 'POST' && parts[2] === 'update' && parts.length === 3) {

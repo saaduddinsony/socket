@@ -8,6 +8,7 @@ import httpx
 from flask import Blueprint, Response, jsonify, request
 
 from ..auth import require_service_role
+from ..project_keys import service_role_key
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def _kong_url() -> str:
 
 
 def _service_key() -> str:
-    return os.getenv("SERVICE_ROLE_KEY", "")
+    return service_role_key()
 
 
 def _postgrest_headers(*, prefer: str | None = None, schema: str = "public") -> dict[str, str]:
