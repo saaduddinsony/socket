@@ -33,7 +33,7 @@ import {
   retireRecords,
   sealRecord,
 } from './server-keys'
-import { S3_KEY_PURPOSE } from './storage-config'
+import { s3KeyPurpose } from './storage-config'
 import { invalidateDirectory } from './team/directory-cache'
 import {
   type AccountRecord,
@@ -183,8 +183,8 @@ async function signAll() {
   for (const row of settings) {
     let value = row.value
     if (row.key === 'storage_s3' && value?.secret_key && !isSealedRecord(value.secret_key)) {
-      const secret = openSecret(value.secret_key, S3_KEY_PURPOSE)
-      if (secret) value = { ...value, secret_key: sealSecret(secret, S3_KEY_PURPOSE) }
+      const secret = openSecret(value.secret_key, s3KeyPurpose(row.project_ref))
+      if (secret) value = { ...value, secret_key: sealSecret(secret, s3KeyPurpose(row.project_ref)) }
     }
     await run(
       `UPDATE _socket_metadata.project_settings SET value = $3::jsonb, signature = $4

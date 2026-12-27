@@ -4,8 +4,8 @@
 // It is what makes a saved setting come back after a restart, a redeploy or a restore.
 
 import { getProjectStack, isProjectStackPaused } from './metadata'
-import { restorePostgrestSettings, type PostgrestSettings } from './postgrest-config'
-import { listProjectSettings } from './project-settings'
+import { restorePostgrestSettings } from './postgrest-config'
+import { listProjectSettings, type ProjectSettingKey } from './project-settings'
 import { runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { restoreRealtimeSettings } from './realtime-config'
 import { serviceConfigAvailable } from './service-config'
@@ -20,16 +20,39 @@ async function step(name: string, run: () => Promise<boolean>) {
   }
 }
 
-export async function syncSavedSettings(): Promise<void> {
-  for (const { ref } of await listProjectSettings<PostgrestSettings>('postgrest')) {
-    await step(`Data API of ${ref}`, async () => {
-      if (ref === 'default') return runWithDefaultStack(restorePostgrestSettings)
+/** Runs a step for the default project and for every running project with one of these settings. */
+async function forProjectsWith(
+  keys: ProjectSettingKey[],
+  name: string,
+  run: () => Promise<boolean>
+) {
+  const rows = (await Promise.all(keys.map((key) => listProjectSettings(key)))).flat()
+  for (const ref of new Set(rows.map((row) => row.ref))) {
+    if (ref === 'default') continue
+    await step(`${name} of ${ref}`, async () => {
       const stack = await getProjectStack(ref)
       if (stack.kind !== 'stack' || isProjectStackPaused(ref)) return false
-      return runWithProjectStack(stack, restorePostgrestSettings)
+      return runWithProjectStack(stack, run)
     })
   }
+}
+
+export async function syncSavedSettings(): Promise<void> {
+  await step('Data API', () => runWithDefaultStack(restorePostgrestSettings))
+  await forProjectsWith(['postgrest'], 'Data API', restorePostgrestSettings)
+
   await step('Realtime limits', () => runWithDefaultStack(restoreRealtimeSettings))
-  if (serviceConfigAvailable()) await step('storage settings', syncStorageService)
-  await step('the place of stored files', syncStoragePlace)
+  await forProjectsWith(['realtime'], 'Realtime limits', restoreRealtimeSettings)
+
+  if (serviceConfigAvailable()) {
+    await step('storage settings', () => runWithDefaultStack(syncStorageService))
+  }
+  await forProjectsWith(
+    ['storage', 'storage_s3', 'storage_link_key'],
+    'storage settings',
+    syncStorageService
+  )
+
+  await step('the place of stored files', () => runWithDefaultStack(syncStoragePlace))
+  await forProjectsWith(['storage_place'], 'the place of stored files', syncStoragePlace)
 }

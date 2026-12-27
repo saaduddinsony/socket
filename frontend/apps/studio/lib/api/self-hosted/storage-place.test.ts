@@ -137,10 +137,36 @@ describe('moving files', () => {
     expect(text('storage-place.next')).toContain("SOCKET_STORAGE_SERVER_ID='server-1'")
   })
 
-  it('is for the default project', async () => {
-    const stack = { kind: 'stack', ref: 'abcd' } as never
+  it('works through the helper for a project with a stack of its own', async () => {
+    const files: Record<string, string> = {}
+    helper.mockImplementation(async (method, address, body) => {
+      if (!address.endsWith('/storage-settings')) return job
+      if (method === 'POST') Object.assign(files, body.files)
+      return { files }
+    })
+    const stack = { kind: 'stack', ref: 'abcd', services: {} } as never
+    await runWithProjectStack(stack, async () => {
+      await checkS3(input)
+      expect(files['storage-place.next']).toContain("STORAGE_S3_BUCKET='files'")
+      expect(starts().at(-1)).toEqual(['/projects/abcd/storage-files', { start: 'check' }])
+      expect(await getStorageLocation()).toMatchObject({ available: true, s3: null, next: { bucket: 'files' } })
+      // The scheduler finds the project by this
+      expect(settings.get('storage_place')).toMatchObject({ kind: 'file' })
+      // Inside the server, services of others answer without encryption
+      await expect(checkS3({ ...input, endpoint: 'http://db:5432' })).rejects.toThrow(/https/)
+      // The switch, as the helper makes it
+      files['storage-place'] = files['storage-place.next']
+      expect(await syncStoragePlace()).toBe(true)
+      expect(settings.get('storage_place')).toMatchObject({ kind: 's3', bucket: 'files' })
+      expect(await syncStoragePlace()).toBe(false)
+    })
+    expect(() => text('storage-place.next')).toThrow(/ENOENT/)
+  })
+
+  it('is not for a project on a joined server', async () => {
+    const stack = { kind: 'stack', ref: 'abcd', serverId: 'srv_1' } as never
     expect(await runWithProjectStack(stack, getStorageLocation)).toMatchObject({ available: false })
-    await expect(runWithProjectStack(stack, () => checkS3(input))).rejects.toThrow(/own stay|own/)
+    await expect(runWithProjectStack(stack, () => checkS3(input))).rejects.toThrow(/joined server/)
   })
 
   it('says so when the helper is from an older release', async () => {

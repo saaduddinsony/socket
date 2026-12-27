@@ -7,8 +7,11 @@
 
 import http from 'node:http'
 import net from 'node:net'
+import path from 'node:path'
 
 import { demux } from '../provisioner/docker.mjs'
+import { SETTINGS_FOLDER } from '../provisioner/spec.mjs'
+import { checkSettingsFiles, textInTar } from '../provisioner/storage-settings.mjs'
 import { FEED_HOST } from './feeds.mjs'
 import { TUNNEL_ROLES, tunnelTarget } from './roles.mjs'
 
@@ -475,6 +478,40 @@ export function createProjects({
     }
   }
 
+  /**
+   * Storage's saved settings. Its start command reads them from this file of its container,
+   * which stays there when the container stops and starts. Unchanged settings are left alone.
+   */
+  async function saveStorageSettings(ref, content) {
+    checkSettingsFiles({ storage: content })
+    const name = containerName(ref, 'storage')
+    const info = await inspectContainer(name)
+    if (!info) throw new PlanError(`Project ${ref} has no storage container`, 404)
+    if (!info.State.Running) throw new PlanError('This project is paused. Resume it first.', 409)
+    const file = `${SETTINGS_FOLDER}/storage.env`
+    if (!JSON.stringify(info.Config?.Entrypoint ?? []).includes(file)) {
+      throw new PlanError('The Storage service of this project is too old to take settings.', 409)
+    }
+    const read = await dockerRaw('GET', `/containers/${name}/archive?path=${encodeURIComponent(file)}`)
+    const before = read.status === 200 ? textInTar(read.body) : ''
+    if (before === content) return { ref, changed: false }
+    const write = (text) =>
+      putArchive(socketPath, name, path.dirname(SETTINGS_FOLDER), tarOf(`${path.basename(SETTINGS_FOLDER)}/storage.env`, text))
+    const restart = async () => {
+      await docker('POST', `/containers/${name}/restart?t=10`)
+      await waitHealthy(name, 90)
+    }
+    await write(content)
+    try {
+      await restart()
+    } catch (error) {
+      await write(before ?? '')
+      await restart().catch(() => {})
+      throw new PlanError(`Storage did not start with these settings and has the ones from before. ${error.message}`, 502)
+    }
+    return { ref, changed: true }
+  }
+
   /** `handle` answers [status, body] for the main server's project requests. */
   async function handle(method, path, body) {
     const url = new URL(path, 'http://agent')
@@ -531,6 +568,9 @@ export function createProjects({
         tarOf(AUTH_ENV_FILE, body.content)
       )
       return [200, { ref, saved: true }]
+    }
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'storage-settings') {
+      return [200, await saveStorageSettings(ref, body?.content)]
     }
     return [404, { error: 'Not found' }]
   }
