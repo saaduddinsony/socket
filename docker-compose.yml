@@ -753,11 +753,6 @@ services:
       FILE_SIZE_LIMIT: 52428800
       STORAGE_BACKEND: file
       FILE_STORAGE_BACKEND_PATH: /var/lib/storage
-      TENANT_ID: stub
-      REGION: stub
-      GLOBAL_S3_BUCKET: stub
-      ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
       # Old versions of files and clean-up rules. This only makes them available: a
       # bucket keeps old versions after someone switches that on for it. The rules run
       # as background jobs, which Storage lists in the database (see storage-prepare).
@@ -770,6 +765,11 @@ services:
       # at once, as Storage does without background jobs. What a very large bucket has left
       # after 10 seconds goes on in the background. %20 is a space.
       NODE_OPTIONS: "--import=data:text/javascript,import%20m%20from'node:module';const%20load=m._load;m._load=function(...a){const%20x=load.apply(this,a);if(String(a[0]).endsWith('/object-admin-delete-all-before.js')){m._load=load;const%20e=x.ObjectAdminDeleteAllBefore;const%20queue=e.send.bind(e);e.send=(p,o)=>e.invoke(p).catch((r)=>{if(r.name==='InlineCascadeError')return%20queue(p,o);throw%20r})}return%20x}"
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "true"
+      IMGPROXY_URL: http://imgproxy:5001
 
   imgproxy:
     container_name: default-imgproxy
