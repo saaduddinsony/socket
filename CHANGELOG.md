@@ -32,6 +32,10 @@ untested; the pins are validated together.
 
 **AI, a project's own Firecrawl** · **[image]**
 
+- **Note: a workflow's code block runs Socket's own Python next to the AI service**, so it can reach
+  that service's settings and the network. Only an owner or administrator can add or change a
+  workflow. A later release moves these blocks into the code runner, which has neither.
+
 - **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets
   `FIRECRAWL_API_BASE` to another Firecrawl now gives that one its own key under Project Settings
   (Firecrawl API Key). This matters when several clients share one server.
