@@ -80,7 +80,8 @@ final class ProjectApi
         if ($this->who->atLeast(Who::DEVELOPER) || $method === 'GET' || $method === 'HEAD') {
             return;
         }
-        $reads = ($area === 'pg-meta' && $path === '/query') || ($area === 'storage' && preg_match('#/objects/(list|public-url|download|sign|sign-multi)$#', $path)) || ($area === 'projects' && str_starts_with($path, '/analytics/'));
+        // Names of files are shown to everyone on the team, the files themselves are not
+        $reads = $area === 'storage' && preg_match('#/objects/(list|public-url)$#', $path);
         if (! $reads) {
             throw new Fail(403, 'forbidden', 'Your role in this project is read-only');
         }
@@ -179,6 +180,9 @@ final class ProjectApi
             return $this->content($method, $m[1] ?? '');
         }
         if (preg_match('#^/logs(?:/(chart))?$#', $path, $m)) {
+            if (! $this->who->atLeast(Who::DEVELOPER) && (! isset($m[1]) || (string) $param('search') !== '')) {
+                throw new Fail(403, 'forbidden', 'Members who may only look cannot read or search the logs');
+            }
             return (new Logs($this->project))->answer(isset($m[1]), $this->request);
         }
         if (str_starts_with($path, '/analytics/endpoints/')) {
@@ -321,7 +325,7 @@ final class ProjectApi
         $same = $this->request->param('version') === (string) $catalog->version;
 
         return Reply::json(['version' => $catalog->version, 'sizes' => $this->sizes(), 'extensions' => $this->extensions(),
-            'buckets' => array_map(fn ($row) => ['id' => $row['id'], 'name' => $row['name'], 'public' => (bool) $row['public']], $this->project->db->all($this->project->sql('select id, name, public from {storage.buckets}')))] + (! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
+            'buckets' => array_map(fn ($row) => ['id' => $row['id'], 'name' => $row['name'], 'public' => (bool) $row['public']], $this->project->db->all($this->project->sql('select id, name, public from {storage.buckets}')))] + (! $same ? ['sql' => (new Dump($catalog))->everything($this->who->atLeast(Who::DEVELOPER))] : []), 200, ['cache-control' => 'private, no-store']);
     }
 
     /** @return list<array{name:string,version:string,comment:string,schema:?string}> what can be switched on, and what is */
@@ -394,6 +398,9 @@ final class ProjectApi
             return Reply::json(['shared' => count(array_filter($rows, fn ($row) => $row['visibility'] === 'project')), 'favorites' => count(array_filter($rows, fn ($row) => (bool) $row['favorite'])), 'private' => count(array_filter($rows, fn ($row) => $row['visibility'] === 'user'))]);
         }
         if (preg_match('#^item/([^/]+)$#', $path, $m) && $method === 'GET') {
+            if (! $this->who->atLeast(Who::DEVELOPER)) {
+                throw new Fail(403, 'forbidden', 'Members who may only look see the names of saved queries, not their SQL');
+            }
             $row = Uuid::normal($m[1]) === null ? null : $this->own->one('socket.content', ['id' => $m[1]]);
 
             return $row === null ? Reply::json(['message' => 'Content not found.'], 404) : Reply::json($this->showContent($row, true));
@@ -468,7 +475,7 @@ final class ProjectApi
         $limit = min(500, max(1, (int) ($this->request->param('limit') ?? 100)));
         $page = array_slice($rows, 0, $limit);
 
-        return [array_map(fn ($row) => $this->showContent($row, true), $page), count($rows) > $limit ? end($page)['id'] : null];
+        return [array_map(fn ($row) => $this->showContent($row, $this->who->atLeast(Who::DEVELOPER)), $page), count($rows) > $limit ? end($page)['id'] : null];
     }
 
     private function saveContent(): array
@@ -698,7 +705,7 @@ final class ProjectApi
     private function invoke(string $slug, array $body): Reply
     {
         $method = strtoupper((string) ($body['method'] ?? 'POST'));
-        $headers = array_change_key_case(array_filter((array) ($body['headers'] ?? []), is_string(...)));
+        $headers = array_change_key_case(array_filter((array) ($body['headers'] ?? []), fn ($one) => is_string($one)));
         $key = $body['key'] ?? 'service';
         $headers['authorization'] ??= $key === 'none' ? '' : 'Bearer '.$this->project->config[$key === 'anon' ? 'anon_key' : 'service_key'];
         $headers += ['apikey' => $key === 'none' ? '' : $this->project->config[$key === 'anon' ? 'anon_key' : 'service_key'], 'content-type' => 'application/json'];

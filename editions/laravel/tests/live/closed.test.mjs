@@ -189,6 +189,13 @@ describe('a web server that ignores .htaccess', () => {
     assert.equal(signed.status, 200, 'the owner and the settings are still there')
   })
 
+  test('an update brings the functions of a Postgres database up to date', { skip: db.protocol.startsWith('mysql') }, () => {
+    const there = "$there = fn () => app(App\\Socket\\Projects::class)->find('default')->db->value(\"select to_regprocedure('socket.look(text)') is not null\") ? 'there' : 'gone';"
+    assert.equal(host.inside(`${there} app(App\\Socket\\Projects::class)->find('default')->db->raw('drop function socket.look(text)'); echo $there();
+      App\\Socket\\Install::here()->change(function (array $config) { $config['projects']['default']['helpers'] = 'of an older version'; return $config; });`), 'gone')
+    assert.equal(host.inside(`${there} echo $there();`), 'there')
+  })
+
   test('an update whose program folder was removed first finds the data again', async () => {
     rmSync(join(host.top, 'system', 'data-folder.php'))
     assert.ok((await open('/sign-in')).status < 400)

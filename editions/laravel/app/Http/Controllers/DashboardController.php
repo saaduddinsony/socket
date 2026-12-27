@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Dashboard\AccountApi;
 use App\Dashboard\Accounts;
+use App\Dashboard\Rules;
 use App\Socket\Address;
 use App\Socket\Answer;
 use App\Socket\Install;
@@ -11,6 +12,7 @@ use App\Socket\Projects;
 use App\Socket\Sessions;
 use Illuminate\Support\Facades\Log;
 use Socket\Core\Dashboard\ProjectApi;
+use Socket\Core\Dashboard\Who;
 use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Jobs\Runner;
@@ -19,6 +21,9 @@ use Symfony\Component\HttpFoundation\Response;
 /** Everything the dashboard's pages ask for, at /api. */
 final class DashboardController
 {
+    /** What answers before anybody signed in, and asks for its own proof */
+    private const OPEN = '#^/(self-hosted/(sign-in|sign-out|gateway-check)|platform/organizations/[^/]+/members/invitations/[a-f0-9]{48})$#D';
+
     public function __invoke(Install $install, Projects $projects, Accounts $accounts, Sessions $sessions, AccountApi $account): Response
     {
         if (! $install->done()) {
@@ -73,6 +78,14 @@ final class DashboardController
         if ($method !== 'GET' && ! preg_match('#^/platform/database/[^/]+/import$#', $path)) {
             $body = json_decode((string) file_get_contents('php://input'), true);
             $body = is_array($body) ? $body : [];
+        }
+        if ($who !== null && ! preg_match(self::OPEN, $path)) {
+            $needs = Rules::role($method, "/api{$path}");
+            if (! $who->atLeast($needs)) {
+                $name = fn (int $role) => Accounts::ROLES[$role][0];
+
+                return ProjectApi::failed("Your role is {$name($who->role)}. This needs {$name($needs)}".($needs === Who::OWNER ? '.' : ' or higher.'), 403, 'forbidden');
+            }
         }
         $area = null;
         if (preg_match('#^/platform/(projects|pg-meta|auth|storage|functions|database)/([a-z0-9-]+)(/.*)?$#', $path, $m)) {

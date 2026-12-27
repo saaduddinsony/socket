@@ -241,7 +241,7 @@ final class Session
             $filter = Filter::read($text('filter'), $found);
         }
 
-        return ['id' => $number, 'schema' => $schema, 'table' => $table, 'event' => $event, 'filter' => $filter, 'select' => is_array($one['select'] ?? null) ? array_values(array_filter($one['select'], is_string(...))) : null];
+        return ['id' => $number, 'schema' => $schema, 'table' => $table, 'event' => $event, 'filter' => $filter, 'select' => is_array($one['select'] ?? null) ? array_values(array_filter($one['select'], fn ($one) => is_string($one))) : null];
     }
 
     private function replay(string $topic, string $name, array $how): void

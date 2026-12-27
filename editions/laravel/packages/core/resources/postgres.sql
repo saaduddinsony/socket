@@ -26,6 +26,17 @@ create or replace function socket.who(roles text[]) returns boolean language sql
   select pg_catalog.current_setting('socket.role', true) = any (roles)
 $$;
 
+-- Runs what somebody wrote who may only look: one statement that gives rows. In here nothing ends the
+-- transaction. The statement comes as a value, so none can hide behind it.
+create or replace function socket.look(statement text) returns refcursor language plpgsql as $$
+declare
+  rows refcursor := 'socket_look';
+begin
+  open rows no scroll for execute statement;
+  return rows;
+end
+$$;
+
 -- For rules that only narrow: true for everybody they are not about
 create or replace function socket.past(roles text[]) returns boolean language sql stable parallel safe as $$
   select socket.owner() or not coalesce(pg_catalog.current_setting('socket.role', true) = any (roles), false)

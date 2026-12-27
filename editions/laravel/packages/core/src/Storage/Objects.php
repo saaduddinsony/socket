@@ -283,7 +283,7 @@ final class Objects
             throw $this->explain($error);
         }
         $names = array_map(fn ($entry) => $prefix.$entry['entry'], array_filter($entries, fn ($entry) => ! $entry['folder']));
-        $rows = $names === [] ? [] : array_column($this->own->all('storage.objects', ['bucket_id' => $bucket, 'name_hash' => array_values(array_map(self::hash(...), $names))]), null, 'name');
+        $rows = $names === [] ? [] : array_column($this->own->all('storage.objects', ['bucket_id' => $bucket, 'name_hash' => array_values(array_map(fn ($one) => self::hash($one), $names))]), null, 'name');
         $list = [];
         foreach ($entries as $entry) {
             if ($entry['folder']) {

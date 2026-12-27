@@ -85,7 +85,7 @@ final class Own
             [$schema, $name] = $this->split($table);
             [$where, $params] = $this->where($match);
 
-            return count($this->rows()->update($this->project->catalog()->find($schema, $name), self::closure($where, $params), array_map(self::plain(...), $set)));
+            return count($this->rows()->update($this->project->catalog()->find($schema, $name), self::closure($where, $params), array_map(fn ($one) => self::plain($one), $set)));
         }
         [$where, $params] = $this->where($match);
         $assign = implode(', ', array_map(fn ($column) => Db::quote($column).' = ?', array_keys($set)));

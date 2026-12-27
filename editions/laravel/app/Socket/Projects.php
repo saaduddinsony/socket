@@ -55,11 +55,12 @@ final class Projects
             'ref' => $ref, 'name' => $entry['name'], 'prefix' => $entry['prefix'], 'jwt_secret' => $entry['jwt_secret'], 'anon_key' => $entry['anon_key'], 'service_key' => $entry['service_key'],
             'seal_key' => $this->install->get('app_key'), 'url' => $ref === 'default' ? $base : "{$base}/projects/{$ref}", 'data_dir' => $folder, 'id' => crc32($ref), 'created_at' => $entry['created_at'],
         ], Install::read("{$folder}/settings.php") ?? [], new Host($this->install));
-        if (($entry['step'] ?? 0) < self::latest()) {
+        if (($entry['step'] ?? 0) < self::latest() || (! $project->db->mysql && ($entry['helpers'] ?? '') !== self::helpers())) {
             // The first request after a new version was uploaded brings the tables up to date
             $step = Setup::bring($project);
             $this->install->change(function (array $config) use ($ref, $step) {
                 $config['projects'][$ref]['step'] = $step;
+                $config['projects'][$ref]['helpers'] = self::helpers();
 
                 return $config;
             });
@@ -73,6 +74,14 @@ final class Projects
         static $latest;
 
         return $latest ??= Setup::latest();
+    }
+
+    /** Which functions of Socket's a Postgres database has. A new version may bring others without a new table. */
+    private static function helpers(): string
+    {
+        static $helpers;
+
+        return $helpers ??= substr(hash('sha256', \Socket\Core\Support\Resource::text('postgres.sql')), 0, 12);
     }
 
     /** @param ?array $db a database of its own @return string its ref */

@@ -103,7 +103,7 @@ final class Dump
         $name = self::id($trigger['name']);
         $function = self::name($trigger['function'][0] ?? 'public', $trigger['function'][1]);
         $sql = "create trigger {$name} {$trigger['timing']} ".implode(' or ', $events)." on {$table} for each {$trigger['each']}"
-            .($trigger['when'] === null ? '' : " when ({$trigger['when']})")." execute function {$function}(".implode(', ', array_map(self::text(...), $trigger['args'])).');';
+            .($trigger['when'] === null ? '' : " when ({$trigger['when']})")." execute function {$function}(".implode(', ', array_map(fn ($one) => self::text($one), $trigger['args'])).');';
 
         return $sql.($trigger['enabled'] ? '' : "\nalter table {$table} disable trigger {$name};");
     }
@@ -126,8 +126,11 @@ final class Dump
      *
      * @return list<string>
      */
-    public function everything(): array
+    public function everything(bool $whole = true): array
     {
+        if (! $whole) {
+            return (new self(self::shape($this->catalog)))->everything();
+        }
         $first = ['create role anon nologin', 'create role authenticated nologin', 'create role service_role nologin bypassrls', 'create role authenticator nologin', 'create schema if not exists extensions', 'create schema auth', 'create schema storage', 'create schema realtime', 'set check_function_bodies = off',
             "create function auth.uid() returns uuid language sql stable as 'select null::uuid'", "create function auth.role() returns text language sql stable as 'select null::text'", "create function auth.email() returns text language sql stable as 'select null::text'", "create function auth.jwt() returns jsonb language sql stable as 'select null::jsonb'",
             "create function storage.foldername(name text) returns text[] language sql immutable as 'select null::text[]'", "create function storage.filename(name text) returns text language sql immutable as 'select null::text'", "create function storage.extension(name text) returns text language sql immutable as 'select null::text'", "create function realtime.topic() returns text language sql stable as 'select null::text'",
@@ -162,6 +165,48 @@ final class Dump
         }
 
         return [...$first, ...array_values(array_filter($statements)), ...$last];
+    }
+
+    /**
+     * The same schema without what its owner wrote as a program: the bodies of functions, and what triggers
+     * hand to them. The header of a webhook stands there, and often holds a key.
+     */
+    private static function shape(Catalog $catalog): Catalog
+    {
+        $shape = clone $catalog;
+        foreach ($shape->triggers as $table => $triggers) {
+            foreach ($triggers as $at => $trigger) {
+                $hook = $trigger['function'] === ['supabase_functions', 'http_request'];
+                $shape->triggers[$table][$at] = ['when' => null, 'args' => array_map(fn ($place, $value) => $hook && $place === 1 ? $value : '', array_keys($trigger['args']), $trigger['args'])] + $trigger;
+            }
+        }
+        foreach ($shape->functions as $name => $overloads) {
+            foreach ($overloads as $at => $function) {
+                $shape->functions[$name][$at]['sql'] = self::heading($function['sql']);
+            }
+            $shape->functions[$name] = array_values(array_filter($shape->functions[$name], fn ($function) => $function['sql'] !== null));
+        }
+
+        return $shape;
+    }
+
+    /** A function without its body, its comments and the settings it runs with. @return ?string null when it is written in a way that has no such place */
+    private static function heading(string $sql): ?string
+    {
+        $parts = [];
+        $emptied = false;
+        $tokens = \Socket\Core\Sql\Lexer::tokens($sql);
+        foreach ($tokens as $at => [$type, $value, $from, $to]) {
+            if ($type === 'end') {
+                break;
+            }
+            $before = $tokens[$at - 1] ?? null;
+            $body = $before !== null && $before[0] === 'id' && $before[1] === 'as' && ! in_array($type, ['id', 'qid', 'op'], true);
+            $emptied = $emptied || $body;
+            $parts[] = $body ? "''" : substr($sql, $from, $to - $from);
+        }
+
+        return $emptied ? implode(' ', $parts) : null;
     }
 
     /** Uses up numbers until the next table gets the one it has here */

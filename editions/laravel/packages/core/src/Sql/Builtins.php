@@ -504,12 +504,12 @@ final class Builtins
                 return $make('json_object('.implode(', ', $pairs).')', 'jsonb');
             case 'json_build_array':
             case 'jsonb_build_array':
-                return $make('json_array('.implode(', ', array_map($c->jsonOf(...), $a)).')', 'jsonb');
+                return $make('json_array('.implode(', ', array_map(fn ($one) => $c->jsonOf($one), $a)).')', 'jsonb');
             case 'json_typeof':
             case 'jsonb_typeof':
                 return $make("(case {$c->bin("json_type({$a[0]->sql})")} when 'OBJECT' then 'object' when 'ARRAY' then 'array' when 'STRING' then 'string' when 'BOOLEAN' then 'boolean' when 'NULL' then 'null' else 'number' end)", 'text');
             case 'jsonb_set':
-                $path = $c->binds->add('$'.implode('', array_map($c->pathStep(...), $c->steps($a[1]))));
+                $path = $c->binds->add('$'.implode('', array_map(fn ($one) => $c->pathStep($one), $c->steps($a[1]))));
 
                 return $make("json_set({$c->as($a[0], 'jsonb')->sql}, {$path}, {$c->jsonOf($c->as($a[2], 'jsonb'))})", 'jsonb');
             case 'jsonb_extract_path_text':
@@ -518,7 +518,7 @@ final class Builtins
             case 'json_extract_path':
                 $steps = array_map(fn ($x) => $x->literal ?? throw SqlError::unsupported('A JSON path that is worked out for each row'), array_slice($a, 1));
 
-                return $c->extract($a[0]->sql, $c->binds->add('$'.implode('', array_map($c->pathStep(...), $steps))), str_ends_with($name, 'text'), $constant);
+                return $c->extract($a[0]->sql, $c->binds->add('$'.implode('', array_map(fn ($one) => $c->pathStep($one), $steps))), str_ends_with($name, 'text'), $constant);
             case 'date_trunc':
                 return $this->trunc($a, $constant);
             case 'date_part':

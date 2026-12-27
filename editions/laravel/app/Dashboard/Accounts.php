@@ -12,7 +12,7 @@ use Socket\Core\Support\Seal;
 /** The people who may sign in to the dashboard. They are in the settings file, so that a login works without the database. */
 final class Accounts
 {
-    public const ROLES = [Who::OWNER => ['Owner', 'Everything, including the team and the keys'], Who::ADMINISTRATOR => ['Administrator', 'Everything apart from owners'], Who::DEVELOPER => ['Developer', 'The database, files, functions and users of the apps'], Who::READ_ONLY => ['Read-only', 'Looks, and changes nothing']];
+    public const ROLES = [Who::OWNER => ['Owner', 'Everything, including the team and the keys'], Who::ADMINISTRATOR => ['Administrator', 'Everything apart from owners'], Who::DEVELOPER => ['Developer', 'The database, files, functions and users of the apps'], Who::READ_ONLY => ['Read-only', 'Projects and settings, to look at. No SQL, no table rows, no keys or passwords']];
 
     public function __construct(private Install $install) {}
 

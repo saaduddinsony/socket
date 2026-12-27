@@ -374,7 +374,7 @@ final class Bundle
             if (! is_string($id) || $id === '') {
                 throw self::refuse('A bucket has no id');
             }
-            $types = is_array($bucket['allowed_mime_types'] ?? null) ? array_values(array_filter($bucket['allowed_mime_types'], is_string(...))) : null;
+            $types = is_array($bucket['allowed_mime_types'] ?? null) ? array_values(array_filter($bucket['allowed_mime_types'], fn ($one) => is_string($one))) : null;
             $set = ['public' => ($bucket['public'] ?? false) === true, 'file_size_limit' => is_int($bucket['file_size_limit'] ?? null) ? $bucket['file_size_limit'] : null,
                 'allowed_mime_types' => $types === null ? null : ($this->project->db->mysql ? Json::encode($types) : \Socket\Core\Schema\Values::arrayText($types))];
             if ($own->update('storage.buckets', ['id' => $id], $set) === 0) {

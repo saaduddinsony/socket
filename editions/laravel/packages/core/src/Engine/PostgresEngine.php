@@ -71,7 +71,8 @@ final class PostgresEngine implements Engine
             return;
         }
         if (! $this->keyed) {
-            $this->project->db->raw("select set_config('socket.vault', ".Literal::text(self::vaultKey($this->project)).', false)');
+            // As a parameter, because other connections of the same user see the text of a query
+            $this->project->db->run("select set_config('socket.vault', ?, false)", [self::vaultKey($this->project)]);
             $this->keyed = true;
         }
     }
@@ -542,6 +543,10 @@ final class PostgresEngine implements Engine
 
     public function transaction(callable $work, bool $readonly = false): mixed
     {
+        if ($this->project->db->veiled) {
+            return $this->behindVeil($work);
+        }
+
         return $this->project->db->transaction(function (Db $db) use ($work, $readonly) {
             if ($readonly && ! $db->reading) {
                 $db->raw('set transaction read only');
@@ -557,8 +562,42 @@ final class PostgresEngine implements Engine
         });
     }
 
+    /** For somebody who may only look. It is always rolled back, and what Veil took away comes back with that. */
+    private function behindVeil(callable $work): mixed
+    {
+        $db = $this->project->db;
+        if ($db->reading) {
+            return $db->transaction($work);
+        }
+        if ($db->inTransaction()) {
+            throw new \LogicException('A transaction is open already');
+        }
+        $this->unlock();
+        $end = new \Socket\Core\Rest\Rehearsal;
+        $done = null;
+        $db->reading = true;
+        try {
+            $db->transaction(function (Db $db) use ($work, $end, &$done) {
+                Veil::draw($db);
+                $done = $work($db);
+                throw $end;
+            });
+        } catch (\Socket\Core\Rest\Rehearsal $error) {
+            if ($error !== $end) {
+                throw $error;
+            }
+        } finally {
+            $db->reading = false;
+        }
+
+        return $done;
+    }
+
     public function script(string $sql, bool $dry = false): array
     {
+        if ($this->project->db->veiled && ! $this->project->db->reading) {
+            throw new \LogicException('Somebody who may only look runs nothing outside a transaction that reads');
+        }
         $this->unlock();
         $done = (new PostgresScript($this->project, $this))->run($sql, $dry);
         $this->webhooks();

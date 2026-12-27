@@ -410,7 +410,7 @@ final class Rows
                 foreach ($group as $row) {
                     array_push($params, ...array_values($row));
                 }
-                $this->db->run('insert into '.Db::quote($table['phys']).' ('.implode(', ', array_map(Db::quote(...), $names)).') values '
+                $this->db->run('insert into '.Db::quote($table['phys']).' ('.implode(', ', array_map(fn ($one) => Db::quote($one), $names)).') values '
                     .implode(', ', array_fill(0, count($group), $line)), $params);
                 // The ids of one statement follow each other
                 $first = (int) $this->db->pdo->lastInsertId();

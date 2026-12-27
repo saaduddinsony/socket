@@ -4,6 +4,7 @@ namespace Socket\Core\Sql;
 
 use Socket\Core\Caller;
 use Socket\Core\Db\Db;
+use Socket\Core\Engine\Veil;
 use Socket\Core\Schema\Catalog;
 use Socket\Core\Schema\Values;
 use Socket\Core\Support\Json;
@@ -512,9 +513,14 @@ final class Compiler
             case '~*':
             case '!~':
             case '!~*':
+                $text = $r->literal;
                 $l = $this->as($l, 'text');
                 $r = $this->as($r, 'text');
                 $pattern = str_ends_with($op, '*') ? "concat('(?i)', {$r->sql})" : $r->sql;
+                if ($text !== null) {
+                    // Without rows to look at, MySQL would not say that it cannot read the pattern
+                    $this->db->value("select '' regexp ?", [$text]);
+                }
                 $sql = "({$l->sql} regexp {$pattern})";
 
                 return new X(str_starts_with($op, '!') ? "(not {$sql})" : $sql, 'boolean', $constant);
@@ -529,7 +535,7 @@ final class Compiler
                 $this->isJson($l, $op);
                 $steps = $this->steps($r);
 
-                return $this->extract($l->sql, $this->binds->add('$'.implode('', array_map($this->pathStep(...), $steps))), $op === '#>>', $constant);
+                return $this->extract($l->sql, $this->binds->add('$'.implode('', array_map(fn ($one) => $this->pathStep($one), $steps))), $op === '#>>', $constant);
             case '@>':
             case '<@':
                 if ($op === '<@') {
@@ -1114,7 +1120,7 @@ final class Compiler
             $element = Types::element($type);
             $items = array_map(fn ($item) => $this->cast($item, $element), $x->items);
 
-            return new X('json_array('.implode(', ', array_map($this->jsonOf(...), $items)).')', $type, $x->constant, items: $items);
+            return new X('json_array('.implode(', ', array_map(fn ($one) => $this->jsonOf($one), $items)).')', $type, $x->constant, items: $items);
         }
         if ($x->parts !== null && $to === 'array' && Types::kind(Types::element($type)) === 'text') {
             return $x;
@@ -1932,6 +1938,10 @@ final class Compiler
         }
         $condition = $this->policy($table, 'select', 'p');
         $phys = Db::quote($table['phys']);
+        if ($this->db->veiled && ($hidden = Veil::of($table)) !== []) {
+            $list = array_map(fn ($name) => in_array($name, $hidden, true) ? 'case when 1 = 0 then v.'.Db::quote($name).' end as '.Db::quote($name) : 'v.'.Db::quote($name), array_keys($table['columns']));
+            $phys = '(select '.implode(', ', $list)." from {$phys} as v)";
+        }
 
         return $condition === null ? $phys : "(select p.* from {$phys} as p where {$condition})";
     }

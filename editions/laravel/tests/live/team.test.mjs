@@ -32,12 +32,7 @@ after(() => socket.stop())
 describe('the team', () => {
   test('somebody who only looks changes nothing and sees no keys', async () => {
     const reader = await join('reader@example.com', 4)
-    assert.equal((await query(boss, "select vault.create_secret('vault-word', 'a-name')")).status, 200)
-    assert.match((await query(boss, 'select decrypted_secret from vault.decrypted_secrets')).text, /vault-word/)
-    for (const sql of ['select decrypted_secret from vault.decrypted_secrets', 'select v.* from vault.decrypted_secrets as v', 'select vault.open(secret) as s from vault.secrets', 'rollback; select decrypted_secret from vault.decrypted_secrets', "reset all; select decrypted_secret from vault.decrypted_secrets", "select current_setting('socket.vault', true) as key, decrypted_secret from vault.decrypted_secrets", 'with s as (select * from vault.decrypted_secrets) select * from s']) assert.ok(!(await query(reader, sql)).text.includes('vault-word'), sql)
-    assert.ok(!(await query(reader, "select current_setting('socket.vault', true) as key")).text.match(/[0-9a-f]{64}/))
-    assert.equal((await query(reader, 'select 1 as a')).status, 200)
-    for (const sql of ['create table public.x (id int)', "insert into auth.users (email) values ('x@example.com')", 'delete from auth.users', 'drop table if exists public.x', "select cron.schedule('* * * * *', 'select 1')"]) assert.ok((await query(reader, sql)).status >= 400, sql)
+    assert.equal((await query(reader, 'select 1 as a')).status, 403)
     for (const [method, path, body] of [['POST', '/api/platform/projects', { name: 'mine' }], ['PATCH', '/api/platform/auth/default/config', { DISABLE_SIGNUP: true }], ['POST', `${org}/invitations`, { email: 'friend@example.com', role_id: 1 }], ['PATCH', `${org}/owner`, { role_id: 4 }], ['DELETE', '/api/platform/projects/default', {}], ['POST', '/api/platform/auth/default/users', { email: 'x@example.com', password: 'a-long-password' }], ['POST', '/api/platform/storage/default/buckets', { id: 'x', public: true }]]) {
       const { status, text } = await reader.as(method, path, { body })
       assert.ok(status >= 400 && status < 500, `${method} ${path}: ${status} ${text}`)

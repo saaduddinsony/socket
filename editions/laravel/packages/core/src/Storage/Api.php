@@ -295,7 +295,7 @@ final class Api
         $this->objects->mayWrite($caller, $bucket, $name, $upsert);
         $token = $this->token($bucket, $name, 7200, ['upload' => true, 'upsert' => $upsert, 'owner' => $caller->id()]);
 
-        return Reply::json(['url' => '/object/upload/sign/'.rawurlencode($bucket).'/'.implode('/', array_map(rawurlencode(...), explode('/', $name)))."?token={$token}", 'token' => $token]);
+        return Reply::json(['url' => '/object/upload/sign/'.rawurlencode($bucket).'/'.implode('/', array_map(fn ($one) => rawurlencode($one), explode('/', $name)))."?token={$token}", 'token' => $token]);
     }
 
     private function uploadSigned(string $rest): Reply

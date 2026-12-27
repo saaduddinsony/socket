@@ -158,6 +158,17 @@ final class PostgresScript
         if ($role !== '' && ! $is('select|insert|update|delete|with|values|explain|table|do|set|reset|begin|commit|end|start|rollback')) {
             throw new SqlError("permission denied: the role {$role} cannot do this", '42501');
         }
+        if ($this->db->veiled) {
+            match (true) {
+                $is('begin|start transaction') => null,
+                $is('commit|end|rollback|abort') => $this->commit(),
+                $is('set|reset') => $this->set($sql),
+                $is('select|with|values|table|explain|show') => $this->rows($sql),
+                default => throw new SqlError('cannot execute '.strtoupper(explode(' ', $words)[0]).' in a read-only transaction', '25006'),
+            };
+
+            return;
+        }
         match (true) {
             $is('begin|start transaction') => $this->db->raw('savepoint script'),
             $is('commit|end') => $this->commit(),
@@ -181,6 +192,9 @@ final class PostgresScript
 
     private function plain(string $sql): void
     {
+        if ($this->db->veiled) {
+            throw new SqlError('cannot execute this in a read-only transaction', '25006');
+        }
         $this->db->raw($sql);
     }
 
@@ -216,11 +230,48 @@ final class PostgresScript
     {
         // Who runs it is a setting here, and only that setting
         if (stripos($sql, 'set_config') !== false) {
-            $this->results[] = $this->configure($sql);
+            $this->results[] = $this->aside(fn () => $this->configure($sql));
 
             return;
         }
-        $this->results[] = $this->person(fn () => $this->engine->read($this->db->raw($sql)), $sql);
+        $this->results[] = $this->aside(fn () => $this->person(fn () => $this->ask($sql), $sql));
+    }
+
+    /**
+     * The rows of one statement. That of somebody who may only look never stands in the text that is sent.
+     * Postgres takes it as a value and runs it inside a function, where it can only be one statement that
+     * gives rows, and where nothing ends the transaction, however it is written.
+     */
+    private function ask(string $sql): array
+    {
+        if (! $this->db->veiled) {
+            return $this->engine->read($this->db->raw($sql));
+        }
+        foreach (Lexer::tokens($sql) as [$type, $word]) {
+            // What others are running right now, and stopping it. The one thing here that is only asked of the text
+            if (in_array($type, ['id', 'qid'], true) && preg_match('/^pg_(stat_activity|stat_get_.*activity.*|terminate_backend|cancel_backend)$/i', (string) $word)) {
+                throw new SqlError("permission denied for {$word}", '42501');
+            }
+        }
+        $this->db->run('select socket.look(?)', [$sql]);
+        $rows = $this->engine->read($this->db->raw('fetch all from socket_look'));
+        $this->db->raw('close socket_look');
+
+        return $rows;
+    }
+
+    /** What a statement of somebody who may only look sets on the connection ends with that statement */
+    private function aside(\Closure $work): mixed
+    {
+        if (! $this->db->veiled) {
+            return $work();
+        }
+        $this->db->raw('savepoint socket_aside');
+        try {
+            return $work();
+        } finally {
+            $this->db->raw('rollback to savepoint socket_aside');
+        }
     }
 
     // ------------------------------------------------------------------ running as somebody
@@ -261,6 +312,11 @@ final class PostgresScript
 
     private function set(string $sql): void
     {
+        if ($this->db->veiled && ! preg_match('/^(?:re)?set\s+(?:session\s+|local\s+)?["\']?(?:role|request\.|all)\b/i', $sql)) {
+            $this->setForLooking($sql);
+
+            return;
+        }
         if (preg_match('/^set\s+constraints\b/i', $sql)) {
             $this->plain($sql);
 
@@ -277,11 +333,22 @@ final class PostgresScript
         }
     }
 
+    private function setForLooking(string $sql): void
+    {
+        if (preg_match('/^(reset|set\s+(session\s+|local\s+)?statement_timeout)\b/i', $sql)) {
+            return;
+        }
+        if (! preg_match("/^set\s+(?:session\s+|local\s+)?(lock_timeout|search_path|timezone|work_mem)\s*(?:=|\bto\b)\s*([\w\s,.\"\$'\/+-]+)$/iD", $sql, $m)) {
+            throw new SqlError('Somebody who may only look cannot change this setting', '42501');
+        }
+        $this->db->run('select set_config(?, ?, true)', [strtolower($m[1]), trim(str_replace("'", '', $m[2]))]);
+    }
+
     /** `select set_config('role', 'authenticated', true), set_config('request.jwt.claims', …)` */
     private function configure(string $sql): array
     {
         $asks = fn (string $name) => $name === 'role' || str_starts_with($name, 'request.');
-        $done = $this->person(fn () => $this->engine->read($this->db->raw(preg_replace("/(set_config\\s*\\(\\s*)'role'/i", "\$1'socket.asked'", $sql))), $sql);
+        $done = $this->person(fn () => $this->ask(preg_replace("/(set_config\\s*\\(\\s*)'role'/i", "\$1'socket.asked'", $sql)), $sql);
         preg_match_all("/set_config\\s*\\(\\s*'([^']+)'/i", $sql, $m);
         foreach (array_unique($m[1]) as $name) {
             $name = strtolower($name);

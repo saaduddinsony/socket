@@ -16,14 +16,15 @@ final class Query
 
     public function run(string $sql): Reply
     {
-        if ($this->project->db->mysql && str_contains($sql, 'pg_temp.count_estimate(') && preg_match('/else \(((?:select count).*)\)\s+end as count/is', $sql, $m)) {
+        $looks = ! $this->who->atLeast(Who::DEVELOPER);
+        if (($looks || $this->project->db->mysql) && str_contains($sql, 'pg_temp.count_estimate(') && preg_match('/else \(((?:select count).*)\)\s+end as count/is', $sql, $m)) {
             // The pages ask Postgres for an estimate of a large table. Here the rows are counted.
             $sql = "select ({$m[1]}) as count, false as is_estimate";
         }
         try {
             $engine = $this->project->engine();
             $before = $this->project->catalog()->version;
-            if ($this->who->atLeast(Who::DEVELOPER)) {
+            if (! $looks) {
                 $done = $engine->script($sql);
             } else {
                 // Somebody who may only look gets a transaction that cannot write
@@ -44,7 +45,8 @@ final class Query
 
             return Reply::json($rows, 200, $headers);
         } catch (SqlError|DbError $error) {
-            $text = "ERROR:  {$error->sqlstate}: {$error->getMessage()}".($error->details === null ? '' : "\nDETAIL:  {$error->details}").(($error->hint ?? null) === null ? '' : "\nHINT:  {$error->hint}");
+            $hint = $error->hint ?? ($looks && $error->sqlstate === '42501' ? 'Password hashes, codes and keys are hidden from members who may only look. Name the columns that you need.' : null);
+            $text = "ERROR:  {$error->sqlstate}: {$error->getMessage()}".($error->details === null ? '' : "\nDETAIL:  {$error->details}").($hint === null ? '' : "\nHINT:  {$hint}");
 
             return Reply::json(['message' => $error->getMessage(), 'code' => $error->sqlstate, 'formattedError' => $text, 'error' => $text], 400);
         }

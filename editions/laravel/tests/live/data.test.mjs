@@ -209,6 +209,9 @@ describe('SQL in places where a value or a name belongs', () => {
       for (const how of ['match', 'imatch', 'not.match']) {
         const { status, json } = await rest(ann.headers, 'GET', `notes?select=id&body=${how}.${encodeURIComponent(pattern)}`)
         assert.deepEqual([status, json.code], [400, '2201B'], `${how} ${pattern}: ${JSON.stringify(json)}`)
+        // With no row to try it on as well
+        const none = await rest(ann.headers, 'GET', `notes?select=id&id=eq.-1&body=${how}.${encodeURIComponent(pattern)}`)
+        if (how !== 'imatch' || mysql) assert.equal(none.status, 400, `${how} ${pattern}: ${none.text}`)
       }
     }
   })
