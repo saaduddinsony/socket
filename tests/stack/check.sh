@@ -389,8 +389,13 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
 done
-answer=$(studio GET "/api/platform/projects/$ref/status")
-[ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
+# Studio started a moment ago too, and seals its records in the restored database first
+for attempt in $(seq 30); do
+  answer=$(studio GET "/api/platform/projects/$ref/status")
+  [ "$(status_of "$answer")" = 503 ] || break
+  sleep 2
+done
+[ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer")): $(body_of "$answer")"
 echo "default project restored; the new project is still listed"
 
 step "Restore the default project from the dashboard, then undo it"
