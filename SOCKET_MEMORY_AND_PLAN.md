@@ -64,8 +64,8 @@
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
 | `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
-| `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
-| `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | Background worker (ingestion, chunking, embeddings) |
+| `project-api` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
+| `project-worker` | `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` | Background worker (ingestion, chunking, embeddings) |
 | `ai-backup` | same image as `db` | One-off: saves the `ai` schema into the backups volume before a newer AI service changes its tables |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
@@ -481,7 +481,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 7. **Large request bodies**: `proxy.ts` cuts request bodies at 10 MB, so `database/[ref]/import` is excluded from it and checks the dashboard login itself. Keep both in step.
 8. **Auth settings**: a key that is not listed in `auth-config.fields.ts` is refused, never silently dropped. Add new GoTrue settings there, with the default of the pinned GoTrue version.
 9. **No invented data**: a page shows measured values or says that there are none. Do not add placeholder numbers, sample rows or success messages for work that did not happen.
-10. **Powabase licence**: `powabase-ai` up to and including 0.15.0 and the `powabase` stack up to and including 0.8.0 are Apache 2.0. Later releases are not. Do not pin a later image or copy later source. Newer features are rebuilt from public documentation.
+10. **Powabase licence**: `powabase-ai` up to and including 0.15.0 and the `powabase` stack up to and including 0.8.0 are Apache 2.0. Later releases are not. Do not pin a later image or copy later source. Newer features are rebuilt from public documentation. The AI service lives in `ai/` since its image is Socket's own: the first commit of that folder is powabase-ai 0.15.0 as it was, `ai/CHANGES.md` lists what Socket changed. A change there needs a new `ai/VERSION`, the same tag in both places of `docker-compose.yml`, and a section in `ai/CHANGES.md`; `release.yml` builds the image only for a new tag and refuses a changed folder under an old one. Its tests are in `ai/tests` (they need a Postgres with `volumes/db/ai_schema.sql`); `ai/tests/support/stand_in_model.py` answers for OpenAI, also in `tests/stack/ai.sh`.
 11. **Repository test suite**:
    Run `pytest tests/` from the repo root to validate compose pinning, env/compose parity, key generation, licensing, README quickstart, disabled features, self-host wiring, and detemplated volumes.
 12. **Dashboard login is enforced in Studio, not in Kong**:
@@ -555,6 +555,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 47. **The IDs in a gateway address are not the references logs are kept under**:
    The helper sends the public IDs to `log-collector.mjs` whenever it writes the gateway's configuration. A new kind of address needs the same.
 
+   `powabase-ai` runs its own migrations on start and the older version refuses the newer tables. `ai-backup` (one-off, database image) dumps the `ai` schema to `ai/` in the backups volume when `ai.alembic_version` differs from `AI_SCHEMA_HEAD`, then leaves a note in the `default_ai-gate` volume. `project-api` and `project-worker` start through a small Python wait in their `entrypoint` that asks the database and accepts only a note younger than 15 minutes. The wait is in the services themselves, not in `depends_on`, because some hosts ignore start order and a failed backup must not stop the deployment. When a migration is added in `ai/migrations/versions`, set `AI_SCHEMA_HEAD` (three places, `tests/test_ai_backup_gate.py`) to it.
 43. **Who may do what is decided in one place, and the default is no**:
    `proxy.ts` works out who is calling (`team/resolve.ts`: session cookie, or the server login as `Basic`), what the request needs (`team/access-rules.ts`, `needOf(method, path)`) and whether the caller's role is enough (`decide`). A write to an API address that no rule names needs an owner of the first organization, so a new route is closed to everyone else until a rule opens it. Add the rule and a line to the table test in `team/team.test.ts` with every new route. Routes read the caller from the signed `x-socket-caller` header (`team/request.ts`, `requireCaller`); the proxy removes any such header that came from outside. Roles: 1 Owner, 2 Administrator, 3 Developer, 4 Read-only, per organization; "server" rights are the role in organization 1.
 44. **The login from `.env` is the way back in and must stay one**:
@@ -566,6 +567,10 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 47. **The audit log is written by the proxy, not by each route**:
    Every write, every refusal and every view of a project's keys is recorded by `proxy.ts` (`team/audit.ts`, written in batches every 2 seconds). Sign-ins, failed sign-ins, SQL that changes something, member and role changes and imports are recorded by their routes with more detail. Request bodies, passwords and keys are never recorded; SQL is cut at 500 characters.
 ---
+48. **Provider keys of a run live in memory only**:
+   `provider_keys` on an AI run is bound to a context variable (`ai/.../services/run_request.py`, `@with_run_provider_keys`). Log records, SQL parameters and everything sent back pass a filter while keys are bound. A new run endpoint needs the decorator, a new thread needs a copied context, and nothing may put the keys into a queue. Only the service role may send them.
+49. **A citation names a page only when it is clear**:
+   `services/page_citations.py` compares the sentence with each page of the passage and gives the range when no page clearly wins. A wrong page is worse than a range: do not make it guess, and do not report the made-up pages of text files (`extraction_method` ending in `-native`).
 
 ## 6. Key File Map (Paths Relative to Repo Root)
 

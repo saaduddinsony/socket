@@ -19,6 +19,27 @@ export function isValidInt(s: string, min: number): boolean {
   return s.trim() !== "" && Number.isInteger(n) && n >= min;
 }
 
+/** `retrieval_config.context_mode` of a knowledge base. */
+export const CONTEXT_MODES = [
+  {
+    value: "text",
+    label: "Text",
+    description: "The extracted text. The fastest and cheapest choice.",
+  },
+  {
+    value: "auto",
+    label: "Automatic",
+    description:
+      "The extracted text, and a picture of the page only where the text is not enough: scans, charts and tables. Needs a model that can read images.",
+  },
+  {
+    value: "image",
+    label: "Page images",
+    description:
+      "A picture of every page that was found. The most expensive choice. Needs a model that can read images.",
+  },
+] as const;
+
 export interface KBConfigFieldsProps {
   strategies: KBDefaults["strategies"];
   rerankerOptions: { value: string; label: string; provider: string }[];
@@ -696,17 +717,21 @@ export function KBConfigFields({
       )}
       {indexingStrategy !== "doc2json" && (
         <div className="pt-4 border-t border-default">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={contextMode === "image"}
-              onChange={(e) => onContextModeChange(e.target.checked ? "image" : "text")}
-              className="w-4 h-4 rounded border-default text-brand-600 focus:ring-brand-400 bg-surface-200"
-            />
-            <span className="text-sm text-foreground-light">Use multimodal retrieval</span>
+          <label htmlFor="kb-context-mode" className="block text-xs text-foreground-lighter mb-1">
+            What the model gets from a page
           </label>
-          <p className="text-xs text-foreground-muted mt-1">
-            Return original page images to the LLM instead of extracted text for visual understanding
+          <select
+            id="kb-context-mode"
+            value={contextMode}
+            onChange={(e) => onContextModeChange(e.target.value)}
+            className="w-full px-3 py-2 bg-surface-200 border border-default rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
+          >
+            {CONTEXT_MODES.map((mode) => (
+              <option key={mode.value} value={mode.value}>{mode.label}</option>
+            ))}
+          </select>
+          <p className="text-xs text-foreground-light mt-1">
+            {CONTEXT_MODES.find((mode) => mode.value === contextMode)?.description}
           </p>
         </div>
       )}

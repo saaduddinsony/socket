@@ -372,8 +372,21 @@ export interface Citation {
   chunk_id?: string
   text?: string
   score?: number
-  page?: number
   key?: string
+  /** "kb_chunk" for a passage of a source, "tool_call" for something a tool returned */
+  kind?: string
+  tool_name?: string | null
+  title?: string | null
+  url?: string | null
+  text_excerpt?: string
+  /** The page of the first mention, or null when the passage covers several and it is unclear */
+  page?: number | null
+  pages?: number[]
+  page_exact?: boolean
+  /** One entry for every mark of this citation in the answer */
+  page_mentions?: Array<number | null>
+  /** The sentence found on a page, by page number, when the passage covers several pages */
+  page_excerpts?: Record<string, string>
 }
 
 export type StreamRunEvent =
@@ -386,7 +399,8 @@ export type StreamRunEvent =
       reasoning_requested?: boolean
     }
   | { event: 'chunk'; content: string }
-  | { event: 'content_delta'; delta: string }
+  // In an orchestration, `agent_id` marks what one of its agents said, not the answer
+  | { event: 'content_delta'; delta: string; agent_id?: string }
   | { event: 'reasoning_delta'; step: number; source: string; delta: string }
   | { event: 'step_reset'; step: number; reason: string }
   | {
@@ -404,6 +418,7 @@ export type StreamRunEvent =
   | {
       event: 'approval_requested'
       run_id: string
+      agent_name?: string
       tool_name: string
       tool_input: Record<string, unknown>
       message: string

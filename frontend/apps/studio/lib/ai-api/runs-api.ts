@@ -100,7 +100,7 @@ export async function streamOrchestrationRun(
   token: string,
   ref: string,
   orchId: string,
-  body: { message: string; session_id?: string },
+  body: { message: string; session_id?: string; citations_enabled?: boolean },
   onEvent: (event: StreamRunEvent) => void,
   options?: { signal?: AbortSignal }
 ): Promise<void> {
