@@ -369,8 +369,16 @@ export function buildPlan({
     const isTablePart = TABLE_PARTS.includes(object.kind) || object.kind === 'grant'
     if (isTablePart && covered(key)) {
       const owner = ownerTable(object)!
+      // A foreign key on a table that is being dropped is dropped on its own first (phase 16),
+      // so that the table drops (phase 19) cannot fail on another dropped table they point to.
+      // Everything else a dropped or skipped table carries goes with its DROP TABLE.
+      const foreignKeyOfDroppedTable =
+        object.kind === 'constraint' &&
+        droppedTables.has(owner) &&
+        (object.def as { type?: string }).type === 'f'
       // Columns are written into CREATE TABLE; a removed or skipped table needs nothing more
-      if (!createdTables.has(owner) || object.kind === 'column') continue
+      if (!foreignKeyOfDroppedTable && (!createdTables.has(owner) || object.kind === 'column'))
+        continue
     }
     const part = (phase: number, sql: string | string[]): Part[] =>
       [sql].flat().map((statement) => ({ phase, order, sql: statement }))

@@ -30,6 +30,10 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Merging a branch** · **[image]**
+
+- **Fixed: merging a branch that drops tables which point at each other** no longer fails. The foreign keys between them are dropped first, so the order the tables are dropped in cannot matter. A merge that fails for any reason still changes nothing, as it runs in one transaction.
+
 **AI, deleting an agent** · **[config]** · **[image]**
 
 - **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The
