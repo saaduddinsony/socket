@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createSocketBranch,
+  createSocketOrganization,
+  getSocketOrganizationBySlug,
+  InvalidOrganizationSlugError,
+  OrganizationSlugTakenError,
+  updateSocketOrganization,
   deleteSocketBranch,
   foreignSchemaGrants,
   InvalidProjectIdError,
@@ -180,6 +185,65 @@ describe('self-hosted metadata', () => {
         createSocketBranch({ projectRef: 'default', branchName: 'dev' })
       ).rejects.toThrow(/Give the branch another name/)
       expect(queries().some((query) => query.includes('CREATE SCHEMA'))).toBe(false)
+    })
+  })
+
+  describe('organization slugs', () => {
+    const organization = {
+      id: 2,
+      name: 'Acme',
+      slug: 'acme',
+      previous_slugs: ['acme-shop'],
+      billing_email: 'admin@socket.dev',
+      plan_id: 'enterprise',
+    }
+
+    it('finds an organization by a slug it had before', async () => {
+      answers['FROM _socket_metadata.organizations WHERE'] = { data: [organization] }
+      const found = await getSocketOrganizationBySlug('acme-shop')
+      expect(found).toMatchObject({ slug: 'acme', previous_slugs: ['acme-shop'] })
+      expect(queries().find((query) => query.includes('WHERE'))).toContain(
+        '$1 = ANY(previous_slugs)'
+      )
+    })
+
+    it('keeps the old slug when an organization gets a new one', async () => {
+      answers['UPDATE _socket_metadata.organizations'] = {
+        data: [{ ...organization, slug: 'acme-group', previous_slugs: ['acme-shop', 'acme'] }],
+      }
+      const updated = await updateSocketOrganization('acme', { slug: 'acme-group' })
+      expect(updated).toMatchObject({ slug: 'acme-group', previous_slugs: ['acme-shop', 'acme'] })
+      const update = queries().find((query) => query.includes('UPDATE'))
+      expect(update).toContain('array_append(')
+      expect(update).toContain('previous_slugs')
+    })
+
+    it('refuses a slug another organization has or had', async () => {
+      answers['AS current'] = { data: [{ id: 1, current: false }] }
+      await expect(updateSocketOrganization('acme', { slug: 'first-team' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
+      expect(queries().filter((query) => query.includes('UPDATE'))).toEqual([])
+    })
+
+    it('creates an organization with the slug that was asked for, or refuses', async () => {
+      answers['INSERT INTO _socket_metadata.organizations (name, slug'] = {
+        data: [{ ...organization, slug: 'blue-harbor', previous_slugs: [] }],
+      }
+      expect(
+        await createSocketOrganization({ name: 'Blue Harbor', slug: 'blue-harbor' })
+      ).toMatchObject({ slug: 'blue-harbor' })
+
+      await expect(createSocketOrganization({ name: 'Bad', slug: 'Bad Slug' })).rejects.toThrow(
+        InvalidOrganizationSlugError
+      )
+      await expect(createSocketOrganization({ name: 'First', slug: 'default' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
+      answers['organizations WHERE (slug = $1'] = { data: [{ id: 1 }] }
+      await expect(createSocketOrganization({ name: 'Acme', slug: 'acme-shop' })).rejects.toThrow(
+        OrganizationSlugTakenError
+      )
     })
   })
 

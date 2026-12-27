@@ -31,6 +31,7 @@ import {
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import * as z from 'zod'
 
+import { FollowingIdField } from '@/components/ui/FollowingIdField'
 import { useProjectUpdateMutation } from '@/data/projects/project-update-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
@@ -98,10 +99,13 @@ export const General = () => {
         })
       : null
 
+  // The saved name stands for the saved ID, so that typing a name back restores both
+  const idFromName = (name: string) =>
+    name.trim() === project?.name ? savedId : suggestProjectId(name) || savedId
+
   const followName = (name: string) => {
     if (!canEditId || idTyped) return
-    const next = name.trim() === project?.name ? savedId : suggestProjectId(name) || savedId
-    form.setValue('ref', next, { shouldDirty: true, shouldValidate: true })
+    form.setValue('ref', idFromName(name), { shouldDirty: true, shouldValidate: true })
   }
 
   const keepId = () => {
@@ -214,21 +218,34 @@ export const General = () => {
                             description={
                               internalId !== savedId
                                 ? `Used in the dashboard address and the API address. On the server, containers, volumes and backups stay named ${internalId}.`
-                                : 'Used in the dashboard address and the API address. It follows the name until you type one yourself.'
+                                : 'Used in the dashboard address and the API address. It follows the name until you edit it yourself.'
                             }
                             className="[&>div]:md:w-1/2"
                           >
                             <FormControl_Shadcn_>
-                              <Input_Shadcn_
-                                {...field}
-                                className="font-mono"
+                              <FollowingIdField
+                                id="ref"
+                                name="ref"
+                                label="Project ID"
+                                value={field.value}
+                                savedValue={savedId}
+                                following={!idTyped}
+                                invalid={!!idProblem}
                                 maxLength={PROJECT_ID_MAX_LENGTH}
-                                autoComplete="off"
-                                spellCheck={false}
-                                aria-invalid={!!idProblem}
-                                onChange={(event) => {
+                                clean={cleanProjectIdInput}
+                                onType={(next) => {
                                   setIdTyped(true)
-                                  field.onChange(cleanProjectIdInput(event.target.value))
+                                  form.setValue('ref', next, {
+                                    shouldDirty: true,
+                                    shouldValidate: true,
+                                  })
+                                }}
+                                onFollow={() => {
+                                  setIdTyped(false)
+                                  form.setValue('ref', idFromName(form.getValues('name')), {
+                                    shouldDirty: true,
+                                    shouldValidate: true,
+                                  })
                                 }}
                               />
                             </FormControl_Shadcn_>

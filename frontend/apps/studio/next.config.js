@@ -48,6 +48,23 @@ const nextConfig = {
         ? []
         : [
             { source: '/mcp', destination: '/api/mcp' },
+            // The same for one project: /projects/<ref>/mcp
+            { source: '/projects/:ref/mcp', destination: '/api/mcp?project_ref=:ref' },
+            // "Sign in with Socket": where apps look up how to sign in for an MCP address
+            {
+              source: '/.well-known/oauth-protected-resource',
+              destination: '/api/mcp/oauth/protected-resource',
+            },
+            {
+              source: '/.well-known/oauth-protected-resource/:path*',
+              destination: '/api/mcp/oauth/protected-resource?path=:path*',
+            },
+            {
+              source: '/.well-known/oauth-authorization-server',
+              destination: '/api/mcp/oauth/authorization-server',
+            },
+            // The management API the Supabase CLI talks to
+            { source: '/v1/:path*', destination: '/api/management/v1/:path*' },
             // The Socket contract: capabilities and the admin API, for the default
             // project and for a project with its own stack
             { source: '/socket/v1/:path*', destination: '/api/socket/v1/:path*' },
@@ -460,15 +477,18 @@ const nextConfig = {
           },
           {
             key: 'X-Content-Type-Options',
-            value: 'no-sniff',
+            value: 'nosniff',
           },
-          {
-            key: 'Strict-Transport-Security',
-            value:
-              process.env.NEXT_PUBLIC_IS_PLATFORM === 'true' && process.env.VERCEL === '1'
-                ? 'max-age=31536000; includeSubDomains; preload'
-                : '',
-          },
+          // Only where the build knows it is served over HTTPS. A self-hosted server may
+          // run on plain HTTP, and an empty header is not valid, so it is left out there.
+          ...(process.env.NEXT_PUBLIC_IS_PLATFORM === 'true' && process.env.VERCEL === '1'
+            ? [
+                {
+                  key: 'Strict-Transport-Security',
+                  value: 'max-age=31536000; includeSubDomains; preload',
+                },
+              ]
+            : []),
           {
             key: 'Content-Security-Policy',
             value:
