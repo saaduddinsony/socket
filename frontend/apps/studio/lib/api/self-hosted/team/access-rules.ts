@@ -44,6 +44,7 @@ export const RULES: readonly Rule[] = [
   ['server', '/api/self-hosted/updates', 'any', 'O'],
   ['server', '/api/self-hosted/servers', 'O', 'O'],
   ['server', '/api/self-hosted/servers/[...]', 'O', 'O'],
+  ['server', '/api/self-hosted/company-sign-in', 'O', 'O'],
   ['server', '/api/self-hosted/server-location', 'any', 'O'],
   ['server', '/api/platform/infrastructure/server-resources', 'any', 'O'],
   // The problems of the whole server, and where alerts about them go
