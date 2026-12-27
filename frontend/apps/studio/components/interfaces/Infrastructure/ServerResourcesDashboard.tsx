@@ -68,7 +68,7 @@ export interface ServerResourcesData {
     filesystem: string
   }
   /** The server the project runs on. Its numbers are the ones shown. */
-  server?: { id: string; name: string; role: 'main' | 'joined'; state: string; measuredAt?: string | null }
+  server?: { id: string; name: string; role: 'main' | 'joined'; state: string }
   /** Null while the database does not answer */
   database: {
     status: string
@@ -154,7 +154,7 @@ export function ServerResourcesDashboard() {
             </div>
             <p className="text-xs text-foreground-light m-0">
               {outOfContact
-                ? `${joined.name} is out of contact. These are the last numbers it sent${joined.measuredAt ? `, at ${new Date(joined.measuredAt).toLocaleString()}` : ''}.`
+                ? `${joined.name} is out of contact, so there are no numbers to show. It reconnects by itself when it can reach the main server.`
                 : joined
                   ? `Live numbers from ${joined.name}, the joined server this project runs on.`
                   : 'Live hardware metrics and container telemetry from the server where Socket is deployed.'}
@@ -199,7 +199,7 @@ export function ServerResourcesDashboard() {
         </div>
       )}
 
-      {data && (
+      {data && !outOfContact && (
         <>
           {!data.database && (
             <div className="rounded-xl border border-default bg-surface-100 p-4 text-sm text-foreground-light">

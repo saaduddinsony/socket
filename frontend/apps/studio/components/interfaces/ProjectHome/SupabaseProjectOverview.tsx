@@ -307,7 +307,7 @@ export function SupabaseProjectOverview() {
                         </Badge>
                       ) : (
                         <Badge variant="outline" className="text-[10px] uppercase font-mono px-1.5 py-0">
-                          DEDICATED
+                          {outOfContact ? 'Not measured' : 'DEDICATED'}
                         </Badge>
                       )}
                     </div>

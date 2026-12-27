@@ -430,6 +430,11 @@ async function bringRemoteFiles() {
   if (unknown.length) console.error(`${unknown.length} rows of storage.objects name no file`)
 }
 
+/** Studio removes a deleted project's backups, with the files that were brought here. */
+async function letStudioRemoveFiles() {
+  if (REMOTE_STORAGE) await ownTree(BACKUPS, STORAGE)
+}
+
 /**
  * Keeps every uploaded file as it is now. A kept file is a second name for the same
  * data inside the storage volume: it takes no extra space, and it stays when the app
@@ -788,6 +793,7 @@ async function runBackup({ ref, kind }) {
         console.error('Could not tidy the off-server storage:', error.message)
       )
     }
+    await letStudioRemoveFiles()
     await status.done('cleanup', { done: expired.length, unit: 'backups' })
 
     if (offsiteError) {
@@ -799,6 +805,7 @@ async function runBackup({ ref, kind }) {
     await status.finish()
   } catch (error) {
     await rm(partial, { force: true }).catch(() => {})
+    await letStudioRemoveFiles().catch(() => {})
     await writeJson(path.join(dir, 'last-error.json'), {
       message: error.message,
       at: now.toISOString(),

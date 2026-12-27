@@ -287,7 +287,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           role: 'joined',
           state: place.server.state,
           delayMs: place.server.delayMs,
-          measuredAt: place.server.health?.at ?? null,
         },
         servers: place.servers,
         database: databaseStats,

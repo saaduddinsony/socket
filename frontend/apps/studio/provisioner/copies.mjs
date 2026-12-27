@@ -4,7 +4,7 @@
 // replication) and refuses every write, and a Data API in front of it. Both are named after
 // the copy's own ID, so they are handled like the containers of a small project.
 
-import { FEED_HOST, FEED_PORT, copyLogin } from '../cluster/feeds.mjs'
+import { copySlot, FEED_HOST, FEED_PORT, REPLICATION_LOGIN } from '../cluster/feeds.mjs'
 import { assertProjectRef, projectNames } from './spec.mjs'
 
 export const COPY_LABEL = 'socket.copy-of'
@@ -44,18 +44,18 @@ printf '*:*:*:*:%s\\n' "$SOCKET_COPY_PASSWORD" >"$pass"
 mkdir -p "$data"
 chown postgres:postgres "$pass" "$data"
 chmod 700 "$data"
-from="host=$SOCKET_COPY_HOST port=$SOCKET_COPY_PORT user=$SOCKET_COPY_LOGIN application_name=$SOCKET_COPY_LOGIN passfile=$pass sslmode=disable gssencmode=disable connect_timeout=30 keepalives_idle=30"
+from="host=$SOCKET_COPY_HOST port=$SOCKET_COPY_PORT user=${REPLICATION_LOGIN} application_name=$SOCKET_COPY_SLOT passfile=$pass sslmode=disable gssencmode=disable connect_timeout=30 keepalives_idle=30"
 if [ ! -f "$data/copy/PG_VERSION" ]; then
   rm -rf "$data/copy.partial"
   echo "Copying the database"
-  gosu postgres pg_basebackup -d "$from" -D "$data/copy.partial" -S "$SOCKET_COPY_LOGIN" -X stream -c fast
+  gosu postgres pg_basebackup -d "$from" -D "$data/copy.partial" -S "$SOCKET_COPY_SLOT" -X stream -c fast
   gosu postgres touch "$data/copy.partial/standby.signal"
   sync
   mv "$data/copy.partial" "$data/copy"
   echo "The database was copied"
 fi
 unset SOCKET_COPY_PASSWORD
-exec gosu postgres "$@" -c "data_directory=$data/copy" -c hot_standby=on -c archive_mode=off -c "primary_conninfo=$from" -c "primary_slot_name=$SOCKET_COPY_LOGIN"`
+exec gosu postgres "$@" -c "data_directory=$data/copy" -c hot_standby=on -c archive_mode=off -c "primary_conninfo=$from" -c "primary_slot_name=$SOCKET_COPY_SLOT"`
 
 function envToMap(env = []) {
   const map = new Map()
@@ -89,7 +89,7 @@ function assertDatabaseImage(image) {
  * @param {{host: string, port: number}} input.source  where the copy asks for its data
  * @param {string} input.dbImage
  * @param {{password: string, dbPassword: string | null, jwtSecret: string | null}} input.secrets
- *   `password` is the copy's own login. The other two are null for the default project,
+ *   `password` is for the login copies use. The other two are null for the default project,
  *   whose Data API settings already hold them.
  */
 export function buildCopyContainers({ id, ref, base, network, source, dbImage, secrets, dbMemoryMb = 512 }) {
@@ -116,7 +116,7 @@ export function buildCopyContainers({ id, ref, base, network, source, dbImage, s
       Env: [
         `SOCKET_COPY_HOST=${source.host}`,
         `SOCKET_COPY_PORT=${source.port}`,
-        `SOCKET_COPY_LOGIN=${copyLogin(id)}`,
+        `SOCKET_COPY_SLOT=${copySlot(id)}`,
         `SOCKET_COPY_PASSWORD=${assertSecret('password', secrets.password)}`,
       ],
       Entrypoint: ['sh', '-c', COPY_SCRIPT, 'sh'],

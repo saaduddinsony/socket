@@ -26,14 +26,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       for (const server of list.servers) {
         server.copies = copies
           .filter((copy) => copy.server === server.id)
-          .map(({ id, ref }) => ({
-            id,
-            ref,
-            name: projects.find((project) => project.ref === ref)?.name ?? 'a deleted project',
-          }))
+          .map(({ id, ref }) => {
+            const project = projects.find((item) => item.ref === ref)
+            return { id, ref: project?.slug || ref, name: project?.name ?? 'a deleted project' }
+          })
         server.projects = projects
           .filter((project) => hasOwnStack(project) && (remoteServerOf(project) ?? MAIN_SERVER_ID) === server.id)
-          .map(({ ref, name, status }) => ({ ref, name, status }))
+          .map(({ ref, slug, name, status }) => ({ ref: slug || ref, name, status }))
       }
       return res.status(200).json(list)
     }

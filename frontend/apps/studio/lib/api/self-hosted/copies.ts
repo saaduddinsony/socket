@@ -16,6 +16,7 @@ import fs from 'node:fs'
 
 import {
   callCluster,
+  clusterControlToken,
   ClusterError,
   defaultHubAddress,
   MAIN_SERVER_ID,
@@ -89,6 +90,7 @@ const HARD_LIMIT_MB = 4096
 const LOW_DISK = 2 * GB
 const REMAKE_AFTER = 6 * 60 * 60 * 1000
 const CHECK_IMAGES_EVERY = 60 * 60 * 1000
+const SWEEP_EVERY = 10 * 60 * 1000
 
 export function copyLimitBytes(env: Record<string, string | undefined> = process.env): number {
   const text = String(env.SOCKET_COPY_KEEP_MB ?? '').trim()
@@ -99,8 +101,11 @@ export function copyLimitBytes(env: Record<string, string | undefined> = process
 export const newCopyId = () =>
   `copy${Array.from(crypto.randomBytes(16), (byte) => String.fromCharCode(97 + (byte % 26))).join('')}`
 
-/** The database login of a copy and the name of its slot. Same as in cluster/feeds.mjs. */
-export const copyLogin = (id: string) => {
+/** Places kept for copies, also of ones that are not on the list any more. */
+const SLOTS_OF_COPIES = `SELECT slot_name FROM pg_catalog.pg_replication_slots WHERE slot_name LIKE 'socket\\_copy\\_copy%'`
+
+/** The replication slot of a copy. Same as in cluster/feeds.mjs. */
+export const copySlot = (id: string) => {
   if (!/^copy[a-z]{16}$/.test(id)) throw new ClusterError(400, 'Not a read copy')
   return `socket_copy_${id}`
 }
@@ -118,22 +123,33 @@ export function scramVerifier(password: string, salt = crypto.randomBytes(16), i
 // ---------------------------------------------------------------------------
 
 /**
- * Lets copies in. The rule names a group, so it only ever admits the logins made here, and
- * only for replication. It is in a file of the container, which a new container does not
- * have: this runs again every minute and does nothing when all is in place.
+ * The login copies use. The database image has it and reserves it: a project's own `postgres`
+ * user can neither change its password nor become a member of it. With a login of our own it
+ * could, and would then read every file of the database, Socket's own records included.
+ */
+export const REPLICATION_LOGIN = 'supabase_replication_admin'
+
+/**
+ * Its password, the same for every copy of a project. Worked out again when it is needed, so
+ * it is stored nowhere but in the copies themselves.
+ */
+export const copyPassword = (control: string, ref: string) =>
+  crypto.createHmac('sha256', control).update(`read copies|${ref}`).digest('hex').slice(0, 48)
+
+/**
+ * Lets copies in: that one login, only for replication, only from the networks the database
+ * is on. The rule is in a file of the container, which a new container does not have: this
+ * runs again every minute and does nothing when all is in place.
  */
 export const LET_COPIES_IN = `
   DO $socket$
   BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'socket_copies') THEN
-      CREATE ROLE socket_copies NOLOGIN;
-    END IF;
     IF NOT EXISTS (
       SELECT FROM pg_catalog.pg_hba_file_rules
-      WHERE 'replication' = ANY (database) AND '+socket_copies' = ANY (user_name) AND error IS NULL
+      WHERE 'replication' = ANY (database) AND '${REPLICATION_LOGIN}' = ANY (user_name) AND error IS NULL
     ) THEN
       EXECUTE format(
-        'COPY (SELECT unnest(ARRAY['''', ''host replication +socket_copies all scram-sha-256''])) TO PROGRAM %L',
+        'COPY (SELECT unnest(ARRAY['''', ''host replication ${REPLICATION_LOGIN} samenet scram-sha-256''])) TO PROGRAM %L',
         'cat >> ' || quote_literal(current_setting('hba_file'))
       );
       PERFORM pg_catalog.pg_reload_conf();
@@ -142,50 +158,54 @@ export const LET_COPIES_IN = `
   $socket$;
 `
 
-export const addLogin = (login: string, verifier: string) => `
+/** Makes the place a copy reads from, and sets the password. */
+export const addPlace = (slot: string, verifier: string) => `
   DO $socket$
   BEGIN
     IF current_setting('wal_level') = 'minimal' THEN
       RAISE EXCEPTION 'This database does not record its changes in a way a copy could follow (wal_level is minimal).';
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${login}')
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${slot}')
       AND (SELECT count(*) FROM pg_catalog.pg_replication_slots) >= current_setting('max_replication_slots')::int
     THEN
       RAISE EXCEPTION 'This database has no place left for a copy: Realtime, pipelines and copies use all % (max_replication_slots).', current_setting('max_replication_slots');
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${login}') THEN
-      CREATE ROLE ${login} LOGIN REPLICATION IN ROLE socket_copies;
+    IF strpos(coalesce(current_setting('supautils.reserved_roles', true), ''), '${REPLICATION_LOGIN}') = 0 THEN
+      RAISE EXCEPTION 'This database does not protect the login a copy would use, so no copy of it is made.';
     END IF;
-    ALTER ROLE ${login} WITH LOGIN REPLICATION PASSWORD '${verifier}';
-    IF EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${login}' AND wal_status = 'lost') THEN
-      PERFORM pg_catalog.pg_drop_replication_slot('${login}');
+    ALTER ROLE ${REPLICATION_LOGIN} WITH LOGIN REPLICATION PASSWORD '${verifier}';
+    IF EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${slot}' AND wal_status = 'lost') THEN
+      PERFORM pg_catalog.pg_drop_replication_slot('${slot}');
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${login}') THEN
-      PERFORM pg_catalog.pg_create_physical_replication_slot('${login}');
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_replication_slots WHERE slot_name = '${slot}') THEN
+      PERFORM pg_catalog.pg_create_physical_replication_slot('${slot}');
     END IF;
   END
   $socket$;
 `
 
-/** Ends a copy's connection and frees what is kept for it. `forget` removes its login too. */
-export const dropSlot = (login: string, { forget }: { forget: boolean }) => `
+/**
+ * Ends a copy's connection and frees what is kept for it. A copy asks again after some
+ * seconds, so its place is gone by then. With the last place goes the password.
+ */
+export const dropPlace = (slot: string) => `
   DO $socket$
   BEGIN
-    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${login}') THEN
-      ALTER ROLE ${login} NOLOGIN;
-    END IF;
     FOR attempt IN 1..50 LOOP
-      PERFORM pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE usename = '${login}';
+      PERFORM pg_catalog.pg_terminate_backend(active_pid)
+      FROM pg_catalog.pg_replication_slots WHERE slot_name = '${slot}' AND active_pid IS NOT NULL;
       BEGIN
         PERFORM pg_catalog.pg_drop_replication_slot(slot_name)
-        FROM pg_catalog.pg_replication_slots WHERE slot_name = '${login}';
+        FROM pg_catalog.pg_replication_slots WHERE slot_name = '${slot}';
         EXIT;
       EXCEPTION WHEN object_in_use THEN
         IF attempt = 50 THEN RAISE; END IF;
         PERFORM pg_catalog.pg_sleep(0.1);
       END;
     END LOOP;
-    ${forget ? `DROP ROLE IF EXISTS ${login};` : ''}
+    IF NOT EXISTS (${SLOTS_OF_COPIES}) THEN
+      ALTER ROLE ${REPLICATION_LOGIN} PASSWORD NULL;
+    END IF;
   END
   $socket$;
 `
@@ -295,6 +315,8 @@ const shared = globalThis as unknown as {
     remadeAt: Map<string, number>
     busy: Set<string>
     syncing: boolean
+    /** When every project was last looked at for places nobody uses any more */
+    sweptAt: number
   }
 }
 
@@ -307,6 +329,7 @@ const memory = () =>
     remadeAt: new Map(),
     busy: new Set(),
     syncing: false,
+    sweptAt: 0,
   })
 
 type Leftover = { id: string; server: string }
@@ -362,6 +385,8 @@ async function sql<T>(query: string): Promise<T[]> {
   if (error) throw error
   return data ?? []
 }
+
+const freePlace = (slot: string) => sql(dropPlace(slot))
 
 const copyStack = (stack: ProjectStack, id: string): ProjectStack => ({
   ...stack,
@@ -564,7 +589,7 @@ async function describeCopy(
   paused: boolean
 ): Promise<ReadCopy> {
   const server = servers.find((item) => item.id === copy.server)
-  const slot = source?.slots.get(copyLogin(copy.id))
+  const slot = source?.slots.get(copySlot(copy.id))
   const result: ReadCopy = {
     id: copy.id,
     state: 'following',
@@ -608,17 +633,23 @@ async function describeCopy(
     job: { state: string; step: string; error?: string } | null
     lastLine?: string | null
   }>(copy, 'GET').catch(() => null)
-  const problem = status?.job?.error ?? (status?.containers.db ? status.lastLine : null) ?? null
+  const problem = status?.job?.error ?? whatWentWrong(status?.lastLine) ?? null
   if (!copy.copiedAt) {
     // Downloading its image, or between two tries
     return {
       ...result,
       state: status?.job?.state === 'failed' ? 'unreachable' : 'copying',
       copying: { doneBytes: 0, totalBytes: null },
-      problem: status?.job?.state === 'running' ? null : problem === 'Copying the database' ? null : problem,
+      problem: status?.job?.state === 'running' ? null : problem,
     }
   }
   return { ...result, state: 'unreachable', problem: problem ?? 'The copy does not answer.' }
+}
+
+/** The reason in the last thing a copy's database said, without the time and the process. */
+export function whatWentWrong(line: string | null | undefined): string | null {
+  const reason = /\b(?:FATAL|ERROR|error):\s+(.+)$/.exec(line ?? '')?.[1]
+  return !reason || /is (shutting down|starting up)/.test(reason) ? null : `It says: ${reason}`
 }
 
 /** Makes sure that only one thing is done to a copy, or for a project, at a time. */
@@ -683,12 +714,13 @@ export async function createCopy(ref: string, serverId: string): Promise<{ id: s
 
 /** Prepares the database, then starts the copy's containers. Used for the first time and again. */
 async function startCopy(copy: CopyRecord, { project, stack }: Target) {
-  const password = crypto.randomBytes(24).toString('hex')
-  const login = copyLogin(copy.id)
+  const control = clusterControlToken()
+  if (!control) throw new ClusterError(503, 'The service that links servers is not running.')
+  const password = copyPassword(control, copy.ref)
   await runWithProjectStack(stack, async () => {
     await keepLimit()
     await sql(LET_COPIES_IN)
-    await sql(addLogin(login, scramVerifier(password)))
+    await sql(addPlace(copySlot(copy.id), scramVerifier(password)))
   })
 
   const request = await copyRequest(copy, { project, stack }, password)
@@ -756,10 +788,10 @@ async function keepLimit() {
 
 async function deleteCopy(copy: CopyRecord, target: Target | null) {
   if (target && !isPaused(target.project)) {
-    // When this fails, the copy's place is freed by the next look at the project
+    // When this fails, `freeForgottenPlaces` does it within ten minutes
     await runWithProjectStack(target.stack, () =>
-      sql(dropSlot(copyLogin(copy.id), { forget: true }))
-    ).catch((error) => console.error(`The login of copy ${copy.id} is removed later:`, error.message))
+      freePlace(copySlot(copy.id))
+    ).catch((error) => console.error(`The place of copy ${copy.id} is freed later:`, error.message))
   }
   const removed = await atCopy(copy, 'DELETE', '?data=delete').then(
     () => true,
@@ -799,7 +831,7 @@ export async function remakeCopy(ref: string, id: string) {
 async function restartFromScratch(copy: CopyRecord, target: Target) {
   memory().remadeAt.set(copy.id, Date.now())
   await atCopy(copy, 'DELETE', '?data=delete')
-  await runWithProjectStack(target.stack, () => sql(dropSlot(copyLogin(copy.id), { forget: false })))
+  await runWithProjectStack(target.stack, () => freePlace(copySlot(copy.id)))
   const fresh = await writeRecord(copy.id, { copiedAt: null, lost: null })
   await startCopy(fresh, target)
 }
@@ -880,8 +912,36 @@ export async function syncCopies(): Promise<void> {
         console.error(`Could not look after the read copies of project ${ref}:`, error.message)
       )
     }
+    if (Date.now() - state.sweptAt > SWEEP_EVERY) {
+      state.sweptAt = Date.now()
+      await freeForgottenPlaces()
+    }
   } finally {
     state.syncing = false
+  }
+}
+
+/**
+ * A place that belongs to no copy on the list would keep changes for nobody: from a copy that
+ * was removed while its project was paused, or while its database did not answer.
+ */
+async function freeForgottenPlaces() {
+  const { getSocketProjects } = await metadata()
+  const projects = (await getSocketProjects()).filter(
+    (project) => project.ref === 'default' || (hasOwnStack(project) && !isPaused(project))
+  )
+  for (const project of projects) {
+    const stack = project.ref === 'default' ? defaultStack() : stackOfProject(project)
+    await runWithProjectStack(stack, async () => {
+      const slots = await within(8000, sql<{ slot_name: string }>(SLOTS_OF_COPIES))
+      if (!slots.length) return
+      const known = new Set((await readList()).copies.map((copy) => copySlot(copy.id)))
+      for (const { slot_name } of slots) {
+        if (!known.has(slot_name)) await freePlace(slot_name)
+      }
+    }).catch((error) =>
+      console.error(`Could not look for forgotten read copies of ${project.ref}:`, error.message)
+    )
   }
 }
 
@@ -904,9 +964,9 @@ async function syncProject(ref: string, copies: CopyRecord[], servers: ClusterSe
     const free = freeDisk(home, servers)
 
     // Places of copies that are not on the list any more keep changes for nobody
-    const known = new Set((memory().records ?? copies).map((copy) => copyLogin(copy.id)))
-    for (const login of source.slots.keys()) {
-      if (!known.has(login)) await sql(dropSlot(login, { forget: true }))
+    const known = new Set((memory().records ?? copies).map((copy) => copySlot(copy.id)))
+    for (const slot of source.slots.keys()) {
+      if (!known.has(slot)) await freePlace(slot)
     }
 
     for (const copy of copies) {
@@ -926,7 +986,7 @@ async function syncProject(ref: string, copies: CopyRecord[], servers: ClusterSe
           continue
         }
       }
-      const slot = source.slots.get(copyLogin(copy.id))
+      const slot = source.slots.get(copySlot(copy.id))
       const reason = whyGiveUp({
         slot,
         heldBytes: number(slot?.held_bytes),
@@ -936,7 +996,7 @@ async function syncProject(ref: string, copies: CopyRecord[], servers: ClusterSe
       if (reason) {
         // The list first: from then on nobody is sent to it, and it gets no more data
         await writeRecord(copy.id, { lost: reason })
-        await sql(dropSlot(copyLogin(copy.id), { forget: false }))
+        await freePlace(copySlot(copy.id))
         // Old data must not keep answering as if it were today's
         await atCopy(copy, 'POST', '/stop').catch(() => {})
         console.error(`Read copy ${copy.id} of project ${ref} was given up: ${reason}`)

@@ -6,8 +6,8 @@
 // connection is used, and the main server is the one that decides where it leads: to the
 // database of the project the copy belongs to. A joined server never names a target.
 //
-// What passes is looked at on the main server's side (`replicationGuard`): only the login
-// of this one copy, only as physical replication, and only the few commands a copy needs.
+// What passes is looked at on the main server's side (`replicationGuard`): only this
+// one copy, only as physical replication, and only the few commands a copy needs.
 // So a joined server that somebody took over gets the data it holds a copy of anyway, and
 // no SQL on the main server.
 
@@ -22,15 +22,21 @@ export const FEED_HOST = 'socket-feed'
 /** Where the main server's waiting streams arrive, see serveOver() in link.mjs */
 const FEED_PATH = '/feeds/'
 const COPY = /^[a-z][a-z0-9]{3,39}$/
-const LOGIN = 'socket_copy_'
+const SLOT = 'socket_copy_'
+/**
+ * The database login copies use. The database image has it and reserves it: a project's own
+ * `postgres` user can neither change its password nor become a member of it. With a login of
+ * our own it could, and would then read every file of the database, Socket's records included.
+ */
+export const REPLICATION_LOGIN = 'supabase_replication_admin'
 const MAX_STARTUP = 4096
 const MAX_COMMAND = 4096
 const PROTOCOL_3 = 196608
 
-/** The database login of a copy, which is also the name of its replication slot. */
-export function copyLogin(copy) {
+/** The replication slot of a copy, and the name its connections carry. */
+export function copySlot(copy) {
   if (!COPY.test(String(copy))) throw new Error('Not a copy')
-  return `${LOGIN}${copy}`
+  return `${SLOT}${copy}`
 }
 
 /**
@@ -51,10 +57,10 @@ export function readStartup(buffer) {
 
 /** The copy a connection says it is, or an error. */
 export function copyOfStartup({ params }) {
-  const user = String(params.user ?? '')
-  const copy = user.startsWith(LOGIN) ? user.slice(LOGIN.length) : ''
+  const name = String(params.application_name ?? '')
+  const copy = name.startsWith(SLOT) ? name.slice(SLOT.length) : ''
   // "true" is physical replication. With "database" the same connection could run SQL.
-  if (!COPY.test(copy) || params.replication !== 'true')
+  if (!COPY.test(copy) || params.user !== REPLICATION_LOGIN || params.replication !== 'true')
     throw new Error('Only a read copy may connect here')
   return copy
 }
@@ -86,7 +92,7 @@ export function commandAllowed(text, slot) {
  * other way and is not touched.
  */
 export function replicationGuard(copy) {
-  const slot = copyLogin(copy)
+  const slot = copySlot(copy)
   let started = false
   let held = Buffer.alloc(0)
   /** Bytes of a message that may pass without being looked at */
