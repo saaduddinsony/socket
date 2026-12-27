@@ -20,9 +20,15 @@ export function useSelectedOrganizationQuery({ enabled = true } = {}) {
         if (selectedProject !== undefined) return org.id === selectedProject.organization_id
         return undefined
       })
-      if (selected || IS_PLATFORM || slug !== DEFAULT_ORGANIZATION_SLUG) return selected
+      if (selected || IS_PLATFORM || slug === undefined) return selected
 
-      // Self-hosted: old links keep using the slug every install starts with, also after the first
+      // Self-hosted: a slug an organization had before keeps leading to it
+      const renamed = data.find((org) =>
+        (org as { previous_slugs?: string[] }).previous_slugs?.includes(slug)
+      )
+      if (renamed || slug !== DEFAULT_ORGANIZATION_SLUG) return renamed
+
+      // Old links keep using the slug every install starts with, also after the first
       // organization was given another one.
       return data.find((org) => org.id === 1)
     },

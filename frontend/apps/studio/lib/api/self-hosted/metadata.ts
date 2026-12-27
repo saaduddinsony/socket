@@ -13,6 +13,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
+import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
@@ -28,6 +29,8 @@ export interface SocketOrganization {
   id: number
   name: string
   slug: string
+  /** Slugs this organization had before. They keep leading to it. */
+  previous_slugs?: string[]
   billing_email: string
   plan: {
     id: string
@@ -183,10 +186,11 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS slug TEXT;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
     CREATE UNIQUE INDEX IF NOT EXISTS projects_slug_key ON _socket_metadata.projects (slug) WHERE slug IS NOT NULL;
+    ALTER TABLE _socket_metadata.organizations ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] NOT NULL DEFAULT '{}';
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
-    ON CONFLICT (slug) DO NOTHING;
+    ON CONFLICT DO NOTHING;
 
     INSERT INTO _socket_metadata.projects (
       id, ref, name, organization_id, cloud_provider, status, region, db_schema
@@ -414,9 +418,9 @@ export const DEFAULT_ORGANIZATION_SLUG = 'default-org-slug'
 const DEFAULT_ORGANIZATION_ALIASES = [DEFAULT_ORGANIZATION_SLUG, 'default']
 const DEFAULT_ORGANIZATION_ID = 1
 
-/** SQL condition matching an organization by its slug or, for the first one, by its old default slug. */
+/** SQL condition matching an organization by its slug, by a slug it had before or, for the first one, by its old default slug. */
 const organizationSlugMatch = (column: string, parameter: string) =>
-  `(${column}slug = ${parameter} OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
+  `(${column}slug = ${parameter} OR ${parameter} = ANY(${column}previous_slugs) OR (${column}id = ${DEFAULT_ORGANIZATION_ID} AND ${parameter} IN ('${DEFAULT_ORGANIZATION_ALIASES.join("', '")}')))`
 
 export class InvalidOrganizationSlugError extends Error {
   constructor(message: string) {
@@ -431,8 +435,6 @@ export class OrganizationSlugTakenError extends Error {
     this.name = 'OrganizationSlugTakenError'
   }
 }
-
-const ORGANIZATION_SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 function slugify(text: string): string {
   return text
@@ -456,10 +458,11 @@ export async function getSocketOrganizations(): Promise<SocketOrganization[]> {
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations ORDER BY id ASC`,
+    query: `SELECT id, name, slug, previous_slugs, billing_email, plan_id FROM _socket_metadata.organizations ORDER BY id ASC`,
   })
 
   if (error || !data || data.length === 0) {
@@ -478,6 +481,7 @@ export async function getSocketOrganizations(): Promise<SocketOrganization[]> {
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }))
@@ -492,10 +496,11 @@ export async function getSocketOrganizationBySlug(
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
-    query: `SELECT id, name, slug, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
+    query: `SELECT id, name, slug, previous_slugs, billing_email, plan_id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
     parameters: [slug],
   })
 
@@ -517,13 +522,24 @@ export async function getSocketOrganizationBySlug(
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }
 }
 
+/** Whether an organization has this slug now, had it before, or answers to it as the first one. */
+async function isOrganizationSlugTaken(slug: string): Promise<boolean> {
+  const { data, error } = await executeQuery<{ id: number }>({
+    query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} LIMIT 1`,
+    parameters: [slug],
+  })
+  if (error) throw new Error(error.message || 'Failed to check the organization slug')
+  return DEFAULT_ORGANIZATION_ALIASES.includes(slug) || (data?.length ?? 0) > 0
+}
+
 export async function createSocketOrganization(
-  input: string | { name: string }
+  input: string | { name: string; slug?: string }
 ): Promise<SocketOrganization> {
   await ensureMetadataSchema()
 
@@ -533,19 +549,27 @@ export async function createSocketOrganization(
     throw new Error('Organization name is required')
   }
 
-  const slug = `${slugify(trimmedName)}-${Math.random().toString(36).substring(2, 6)}`
+  // A slug that was asked for is used as it is or refused. Without one, Socket makes one.
+  const wantedSlug = typeof input === 'string' ? undefined : input?.slug?.trim()
+  if (wantedSlug) {
+    const problem = organizationSlugProblem(wantedSlug)
+    if (problem) throw new InvalidOrganizationSlugError(problem)
+    if (await isOrganizationSlugTaken(wantedSlug)) throw new OrganizationSlugTakenError(wantedSlug)
+  }
+  const slug = wantedSlug || `${slugify(trimmedName)}-${Math.random().toString(36).substring(2, 6)}`
 
   const { data, error } = await executeQuery<{
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
     query: `
       INSERT INTO _socket_metadata.organizations (name, slug, billing_email, plan_id)
       VALUES ($1, $2, 'admin@socket.dev', 'enterprise')
-      RETURNING id, name, slug, billing_email, plan_id
+      RETURNING id, name, slug, previous_slugs, billing_email, plan_id
     `,
     parameters: [trimmedName, slug],
   })
@@ -571,6 +595,7 @@ export async function createSocketOrganization(
     id: row.id,
     name: row.name,
     slug: row.slug,
+    previous_slugs: row.previous_slugs ?? [],
     billing_email: row.billing_email,
     plan: { id: row.plan_id || 'enterprise', name: 'Enterprise' },
   }
@@ -584,11 +609,8 @@ export async function updateSocketOrganization(
 
   const nextSlug = newSlug?.trim()
   if (nextSlug !== undefined) {
-    if (nextSlug.length < 3 || nextSlug.length > 63 || !ORGANIZATION_SLUG_PATTERN.test(nextSlug)) {
-      throw new InvalidOrganizationSlugError(
-        'The slug must be 3 to 63 characters long and use only lowercase letters, numbers and single hyphens'
-      )
-    }
+    const problem = organizationSlugProblem(nextSlug)
+    if (problem) throw new InvalidOrganizationSlugError(problem)
 
     const { data: taken, error: takenError } = await executeQuery<{
       id: number
@@ -614,18 +636,24 @@ export async function updateSocketOrganization(
     id: number
     name: string
     slug: string
+    previous_slugs?: string[] | null
     billing_email: string
     plan_id: string
   }>({
     query: `
       UPDATE _socket_metadata.organizations
       SET name = COALESCE($1, name), billing_email = COALESCE($2, billing_email),
-          slug = COALESCE($4, slug)
+          -- The slug it had keeps leading here. Going back to an earlier one takes it off the list.
+          previous_slugs = CASE
+            WHEN $4::text IS NULL OR $4::text = slug THEN previous_slugs
+            ELSE array_append(array_remove(array_remove(previous_slugs, $4::text), slug), slug)
+          END,
+          slug = COALESCE($4::text, slug)
       WHERE id = (
         SELECT id FROM _socket_metadata.organizations
         WHERE ${organizationSlugMatch('', '$3')} ORDER BY (slug = $3) DESC LIMIT 1
       )
-      RETURNING id, name, slug, billing_email, plan_id
+      RETURNING id, name, slug, previous_slugs, billing_email, plan_id
     `,
     parameters: [name?.trim() || null, billing_email?.trim() || null, slug, nextSlug || null],
   })
@@ -638,6 +666,7 @@ export async function updateSocketOrganization(
     id: org.id,
     name: org.name,
     slug: org.slug,
+    previous_slugs: org.previous_slugs ?? [],
     billing_email: org.billing_email || 'admin@socket.dev',
     plan: { id: org.plan_id || 'enterprise', name: 'Enterprise' },
   }
