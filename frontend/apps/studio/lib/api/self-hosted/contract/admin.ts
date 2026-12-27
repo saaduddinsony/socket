@@ -70,6 +70,7 @@ export async function readCapabilities() {
   const facts: CapabilityFacts = {
     ref: stack.ref,
     ownStack: stack.kind === 'stack',
+    onJoinedServer: stack.kind === 'stack' && !!stack.serverId,
     services: stack.services,
     databaseVersion: database.version,
     extensions: database.extensions,
