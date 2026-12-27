@@ -16,6 +16,12 @@ export const generateRealtimeMenu = (project: Project | undefined): ProductMenuG
           url: `/project/${ref}/realtime/inspector`,
           items: [],
         },
+        {
+          name: 'Replay',
+          key: 'replay',
+          url: `/project/${ref}/realtime/replay`,
+          items: [],
+        },
       ],
     },
     {

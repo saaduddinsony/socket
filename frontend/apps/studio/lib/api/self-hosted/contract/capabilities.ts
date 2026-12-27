@@ -90,6 +90,7 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'realtime.broadcast': facts.ownStack ? no(perProject) : yes(),
       'realtime.presence': facts.ownStack ? no(perProject) : yes(),
       'realtime.postgres_changes': facts.ownStack ? no(perProject) : yes(),
+      'realtime.replay': facts.ownStack ? no(perProject) : yes(),
       'database.sql': yes(),
       'database.sql_functions': yes(),
       'database.triggers': yes(),
