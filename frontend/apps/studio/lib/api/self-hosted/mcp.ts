@@ -15,7 +15,7 @@ import { getLints } from './lints'
 import { logStoreUrl, mcpLogServices, queryLogs } from './log-store'
 import { getLogQuery, retrieveAnalyticsData } from './logs'
 import { applyAndTrackMigrations, listMigrationVersions } from './migrations'
-import { executeQuery } from './query'
+import { executeProjectSql } from './project-role'
 import { assertReadOnlyAccess } from './read-only-access'
 import { getProjectSettings } from './settings'
 import { ResponseError } from '@/types'
@@ -40,7 +40,7 @@ export function getDatabaseOperations({
       const { query, parameters, read_only: readOnly } = options
       if (readOnly) await assertReadOnlyAccess()
 
-      const { data, error } = await executeQuery<T>({ query, parameters, headers, readOnly })
+      const { data, error } = await executeProjectSql<T>({ query, parameters, headers, readOnly })
 
       if (error) {
         throw error

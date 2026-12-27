@@ -19,6 +19,7 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
+  graphqlTail,
   ident,
   jobIsAlive,
   literal,
@@ -33,6 +34,7 @@ import {
   storageRootOf,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
+  withOwners,
   walSettings,
 } from './lib.mjs'
 import { assertS3Settings, createS3, encodePath, signRequest } from './s3.mjs'
@@ -352,15 +354,55 @@ describe('reading a backup for a restore', () => {
     ]
     const early = [
       '27; 1255 16560 FUNCTION extensions grant_pg_cron_access() supabase_admin',
-      '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin',
       '29; 0 0 TABLE DATA public cron postgres',
     ]
-    const result = filterToc([toc, ...cron, ...early].join('\n'))
+    const owned = '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin'
+    const result = filterToc([toc, ...cron, ...early, owned].join('\n'))
     expect(result.late.trim().split('\n')).toEqual(cron)
     for (const line of early) expect(result.toc).toContain(line)
+    expect(result.toc).not.toContain(owned)
+    expect(result.owned).toBe(`${owned}\n`)
     expect(result.entries).toBe(5)
   })
 
+
+  it('lets the owner of a project keep event triggers and publications', () => {
+    const sql = withOwners(
+      [
+        'CREATE EVENT TRIGGER watch ON ddl_command_end',
+        '   EXECUTE FUNCTION public.watch();',
+        '',
+        'ALTER EVENT TRIGGER watch ENABLE ALWAYS;',
+        'ALTER EVENT TRIGGER watch OWNER TO postgres;',
+        'CREATE EVENT TRIGGER own ON sql_drop',
+        '   EXECUTE FUNCTION extensions.own();',
+        'ALTER EVENT TRIGGER own OWNER TO supabase_admin;',
+        `ALTER PUBLICATION "My list" OWNER TO "it's";`,
+      ].join('\n')
+    )
+    expect(sql.split('\n').slice(0, 9)).toEqual([
+      'SET ROLE postgres;',
+      'CREATE EVENT TRIGGER watch ON ddl_command_end',
+      '   EXECUTE FUNCTION public.watch();',
+      '',
+      'ALTER EVENT TRIGGER watch ENABLE ALWAYS;',
+      'RESET ROLE;',
+      'CREATE EVENT TRIGGER own ON sql_drop',
+      '   EXECUTE FUNCTION extensions.own();',
+      'ALTER EVENT TRIGGER own OWNER TO supabase_admin;',
+    ])
+    expect(sql).toContain(`pubname = (pg_catalog.parse_ident('"My list"'))[1]`)
+    expect(sql).toContain(`owner pg_catalog.oid := '"it''s"'::pg_catalog.regrole`)
+    expect(sql).not.toMatch(/superuser/i)
+  })
+
+  it('gives apps the right to use GraphQL again, unless a person changed that right', () => {
+    const grant = 'grant usage on schema graphql_public to anon, authenticated, service_role'
+    expect(graphqlTail(toc)).toContain(grant)
+    const changed = `${toc}\n4500; 0 0 ACL - SCHEMA graphql_public supabase_admin`
+    expect(graphqlTail(changed)).not.toContain('grant')
+    expect(graphqlTail(changed)).toContain('create extension pg_graphql')
+  })
 
   it('drops statements that PostgreSQL 15 does not know', () => {
     expect(UNKNOWN_TO_OLDER_SERVERS.test('SET transaction_timeout = 0;')).toBe(true)

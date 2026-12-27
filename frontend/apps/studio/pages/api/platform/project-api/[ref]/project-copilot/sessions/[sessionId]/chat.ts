@@ -4,7 +4,7 @@ import {
   saveCopilotMessage,
   getCopilotSettings,
 } from '@/lib/api/self-hosted/metadata'
-import { executeQuery } from '@/lib/api/self-hosted/query'
+import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 
 export const config = {
@@ -102,7 +102,7 @@ If you are certain you want to execute this change, please re-type your request 
     const lower = message.toLowerCase()
 
     if (lower.includes('show tables') || lower.includes('list tables') || lower.includes('what tables')) {
-      const { data } = await executeQuery<{ table_name: string }>({
+      const { data } = await executeProjectSql<{ table_name: string }>({
         query: `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name;`,
       })
       const tableList = data?.map((t) => `- \`${t.table_name}\``).join('\n') || 'No tables in `public` schema.'
