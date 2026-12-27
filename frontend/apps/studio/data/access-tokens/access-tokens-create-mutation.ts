@@ -6,11 +6,24 @@ import { accessTokenKeys } from './keys'
 import { handleError, post } from '@/data/fetchers'
 import type { ResponseError, UseCustomMutationOptions } from '@/types'
 
-export type AccessTokenCreateVariables = components['schemas']['CreateAccessTokenBody']
+export type AccessTokenAccess = 'read' | 'write' | 'full'
 
-export async function createAccessToken({ name, scope, expires_at }: AccessTokenCreateVariables) {
+export type AccessTokenCreateVariables = components['schemas']['CreateAccessTokenBody'] & {
+  /** Self-hosted: what the token may do. Left out: read only. */
+  access?: AccessTokenAccess
+  /** Self-hosted: the projects the token may reach. Left out: all of them. */
+  project_refs?: string[]
+}
+
+export async function createAccessToken({
+  name,
+  scope,
+  expires_at,
+  access,
+  project_refs,
+}: AccessTokenCreateVariables) {
   const { data, error } = await post('/platform/profile/access-tokens', {
-    body: { name, scope, expires_at },
+    body: { name, scope, expires_at, access, project_refs } as AccessTokenCreateVariables,
   })
 
   if (error) handleError(error)

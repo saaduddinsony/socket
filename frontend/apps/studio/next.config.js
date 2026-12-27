@@ -48,6 +48,10 @@ const nextConfig = {
         ? []
         : [
             { source: '/mcp', destination: '/api/mcp' },
+            // The same for one project: /projects/<ref>/mcp
+            { source: '/projects/:ref/mcp', destination: '/api/mcp?project_ref=:ref' },
+            // The management API the Supabase CLI talks to
+            { source: '/v1/:path*', destination: '/api/management/v1/:path*' },
             // The Socket contract: capabilities and the admin API, for the default
             // project and for a project with its own stack
             { source: '/socket/v1/:path*', destination: '/api/socket/v1/:path*' },

@@ -272,12 +272,16 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 
 ## Connecting AI Assistants (MCP)
 
-Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.
+Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool. It needs a key: an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`.
 
 - **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
 - **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
 
-The key gives full access to your database. Add `?read_only=true` to the URL to block writes.
+The server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write either way. An agent skill for AI coding tools is in [`skills/socket/`](skills/socket/SKILL.md).
+
+## Using the Supabase CLI
+
+The [Supabase CLI](https://github.com/supabase/cli) can list and link Socket projects, generate TypeScript types, run queries, and push, pull and compare migrations. Create an access token in the dashboard, then follow the three commands shown there. Details and limits: [docs/supabase-cli.md](docs/supabase-cli.md).
 
 ---
 

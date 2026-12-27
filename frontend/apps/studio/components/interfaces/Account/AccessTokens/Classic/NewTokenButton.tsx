@@ -10,6 +10,7 @@ import {
 
 import { NewTokenDialog } from './NewTokenDialog'
 import { type NewAccessToken } from '@/data/access-tokens/access-tokens-create-mutation'
+import { IS_PLATFORM } from '@/lib/constants'
 
 export interface NewAccessTokenButtonProps {
   onCreateToken: (token: NewAccessToken) => void
@@ -23,7 +24,7 @@ export const NewTokenButton = ({ onCreateToken }: NewAccessTokenButtonProps) => 
     <>
       <div className="inline-flex items-center -space-x-px">
         <Button
-          className="rounded-r-none px-3"
+          className={IS_PLATFORM ? 'rounded-r-none px-3' : 'px-3'}
           onClick={() => {
             setTokenScope(undefined)
             setVisible(true)
@@ -31,29 +32,32 @@ export const NewTokenButton = ({ onCreateToken }: NewAccessTokenButtonProps) => 
         >
           Generate new token
         </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="primary"
-              title="Choose token scope"
-              className="rounded-l-none px-1.5 border-l border-white/20 dark:border-black/20"
-              icon={<ChevronDown size={14} className="text-white dark:text-black" />}
-            />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" side="bottom">
-            <DropdownMenuItem
-              key="experimental-token"
-              onClick={() => {
-                setTokenScope('V0')
-                setVisible(true)
-              }}
-            >
-              <div className="space-y-1">
-                <p className="block text-foreground">Generate token for experimental API</p>
-              </div>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {/* The experimental API is part of the hosted platform only */}
+        {IS_PLATFORM && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="primary"
+                title="Choose token scope"
+                className="rounded-l-none px-1.5 border-l border-white/20 dark:border-black/20"
+                icon={<ChevronDown size={14} className="text-white dark:text-black" />}
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" side="bottom">
+              <DropdownMenuItem
+                key="experimental-token"
+                onClick={() => {
+                  setTokenScope('V0')
+                  setVisible(true)
+                }}
+              >
+                <div className="space-y-1">
+                  <p className="block text-foreground">Generate token for experimental API</p>
+                </div>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       <NewTokenDialog

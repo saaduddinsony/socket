@@ -262,6 +262,9 @@ services:
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # The address at which the database answers from outside, for `supabase db push`.
+      # Empty: the Supabase CLI is told there is none.
+      SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
       AUTH_CONFIG_DIR: /app/auth-config
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://default-kong:8100/metrics
