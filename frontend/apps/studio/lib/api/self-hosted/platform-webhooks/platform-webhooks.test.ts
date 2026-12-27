@@ -1,11 +1,12 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { emitPlatformEvent, outcome, RETRY_AFTER } from './deliver'
 import { EVENT_TYPES, eventBody, newSigningSecret, projectData, signMessage } from './events'
 import { checkEndpointUrl, headerProblem, sendMessage } from './send'
 import { checkEndpointInput, openHeaders } from './store'
+import { mswServer } from '@/tests/lib/msw'
 
 const executeQuery = vi.hoisted(() => vi.fn())
 vi.mock('../query', () => ({ executeQuery }))
@@ -105,6 +106,9 @@ describe('sending', () => {
   let server: http.Server
   let address: string
   let answer: http.RequestListener
+  // These go to a real server on this machine, which the mock server would refuse
+  beforeAll(() => mswServer.close())
+  afterAll(() => mswServer.listen({ onUnhandledRequest: 'error' }))
   beforeEach(async () => {
     vi.stubEnv('SOCKET_WEBHOOKS_ALLOW_PRIVATE', 'true')
     server = http.createServer((req, res) => answer(req, res))

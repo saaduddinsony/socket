@@ -18,7 +18,14 @@ import {
 } from '../metadata'
 import { emitPlatformEvent } from '../platform-webhooks/deliver'
 import { projectData } from '../platform-webhooks/events'
-import { callProvisioner, hasOwnStack, provisionerConfigured } from '../project-stack'
+import { refreshAuthEnvFile } from '../auth-config'
+import {
+  callProvisioner,
+  hasOwnStack,
+  provisionerConfigured,
+  runWithProjectStack,
+  type ProjectStack,
+} from '../project-stack'
 import { writeAuthAddress } from './auth-address'
 import {
   checkDns,
@@ -346,20 +353,24 @@ async function publicKeysOf(rows: DomainWithProject[]) {
 }
 
 /**
- * Once after a start: gives the Auth service of every project the right address. Projects
- * made by older versions had links in their emails that led to the default project.
+ * Once after a start: gives the Auth service of every project the right addresses. Projects
+ * made by older versions had links in their emails that led to the default project, and
+ * downloaded the email texts of the default project instead of their own.
  */
-export async function writeAuthAddresses(refs: string[]): Promise<void> {
+export async function writeAuthAddresses(stacks: ProjectStack[]): Promise<void> {
   if (sync.authWritten) return
   const active = new Map(
     (await listDomains())
       .filter((row) => row.state === 'active')
       .map((row) => [row.project_ref, row.hostname])
   )
-  for (const ref of refs) {
-    await writeAuthAddress(ref, active.get(ref) ?? null).catch((error) =>
-      console.error(`Could not write the address of the Auth service of project ${ref}:`, error)
-    )
+  for (const stack of stacks) {
+    try {
+      await writeAuthAddress(stack.ref, active.get(stack.ref) ?? null)
+      runWithProjectStack(stack, refreshAuthEnvFile)
+    } catch (error) {
+      console.error(`Could not write the addresses of the Auth service of ${stack.ref}:`, error)
+    }
   }
   sync.authWritten = true
 }

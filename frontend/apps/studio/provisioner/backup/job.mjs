@@ -48,6 +48,7 @@ import {
 import {
   archiveScript,
   assertBackupName,
+  assertDroppableSchemas,
   assertMoment,
   assertRef,
   backupDirOf,
@@ -64,6 +65,8 @@ import {
   parseFullCopies,
   pickFullCopy,
   quietLibraries,
+  rolesSql,
+  setClause,
   settingsTime,
   sideDatabaseName,
   toBackupName,
@@ -79,6 +82,7 @@ const BACKUPS = env.SOCKET_JOB_BACKUPS || '/backups'
 const STORAGE = env.SOCKET_JOB_STORAGE || '/storage'
 const SOURCE_STORAGE = env.SOCKET_JOB_SOURCE_STORAGE || '/source-storage'
 const DB_CONFIG = env.SOCKET_JOB_DB_CONFIG || '/db-config'
+const SOURCE_DB_CONFIG = env.SOCKET_JOB_SOURCE_DB_CONFIG || '/source-db-config'
 const AUTH_CONFIG = env.SOCKET_JOB_AUTH_CONFIG || '/auth-config'
 const KEPT = '.socket-backups'
 const GB = 1024 ** 3
@@ -569,7 +573,8 @@ async function runBackup({ ref, kind }) {
   const dir = path.join(BACKUPS, backupDirOf(ref))
   await mkdir(dir, { recursive: true, mode: 0o700 })
   await ownAs(BACKUPS, dir, path.dirname(dir))
-  const offsite = await readOffsite().catch((error) => ({ error }))
+  const offsite =
+    env.SOCKET_JOB_OFFSITE === 'off' ? null : await readOffsite().catch((error) => ({ error }))
   const hasStorage = await exists(STORAGE)
 
   const now = new Date()
@@ -1048,7 +1053,76 @@ for line in open(os.path.join(root, ${JSON.stringify(KEPT)}, "attributes.jsonl")
   }
 }
 
-async function runRestore({ ref, name, source, fromRef, moment = null }) {
+/**
+ * The roles of another project that this one lacks. A backup names the owners of tables and
+ * who may use them, but does not hold the roles themselves.
+ */
+async function bringRoles({ fromRef, database, withSettings }) {
+  // A login the Supabase CLI made for an hour is left behind, unless something is its own
+  const answer = JSON.parse(await sqlIn(
+    fromRef,
+    `select json_build_object(
+       'roles', (select coalesce(json_agg(json_build_object('name', rolname, 'options', concat_ws(' ',
+            case when rolsuper then 'SUPERUSER' else 'NOSUPERUSER' end,
+            case when rolinherit then 'INHERIT' else 'NOINHERIT' end,
+            case when rolcreaterole then 'CREATEROLE' else 'NOCREATEROLE' end,
+            case when rolcreatedb then 'CREATEDB' else 'NOCREATEDB' end,
+            case when rolreplication then 'REPLICATION' else 'NOREPLICATION' end,
+            case when rolbypassrls then 'BYPASSRLS' else 'NOBYPASSRLS' end,
+            case when rolcanlogin then 'LOGIN' else 'NOLOGIN' end,
+            'CONNECTION LIMIT ' || rolconnlimit)) order by oid), '[]') from pg_roles r
+          where rolname !~ '^pg_' and (rolname !~ '^cli_login_' or exists
+            (select from pg_shdepend where refclassid = 'pg_authid'::regclass and refobjid = r.oid))),
+       'members', (select coalesce(json_agg(json_build_object('role', r.rolname, 'member', m.rolname, 'admin', admin_option)), '[]')
+          from pg_auth_members join pg_roles r on r.oid = roleid join pg_roles m on m.oid = member),
+       'settings', (select coalesce(json_agg(json_build_object('role', r.rolname,
+            'inDatabase', setdatabase <> 0, 'setting', setting)), '[]')
+          from pg_db_role_setting left join pg_roles r on r.oid = setrole, unnest(setconfig) setting
+         where setdatabase in (0, (select oid from pg_database where datname = current_database())))
+     )`
+  ))
+  const known = (await sql('select rolname from pg_roles')).map(([name]) => name)
+  const script = rolesSql({
+    roles: answer.roles,
+    known,
+    members: answer.members,
+    settings: withSettings ? answer.settings : [],
+    database,
+  })
+  if (script) await sqlScript(script, { database: 'template1' })
+}
+
+/**
+ * What a copy must not carry over from the project it was made of: scheduled jobs would do
+ * their work twice, and some schemas belong to something else in the database.
+ */
+const settleCopy = (dropSchemas) => `
+  do $$ begin
+    if to_regclass('cron.job') is not null then update cron.job set active = false; end if;
+  end $$;
+  ${dropSchemas.map((name) => `drop schema if exists ${ident(name)} cascade;`).join('\n  ')}
+`
+
+/** The server's own lists, which only the default project's database has. */
+const FORGET_SERVER = `
+  drop schema if exists _socket_metadata cascade;
+  do $$ declare item regclass; begin
+    for item in select c.oid::regclass from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname in ('_realtime', '_supavisor') and c.relkind in ('r', 'p')
+        and c.relname <> 'schema_migrations'
+    loop execute format('truncate %s cascade', item); end loop;
+  end $$;
+`
+
+async function runRestore({
+  ref,
+  name,
+  source,
+  fromRef,
+  moment = null,
+  copy = false,
+  dropSchemas = [],
+}) {
   const dir = path.join(BACKUPS, backupDirOf(ref))
   const sourceDir = path.join(BACKUPS, backupDirOf(fromRef))
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -1099,6 +1173,13 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
 
     // ---- Fetch
     let secrets = null
+    if (!offsite && !inPlace) {
+      // Another project of this server has a Vault key of its own
+      const vaultKey = await readFile(path.join(SOURCE_DB_CONFIG, VAULT_KEY), 'utf8').catch(
+        () => null
+      )
+      if (vaultKey) secrets = { vaultKey }
+    }
     if (offsite) {
       await status.start('fetch')
       secrets = await fetchBackup({ offsite, scope, dir: sourceDir, name, status })
@@ -1144,20 +1225,30 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     // Settings and permissions of the database itself are not in a backup.
     // app.settings.jwt_secret is one of them, so today's values are taken.
     const settings = await sql(
-      `select case setrole when 0 then format('alter database %I', ${literal(restoring)})
-                else format('alter role %s in database %I', setrole::regrole, ${literal(restoring)}) end
-              || format(' set %s = %L;', split_part(setting, '=', 1), substr(setting, strpos(setting, '=') + 1))
+      `select json_build_object('role', case setrole when 0 then null else setrole::regrole::text end,
+                                'setting', setting)
          from pg_db_role_setting, unnest(setconfig) setting
-        where setdatabase = (select oid from pg_database where datname = ${literal(database)})
-       union all
-       select format('grant %s on database %I to %s;', privilege_type, ${literal(restoring)},
+        where setdatabase = (select oid from pg_database where datname = ${literal(database)})`,
+      { database: 'template1' }
+    )
+    const grants = await sql(
+      `select format('grant %s on database %I to %s;', privilege_type, ${literal(restoring)},
                      case grantee when 0 then 'public' else grantee::regrole::text end)
          from pg_database, aclexplode(datacl) where datname = ${literal(database)}`,
       { database: 'template1' }
     )
-    if (settings.length) {
-      await sqlScript(settings.map((row) => row.join('\t')).join('\n'), { database: 'template1' })
-    }
+    const own = [
+      ...settings
+        .map((row) => JSON.parse(row.join('\t')))
+        .map(({ role, setting }) =>
+          role === null
+            ? `alter database ${ident(restoring)} ${setClause(setting)};`
+            : `alter role ${role} in database ${ident(restoring)} ${setClause(setting)};`
+        ),
+      ...grants.map((row) => row.join('\t')),
+    ]
+    if (own.length) await sqlScript(own.join('\n'), { database: 'template1' })
+    if (!inPlace) await bringRoles({ fromRef, database: restoring, withSettings: copy })
 
     let restored = 0
     const reader = pgTool(
@@ -1208,8 +1299,9 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
     if (failure) throw failure.reason
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {
-      await sqlScript('drop schema if exists _socket_metadata cascade;', { database: restoring })
+      await sqlScript(FORGET_SERVER, { database: restoring })
     }
+    if (copy) await sqlScript(settleCopy(dropSchemas), { database: restoring })
     // A dashboard session that was signed out after the backup stays signed out
     if (ref === 'default' && inPlace) await keepSignedOutSessions(restoring).catch(() => {})
     await sqlScript('analyze;', { database: restoring }).catch(() => {})
@@ -1261,7 +1353,7 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
       ).toISOString(),
       otherServer: null,
     }
-    if (secrets && manifest?.serverId !== (await serverId())) {
+    if (offsite && secrets && manifest?.serverId !== (await serverId())) {
       const differs =
         (secrets.jwtSecret && secrets.jwtSecret !== env.SOCKET_SECRET_JWT) ||
         (secrets.anonKey && secrets.anonKey !== env.SOCKET_SECRET_ANON)
@@ -1892,6 +1984,8 @@ async function main() {
       name: assertBackupName(env.SOCKET_JOB_BACKUP),
       source: env.SOCKET_JOB_SOURCE === 'offsite' ? 'offsite' : 'local',
       fromRef: assertRef(env.SOCKET_JOB_FROM_REF || ref),
+      copy: env.SOCKET_JOB_COPY === 'true',
+      dropSchemas: assertDroppableSchemas(JSON.parse(env.SOCKET_JOB_DROP_SCHEMAS || '[]')),
     })
   } else if (type === 'pitr-on') {
     await runPitrOn({ ref })

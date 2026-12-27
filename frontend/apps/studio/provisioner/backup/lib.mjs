@@ -113,6 +113,78 @@ export function filterToc(toc) {
   }
 }
 
+/** Schemas a project cannot run without. */
+const NEEDED_SCHEMAS =
+  /^(public|auth|storage|realtime|extensions|vault|graphql|graphql_public|net|supabase_functions|pg_.*|information_schema)$/
+
+/** Which schemas a copy leaves behind, checked: names only, and none a project needs. */
+export function assertDroppableSchemas(input) {
+  if (!Array.isArray(input) || input.length > 500) throw new Error('dropSchemas must be a list')
+  for (const name of input) {
+    if (typeof name !== 'string' || !name || name.length > 63 || /[\0-\x1f]/.test(name)) {
+      throw new Error('dropSchemas has something that is not a schema name')
+    }
+    if (NEEDED_SCHEMAS.test(name)) throw new Error(`A copy cannot leave the schema ${name} behind`)
+  }
+  return [...new Set(input)]
+}
+
+/** Settings whose value is a list. PostgreSQL keeps those quoted already. */
+const LIST_SETTINGS =
+  /^(search_path|temp_tablespaces|(session|shared|local)_preload_libraries|unix_socket_directories)$/i
+
+/** `set name = value`, for a setting as PostgreSQL keeps it: `name=value` in one text. */
+export function setClause(setting) {
+  const at = String(setting).indexOf('=')
+  if (at < 1) throw new Error('Not a setting')
+  const name = setting.slice(0, at)
+  const value = setting.slice(at + 1)
+  const quoted = name.split('.').map(ident).join('.')
+  if (value === '') return `set ${quoted} = ''`
+  return `set ${quoted} = ${LIST_SETTINGS.test(name) ? value : literal(value)}`
+}
+
+/** Settings that hold a key, or that Socket gives each project itself. */
+const OWN_SETTINGS = /jwt|secret|^app\.settings\.|^pgrst\./i
+
+/**
+ * SQL that gives one database server the roles of another that it does not have, and the
+ * settings of its roles. Passwords do not come along.
+ * @param {object} input
+ * @param {{name: string, options: string}[]} input.roles       of the project that is copied
+ * @param {string[]} input.known                                roles the new project has
+ * @param {{role: string, member: string, admin: boolean}[]} input.members
+ * @param {{role: string | null, inDatabase: boolean, setting: string}[]} input.settings
+ * @param {string} input.database                               the database that is being filled
+ */
+export function rolesSql({ roles, known, members, settings = [], database }) {
+  const has = new Set(known)
+  const made = new Set()
+  const lines = []
+  for (const { name, options } of roles) {
+    if (has.has(name)) continue
+    if (!/^[A-Z ]+(-?\d+)?$/.test(options)) throw new Error('Not role options')
+    made.add(name)
+    lines.push(`create role ${ident(name)} with ${options};`)
+  }
+  for (const { role, member, admin } of members) {
+    if (!made.has(role) && !made.has(member)) continue
+    if (![role, member].every((name) => has.has(name) || made.has(name))) continue
+    lines.push(`grant ${ident(role)} to ${ident(member)}${admin ? ' with admin option' : ''};`)
+  }
+  for (const { role, inDatabase, setting } of settings) {
+    if (OWN_SETTINGS.test(setting.slice(0, setting.indexOf('=')))) continue
+    if (role !== null && !has.has(role) && !made.has(role)) continue
+    if (role === null && !inDatabase) continue
+    const what =
+      role === null
+        ? `alter database ${ident(database)}`
+        : `alter role ${ident(role)}${inDatabase ? ` in database ${ident(database)}` : ''}`
+    lines.push(`${what} ${setClause(setting)};`)
+  }
+  return lines.join('\n')
+}
+
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */
 export const UNKNOWN_TO_OLDER_SERVERS = /^(SET transaction_timeout = |\\(un)?restrict )/
 

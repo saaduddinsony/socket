@@ -46,7 +46,7 @@ export class ProjectTransferError extends Error {
   }
 }
 
-/** The projects that schema branches of a project are listed as. They go where it goes. */
+/** The projects that older branches (schemas) are listed as. All branches go where it goes. */
 const BRANCHES_OF = `
   SELECT b.project_ref || '-' || lower(b.name) FROM _socket_metadata.branches b
   WHERE NOT b.is_default`
@@ -86,7 +86,7 @@ async function check(ref: string, targetSlug: string): Promise<Checked> {
       message:
         'The default project is this server itself, so it stays in the first organization. Projects you created can be moved.',
     })
-  } else if (await isBranchOfAnother(ref)) {
+  } else if (project.branch_of || (await isBranchOfAnother(ref))) {
     errors.push({
       key: 'branch',
       message: 'This is a branch. Move the project it belongs to, and the branch goes with it.',
@@ -161,6 +161,7 @@ export async function transferSocketProject(
       UPDATE _socket_metadata.projects p
       SET organization_id = $2
       WHERE (p.ref = $1 AND p.organization_id = $3 AND p.removed_at IS NULL)
+         OR p.branch_of = $1
          OR (p.stack_kind IS NULL AND p.ref IN (${BRANCHES_OF} AND b.project_ref = $1))
       RETURNING p.ref
     `,

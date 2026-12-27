@@ -14,7 +14,8 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
-import { hasOwnStack } from './project-stack'
+import { failAbandonedCopies } from './project-copy'
+import { hasOwnStack, stackOfProject } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
@@ -35,7 +36,7 @@ const shared = globalThis as unknown as {
 
 async function syncDomains() {
   const projects = await getSocketProjects()
-  await writeAuthAddresses(projects.filter(hasOwnStack).map((project) => project.ref))
+  await writeAuthAddresses(projects.filter(hasOwnStack).map(stackOfProject))
   await syncCustomDomains()
 }
 
@@ -86,6 +87,7 @@ export function startScheduler() {
     runFunctionSchedulesIfDue().catch((error) =>
       console.error('Could not run the function schedules:', error)
     )
+    failAbandonedCopies().catch((error) => console.error('Could not check the copies:', error))
     failAbandonedBranches().catch((error) => console.error('Could not check the branches:', error))
     syncAllPullRequests().catch((error) =>
       console.error('Could not check the pull requests:', error)

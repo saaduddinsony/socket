@@ -422,9 +422,18 @@ function assertAvailable(status: BackupStatus) {
 }
 
 type JobRequest =
-  | { type: 'backup'; kind: BackupKind }
+  | { type: 'backup'; kind: BackupKind; offsite?: false }
   | { type: 'delete'; backup: string }
-  | { type: 'restore'; backup: string; source: 'local' | 'offsite'; fromRef?: string; ref?: string }
+  | { type: 'restore'; backup: string; source: 'local' | 'offsite' }
+  | {
+      type: 'restore'
+      ref: string
+      fromRef: string
+      backup: string
+      source: 'local'
+      copy: true
+      dropSchemas: string[]
+    }
   | { type: 'undo' }
   | { type: 'restore'; moment: string }
   | { type: 'pitr-on' }
@@ -461,17 +470,20 @@ async function waitForWorker(ref: string, seconds: number) {
 }
 
 /** Starts a backup of everything: database, uploaded files and, when set up, the off-server copy. */
-export async function startBackup(kind: BackupKind) {
+export async function startBackup(kind: BackupKind, { offsite = true } = {}) {
   assertAvailable(await getBackupStatus())
-  await startJob({ type: 'backup', kind })
+  await startJob({ type: 'backup', kind, ...(offsite ? {} : { offsite: false }) })
 }
 
 /** Makes a backup and waits for it. The updater uses this before it changes anything. */
-export async function createBackup(kind: BackupKind): Promise<BackupFile> {
+export async function createBackup(
+  kind: BackupKind,
+  options: { offsite?: boolean } = {}
+): Promise<BackupFile> {
   const dir = getBackupDir()
   const ref = currentRef()
   const since = Date.now()
-  await startBackup(kind)
+  await startBackup(kind, options)
   const end = await waitForWorker(ref, 6 * 60 * 60)
   const { job } = await readJob(dir!)
   const made =
@@ -690,6 +702,24 @@ export async function restoreToNewProject(
 // The off-server storage. One for the server: every project's backups go there,
 // each project in a folder of its own.
 // ---------------------------------------------------------------------------
+
+/**
+ * Fills a new project with a backup of the current one, and with what a backup alone does not
+ * carry between projects: its roles and the key of its Vault. Waits until that is done.
+ */
+export async function copyBackupInto(target: string, backup: string, dropSchemas: string[]) {
+  await startJob({
+    type: 'restore',
+    ref: target,
+    fromRef: currentRef(),
+    backup,
+    source: 'local',
+    copy: true,
+    dropSchemas,
+  })
+  const end = await waitForWorker(target, 6 * 60 * 60)
+  if (end.exitCode !== 0) throw new Error(end.error || 'The data could not be copied')
+}
 
 export type OffsiteInput = {
   endpoint: string
