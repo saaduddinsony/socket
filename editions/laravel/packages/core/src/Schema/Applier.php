@@ -116,7 +116,7 @@ final class Applier
             // Without changes to tables, the database's own transaction does it all
             $changesTables || $dry ? $work() : $this->db->transaction($work);
             if (! $dry) {
-                $this->finish();
+                $this->finish($before);
             }
 
             return ['notes' => array_map(fn ($item) => "{$item['name']}: {$item['reason']}", array_slice($this->catalog->stored, $stored))];
@@ -140,8 +140,15 @@ final class Applier
         $db->run('create table if not exists '.Db::quote($prefix.'socket__journal').' (id bigint not null auto_increment primary key, kind varchar(10) not null, run longtext not null) engine=InnoDB default charset=utf8mb4 row_format=dynamic');
     }
 
-    private function finish(): void
+    private function finish(Catalog $before): void
     {
+        if ($this->catalog->toArray() === $before->toArray()) {
+            // Only rows changed. Whoever knows the schema still knows it.
+            $this->db->run("delete from {$this->journal} where kind = 'undo'");
+            $this->runAfter();
+
+            return;
+        }
         $this->db->transaction(function () {
             $this->project->store()->save($this->catalog);
             $this->db->run("delete from {$this->journal} where kind = 'undo'");
@@ -226,7 +233,9 @@ final class Applier
             'create_policy' => $this->createPolicy($node),
             'alter_policy' => $this->alterPolicy($node),
             'create_function' => $this->createFunction($node),
+            'alter_function' => $this->alterFunction($node),
             'create_trigger' => $this->createTrigger($node),
+            'trigger_rename' => $this->renameTrigger($node),
             'create_view' => $this->createView($node),
             'create_extension' => $this->createExtension($node),
             'create_sequence' => $this->createSequence($node),
@@ -557,6 +566,10 @@ final class Applier
         foreach ($node['constraints'] as $constraint) {
             $this->describe($table, $constraint);
         }
+        $indexes = [];
+        foreach ($node['like'] ?? [] as $like) {
+            array_push($indexes, ...$this->like($table, $like['name'], $like['with']));
+        }
         foreach ($table['pk'] as $column) {
             $table['columns'][$column]['nullable'] = false;
         }
@@ -597,6 +610,49 @@ final class Applier
         $this->ddl('create table '.Db::quote($table['phys'])." (\n  ".implode(",\n  ", $lines)."\n) engine=InnoDB default charset=utf8mb4 collate={$this->db->collation} row_format=dynamic",
             'drop table if exists '.Db::quote($table['phys']));
         $this->made[$table['phys']] = true;
+        foreach ($indexes as $index) {
+            $this->createIndex(['table' => [$schema, $name], 'name' => null, 'if' => false] + $index);
+        }
+    }
+
+    /**
+     * Takes over the columns of another table, and what else was asked for
+     *
+     * @return list<array> the indexes to make afterwards
+     */
+    private function like(array &$table, array $name, array $with): array
+    {
+        $source = $this->must($name, false);
+        foreach ($source['columns'] as $column) {
+            if (isset($table['columns'][$column['name']])) {
+                throw new SqlError("column \"{$column['name']}\" specified more than once", '42701');
+            }
+            foreach (['default' => 'defaults', 'identity' => 'identity', 'generated' => 'generated'] as $part => $word) {
+                if (! in_array($word, $with, true)) {
+                    $column[$part] = null;
+                }
+            }
+            if (! in_array('comments', $with, true)) {
+                unset($column['comment']);
+            }
+            $table['columns'][$column['name']] = $column;
+        }
+        if (in_array('constraints', $with, true)) {
+            foreach ($source['checks'] as $check) {
+                $this->describe($table, ['t' => 'check', 'name' => $check['name'], 'expr' => $check['expr']]);
+            }
+        }
+        if (! in_array('indexes', $with, true)) {
+            return [];
+        }
+        if ($source['pk'] !== []) {
+            $this->describe($table, ['t' => 'pk', 'columns' => $source['pk']]);
+        }
+        foreach ($source['unique'] as $unique) {
+            $this->describe($table, ['t' => 'unique', 'columns' => $unique['columns']]);
+        }
+
+        return array_map(fn ($index) => array_intersect_key($index, array_flip(['unique', 'method', 'columns', 'where', 'include'])), $source['indexes']);
     }
 
     private function createTableAs(array $node, string $schema, string $name): void
@@ -1239,7 +1295,14 @@ final class Applier
         $after['columns'][$name] = $new;
         $phys = Db::quote($table['phys']);
         $enum = $this->catalog->enumOf($change['type']) !== null;
-        if ($change['using'] === null && Types::kind($old['type']) === Types::kind($new['type']) && ! $enum && Types::kind($new['type']) !== 'array') {
+        $plain = $change['using'] === null;
+        if (! $plain && Types::size($new['type']) === []) {
+            // "using name::type" says no more than the change itself
+            $using = Parser::expression($change['using']);
+            $using = $using['k'] === 'cast' ? $using['e'] : $using;
+            $plain = $using['k'] === 'col' && $using['p'] === [$name];
+        }
+        if ($plain && Types::kind($old['type']) === Types::kind($new['type']) && ! $enum && Types::kind($new['type']) !== 'array') {
             if (Types::size($new['type']) !== [] && ! $this->dry && Types::kind($new['type']) === 'text') {
                 $size = Types::size($new['type'])[0];
                 if ($this->db->value("select 1 from {$phys} where char_length(".Db::quote($name).") > {$size} limit 1") !== null) {
@@ -1741,6 +1804,157 @@ final class Applier
         }
     }
 
+    private function alterFunction(array $node): void
+    {
+        $key = $this->key($node['name']);
+        $this->ownSchema($node['name'][0] ?? 'public');
+        $list = $this->catalog->functions[$key] ?? [];
+        $hits = array_keys(array_filter($list, fn ($function) => $node['types'] === null || $this->sameArgs($function, $node['types'])));
+        if ($hits === []) {
+            throw new SqlError("function {$node['name'][1]} does not exist", '42883');
+        }
+        if (count($hits) > 1) {
+            throw new SqlError("function name \"{$node['name'][1]}\" is not unique", '42725');
+        }
+        $function = $list[$hits[0]];
+        $words = '';
+        if ($node['definer'] !== null) {
+            $function['definer'] = $node['definer'];
+            $words .= $node['definer'] ? ' security definer' : ' security invoker';
+        }
+        if ($node['volatile'] !== null) {
+            $function['volatile'] = $node['volatile'];
+            $words .= ' '.$node['volatile'];
+        }
+        if ($words !== '') {
+            $function['sql'] = $this->withoutWords($function['sql'], $node['definer'] !== null, $node['volatile'] !== null).$words;
+        }
+        $from = [$function['schema'], $function['name']];
+        $to = [$node['schema'] ?? $from[0], $node['to'] ?? $from[1]];
+        if ($to === $from) {
+            $this->catalog->functions[$key][$hits[0]] = $function;
+
+            return;
+        }
+        $this->schemaMustExist($to[0]);
+        $this->ownSchema($to[0]);
+        $new = implode('.', $to);
+        $types = array_map(fn ($arg) => $arg['type'], array_values(array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out')));
+        foreach ($this->catalog->functions[$new] ?? [] as $other) {
+            if ($this->sameArgs($other, $types)) {
+                throw new SqlError("function {$to[1]} already exists in schema \"{$to[0]}\"", '42723');
+            }
+        }
+        [$function['schema'], $function['name']] = $to;
+        // The name stands right before the first bracket
+        $tokens = Lexer::tokens($function['sql']);
+        foreach ($tokens as $index => $token) {
+            if ($token[0] === 'id' && in_array($token[1], ['function', 'procedure'], true)) {
+                $start = $tokens[$index + 1][2];
+                while ($tokens[$index][1] !== '(' || $tokens[$index][0] !== 'op') {
+                    $index++;
+                }
+                $function['sql'] = substr($function['sql'], 0, $start).Dump::name(...$to).substr($function['sql'], $tokens[$index][2]);
+                break;
+            }
+        }
+        unset($list[$hits[0]]);
+        $this->catalog->functions[$key] = array_values($list);
+        if ($list === []) {
+            unset($this->catalog->functions[$key]);
+        }
+        $this->catalog->functions[$new][] = $function;
+        $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => $item['kind'] !== 'function' || $item['name'] !== $key));
+        if ($function['off'] !== null) {
+            $this->keep('function', $new, $function['sql'], $function['off']);
+        }
+        if ($list === []) {
+            $this->renameCalls($from, $to);
+        }
+    }
+
+    /** What stands outside the body and says how the function runs, taken out */
+    private function withoutWords(string $sql, bool $security, bool $volatility): string
+    {
+        $tokens = Lexer::tokens($sql);
+        $result = '';
+        $at = 0;
+        foreach ($tokens as $index => $token) {
+            $length = 0;
+            if ($token[0] !== 'id') {
+                continue;
+            }
+            if ($security && $token[1] === 'security' && in_array($tokens[$index + 1][1] ?? '', ['definer', 'invoker'], true)) {
+                $length = $tokens[$index + 1][2] + 7 - $token[2];
+            } elseif ($volatility && in_array($token[1], ['immutable', 'stable', 'volatile'], true)) {
+                $length = strlen($token[1]);
+            }
+            if ($length > 0) {
+                $result .= substr($sql, $at, $token[2] - $at);
+                $at = $token[2] + $length;
+            }
+        }
+
+        return rtrim($result.substr($sql, $at), "; \n");
+    }
+
+    /** Rules, triggers, views and defaults keep working when a function they call gets another name */
+    private function renameCalls(array $from, array $to): void
+    {
+        $change = function (?string $text) use ($from, $to): ?string {
+            if ($text === null || stripos($text, $from[1]) === false) {
+                return $text;
+            }
+            $result = '';
+            $at = 0;
+            $tokens = Lexer::tokens($text);
+            foreach ($tokens as $index => $token) {
+                if (! in_array($token[0], ['id', 'qid'], true) || $token[1] !== $from[1] || ($tokens[$index + 1][1] ?? '') !== '(' || $tokens[$index + 1][0] !== 'op') {
+                    continue;
+                }
+                $start = $token[2];
+                if (($tokens[$index - 1][0] ?? '') === 'op' && $tokens[$index - 1][1] === '.') {
+                    if (($tokens[$index - 2][1] ?? '') !== $from[0]) {
+                        continue;
+                    }
+                    $start = $tokens[$index - 2][2];
+                } elseif ($from[0] !== 'public') {
+                    continue;
+                }
+                $result .= substr($text, $at, $start - $at).Dump::name(...$to);
+                $at = $tokens[$index + 1][2];
+            }
+
+            return $result.substr($text, $at);
+        };
+        foreach ($this->catalog->triggers as $key => $triggers) {
+            foreach ($triggers as $index => $trigger) {
+                if ($trigger['function'][1] === $from[1] && ($trigger['function'][0] ?? 'public') === $from[0]) {
+                    $this->catalog->triggers[$key][$index]['function'] = $to;
+                }
+                $this->catalog->triggers[$key][$index]['when'] = $change($trigger['when']);
+            }
+        }
+        foreach ($this->catalog->policies as $key => $policies) {
+            foreach ($policies as $index => $policy) {
+                foreach (['using', 'check'] as $part) {
+                    $this->catalog->policies[$key][$index][$part] = $change($policy[$part]);
+                }
+            }
+        }
+        foreach ($this->catalog->tables as $key => $table) {
+            if ($table['kind'] === 'view') {
+                $this->catalog->tables[$key]['sql'] = $change($table['sql']);
+            }
+            foreach ($table['columns'] as $name => $column) {
+                $this->catalog->tables[$key]['columns'][$name]['default'] = $change($column['default']);
+            }
+            foreach ($table['checks'] as $index => $check) {
+                $this->catalog->tables[$key]['checks'][$index]['expr'] = $change($check['expr']);
+            }
+        }
+    }
+
     /** Reads the whole body, so that what cannot run is known now */
     private function understand(array &$function): void
     {
@@ -1786,6 +2000,28 @@ final class Applier
         }
     }
 
+    private function renameTrigger(array $node): void
+    {
+        $key = $this->key($node['table']);
+        $table = $this->must($node['table'], false);
+        if (! in_array($key, ['auth.users', 'storage.objects', 'storage.buckets'], true)) {
+            $this->ownSchema($table['schema']);
+        }
+        $names = array_column($this->catalog->triggers[$key] ?? [], 'name');
+        if (in_array($node['to'], $names, true)) {
+            throw new SqlError("trigger \"{$node['to']}\" for relation \"{$table['name']}\" already exists", '42710');
+        }
+        $index = array_search($node['name'], $names, true);
+        if ($index === false) {
+            throw new SqlError("trigger \"{$node['name']}\" for table \"{$table['name']}\" does not exist", '42704');
+        }
+        // They run in the order of their names
+        $list = array_values($this->catalog->triggers[$key]);
+        $list[$index]['name'] = $node['to'];
+        usort($list, fn ($a, $b) => strcmp($a['name'], $b['name']));
+        $this->catalog->triggers[$key] = $list;
+    }
+
     private function createTrigger(array $node): void
     {
         $table = $this->must($node['table'], false);
@@ -1810,7 +2046,7 @@ final class Applier
         if (in_array('truncate', $node['events'], true)) {
             throw SqlError::unsupported('A trigger on TRUNCATE');
         }
-        $list[] = array_intersect_key($node, array_flip(['name', 'timing', 'events', 'columns', 'each', 'when', 'function', 'args', 'sql'])) + ['enabled' => true];
+        $list[] = array_intersect_key($node, array_flip(['name', 'timing', 'events', 'columns', 'each', 'when', 'function', 'args'])) + ['enabled' => true];
         $this->catalog->triggers[$key] = array_values($list);
     }
 

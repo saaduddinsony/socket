@@ -261,7 +261,15 @@ final class DdlParser extends Parser
                 if ($this->isTableConstraint()) {
                     $node['constraints'][] = $this->parseTableConstraint();
                 } elseif ($this->isWord('like')) {
-                    throw SqlError::unsupported('LIKE in CREATE TABLE');
+                    $this->next();
+                    $like = ['name' => $this->parseQualified(), 'with' => []];
+                    while ($this->isWord('including') || $this->isWord('excluding')) {
+                        $adds = $this->next()[1] === 'including';
+                        $part = $this->next()[1];
+                        $parts = $part === 'all' ? ['defaults', 'constraints', 'identity', 'generated', 'indexes', 'comments'] : [$part];
+                        $like['with'] = $adds ? [...$like['with'], ...$parts] : array_diff($like['with'], $parts);
+                    }
+                    $node['like'][] = $like;
                 } else {
                     $node['columns'][] = $this->parseColumn($node['constraints']);
                 }
@@ -617,20 +625,7 @@ final class DdlParser extends Parser
             } elseif ($this->takeWord('window')) {
                 throw SqlError::unsupported('A window function of your own');
             } elseif ($this->takeWord('set')) {
-                $this->parseName();
-                while ($this->takeOp('.')) {
-                    $this->parseName();
-                }
-                $this->takeOp('=') || $this->takeWord('to') || $this->takeWord('from', 'current');
-                while (true) {
-                    if (! in_array($this->peek()[0], ['str', 'id', 'qid', 'num'], true)) {
-                        break;
-                    }
-                    $this->at++;
-                    if (! $this->takeOp(',')) {
-                        break;
-                    }
-                }
+                $this->parseSetting();
             } elseif ($this->takeWord('return')) {
                 $from = $this->at;
                 $this->parseExpr();
@@ -761,9 +756,22 @@ final class DdlParser extends Parser
 
             return $node;
         }
+        if ($this->takeWord('trigger')) {
+            $name = $this->parseName();
+            $this->expectWord('on');
+            $table = $this->parseQualified();
+            $this->takeWord('rename', 'to') || throw SqlError::unsupported('This change to a trigger');
+
+            return ['k' => 'trigger_rename', 'name' => $name, 'table' => $table, 'to' => $this->parseName()];
+        }
         if ($this->takeWord('publication')) {
             $name = $this->parseName();
             $do = $this->next()[1];
+            if ($do === 'owner') {
+                $this->skipRest();
+
+                return ['k' => 'nothing', 'what' => 'publication'];
+            }
             if (! in_array($do, ['add', 'drop', 'set'], true)) {
                 throw SqlError::unsupported('This change to a publication');
             }
@@ -853,7 +861,10 @@ final class DdlParser extends Parser
 
             return $grant;
         }
-        foreach (['function', 'sequence', 'extension', 'procedure', 'role', 'database', 'trigger'] as $word) {
+        if ($this->takeWord('function') || $this->takeWord('procedure') || $this->takeWord('routine')) {
+            return $this->parseAlterFunction();
+        }
+        foreach (['sequence', 'extension', 'role', 'database'] as $word) {
             if ($this->isWord($word)) {
                 $text = substr($this->sql, $this->peek()[2]);
                 $this->skipRest();
@@ -864,6 +875,64 @@ final class DdlParser extends Parser
             }
         }
         $this->unexpected('TABLE, POLICY, TYPE or another thing to change');
+    }
+
+    private function parseAlterFunction(): array
+    {
+        $node = ['k' => 'alter_function', 'name' => $this->parseQualified(), 'types' => null, 'to' => null, 'schema' => null, 'definer' => null, 'volatile' => null];
+        if ($this->takeOp('(')) {
+            $node['types'] = [];
+            while (! $this->takeOp(')')) {
+                $argument = $this->parseArgument();
+                if ($argument['mode'] !== 'out') {
+                    $node['types'][] = $argument['type'];
+                }
+                $this->takeOp(',');
+            }
+        }
+        while ($this->peek()[0] !== 'end' && ! $this->isOp(';')) {
+            if ($this->takeWord('rename', 'to')) {
+                $node['to'] = $this->parseName();
+            } elseif ($this->takeWord('set', 'schema')) {
+                $node['schema'] = $this->parseName();
+            } elseif ($this->takeWord('owner', 'to') || $this->takeWord('reset') || $this->takeWord('cost') || $this->takeWord('rows')) {
+                $this->next();
+            } elseif ($this->takeWord('external')) {
+                continue;
+            } elseif ($this->takeWord('security')) {
+                $node['definer'] = $this->next()[1] === 'definer';
+            } elseif ($this->isWord('immutable') || $this->isWord('stable') || $this->isWord('volatile')) {
+                $node['volatile'] = $this->next()[1];
+            } elseif ($this->takeWord('not', 'leakproof') || $this->takeWord('leakproof') || $this->takeWord('restrict')) {
+                continue;
+            } elseif ($this->takeWord('parallel')) {
+                $this->next();
+            } elseif ($this->takeWord('set')) {
+                $this->parseSetting();
+            } else {
+                throw SqlError::unsupported('This change to a function');
+            }
+        }
+
+        return $node;
+    }
+
+    private function parseSetting(): void
+    {
+        $this->parseName();
+        while ($this->takeOp('.')) {
+            $this->parseName();
+        }
+        if ($this->takeWord('from', 'current')) {
+            return;
+        }
+        $this->takeOp('=') || $this->expectWord('to');
+        do {
+            if (! in_array($this->peek()[0], ['str', 'id', 'qid', 'num'], true)) {
+                $this->unexpected('a value');
+            }
+            $this->at++;
+        } while ($this->takeOp(','));
     }
 
     private function parseAlterTable(): array

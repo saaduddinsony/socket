@@ -27,7 +27,7 @@
   const isCatalogQuery = (sql) => {
     const text = bare(sql)
     if (!catalog.test(text)) return false
-    const rest = text.replace(/\bset\s+(local\s+)?(search_path|statement_timeout)\b[^;]*;/gi, ' ')
+    const rest = text.replace(/\b(create(\s+or\s+replace)?|drop)\s+(function|type|table)(\s+if\s+exists)?\s+pg_temp\s*\.[^;]*(;|$)/gi, ' ').replace(/\bset\s+(local\s+)?(search_path|statement_timeout)\b[^;]*;/gi, ' ')
     if (writes.test(rest)) return false
     const own = new Set([...rest.matchAll(/(?:\bwith\b(?:\s+recursive)?|,|\))\s*"?(\w+)"?\s*(?:\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)].map((m) => m[1].toLowerCase()))
     for (const [, schema, name, call] of rest.matchAll(/\b(?:from|join)\s+(?:only\s+|lateral\s+)?(?:"?(\w+)"?\s*\.\s*)?"?(\w+)"?(\s*\()?/gi)) {
@@ -69,6 +69,58 @@
     return found.length > 1 ? found : null
   }
 
+  /** The same text with everything in quotes blanked out, at the same length */
+  const masked = (sql) =>
+    sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\$(\w*)\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (part) => 'q'.repeat(part.length))
+
+  /**
+   * Some changes come as a block that looks something up in the catalog and then changes it. The
+   * block runs in this tab, where the catalog is, and what it wants to change is written down and
+   * sent to the server. Null for anything else.
+   */
+  const rewritten = (sql) => {
+    let found = false
+    const mask = masked(sql)
+    const parts = []
+    let from = 0
+    while (from < sql.length) {
+      let end = mask.indexOf(';', from)
+      if (end === -1) end = sql.length
+      parts.push(sql.slice(from, end))
+      from = end + 1
+    }
+    const result = parts.map((part) => {
+      if (!bare(part).trim()) return ''
+      const block = part.match(/^\s*do\s+(?:language\s+\w+\s+)?\$(\w*)\$([\s\S]*)\$\1\$(?:\s*language\s+\w+)?\s*$/i)
+      if (block && catalog.test(bare(block[2]))) {
+        found = true
+        return recorded(block[2])
+      }
+      const keep = `insert into pg_catalog.socket_said (sql) values ($socket_said$${part}$socket_said$);`
+      return /^\s*(begin|commit|start\s+transaction|end)\s*$/i.test(bare(part)) ? keep : `${keep}${part};`
+    })
+    return found ? result.join('\n') : null
+  }
+
+  /** The block, with each change in it also written down */
+  const recorded = (body) => {
+    const mask = masked(body)
+    let result = ''
+    let from = 0
+    for (let end = mask.indexOf(';'); end !== -1; end = mask.indexOf(';', end + 1)) {
+      const part = mask.slice(from, end)
+      const found = [...part.matchAll(/(?:^|\b(?:begin|then|else|loop)\b)\s*(execute|create|alter|drop|comment|grant|revoke)\b/gi)].pop()
+      if (found) {
+        const start = from + found.index + found[0].length - found[1].length
+        const statement = body.slice(start, end)
+        const text = /^execute$/i.test(found[1]) ? statement.slice(7) : `$socket_said$${statement}$socket_said$`
+        result += `${body.slice(from, start)}insert into pg_catalog.socket_said (sql) values (${text}); execute ${text};`
+      } else result += body.slice(from, end + 1)
+      from = end + 1
+    }
+    return `do $socket_block$${result}${body.slice(from)}$socket_block$;`
+  }
+
   class Schema {
     constructor(ref) {
       this.ref = ref
@@ -91,6 +143,22 @@
       return answer
     }
 
+    /** What a block would change, as statements for the server */
+    record(block) {
+      const said = this.turn.then(async () => {
+        await this.refresh(true)
+        if (!this.db) return null
+        try {
+          await this.db.exec(`begin; truncate pg_catalog.socket_said; ${block}`)
+          return (await this.db.query('select sql from pg_catalog.socket_said order by id')).rows.map((row) => row.sql)
+        } finally {
+          await this.db.exec('rollback')
+        }
+      })
+      this.turn = said.catch(() => {})
+      return said
+    }
+
     async refresh(now = false) {
       const stale = this.version === null || (this.wanted !== null && this.wanted !== this.version)
       if (!stale && !now && Date.now() - this.checked < 5000) return
@@ -101,12 +169,15 @@
       this.checked = Date.now()
       this.mysql = news.mysql
       if (!news.mysql || news.version === this.version) {
-        this.version = this.wanted = news.version
+        this.version = news.version
+        this.wanted = Math.max(this.wanted ?? 0, news.version)
         if (this.db) await this.fill(news)
         return
       }
       await this.load(news)
-      this.version = this.wanted = news.version
+      // A change may have been made while this was on its way
+      this.version = news.version
+      this.wanted = Math.max(this.wanted ?? 0, news.version)
     }
 
     async load(news) {
@@ -115,7 +186,8 @@
         this.db = await PGlite.create()
         await this.db.exec(
           `set client_min_messages = error; set allow_system_table_mods = on;
-           create table pg_catalog.socket_sizes (name text primary key, bytes bigint, rows bigint);`
+           create table pg_catalog.socket_sizes (name text primary key, bytes bigint, rows bigint);
+           create table pg_catalog.socket_said (id int generated always as identity, sql text);`
         )
       } else {
         // The numbers that tables have in Postgres only go up, so a changed schema gets a new one
@@ -193,9 +265,18 @@
       const wrong = answers.find((one) => !one.ok)
       return wrong ?? json([Object.assign({}, ...(await Promise.all(answers.map((one) => one.json()))).map((rows) => rows[0]))])
     }
+    const block = typeof sql === 'string' && schema.mysql !== false ? rewritten(sql) : null
+    if (block) {
+      try {
+        const said = await schema.record(block)
+        if (said !== null) sql = said.join(';\n') || 'select 1 where false'
+      } catch (error) {
+        return failed(error)
+      }
+    }
     const response = await ask(sql)
     const version = response.headers.get('x-socket-schema')
-    if (version !== null) schema.wanted = Number(version)
+    if (version !== null) schema.wanted = Math.max(schema.wanted ?? 0, Number(version))
     return response
   }
 

@@ -97,6 +97,17 @@ final class Dump
             .(empty($index['include']) ? '' : ' include ('.self::list($index['include']).')').($index['where'] === null ? '' : " where ({$index['where']})");
     }
 
+    public static function trigger(string $table, array $trigger): string
+    {
+        $events = array_map(fn ($event) => $event === 'update' && $trigger['columns'] !== [] ? 'update of '.self::list($trigger['columns']) : $event, $trigger['events']);
+        $name = self::id($trigger['name']);
+        $function = self::name($trigger['function'][0] ?? 'public', $trigger['function'][1]);
+        $sql = "create trigger {$name} {$trigger['timing']} ".implode(' or ', $events)." on {$table} for each {$trigger['each']}"
+            .($trigger['when'] === null ? '' : " when ({$trigger['when']})")." execute function {$function}(".implode(', ', array_map(self::text(...), $trigger['args'])).');';
+
+        return $sql.($trigger['enabled'] ? '' : "\nalter table {$table} disable trigger {$name};");
+    }
+
     public static function policy(array $table, array $policy): string
     {
         return 'create policy '.self::id($policy['name']).' on '.self::name($table['schema'], $table['name'])."\n  as ".($policy['permissive'] ? 'permissive' : 'restrictive')." for {$policy['action']} to "
@@ -241,7 +252,7 @@ final class Dump
         foreach ($this->sorted($this->catalog->triggers) as $key => $triggers) {
             foreach ($this->byName($triggers) as $trigger) {
                 if ($in($key) || $in($trigger['function'][0] ?? 'public')) {
-                    $sql[] = rtrim($trigger['sql'], "; \n").';';
+                    $sql[] = self::trigger(self::name(...explode('.', $key, 2)), $trigger);
                 }
             }
         }
