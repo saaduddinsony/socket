@@ -117,6 +117,11 @@ async function handlePost(req: NextApiRequest, res: NextApiResponse) {
     })
 
     await server.connect(transport)
+    // Next.js has read the request body by now, and the transport then closes the
+    // connection half a second after its answer. The gateway keeps connections to Studio
+    // open and reuses them, so about one call in six landed on a closing one and failed
+    // with a 502. Saying so up front makes the gateway open a new connection instead.
+    res.setHeader('Connection', 'close')
     await transport.handleRequest(req, res, req.body)
   } catch (error) {
     // Errors at this point will be due MCP setup issues
