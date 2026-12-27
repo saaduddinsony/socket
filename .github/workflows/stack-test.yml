@@ -69,6 +69,11 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/check.sh
 
+      - name: Use every way to sign in that the dashboard can switch on
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/sign-in.sh
+
       # The same steps as the Update button, with this checkout as the release
       - name: Install an update from the dashboard
         env:
