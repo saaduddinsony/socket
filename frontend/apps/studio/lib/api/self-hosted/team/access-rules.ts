@@ -76,7 +76,6 @@ export const RULES: readonly Rule[] = [
   ['server', '/api/get-ip-address', 'any', 'O'],
   ['server', '/api/status-override', 'any', 'O'],
   ['server', '/api/generate-attachment-url', 'O', 'O'],
-  ['server', '/api/integrations/stripe-sync', 'O', 'O'],
 
   // The SQL and code assistants cost money on the server's AI key, and write nothing themselves
   ['anywhere', '/api/ai/sql/check-api-key', 'R', 'D'],
@@ -125,6 +124,9 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/custom-domain/[...]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/webhooks', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/webhooks/[...]', 'A', 'A'],
+  // They hold the login of another service, and Vercel is sent the project's keys
+  ['project', '/api/platform/projects/[ref]/integrations/stripe', 'A', 'A'],
+  ['project', '/api/platform/projects/[ref]/integrations/vercel', 'A', 'A'],
   // A notebook runs SQL and keeps the rows it found
   ['project', '/api/platform/projects/[ref]/notebooks', 'D', 'D'],
   ['project', '/api/platform/projects/[ref]/notebooks/[...]', 'D', 'D'],
@@ -196,6 +198,7 @@ export const RULES: readonly Rule[] = [
 
   // --- A project's files ----------------------------------------------------------------
   ['project', '/api/platform/storage/[ref]/buckets', 'R', 'D'],
+  ['project', '/api/platform/storage/[ref]/bucket-types', 'R', 'D'],
   ['project', '/api/platform/storage/[ref]/buckets/[x]', 'R', 'D'],
   ['project', '/api/platform/storage/[ref]/buckets/[x]/empty', 'D', 'D'],
   ['project', '/api/platform/storage/[ref]/analytics-buckets', 'R', 'D'],
