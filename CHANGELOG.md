@@ -32,9 +32,8 @@ untested; the pins are validated together.
 
 **AI, a project's own Firecrawl** · **[image]**
 
-- **Note: a workflow's code block runs Socket's own Python next to the AI service**, so it can reach
-  that service's settings and the network. Only an owner or administrator can add or change a
-  workflow. A later release moves these blocks into the code runner, which has neither.
+- Code blocks in workflows are for people you trust with the server. A later release runs them in
+  the code runner.
 
 - **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets
   `FIRECRAWL_API_BASE` to another Firecrawl now gives that one its own key under Project Settings
@@ -77,7 +76,7 @@ untested; the pins are validated together.
 - **Changed: a chat belongs to one person in one project**, and is stored encrypted. Chats from
   before stay with the login from `.env`.
 - [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.
-- The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+- The AI service is `0.15.0-socket.5`. A project of its own gets it with **Update services**.
 
 **Access tokens that only read**
 
