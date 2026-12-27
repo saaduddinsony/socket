@@ -135,6 +135,9 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
 echo "table, user and key separation work"
 
+step "Services that ask for no key are out of reach of the project's database"
+"$(dirname "$0")/internal-only.sh" "socket-$internal-db"
+
 step "Upload a file and read it back"
 head -c 300000 /dev/urandom >"$work/file.bin"
 answer=$(project POST /storage/v1/bucket -H 'Content-Type: application/json' -d '{"id":"files","name":"files","public":false}')
