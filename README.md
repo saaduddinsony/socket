@@ -291,12 +291,22 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 
 ## Connecting AI Assistants (MCP)
 
-Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.
+Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool.
 
-- **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
-- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+**Sign in with Socket** (needs HTTPS): give the tool the address and nothing else. It opens your dashboard, you sign in, and a page asks whether to let the tool into that project.
 
-The key gives full access to your database. Add `?read_only=true` to the URL to block writes.
+- **Claude (web, desktop or phone)**: add a custom connector with that URL and leave the other fields empty.
+- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp"`, then `/mcp` and authenticate.
+
+Connected apps are listed under **Account > Access Tokens**, where you can disconnect them. Details: [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**With a key instead**: send an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`, as `Authorization: Bearer <key>`. In Claude Code: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`. Or install the plugin, which asks for the address and an access token and brings skills for working on a Socket project: `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
+
+Either way the server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write at all, and an app that signed in writes only if you also allowed that when you approved it. The Claude plugin, with its skills for AI coding tools, is in its own repository, [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin).
+
+## Using the Supabase CLI
+
+The [Supabase CLI](https://github.com/supabase/cli) can list and link Socket projects, generate TypeScript types, run queries, and push, pull and compare migrations. Create an access token in the dashboard, then follow the three commands shown there. Details and limits: [docs/supabase-cli.md](docs/supabase-cli.md).
 
 ---
 

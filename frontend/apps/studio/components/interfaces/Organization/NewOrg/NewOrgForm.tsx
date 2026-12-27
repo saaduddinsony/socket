@@ -11,7 +11,14 @@ import { parseAsBoolean, parseAsString, useQueryStates } from 'nuqs'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SubmitHandler, useForm } from 'react-hook-form'
 import { toast } from 'sonner'
-import { Button, Form_Shadcn_, FormControl_Shadcn_, FormField_Shadcn_, Input_Shadcn_, Switch } from 'ui'
+import {
+  Button,
+  Form_Shadcn_,
+  FormControl_Shadcn_,
+  FormField_Shadcn_,
+  Input_Shadcn_,
+  Switch,
+} from 'ui'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { z } from 'zod'
 
@@ -23,10 +30,18 @@ import {
   type PaymentMethodElementRef,
 } from '@/components/interfaces/Billing/Payment/PaymentMethods/NewPaymentMethodElement'
 import SpendCapModal from '@/components/interfaces/Billing/SpendCapModal'
+import { FollowingIdField } from '@/components/ui/FollowingIdField'
 import Panel from '@/components/ui/Panel'
 import { useOrganizationCreateMutation } from '@/data/organizations/organization-create-mutation'
 import { useOrganizationsQuery } from '@/data/organizations/organizations-query'
 import type { CustomerAddress, CustomerTaxId } from '@/data/organizations/types'
+import {
+  cleanOrganizationSlugInput,
+  ORGANIZATION_SLUG_MAX_LENGTH,
+  organizationSlugProblem,
+  suggestOrganizationSlug,
+} from '@/lib/api/self-hosted/organization-slug'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useProjectsInfiniteQuery } from '@/data/projects/projects-infinite-query'
 import { SetupIntentResponse } from '@/data/stripe/setup-intent-mutation'
 import { useConfirmPendingSubscriptionCreateMutation } from '@/data/subscriptions/org-subscription-confirm-pending-create'
@@ -164,6 +179,11 @@ export const NewOrgForm = ({
     [freeOrgs, projectsByOrg]
   )
 
+  // Self-hosted: the slug follows the name until it is edited by hand
+  const [typedSlug, setTypedSlug] = useState<string | null>(null)
+  const orgSlug = typedSlug ?? suggestOrganizationSlug(form.watch('name'))
+  const orgSlugProblem = !IS_PLATFORM && orgSlug ? organizationSlugProblem(orgSlug) : null
+
   const { mutate: createOrganization } = useOrganizationCreateMutation({
     onSuccess: async (org) => {
       if ('pending_payment_intent_secret' in org && org.pending_payment_intent_secret) {
@@ -248,6 +268,7 @@ export const NewOrgForm = ({
 
     createOrganization({
       name: formValues.name,
+      ...(!IS_PLATFORM && orgSlug ? { slug: orgSlug } : {}),
       kind: formValues.kind,
       tier: ('tier_' + dbTier.toLowerCase()) as
         | 'tier_payg'
@@ -265,6 +286,7 @@ export const NewOrgForm = ({
   const paymentRef = useRef<PaymentMethodElementRef | null>(null)
 
   const onSubmit: SubmitHandler<z.infer<typeof formSchema>> = async (formValues) => {
+    if (orgSlugProblem) return
     setNewOrgLoading(true)
 
     if (formValues.plan === 'FREE') {
@@ -363,6 +385,42 @@ export const NewOrgForm = ({
                 )}
               />
             </Panel.Content>
+
+            {!IS_PLATFORM && (
+              <Panel.Content>
+                <FormItemLayout
+                  label="Slug"
+                  layout="horizontal"
+                  isReactForm={false}
+                  description={
+                    orgSlugProblem ? (
+                      <span id="orgSlugHelp" role="alert" className="text-destructive">
+                        {orgSlugProblem}
+                      </span>
+                    ) : (
+                      <span id="orgSlugHelp">
+                        {orgSlug
+                          ? `Used in the address of the organization's pages: /org/${orgSlug}. It follows the name until you edit it, and you can change it later.`
+                          : "Used in the address of the organization's pages. Leave it empty and Socket makes one."}
+                      </span>
+                    )
+                  }
+                >
+                  <FollowingIdField
+                    id="orgSlug"
+                    label="Organization slug"
+                    value={orgSlug}
+                    following={typedSlug === null}
+                    invalid={!!orgSlugProblem}
+                    maxLength={ORGANIZATION_SLUG_MAX_LENGTH}
+                    clean={cleanOrganizationSlugInput}
+                    aria-describedby="orgSlugHelp"
+                    onType={setTypedSlug}
+                    onFollow={() => setTypedSlug(null)}
+                  />
+                </FormItemLayout>
+              </Panel.Content>
+            )}
 
             {form.watch('plan') === 'PRO' && (
               <>

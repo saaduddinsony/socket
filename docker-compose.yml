@@ -213,7 +213,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -262,6 +262,10 @@ services:
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # The address at which the database answers from outside, for `supabase db push`.
+      # Empty: the Supabase CLI is told there is none.
+      SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
+      SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
       AUTH_CONFIG_DIR: /app/auth-config
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://default-kong:8100/metrics
@@ -405,7 +409,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -736,7 +740,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -825,7 +829,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.10.1}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.11.0}
     networks:
       - default
       - internal

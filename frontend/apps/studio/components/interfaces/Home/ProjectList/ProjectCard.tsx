@@ -1,3 +1,4 @@
+import { IS_PLATFORM } from 'common'
 import { Copy, Github, MoreVertical, Settings } from 'lucide-react'
 import { useRouter } from 'next/router'
 import InlineSVG from 'react-inlinesvg'
@@ -49,7 +50,8 @@ export const ProjectCard = ({
   const providerLabel =
     project.cloud_provider === 'AWS_NIMBUS' ? infraAwsNimbusLabel : project.cloud_provider
 
-  const desc = `${providerLabel} | ${project.region}`
+  // A self-hosted project has no cloud provider or region: it runs on this server.
+  const desc = IS_PLATFORM ? `${providerLabel} | ${project.region}` : 'This server'
 
   const { projectHomepageShowInstanceSize } = useIsFeatureEnabled([
     'project_homepage:show_instance_size',
