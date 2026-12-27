@@ -20,6 +20,7 @@ import {
   SERVICES,
   serviceVolumes,
 } from './services/index.mjs'
+import { stackUpdatePlan, versionReport } from './stack-update.mjs'
 import {
   assertBackupName,
   assertRepo,
@@ -65,6 +66,10 @@ const jobs = new Map()
 /** Switching a project's services on and off, apart from creating the project itself */
 /** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
 const serviceJobs = new Map()
+
+/** Moving a project's own containers to the versions and settings of the installed release */
+/** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
+const updateJobs = new Map()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -242,6 +247,79 @@ async function switchServices(input) {
   }
 }
 
+async function projectContainers(ref) {
+  const names = projectNames(ref)
+  const existing = {}
+  for (const role of PROJECT_ROLES) existing[role] = await inspectContainer(names[role])
+  return existing
+}
+
+async function replaceContainer(name, body, seconds) {
+  await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+  await waitHealthy(name, seconds)
+}
+
+/** What an update of this project's containers would change. Throws on input that cannot work. */
+async function planStackUpdate(input) {
+  const { ref } = input
+  const { base, network } = await baseStack()
+  const existing = await projectContainers(ref)
+  const gone = PROJECT_ROLES.filter((role) => !existing[role])
+  if (gone.length) throw new HttpError(409, `Project ${ref} has no ${gone.join(', ')} container`)
+  const memory = existing.db.HostConfig?.Memory
+  const containers = buildProjectContainers({
+    ...input,
+    base,
+    network,
+    ...(memory ? { dbMemoryMb: Math.round(memory / (1024 * 1024)) } : {}),
+  })
+  const ctx = serviceContext({ ...input, base, network })
+  const coreEnv = coreEnvFor(ctx, normalizeServices(input.services))
+  return { plan: stackUpdatePlan({ existing, containers, coreEnv }), existing, network }
+}
+
+/**
+ * Brings a project's own containers to what this release creates: the versions the default
+ * project runs and the settings a new project gets. Data volumes are never touched. When a
+ * container does not come up, every container changed so far gets back the version and
+ * settings it had. The database is not restored: nothing was removed from it.
+ */
+async function updateStack(input) {
+  const { ref } = input
+  const job = { state: 'running', step: 'Comparing with the installed release' }
+  updateJobs.set(ref, job)
+  try {
+    const { plan, existing, network } = await planStackUpdate(input)
+    const changed = []
+    try {
+      for (const step of plan) {
+        job.step = `Updating ${step.role}`
+        changed.push(step)
+        await replaceContainer(step.name, step.body, step.role === 'db' ? 240 : 120)
+      }
+    } catch (error) {
+      job.step = 'Going back to the versions it had'
+      for (const step of changed.reverse()) {
+        await replaceContainer(
+          step.name,
+          containerWithEnv(existing[step.role], {}, network),
+          step.role === 'db' ? 240 : 120
+        ).catch(() => {})
+      }
+      throw new Error(`${error.message}. The project is back on the versions it had.`)
+    }
+    // The optional services are copies of the default ones too, and follow by themselves
+    await applyServices(input, job)
+    job.state = 'done'
+    job.step = plan.length ? `Updated ${plan.map((step) => step.role).join(', ')}` : 'Already up to date'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
+  }
+}
+
 async function createProject(input) {
   const { ref, secrets, apiExternalUrl, dbMemoryMb } = input
   const job = { state: 'running', step: 'Reading the default stack' }
@@ -302,10 +380,16 @@ async function projectStatus(ref) {
   }
   const volumes = {}
   for (const volume of projectVolumes(ref)) volumes[volume] = await volumeExists(volume)
+  // Which of its containers run an older version than the default project's
+  const versions = await baseStack()
+    .then(async ({ base }) => versionReport(await projectContainers(ref), base))
+    .catch(() => ({}))
   return {
     ref,
     containers,
     volumes,
+    versions,
+    updateJob: updateJobs.get(ref) ?? null,
     job: jobs.get(ref) ?? null,
     services: await servicesStatus(ref),
     serviceJob: serviceJobs.get(ref) ?? null,
@@ -638,7 +722,9 @@ async function route(request) {
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
   if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
     const body = await readBody(request)
-    if (jobs.get(ref)?.state === 'running' || serviceJobs.get(ref)?.state === 'running') {
+    if (
+      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+    ) {
       throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
     }
     const database = await inspectContainer(projectNames(ref).db)
@@ -652,6 +738,25 @@ async function route(request) {
     void switchServices({ ...body, ref })
     return [202, { ref, started: true, services: wanted }]
   }
+  if (method === 'POST' && parts[2] === 'update' && parts.length === 3) {
+    const body = await readBody(request)
+    if (
+      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+    ) {
+      throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
+    }
+    const database = await inspectContainer(projectNames(ref).db)
+    if (!database) throw new HttpError(404, `Project ${ref} has no stack`)
+    if (!database.State.Running) {
+      throw new HttpError(409, 'This project is paused. Resume it, then update its services.')
+    }
+    // Fail on bad input now, not in the background
+    const { base, network } = await baseStack()
+    checkServices({ ...body, ref }, base, network)
+    const { plan } = await planStackUpdate({ ...body, ref })
+    void updateStack({ ...body, ref })
+    return [202, { ref, started: true, changes: plan.map(({ role, reason, from, to }) => ({ role, reason, from, to })) }]
+  }
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
@@ -662,6 +767,7 @@ async function route(request) {
     await removeProject(ref, url.searchParams.get('data') === 'delete')
     jobs.delete(ref)
     serviceJobs.delete(ref)
+    updateJobs.delete(ref)
     return [200, { ref, removed: true }]
   }
   throw new HttpError(404, 'Not found')

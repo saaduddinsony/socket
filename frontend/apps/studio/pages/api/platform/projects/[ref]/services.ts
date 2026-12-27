@@ -4,6 +4,7 @@ import apiWrapper from '@/lib/api/apiWrapper'
 import {
   getSocketProjectServices,
   setSocketProjectServices,
+  updateSocketProjectStack,
 } from '@/lib/api/self-hosted/metadata'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
 
@@ -43,6 +44,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   }
 
-  res.setHeader('Allow', ['GET', 'PATCH'])
+  // Moves the project's own containers to the versions of the installed release
+  if (req.method === 'POST') {
+    if (req.body?.action !== 'update') {
+      return fail(res, new Error('Send {"action": "update"} to update the services of this project'))
+    }
+    try {
+      return res.status(202).json(await updateSocketProjectStack(ref))
+    } catch (error) {
+      return fail(res, error)
+    }
+  }
+
+  res.setHeader('Allow', ['GET', 'PATCH', 'POST'])
   return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
 }

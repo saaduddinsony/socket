@@ -24,6 +24,7 @@ async function readJson(response: Response) {
 export const isServicesWorking = (data?: ProjectServices) =>
   !!data &&
   (data.job?.state === 'running' ||
+    data.updateJob?.state === 'running' ||
     data.services.some((service) => service.enabled && service.state === 'starting'))
 
 /** Self-hosted: the optional services of a project (Realtime, image resizing, AI). */
@@ -55,5 +56,22 @@ export const useProjectServicesMutation = (projectRef?: string) => {
         // The project's details carry the switches too: the pages of a service follow them
         queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectRef) }),
       ]),
+  })
+}
+
+/** Moves the project's own containers to the versions of the installed release. */
+export const useProjectStackUpdateMutation = (projectRef?: string) => {
+  const queryClient = useQueryClient()
+  return useMutation<ProjectServices, Error, void>({
+    mutationFn: async () =>
+      readJson(
+        await fetchHandler(servicesUrl(projectRef!), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'update' }),
+        })
+      ),
+    onSuccess: (data) => queryClient.setQueryData(servicesKey(projectRef), data),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: servicesKey(projectRef) }),
   })
 }

@@ -15,7 +15,7 @@ import {
   runWithProjectStack,
   stackOfProject,
 } from './project-stack'
-import { removeProjectBackups, runBackupIfDue } from './backups'
+import { createBackup, removeProjectBackups, runBackupIfDue } from './backups'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
@@ -993,6 +993,9 @@ type HelperStatus = {
   /** Missing from a helper older than the service switches */
   services?: Record<string, { state: string; available: boolean }>
   serviceJob?: HelperJob | null
+  /** The version of each of the project's own containers, and the one the server would give it */
+  versions?: Record<string, { current: string; wanted: string; outdated: boolean }>
+  updateJob?: HelperJob | null
 }
 
 export function statusFromHelper(current: string, helper: HelperStatus): string {
@@ -1078,9 +1081,12 @@ export async function syncProjectStacks(): Promise<void> {
   // Routes first: a project is only reported ready once its API can be reached
   await syncGateway(projects)
 
+  let updating = false
   for (const project of projects.filter((item) => !item.removed_at)) {
     const helper = await callProvisioner<HelperStatus>('GET', `/projects/${project.ref}`)
     await setProjectStatus(project.ref, statusFromHelper(project.status, helper))
+    // One project at a time, so that a small server restarts little at once
+    if (!updating) updating = await updateStackIfOutdated(project, helper)
   }
 
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
@@ -1128,6 +1134,10 @@ export type ProjectServices = {
   ownStack: boolean
   services: ProjectServiceState[]
   job: HelperJob | null
+  /** The parts of this project that run an older version than the server: db, auth, rest, storage */
+  outdated: string[]
+  /** Moving the project to the server's versions, while it runs and how it ended */
+  updateJob: HelperJob | null
 }
 
 /** The services this server can give a project. Empty with a helper from before the switches. */
@@ -1297,6 +1307,8 @@ export async function getSocketProjectServices(ref: string): Promise<ProjectServ
         state: service.available ? 'running' : 'off',
       })),
       job: null,
+      outdated: [],
+      updateJob: null,
     }
   }
   const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
@@ -1313,6 +1325,72 @@ export async function getSocketProjectServices(ref: string): Promise<ProjectServ
       state: helper.services?.[service.name]?.state ?? 'off',
     })),
     job: helper.serviceJob ?? null,
+    outdated: outdatedParts(helper),
+    updateJob: helper.updateJob ?? null,
+  }
+}
+
+const outdatedParts = (helper: HelperStatus) =>
+  Object.entries(helper.versions ?? {})
+    .filter(([, version]) => version.outdated)
+    .map(([role]) => role)
+
+/**
+ * Moves a project's own containers to the versions and settings of the installed release.
+ * Its database is backed up first; without a backup nothing is changed. Returns once the
+ * helper has started; `getSocketProjectServices` shows how far it is.
+ */
+export async function updateSocketProjectStack(ref: string): Promise<ProjectServices> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project) throw new Error('Project not found')
+  if (!hasOwnStack(project)) {
+    throw new ProvisionerError(
+      400,
+      'This project is part of the server itself and is updated together with Socket'
+    )
+  }
+  const services = project.services ?? {}
+  try {
+    await runWithProjectStack(stackOfProject(project), () => createBackup('manual'))
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error'
+    throw new ProvisionerError(
+      409,
+      `Nothing was changed, because the backup before the update could not be made: ${reason}`
+    )
+  }
+  await callProvisioner('POST', `/projects/${ref}/update`, {
+    ...helperInput(project, services),
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  return getSocketProjectServices(ref)
+}
+
+/** What was already tried by itself: project and the versions it would move to. */
+const updatesTried = new Set<string>()
+
+/**
+ * After Socket itself was updated, its projects still run the versions they were created
+ * with. They follow by themselves, one project at a time and once per set of versions; a
+ * project where that fails keeps running as it was and shows a notice with a button.
+ * Returns true when an update was started or is running, so that the caller waits.
+ */
+async function updateStackIfOutdated(project: SocketProject, helper: HelperStatus) {
+  if (helper.updateJob?.state === 'running') return true
+  if (project.status !== 'ACTIVE_HEALTHY' || project.services == null) return false
+  const wanted = Object.entries(helper.versions ?? {})
+    .filter(([, version]) => version.outdated)
+    .map(([role, version]) => `${role}=${version.wanted}`)
+  if (!wanted.length) return false
+  const key = `${project.ref} ${wanted.sort().join(' ')}`
+  if (updatesTried.has(key)) return false
+  updatesTried.add(key)
+  try {
+    await updateSocketProjectStack(project.ref)
+    return true
+  } catch (error) {
+    console.error(`Could not update the services of project ${project.ref}:`, error)
+    return false
   }
 }
 

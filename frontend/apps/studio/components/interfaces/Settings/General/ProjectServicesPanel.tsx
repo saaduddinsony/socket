@@ -1,7 +1,7 @@
 import { Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Badge, Card, CardContent, Switch } from 'ui'
+import { Badge, Button, Card, CardContent, Switch } from 'ui'
 import ConfirmationModal from 'ui-patterns/Dialogs/ConfirmationModal'
 import {
   PageSection,
@@ -17,10 +17,47 @@ import {
   isServicesWorking,
   useProjectServicesMutation,
   useProjectServicesQuery,
+  useProjectStackUpdateMutation,
 } from '@/data/projects/project-services-query'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import type { ProjectServiceState } from '@/lib/api/self-hosted/metadata'
+import type { ProjectServices, ProjectServiceState } from '@/lib/api/self-hosted/metadata'
 import { IS_PLATFORM, PROJECT_STATUS } from '@/lib/constants'
+
+const PART_NAMES: Record<string, string> = {
+  db: 'Database',
+  auth: 'Auth',
+  rest: 'Data API',
+  storage: 'Storage',
+}
+
+/** "Auth and Storage", "Database, Auth and Storage" */
+export function partsText(roles: string[]): string {
+  const names = roles.map((role) => PART_NAMES[role] ?? role)
+  if (names.length < 2) return names.join('')
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+/** What to say about the versions this project runs. Nothing when they are the server's. */
+export function updateNotice(
+  data: Pick<ProjectServices, 'outdated' | 'updateJob'>
+): { tone: 'working' | 'failed' | 'outdated'; text: string } | null {
+  if (data.updateJob?.state === 'running') {
+    return { tone: 'working', text: `Updating this project: ${data.updateJob.step}` }
+  }
+  if (!data.outdated?.length) return null
+  const many = data.outdated.length > 1
+  const which = `${partsText(data.outdated)} of this project ${many ? 'run' : 'runs'} an older version than this server.`
+  if (data.updateJob?.state === 'failed') {
+    return {
+      tone: 'failed',
+      text: `${which} The last update did not go through: ${data.updateJob.error ?? 'unknown reason'}`,
+    }
+  }
+  return {
+    tone: 'outdated',
+    text: `${which} Updating backs up its database first, then restarts what is updated for a few seconds. No data is changed.`,
+  }
+}
 
 /** A switch that asks first when the service takes this much memory or more. */
 const ASK_FIRST_MB = 200
@@ -58,6 +95,7 @@ export const ProjectServicesPanel = () => {
     enabled: !IS_PLATFORM && active,
   })
   const { mutate, isPending: isSaving, variables } = useProjectServicesMutation(ref)
+  const { mutate: update, isPending: isUpdating } = useProjectStackUpdateMutation(ref)
   const [asking, setAsking] = useState<ProjectServiceState | null>(null)
 
   if (IS_PLATFORM || project === undefined || !active) return null
@@ -74,6 +112,8 @@ export const ProjectServicesPanel = () => {
         onError: (failure) => toast.error(failure.message),
       }
     )
+
+  const notice = data && ownStack ? updateNotice(data) : null
 
   return (
     <PageSection id="services">
@@ -100,6 +140,35 @@ export const ProjectServicesPanel = () => {
             This server is on a release from before services could be switched for each project.
             Update Socket to get them.
           </p>
+        )}
+        {notice && (
+          <div className="mb-4 flex flex-col gap-3 rounded-3xl border border-default bg-surface-100 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <p
+              className={
+                notice.tone === 'failed' ? 'text-sm text-warning' : 'text-sm text-foreground-light'
+              }
+            >
+              {notice.text}
+            </p>
+            {notice.tone === 'working' ? (
+              <Loader2 className="shrink-0 animate-spin" size={16} strokeWidth={1.5} />
+            ) : (
+              <Button
+                type="default"
+                className="shrink-0"
+                loading={isUpdating}
+                disabled={working}
+                onClick={() =>
+                  update(undefined, {
+                    onSuccess: () => toast.success('Updating the services of this project'),
+                    onError: (failure) => toast.error(failure.message),
+                  })
+                }
+              >
+                {notice.tone === 'failed' ? 'Try again' : 'Update services'}
+              </Button>
+            )}
+          </div>
         )}
         {data && data.services.length > 0 && (
           <Card>

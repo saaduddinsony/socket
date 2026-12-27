@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin } from './kong.mjs'
+import { FILE_CONTENT_POLICY, mergeKongConfig, readCorsOrigin, service } from './kong.mjs'
 import {
   assertProjectRef,
   buildProjectContainers,
@@ -211,6 +211,22 @@ services:
           origins:
             - 'https://app.example.com'
 `
+
+describe('a route of a project', () => {
+  it('waits as long as Kong does unless it asks for longer', () => {
+    const plain = service('abcdefghijklmnopqrst', 'rest', 'http://x:3000', '/rest/v1', [])
+    expect(plain).not.toContain('read_timeout')
+    const slow = service('abcdefghijklmnopqrst', 'functions', 'http://x:9000', '/functions/v1/', [], {
+      readTimeoutSeconds: 160,
+    })
+    expect(slow).toContain('    url: http://x:9000\n    read_timeout: 160000\n    routes:')
+    for (const bad of [0, -5, 1.5, 'abc', 99999]) {
+      expect(
+        service('abcdefghijklmnopqrst', 'x', 'http://x', '/x', [], { readTimeoutSeconds: bad })
+      ).not.toContain('read_timeout')
+    }
+  })
+})
 
 describe('mergeKongConfig', () => {
   const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }

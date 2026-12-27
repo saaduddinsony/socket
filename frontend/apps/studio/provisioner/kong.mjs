@@ -114,10 +114,17 @@ function fileHeaders() {
               kong.response.set_header('X-Content-Type-Options', 'nosniff')`
 }
 
-function service(ref, name, url, path, plugins) {
+/** One route of a project. `options.readTimeoutSeconds` lets it wait longer than Kong's 60 seconds. */
+export function service(ref, name, url, path, plugins, options = {}) {
+  // Kong waits 60 seconds for an answer unless a route asks for longer
+  const seconds = Number(options.readTimeoutSeconds)
+  const timeout =
+    Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
+      ? `    read_timeout: ${seconds * 1000}\n`
+      : ''
   return `  - name: p-${ref}-${name}
     url: ${url}
-    routes:
+${timeout}    routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
@@ -185,7 +192,7 @@ export function mergeKongConfig(baseYaml, projects) {
     // The services switched on for this project add their own routes
     const toolkit = {
       ref,
-      route: (name, url, path, plugins) => service(ref, name, url, path, plugins),
+      route: (name, url, path, plugins, options) => service(ref, name, url, path, plugins, options),
       cors: (headers = REST_HEADERS, exposed = ['Content-Length', 'Content-Range']) =>
         cors(origin, headers, exposed),
       keyAuth: (options) => keyAuth(ref, options),

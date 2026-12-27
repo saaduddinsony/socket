@@ -1,10 +1,17 @@
 import { fireEvent, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { memoryText, ProjectServicesPanel, stateText } from './ProjectServicesPanel'
+import {
+  memoryText,
+  partsText,
+  ProjectServicesPanel,
+  stateText,
+  updateNotice,
+} from './ProjectServicesPanel'
 import { render } from '@/tests/helpers'
 
 const change = vi.fn()
+const update = vi.fn()
 let project: Record<string, unknown> | undefined
 let answer: Record<string, unknown> | undefined
 
@@ -15,6 +22,7 @@ vi.mock('@/data/projects/project-services-query', () => ({
   isServicesWorking: (data?: { job?: { state: string } | null }) => data?.job?.state === 'running',
   useProjectServicesQuery: () => ({ data: answer, isPending: !answer, isError: false }),
   useProjectServicesMutation: () => ({ mutate: change, isPending: false }),
+  useProjectStackUpdateMutation: () => ({ mutate: update, isPending: false }),
 }))
 
 const service = (name: string, label: string, memoryMb: number, more = {}) => ({
@@ -43,6 +51,7 @@ const stackAnswer = (more: Record<string, object> = {}) => ({
 describe('ProjectServicesPanel', () => {
   beforeEach(() => {
     change.mockClear()
+    update.mockClear()
     project = { ref: 'abcdefghij', status: 'ACTIVE_HEALTHY', stack_kind: 'stack' }
     answer = stackAnswer()
   })
@@ -126,5 +135,45 @@ describe('ProjectServicesPanel', () => {
     answer = { ref: 'abcdefghij', ownStack: true, job: null, services: [] }
     render(<ProjectServicesPanel />)
     expect(screen.getByText(/Update Socket to get them/)).toBeInTheDocument()
+  })
+
+  it('names the parts that run an older version in plain words', () => {
+    expect(partsText(['auth'])).toBe('Auth')
+    expect(partsText(['auth', 'storage'])).toBe('Auth and Storage')
+    expect(partsText(['db', 'auth', 'rest'])).toBe('Database, Auth and Data API')
+    expect(updateNotice({ outdated: [], updateJob: null })).toBeNull()
+    expect(updateNotice({ outdated: ['auth'], updateJob: null })?.text).toMatch(
+      /^Auth of this project runs an older version than this server\. Updating backs up/
+    )
+    expect(
+      updateNotice({ outdated: ['auth'], updateJob: { state: 'failed', step: '', error: 'boom' } })
+    ).toMatchObject({ tone: 'failed', text: expect.stringContaining('boom') })
+    // A finished update of a project that is current leaves nothing to say
+    expect(updateNotice({ outdated: [], updateJob: { state: 'done', step: 'Updated auth' } })).toBeNull()
+  })
+
+  it('says nothing about versions while the project runs the server\'s versions', () => {
+    answer = { ...stackAnswer(), outdated: [], updateJob: null }
+    render(<ProjectServicesPanel />)
+    expect(screen.queryByRole('button', { name: 'Update services' })).toBeNull()
+  })
+
+  it('offers to update a project that runs older versions, and starts it on a press', () => {
+    answer = { ...stackAnswer(), outdated: ['auth', 'storage'], updateJob: null }
+    render(<ProjectServicesPanel />)
+    expect(screen.getByText(/Auth and Storage of this project run an older version/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Update services' }))
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the step while an update runs, without a button', () => {
+    answer = {
+      ...stackAnswer(),
+      outdated: ['auth'],
+      updateJob: { state: 'running', step: 'Updating auth' },
+    }
+    render(<ProjectServicesPanel />)
+    expect(screen.getByText('Updating this project: Updating auth')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update services' })).toBeNull()
   })
 })
