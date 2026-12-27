@@ -35,7 +35,7 @@ def test_the_internal_network_exists_under_a_fixed_name():
 
 
 def test_the_internal_names_exist_on_the_internal_network_only():
-    for service in ("meta", "imgproxy", "redis"):
+    for service in ("meta", "imgproxy", "redis", "kong"):
         assert aliases_of(service, "internal") == [f"{service}-internal"]
         assert aliases_of(service, "default") == []
 

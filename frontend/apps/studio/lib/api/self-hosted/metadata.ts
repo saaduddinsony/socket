@@ -12,10 +12,12 @@ import {
   runWithProjectStack,
   stackOfProject,
 } from './project-stack'
+import { gatewayKeysByProject } from './api-keys'
 import { removeProjectBackups, runBackupIfDue } from './backups'
 import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { writeServiceFile } from './service-config'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
@@ -1182,19 +1184,40 @@ async function listStackProjects(): Promise<SocketProject[]> {
   return (data ?? []).filter(hasOwnStack)
 }
 
-/** Tells the gateway the routes and keys of every project stack. Cheap when nothing changed. */
+/**
+ * Tells the gateway the routes and keys of every project stack, the API keys made in the
+ * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
+ */
 async function syncGateway(projects: SocketProject[]) {
+  const keys = await gatewayKeysByProject()
+  const defaults = keys.get('default') ?? { legacy: true, keys: [] }
+  // Read by the gateway at its own start, before this helper call can reach it
+  writeServiceFile('kong', { SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off' })
   await callProvisioner('POST', '/gateway', {
+    default: defaults,
     projects: projects
       .filter((project) => !project.removed_at)
       .map((project) => ({
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        legacy: keys.get(project.ref)?.legacy ?? true,
+        keys: keys.get(project.ref)?.keys ?? [],
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
       })),
   })
+}
+
+/** After a key was made, deleted or turned off: the gateway learns it now, not a minute later. */
+export async function syncGatewayKeys(): Promise<void> {
+  if (!provisionerConfigured()) {
+    throw new Error(
+      'This server has no helper service, so the gateway cannot learn about API keys. Update docker-compose.yml to the current release.'
+    )
+  }
+  await ensureMetadataSchema()
+  await syncGateway(await listStackProjects())
 }
 
 /** The status of one project as it is now, for the pages that wait for a project to start. */
@@ -1224,10 +1247,11 @@ export async function syncProjectStacks(): Promise<void> {
   if (!provisionerConfigured()) return
   await ensureMetadataSchema()
   const projects = await listStackProjects()
-  if (projects.length === 0) return
 
-  // Routes first: a project is only reported ready once its API can be reached
+  // Routes first: a project is only reported ready once its API can be reached. Also
+  // without project stacks: the default project's dashboard keys travel the same way.
   await syncGateway(projects)
+  if (projects.length === 0) return
 
   for (const project of projects.filter((item) => !item.removed_at)) {
     const helper = await callProvisioner<HelperStatus>('GET', `/projects/${project.ref}`)

@@ -155,7 +155,7 @@ COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-comp
 # named volume mounted here then inherits that ownership on first mount (a fresh
 # volume would otherwise be root-owned → EACCES / 500 on the first save).
 # The same goes for the backups and the Auth settings.
-RUN mkdir -p /app/snippets /app/backups /app/auth-config
+RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config
 
 RUN chown -R nextjs:nodejs /app
 USER nextjs

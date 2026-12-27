@@ -1,5 +1,6 @@
 import { IS_PLATFORM, useParams } from 'common'
 import Link from 'next/link'
+import { useRouter } from 'next/router'
 import { Badge, Menu } from 'ui'
 
 import { BUCKET_TYPES } from './Storage.constants'
@@ -13,6 +14,7 @@ import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 export const StorageMenuV2 = () => {
   const { ref } = useParams()
   const page = useStorageV2Page()
+  const isSettingsPage = useRouter().pathname.endsWith('/storage/files/settings')
 
   const { storageAnalytics, storageVectors } = useIsFeatureEnabled([
     'storage:analytics',
@@ -36,7 +38,7 @@ export const StorageMenuV2 = () => {
           <Menu.Group title={<span className="uppercase font-mono">Manage</span>} />
 
           {bucketTypes.map(([type, config]) => {
-            const isSelected = page === type
+            const isSelected = page === type && !isSettingsPage
             const isAlphaEnabled =
               (type === 'analytics' && isAnalyticsBucketsEnabled) ||
               (type === 'vectors' && isVectorBucketsEnabled)
@@ -56,6 +58,11 @@ export const StorageMenuV2 = () => {
 
         <div className="md:mx-3">
           <Menu.Group title={<span className="uppercase font-mono">Configuration</span>} />
+          <Link href={`/project/${ref}/storage/files/settings`}>
+            <Menu.Item rounded active={isSettingsPage}>
+              <p className="truncate">Settings</p>
+            </Menu.Item>
+          </Link>
           <Link href={`/project/${ref}/storage/s3`}>
             <Menu.Item rounded active={page === 's3'}>
               <div className="flex items-center justify-between">

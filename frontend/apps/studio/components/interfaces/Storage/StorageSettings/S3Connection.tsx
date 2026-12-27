@@ -53,7 +53,7 @@ import { useProjectStorageConfigUpdateUpdateMutation } from '@/data/config/proje
 import { useStorageCredentialsQuery } from '@/data/storage/s3-access-key-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useIsProjectActive, useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL } from '@/lib/constants'
+import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
 
 export const S3Connection = () => {
   const { ref: projectRef } = useParams()
@@ -164,7 +164,7 @@ export const S3Connection = () => {
                             layout="flex-row-reverse"
                             className="[&>*>label]:text-foreground"
                             label="S3 protocol connection"
-                            description="Allow clients to connect to Powabase Storage via the S3 protocol"
+                            description="Allow clients to connect to Storage via the S3 protocol"
                           >
                             <FormControl_Shadcn_>
                               <Switch
@@ -200,7 +200,7 @@ export const S3Connection = () => {
                         <Input
                           readOnly
                           copy
-                          value={project?.region}
+                          value={IS_PLATFORM ? project?.region : 'stub'}
                           data-1p-ignore
                           data-lpignore="true"
                           data-form-type="other"
@@ -266,7 +266,9 @@ export const S3Connection = () => {
             <PageSectionSummary>
               <PageSectionTitle>Access keys</PageSectionTitle>
               <PageSectionDescription>
-                Manage your access keys for this project
+                {IS_PLATFORM
+                  ? 'Manage your access keys for this project'
+                  : 'One access key can be active at a time. Creating or revoking it restarts the storage service for a few seconds. Use region "stub" in your S3 client.'}
               </PageSectionDescription>
             </PageSectionSummary>
             <PageSectionAside>

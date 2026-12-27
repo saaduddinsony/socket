@@ -18,6 +18,7 @@ import {
 } from './update-lib.mjs'
 import {
   assertProjectRef,
+  assertRestartableService,
   buildProjectContainers,
   maxProjects,
   projectRefsFromContainerNames,
@@ -175,19 +176,30 @@ async function removeProject(ref, withData) {
 
 let appliedHash = null
 
-async function syncGateway(projects) {
+async function syncGateway(projects, defaults = {}) {
   const first = projects[0]
-  const hash = crypto.createHash('sha256').update(JSON.stringify(projects)).digest('hex')
+  const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
+  const plain = !first && !defaultKeys.length && defaults.legacy !== false
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false]))
+    .digest('hex')
   if (hash === appliedHash) {
-    // The gateway forgets project routes when it restarts
-    if (!first) return { applied: false }
-    const check = await execIn(KONG, [
-      'wget',
-      '-qO-',
-      `http://127.0.0.1:8001/services/p-${first.ref}-rest`,
-    ])
-    if (check.exitCode === 0) return { applied: false }
-  } else if (!first && appliedHash === null) {
+    // The gateway forgets project routes and dashboard keys when it restarts
+    if (plain) return { applied: false }
+    const probe = first
+      ? `services/p-${first.ref}-rest`
+      : defaultKeys.length
+        ? `consumers/socket_keys_${defaultKeys[0].role === 'service' ? 'service' : 'anon'}`
+        : null
+    if (probe) {
+      const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/${probe}`])
+      if (check.exitCode === 0) return { applied: false }
+    } else {
+      // Only "first keys turned off": the gateway reads that from kong.env on its own start
+      return { applied: false }
+    }
+  } else if (plain && appliedHash === null) {
     return { applied: false }
   }
 
@@ -195,7 +207,7 @@ async function syncGateway(projects) {
   if (base.exitCode !== 0 || !base.output.includes('services:')) {
     throw new HttpError(502, 'The gateway configuration could not be read')
   }
-  const encoded = Buffer.from(mergeKongConfig(base.output, projects)).toString('base64')
+  const encoded = Buffer.from(mergeKongConfig(base.output, projects, defaults)).toString('base64')
   const target = '/tmp/socket-kong.yml'
   await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
   for (let at = 0; at < encoded.length; at += 60000) {
@@ -346,7 +358,8 @@ async function route(request) {
   if (method === 'POST' && url.pathname === '/gateway') {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
-    return [200, await syncGateway(body.projects)]
+    const defaults = body.default && typeof body.default === 'object' ? body.default : {}
+    return [200, await syncGateway(body.projects, defaults)]
   }
 
   if (url.pathname === '/update') {
@@ -360,6 +373,21 @@ async function route(request) {
         throw new HttpError(400, error.message)
       }
     }
+  }
+
+  // Starts one service of the default stack again, so that it reads its saved settings
+  if (method === 'POST' && parts[0] === 'services' && parts[2] === 'restart' && parts.length === 3) {
+    let service
+    try {
+      service = assertRestartableService(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    const container = `${PREFIX}${service}`
+    if (!(await inspectContainer(container)))
+      throw new HttpError(404, `The ${service} container (${container}) was not found`)
+    await docker('POST', `/containers/${encodeURIComponent(container)}/restart?t=10`)
+    return [200, { service, restarted: true }]
   }
 
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
