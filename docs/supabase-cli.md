@@ -125,7 +125,8 @@ Gemini CLI.
 | The first project | `https://socket.example.com/mcp` |
 | Any other project | `https://socket.example.com/projects/<ID>/mcp` |
 
-Send an access token as `Authorization: Bearer sbp_...`.
+Send an access token as `Authorization: Bearer sbp_...`. A tool that can only send a key in
+a header of its own may use `x-api-key: sbp_...` or `apikey: sbp_...` instead.
 
 **The server is read only by default.** SQL then runs as a database role that cannot
 change anything, so this holds whatever a model decides to try. To let a tool write, add

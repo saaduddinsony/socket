@@ -274,12 +274,18 @@ export const grantAllows = (
 export function bearerToken(headers: {
   authorization?: string | string[]
   apikey?: string | string[]
+  'x-api-key'?: string | string[]
 }): string | undefined {
   const authorization = Array.isArray(headers.authorization)
     ? headers.authorization[0]
     : headers.authorization
   const bearer = /^Bearer\s+(.+)$/i.exec(authorization ?? '')?.[1].trim()
   if (bearer) return bearer
-  const apikey = Array.isArray(headers.apikey) ? headers.apikey[0] : headers.apikey
-  return apikey?.trim() || undefined
+  // Some tools can only send a key in a header of their own choosing
+  for (const name of ['apikey', 'x-api-key'] as const) {
+    const value = headers[name]
+    const key = (Array.isArray(value) ? value[0] : value)?.trim()
+    if (key) return key
+  }
+  return undefined
 }

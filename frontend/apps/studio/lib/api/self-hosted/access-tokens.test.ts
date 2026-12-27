@@ -176,6 +176,7 @@ describe('access tokens', () => {
   it('reads the token from the bearer header or the apikey header', () => {
     expect(bearerToken({ authorization: 'Bearer abc ' })).toBe('abc')
     expect(bearerToken({ authorization: 'Basic abc', apikey: 'key' })).toBe('key')
+    expect(bearerToken({ 'x-api-key': ' key2 ' })).toBe('key2')
     expect(bearerToken({})).toBeUndefined()
   })
 })
