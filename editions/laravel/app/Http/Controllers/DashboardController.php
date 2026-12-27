@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Dashboard\AccountApi;
 use App\Dashboard\Accounts;
+use App\Dashboard\Management;
+use App\Dashboard\Mcp;
+use App\Dashboard\Tokens;
 use App\Socket\Address;
 use App\Socket\Answer;
 use App\Socket\Install;
@@ -13,15 +16,19 @@ use Illuminate\Support\Facades\Log;
 use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Who;
+use Socket\Core\Db\DbError;
 use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Jobs\Runner;
+use Socket\Core\Sql\SqlError;
 use Symfony\Component\HttpFoundation\Response;
 
 /** Everything the dashboard's pages ask for, at /api. */
 final class DashboardController
 {
     private ?Who $who = null;
+
+    private Management|Mcp|null $tool = null;
 
     /** @var array<string,mixed> */
     private array $body = [];
@@ -41,6 +48,9 @@ final class DashboardController
             $reply = $this->route($method, $path, $install, $projects, $accounts, $sessions, $account);
         } catch (Fail $fail) {
             $reply = ProjectApi::failed($fail->getMessage(), $fail->status, $fail->errorCode);
+            $reply->headers = $fail->headers + $reply->headers;
+        } catch (SqlError|DbError $error) {
+            $reply = ProjectApi::failed($error->getMessage(), 400, $error->sqlstate);
         } catch (\Throwable $error) {
             Log::error($error);
             $reply = ProjectApi::failed('Something went wrong in Socket. The log says what: '.Install::shown($install->data).'/laravel/logs', 500, 'internal');
@@ -59,6 +69,11 @@ final class DashboardController
     private function record(Projects $projects, Accounts $accounts, AccountApi $account, string $method, string $path, Reply $reply): void
     {
         try {
+            if ($this->tool !== null) {
+                $this->recordTool($projects, $method, $path, $reply);
+
+                return;
+            }
             $named = Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
             if ($named === null) {
                 return;
@@ -79,6 +94,15 @@ final class DashboardController
         }
     }
 
+    private function recordTool(Projects $projects, string $method, string $path, Reply $reply): void
+    {
+        $who = $this->tool->who;
+        $named = $who === null ? null : ($this->tool->named ?? Audit::name($method, $path, [], $reply->status));
+        if ($named !== null && $named !== []) {
+            (new Audit($projects->find('default')))->add(['id' => $who->id, 'email' => $who->username, 'role' => $who->role], $named[0], $named[1], $method, $path, $reply->status, $this->tool->ref, Address::ip());
+        }
+    }
+
     /** The browser sends the session along with requests that other sites make. Only the dashboard's own pages may change something with it. */
     private static function foreign(string $method): bool
     {
@@ -94,8 +118,23 @@ final class DashboardController
         return $origin !== '' && strcasecmp((string) parse_url($origin, PHP_URL_HOST), (string) parse_url(Address::seen(), PHP_URL_HOST)) !== 0;
     }
 
+    /** Tools show a token. It is no session, so no other website can make a browser send it along. */
+    private static function isTool(string $path, ?string $user): bool
+    {
+        if ($path === '/mcp' || preg_match('#^/projects/[a-z0-9-]+/mcp$#D', $path)) {
+            return true;
+        }
+
+        return str_starts_with($path, '/v1/') && ($user === null || str_starts_with(Tokens::sent(Address::headers()), 'sbp_'));
+    }
+
     private function route(string $method, string $path, Install $install, Projects $projects, Accounts $accounts, Sessions $sessions, AccountApi $account): Reply
     {
+        if (self::isTool($path, $sessions->user())) {
+            $tool = $this->tool = app($path === '/mcp' || str_ends_with($path, '/mcp') ? Mcp::class : Management::class);
+
+            return $tool->answer(str_starts_with($path, '/v1/') ? substr($path, 3) : $path);
+        }
         if (self::foreign($method)) {
             return ProjectApi::failed('This request came from another website', 403, 'foreign');
         }

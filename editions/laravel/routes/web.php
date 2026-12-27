@@ -21,4 +21,8 @@ Route::match(['GET', 'POST'], 'cron/{token}', CronController::class);
 Route::match($all, 'api/{path}', DashboardController::class)->where('path', '.*');
 Route::match($all, 'v1/{path}', DashboardController::class)->where('path', '.*');
 
+// AI tools
+Route::match($all, 'mcp', DashboardController::class);
+Route::match($all, 'projects/{ref}/mcp', DashboardController::class);
+
 Route::match($all, '{path?}', PagesController::class)->where('path', '.*');

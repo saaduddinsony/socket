@@ -14,6 +14,8 @@ use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Schema\Catalog;
 use Socket\Core\Schema\Dump;
+use Socket\Core\Schema\Migrations;
+use Socket\Core\Schema\TypeScript;
 use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Support\Json;
@@ -777,9 +779,14 @@ final class ProjectApi
             return Reply::json([]);
         }
         if ($method === 'GET' && $path === '/types/typescript') {
-            return Reply::json(['types' => '']);
+            $schemas = array_values(array_filter(array_map(trim(...), explode(',', (string) $this->request->param('included_schemas'))))) ?: ['public'];
+
+            return Reply::json(['types' => (new TypeScript($this->project->catalog()))->write($schemas)]);
         }
-        if ($method === 'GET' && in_array($path, ['/database/migrations', '/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
+        if ($method === 'GET' && $path === '/database/migrations') {
+            return Reply::json((new Migrations($this->project))->all());
+        }
+        if ($method === 'GET' && in_array($path, ['/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
             return Reply::json([]);
         }
 

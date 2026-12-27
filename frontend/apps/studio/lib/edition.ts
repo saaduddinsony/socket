@@ -13,7 +13,7 @@ const LEFT_OUT = [
   /^\/project\/[^/]+\/storage\/(analytics|vectors|s3)\b/,
   /^\/project\/[^/]+\/settings\/(compute-and-disk|infrastructure|agents|agents-tools|tools|sources|knowledge-indexing|knowledge-retrieval|copilot|llm-keys|webhooks|integrations|log-drains|addons)\b/,
   /^\/project\/[^/]+\/observability\/(query-insights|query-performance|connections|database)\b/,
-  /^\/account\/(tokens|audit)\b/,
+  /^\/account\/audit\b/,
   /^\/org\/[^/]+\/(webhooks|integrations|documents|servers|apps|private-apps|sso|billing|usage)\b/,
 ];
 

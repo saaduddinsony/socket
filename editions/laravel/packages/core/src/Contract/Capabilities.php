@@ -49,7 +49,7 @@ final class Capabilities
                 'functions.typescript' => \Socket\Core\Functions\Runner::deno($this->project) !== null ? $yes() : $kept('TypeScript functions need Deno, which this server does not have'), 'functions.secrets' => $yes(), 'functions.schedules' => $other('Run by the host\'s cron'), 'functions.php' => $when($this->project->setting('functions.php') === true, 'PHP functions are switched off in the dashboard'),
                 'admin.settings' => $yes(), 'admin.schema_apply' => $yes(), 'admin.export' => $yes(), 'admin.import' => $yes(), 'admin.rows' => $yes(), 'admin.users' => $yes(),
                 'backups' => $yes('Once a day by the host\'s cron, and on request'), 'backups.restore' => $yes(), 'backups.offsite' => $no('Not in this edition yet'), 'backups.point_in_time' => $no('It needs a Postgres server of its own'),
-                'tools.supabase_cli' => $no('Not in this edition yet'), 'tools.mcp' => $no('Not in this edition yet'), 'tools.mcp_sign_in' => $no('Not in this edition yet'),
+                'tools.supabase_cli' => $yes('Through the management API. What needs a database address of its own, such as db push, does not work on a shared host'), 'tools.mcp' => $yes(), 'tools.mcp_sign_in' => $no('Not in this edition yet'),
             ],
         ];
     }

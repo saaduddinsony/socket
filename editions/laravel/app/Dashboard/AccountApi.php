@@ -18,7 +18,7 @@ use Socket\Core\Support\Seal;
 /** What the dashboard asks about the install itself: signing in, the team, and the list of projects. */
 final class AccountApi
 {
-    private const SLUG = 'default-org-slug';
+    public const SLUG = 'default-org-slug';
 
     private array $body = [];
 
@@ -28,7 +28,7 @@ final class AccountApi
     /** Who signed in with this request */
     public ?string $signedIn = null;
 
-    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions) {}
+    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions, private Tokens $tokens) {}
 
     private static function allow(string $method, array $methods): void
     {
@@ -79,6 +79,9 @@ final class AccountApi
         if (preg_match('#^/platform/project-api/([a-z0-9-]+)/observability/(health|agent-runs|orchestration-runs|workflow-runs|workflow-block-logs)$#', $path, $m)) {
             return Reply::json($m[2] === 'health' ? ['activeRuns' => 0, 'failedRuns24h' => 0, 'stuckExtractions' => 0, 'failedIndexedSources' => 0, 'runningWorkflows' => 0] : ['runs' => [], 'logs' => [], 'truncated' => false]);
         }
+        if ($method === 'DELETE' && preg_match('#^/platform/profile/access-tokens/(\d+)$#D', $path, $m)) {
+            return $this->tokens->delete($who, $m[1]) ? Reply::json(['success' => true]) : throw new Fail(404, 'not_found', 'Unknown token');
+        }
         if ($path === '/platform/infrastructure/server-resources') {
             $project = $this->projects->find((string) ($_GET['ref'] ?? 'default')) ?? throw new Fail(404, 'not_found', 'Project not found');
 
@@ -99,7 +102,10 @@ final class AccountApi
             'PATCH /platform/profile' => $this->saveProfile($who),
             'GET /platform/profile/permissions' => Reply::json([['organization_id' => 1, 'organization_slug' => self::SLUG, 'role_id' => $who->role, 'actions' => $who->role === Who::READ_ONLY ? ['%:Read', '%:read', 'read:%', '%:Read:Select'] : ['%'], 'resources' => ['%'], 'condition' => null, 'project_refs' => [], 'restrictive' => false]]),
             'GET /platform/profile/identities' => Reply::json(['identities' => []]),
-            'GET /platform/profile/access-tokens', 'GET /platform/notifications' => Reply::json([]),
+            'GET /platform/profile/access-tokens' => Reply::json($this->tokens->all($who)),
+            'POST /platform/profile/access-tokens' => Reply::json($this->tokens->create($who, $body), 201),
+            'GET /platform/profile/access-tokens/projects' => Reply::json(array_values(array_map(fn ($entry) => ['ref' => $entry['ref'], 'name' => $entry['name']], $this->projects->all()))),
+            'GET /platform/notifications' => Reply::json([]),
             'GET /platform/profile/audit' => Reply::json($this->audit($who->id)),
             'PATCH /platform/notifications' => Reply::json(['updated' => true]),
             'POST /platform/telemetry/event' => Reply::json(new \stdClass),
@@ -297,7 +303,7 @@ final class AccountApi
         return Reply::json($this->profile($this->accounts->find($who->id)));
     }
 
-    private function org(): array
+    public function org(): array
     {
         return ['id' => 1, 'name' => $this->install->get('organization', 'My organization'), 'slug' => self::SLUG, 'billing_email' => null, 'billing_partner' => null, 'is_owner' => true, 'opt_in_tags' => [], 'plan' => ['id' => 'enterprise', 'name' => 'Enterprise'], 'restriction_data' => null, 'restriction_status' => null, 'stripe_customer_id' => null, 'subscription_id' => null, 'usage_billing_enabled' => false, 'organization_requires_mfa' => false, 'organization_missing_address' => false, 'integration_source' => null];
     }
@@ -491,11 +497,18 @@ final class AccountApi
         if (! $who->atLeast(Who::ADMINISTRATOR)) {
             throw new Fail(403, 'forbidden', 'Only owners and administrators of an organization create projects in it');
         }
-        $name = trim((string) ($this->body['name'] ?? ''));
+
+        return Reply::json((new ProjectApi($this->projects->find($this->makeProject($this->body)), $who))->describe(), 201);
+    }
+
+    /** @return string its ID */
+    public function makeProject(array $body): string
+    {
+        $name = trim((string) ($body['name'] ?? ''));
         if ($name === '') {
             throw new Fail(400, 'invalid_name', 'Project name is required');
         }
-        $ref = strtolower(trim((string) ($this->body['ref'] ?? '')));
+        $ref = strtolower(trim((string) ($body['ref'] ?? '')));
         $ref = $ref !== '' ? $ref : trim(substr(preg_replace('/[^a-z0-9]+/', '-', strtolower($name)), 0, 40), '-');
         if (strlen($ref) < 3) {
             $ref = 'project-'.bin2hex(random_bytes(3));
@@ -504,14 +517,14 @@ final class AccountApi
             throw new Fail(400, 'invalid_ref', 'A project ID has 3 to 40 small letters, digits and hyphens, and starts with a letter');
         }
         if ($this->projects->has($ref)) {
-            if (($this->body['ref'] ?? '') !== '') {
+            if (($body['ref'] ?? '') !== '') {
                 throw new Fail(409, 'taken', "The project ID \"{$ref}\" is taken");
             }
             $ref = substr($ref, 0, 33).'-'.bin2hex(random_bytes(3));
         }
         $this->projects->create(mb_substr($name, 0, 100), $ref);
 
-        return Reply::json((new ProjectApi($this->projects->find($ref), $who))->describe(), 201);
+        return $ref;
     }
 
     public function changeProject(string $method, string $ref, array $body, Who $who): Reply
