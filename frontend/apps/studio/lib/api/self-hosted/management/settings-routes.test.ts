@@ -109,6 +109,7 @@ async function call(
 
 const secretKey = async (key: string) => {
   const { sealSecret } = await import('../project-settings')
+  const { apiKeyPurpose } = await import('../api-keys')
   return {
     id: KEY_ID,
     project_ref: SHOP,
@@ -117,7 +118,7 @@ const secretKey = async (key: string) => {
     description: null,
     prefix: key.slice(0, 15),
     key_hash: 'h'.repeat(64),
-    key_sealed: sealSecret(key),
+    key_sealed: sealSecret(key, apiKeyPurpose({ project_ref: SHOP, type: 'secret' })),
     inserted_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
   }

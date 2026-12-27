@@ -9,10 +9,10 @@
 
 import crypto from 'node:crypto'
 
-import { legacyKeysEnabled, listApiKeyRows } from '../api-keys'
+import { legacyKeysEnabled, listApiKeyRows, viewOfRow } from '../api-keys'
 import { getPoolerStatus } from '../pooler'
 import { cliRefOf } from '../management/cli-ref'
-import { openSecret, SettingsError } from '../project-settings'
+import { SettingsError } from '../project-settings'
 import { currentStack } from '../project-stack'
 import {
   getIntegrationSecrets,
@@ -96,8 +96,10 @@ export async function projectVariables(publicPrefix: string): Promise<Variable[]
   variables.push({ key: 'SUPABASE_PROJECT_REF', value: cliRefOf(stack.ref), secret: false })
 
   const rows = await listApiKeyRows(stack.ref)
-  const newest = (type: 'publishable' | 'secret') =>
-    openSecret(rows.filter((row) => row.type === type).at(-1)?.key_sealed)
+  const newest = (type: 'publishable' | 'secret') => {
+    const row = rows.filter((item) => item.type === type).at(-1)
+    return (row && viewOfRow(row, true).api_key) || undefined
+  }
   // Keys that were turned off would only make the app fail
   const firstKeys = await legacyKeysEnabled(stack.ref)
   if (firstKeys) {

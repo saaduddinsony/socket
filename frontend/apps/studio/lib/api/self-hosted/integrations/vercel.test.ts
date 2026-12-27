@@ -11,12 +11,15 @@ import {
   sendToVercel,
   VercelConflictError,
 } from './vercel'
+import { apiKeyPurpose } from '../api-keys'
+import { sealSecret } from '../project-settings'
 import { runWithProjectStack, type ProjectStack } from '../project-stack'
 
-const mocks = vi.hoisted(() => ({ pooler: vi.fn(), legacy: vi.fn() }))
-vi.mock('../api-keys', () => ({
+const mocks = vi.hoisted(() => ({ pooler: vi.fn(), legacy: vi.fn(), rows: vi.fn() }))
+vi.mock('../api-keys', async (original) => ({
+  ...(await original<typeof import('../api-keys')>()),
   legacyKeysEnabled: mocks.legacy,
-  listApiKeyRows: vi.fn(async () => []),
+  listApiKeyRows: mocks.rows,
 }))
 vi.mock('../pooler', () => ({ getPoolerStatus: mocks.pooler }))
 
@@ -99,6 +102,7 @@ beforeEach(async () => {
   envs = []
   requests = []
   mocks.legacy.mockResolvedValue(true)
+  mocks.rows.mockResolvedValue([])
   mocks.pooler.mockResolvedValue({ state: 'off', outside: null })
   await asShop(() => connectVercel('shop', { token: TOKEN, teamId: 'team_1' }))
 })
@@ -133,6 +137,23 @@ describe('the Vercel connection', () => {
       expect(text).not.toContain(secret)
     }
     expect(text).toContain('SUPABASE_SERVICE_ROLE_KEY')
+  })
+
+  it('sends the newest key made in the dashboard, opened the way it was sealed', async () => {
+    vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'test-only')
+    const row = (type: 'publishable' | 'secret', key: string) => ({
+      ...{ id: key, project_ref: 'shop', type, name: 'app', description: null, prefix: 'sb_' },
+      ...{ key_hash: 'h'.repeat(64), inserted_at: '2026-01-01', updated_at: '2026-01-01' },
+      key_sealed: sealSecret(key, apiKeyPurpose({ project_ref: 'shop', type })),
+    })
+    mocks.rows.mockResolvedValue([
+      row('secret', 'sb_secret_older'),
+      row('secret', 'sb_secret_newest'),
+      row('publishable', 'sb_publishable_one'),
+    ])
+    await send()
+    expect(valueOf('SUPABASE_SECRET_KEY')).toBe('sb_secret_newest')
+    expect(valueOf('SUPABASE_PUBLISHABLE_KEY')).toBe('sb_publishable_one')
   })
 
   it('sends the names that Supabase templates read, secrets as secrets', async () => {
