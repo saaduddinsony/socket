@@ -73,8 +73,8 @@ export const RestoreHereDialog = ({
               written after it are no longer in the project.
             </li>
             <li>
-              Uploaded files that were deleted since come back. Files uploaded since stay on the
-              server.
+              Uploaded files and analytics tables that were deleted since come back. Files uploaded
+              since stay on the server.
             </li>
             <li>
               The data as it is now is kept for {undoDays} days. Until then{' '}

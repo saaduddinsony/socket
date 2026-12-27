@@ -26,8 +26,20 @@ def test_default_project_and_own_stacks_prepare_the_same():
 def test_restoring_an_older_backup_prepares_too():
     """A backup from before these buckets brings back a database without their schemas."""
     script = (OSS / "restore-backup.sh").read_text()
-    loop = script[script.index("for statement in") : script.index("start_services\n# Socket seals")]
+    start = script.index("for statement in")
+    loop = script[start : script.index("\ndone\n", start)]
     assert re.findall(r"^  '([^']+)'(?: \\|; do)$", loop, re.M) == _helper_statements()
+
+
+def test_every_way_a_project_gets_a_new_storage_prepares_first():
+    """updateStack brings a project's containers to an installed release. It is not in every
+    branch yet; where it is, Storage would start with buckets on and nowhere to put them."""
+    server = (STUDIO / "provisioner/server.mjs").read_text()
+    ways = re.findall(r"^async function (createProject|upgradeStorage|updateStack)\(", server, re.M)
+    assert {"createProject", "upgradeStorage"} <= set(ways)
+    for way in ways:
+        body = server[server.index(f"async function {way}(") :]
+        assert "prepareForStorage(" in body[: body.index("\n}\n")], way
 
 
 def test_preparing_can_never_keep_storage_from_starting():

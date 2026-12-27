@@ -42,6 +42,9 @@ export function getQueryClient() {
               return false
             }
 
+            // What a server cannot do, it cannot do a second later either
+            if (error instanceof ResponseError && error.code === 501) return false
+
             // A project that is still being set up answers every data-plane
             // call with 503 project_provisioning + Retry-After. The project
             // status poll is what moves it on; retrying here only adds load.
