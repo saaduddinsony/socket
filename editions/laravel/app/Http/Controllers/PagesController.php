@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Dashboard\Pages;
 use App\Socket\Address;
+use App\Socket\Answer;
 use App\Socket\Install;
 use App\Socket\Sessions;
+use Socket\Core\Dashboard\ProjectApi;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -17,6 +19,9 @@ final class PagesController
         $base = Address::base();
         if (! $install->done()) {
             return new RedirectResponse("{$base}/install");
+        }
+        if (! in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true)) {
+            return Answer::of(ProjectApi::failed('There is nothing at this address', 404, 'not_found'));
         }
         $path = Address::path();
         $asset = $pages->asset($path);

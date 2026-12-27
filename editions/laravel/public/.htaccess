@@ -9,6 +9,8 @@ DirectoryIndex index.php
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
     # The program itself is never served
     RewriteRule ^(system|data)(/|$) - [F,L]
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
     RewriteRule (^|/)\.(?!well-known) - [F,L]
     RewriteCond %{REQUEST_FILENAME} -f
     RewriteCond %{REQUEST_URI} !\.php$
@@ -39,6 +41,11 @@ DirectoryIndex index.php
 </IfModule>
 <IfModule lsapi_module>
     php_flag enable_post_data_reading Off
+</IfModule>
+
+# A request that does not say how long it is would reach PHP-FPM empty
+<IfModule mod_env.c>
+    SetEnv proxy-sendcl 1
 </IfModule>
 
 <IfModule mod_headers.c>

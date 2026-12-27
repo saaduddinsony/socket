@@ -65,6 +65,10 @@ final class DashboardController
             return ProjectApi::failed('This request came from another website', 403, 'foreign');
         }
         $who = $accounts->find($sessions->user());
+        if ($who === null && isset($_SERVER['HTTP_APIKEY']) && ! preg_match('#^/(platform|v1|self-hosted)/#', $path)) {
+            // An app's key means that it looks for a service of the full edition, such as the AI service
+            return ProjectApi::failed('This edition does not have this service yet', 404, 'not_found');
+        }
         $body = [];
         if ($method !== 'GET' && ! preg_match('#^/platform/database/[^/]+/import$#', $path)) {
             $body = json_decode((string) file_get_contents('php://input'), true);

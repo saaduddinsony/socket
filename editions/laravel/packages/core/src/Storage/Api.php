@@ -372,7 +372,7 @@ final class Api
                 $this->request->form !== null && ($file !== null || $form['fields'] === [])
                     ? throw new Fail(413, 'Payload too large', 'The file is larger than this server accepts in one request. Use a resumable upload.')
                     // PHP drops a file whose field has no name, as supabase-js sends it
-                    : throw new Fail(400, 'invalid_request', 'The form holds no file. If you did send one, PHP on this server reads forms before Socket can: set enable_post_data_reading to Off.');
+                    : throw new Fail(400, 'invalid_request', 'The form holds no file. If you did send one, PHP on this server reads forms before Socket can: set post_max_size to 1 for the folder that Socket is in.');
             }
             if ($file['error'] !== 0) {
                 throw new Fail(500, 'internal', 'The upload did not arrive whole');
@@ -389,6 +389,11 @@ final class Api
             }
         } else {
             [$temporary, $size] = $this->disk->receive($this->request->stream(), $most);
+            $said = $this->request->header('content-length');
+            if ($size <= $most && (($said !== '' && (int) $said !== $size) || ($said === '' && $size === 0 && $this->request->header('transfer-encoding') !== ''))) {
+                @unlink($temporary);
+                throw new Fail(400, 'invalid_request', 'The upload did not arrive whole');
+            }
             $type = self::type($this->request->header('content-type'), $name);
             $cache = preg_match('/max-age=(\d+)/', $this->request->header('cache-control'), $m) ? $m[1] : '';
             if ($this->request->header('x-metadata') !== '') {
