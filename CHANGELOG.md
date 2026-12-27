@@ -49,6 +49,8 @@ untested; the pins are validated together.
   until you delete them. If you have a public bucket with that name, it stays as it is and the
   files go to `agent-files-private`.
 - A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
+- **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The
+  agent could not be deleted".
 - The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
 
 **Data pipelines** · **[image]**
