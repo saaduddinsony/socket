@@ -84,17 +84,6 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
-**Signing in to the dashboard after a restore** · **[image]**
-
-- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
-  0.23.0 when the backup of the first project was older than the last change of the server's own
-  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
-  minute after the restore, with the settings it had on the day of the backup, and its password
-  is the one in `.env` as always. Projects and their data were never affected.
-- A server that is in this state comes out of it with this update. On an older version, run
-  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
-- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
-  is wrong and what to do.
 
 **Replace a project's signing secret** · **[config]** · **[image]**
 
@@ -110,6 +99,7 @@ untested; the pins are validated together.
   for the keys. Both are needed by the Data API: update the file and the images together.
 - The dashboard signs its own sessions with a key of the server, no longer with the secret of the
   first project. Nobody is signed out by the update.
+
 **Every project gets what the first one has** · **[image]**
 
 - **New: storage settings for every project.** The upload size limit, the S3 access key, the key
@@ -136,6 +126,7 @@ untested; the pins are validated together.
   automatic backup started in the same moment.
 - **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
 - **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
+
 **Saved queries belong to a project** · **[image]**
 
 - **Changed: every project has its own saved queries and folders** in the SQL Editor. A branch
@@ -260,6 +251,7 @@ untested; the pins are validated together.
 - **Fixed:** the second passage of one page went missing from what the model read, and a
   document lost its page numbers when Storage was busy while it was indexed.
 - See [docs/ai-runs.md](docs/ai-runs.md).
+
 **Several servers** · **[config]** **[image]**
 
 - **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
@@ -288,6 +280,7 @@ untested; the pins are validated together.
   project's database first, and a version that does not start is taken back.
 - **Kept apart:** image resizers are on a network of their own that no database is on, and
   each project's AI queue asks for a password.
+
 **Storage in an S3 bucket** · **[config]** **[image]**
 
 - **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
@@ -307,11 +300,13 @@ untested; the pins are validated together.
 - **Changed: the gateway asks for a service's address again after one second**
   (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
   had been started again.
+
 **Studio** · **[image]**
 
 - **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
   to run again. Queries only read unless you allow changes. Notebooks download and import
   as Markdown files. See `docs/notebooks.md`.
+
 **Project home** · **[image]**
 
 - **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
@@ -320,6 +315,7 @@ untested; the pins are validated together.
   Space stops it. It does not move by itself when your device asks for less motion. A line
   is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
   longer part of Studio, and the globe no longer needs WebGL.
+
 **Terraform, Stripe and Vercel** · **[image]**
 
 - **Added: Terraform works with your server, using Supabase's own provider.** It creates, renames
@@ -339,6 +335,7 @@ untested; the pins are validated together.
 - The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
   (`default_studio-snippets`), not in the database and not in backups. After a restore on another
   server, enter them again.
+
 **Several servers** · **[config]** **[image]**
 
 - **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
