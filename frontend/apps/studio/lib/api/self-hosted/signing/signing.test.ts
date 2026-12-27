@@ -5,8 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getSigningView, newestKeys, startSigningStep, syncSigningKeys } from '.'
 import { acceptedKeys, type Signing, signToken } from './state'
-import { forgetSigningForTests, readSigning, sealSigning, storedSigning } from './store'
-import { runWithDefaultStack } from '../project-stack'
+import {
+  forgetSigningForTests,
+  keepSigning,
+  readSigning,
+  sealSigning,
+  storedSigning,
+} from './store'
+import { getProjectStack } from '../metadata'
+import { defaultStack, runWithDefaultStack } from '../project-stack'
 
 const services = vi.hoisted(() => ({
   applyKeys: vi.fn(),
@@ -170,6 +177,22 @@ describe('replacing the secret', () => {
 })
 
 describe('a restored backup', () => {
+  it('leaves the first project alone for a project that is in no list any more', async () => {
+    await step('prepare')
+    const gone = readSigning('default')!
+    keepSigning('gone', { ...sealSigning('gone', gone), applied: true })
+    vi.mocked(getProjectStack).mockResolvedValue(defaultStack())
+    services.applyKeys.mockClear()
+    services.keepKeys.mockClear()
+    await syncSigningKeys()
+    // Once for the first project, and not with the other one's keys
+    expect(services.keepKeys).toHaveBeenCalledTimes(1)
+    keepSigning('gone', sealSigning('gone', gone))
+    await syncSigningKeys()
+    expect(services.applyKeys).not.toHaveBeenCalled()
+    expect(readSigning('gone')).toEqual(gone)
+  })
+
   it('does not bring a secret back that has ended', async () => {
     await step('prepare')
     const old = database.get('signing')

@@ -197,8 +197,15 @@ async function save(ref: string, signing: Signing) {
   await setProjectSetting(ref, 'signing', { changedAt: stored.changedAt, sealed: stored.sealed })
 }
 
-const withStackOf = async <T>(ref: string, run: () => Promise<T>): Promise<T> =>
-  runWithProjectStack(ref === 'default' ? defaultStack() : await getProjectStack(ref), run)
+/**
+ * A project that is in no list, as after a restore of a backup from before it was made, is
+ * treated as the first one elsewhere. Its keys must not reach the services of the first one.
+ */
+async function withStackOf<T>(ref: string, run: () => Promise<T>): Promise<T> {
+  const stack = ref === 'default' ? defaultStack() : await getProjectStack(ref)
+  if (ref !== 'default' && stack.kind === 'default') throw new ProjectRemovedError()
+  return runWithProjectStack(stack, run)
+}
 
 const markApplied = (ref: string) => keepSigning(ref, { ...storedSigning(ref)!, applied: true })
 
