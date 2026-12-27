@@ -11,6 +11,7 @@ import {
   saveContent,
 } from '@/lib/api/self-hosted/saved-content'
 import { savedQueriesRoute } from '@/lib/api/self-hosted/saved-queries'
+import { withoutSql } from '@/lib/api/self-hosted/team/withheld'
 import {
   deleteSnippet,
   getSnippets,
@@ -21,12 +22,17 @@ import {
 
 export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse, queriesOf: string) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res, queriesOf)
+      return handleGetAll(req, res, queriesOf, seesSql)
     case 'PUT':
       return handlePut(req, res, queriesOf)
 
@@ -59,7 +65,8 @@ const getRequestParamsSchema = z.object({
 const handleGetAll = async (
   req: NextApiRequest,
   res: NextApiResponse<GetResponseData>,
-  queriesOf: string
+  queriesOf: string,
+  seesSql: boolean
 ) => {
   const result = getRequestParamsSchema.safeParse(req.query)
 
@@ -95,7 +102,7 @@ const handleGetAll = async (
       sortOrder: params.sort_order,
     })
 
-    return res.status(200).json({ data: snippets, cursor })
+    return res.status(200).json({ data: seesSql ? snippets : withoutSql(snippets), cursor })
   } catch (error) {
     console.error('Error fetching snippets:', error)
     return res.status(500).json({ data: [] })

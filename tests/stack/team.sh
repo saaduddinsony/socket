@@ -102,6 +102,26 @@ for page in "/api/platform/projects/$ref" /api/platform/projects "/api/platform/
   ! grep -qF "$key" <<<"$answer" || fail "$page shows the secret key to a read-only person"
   ! grep -qF "$(env_value SERVICE_ROLE_KEY)" <<<"$answer" || fail "$page shows the first project's secret key to a read-only person"
 done
+hook="create table public.role_$mark (id int); create trigger role_$mark after insert on public.role_$mark for each row execute function supabase_functions.http_request('https://example.com/$mark', 'POST', '{\\\"Authorization\\\":\\\"Bearer hook-$mark\\\"}', '{}', '1000')"
+expect "200 201" developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"$hook\"}"
+shows() { # person, address, text
+  local answer
+  answer=$(as "$1" GET "$2")
+  grep -q "$3" <<<"$answer"
+}
+shows developer "/api/platform/pg-meta/$ref/triggers" "hook-$mark" || fail "a developer does not see the headers of a webhook"
+shows reader "/api/platform/pg-meta/$ref/triggers" "role_$mark" || fail "a read-only person does not see a webhook"
+! shows reader "/api/platform/pg-meta/$ref/triggers" "hook-$mark\\|example.com/$mark" || fail "a webhook shows its headers to a read-only person"
+expect "200 201" developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"drop table public.role_$mark\"}"
+as developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"select pg_sleep(8), 'live-$mark'\"}" >/dev/null &
+running=$!
+sleep 2
+shows developer "/api/platform/database/$ref/observability-stats?section=connections" "live-$mark" || fail "a developer does not see a running query"
+! shows reader "/api/platform/database/$ref/observability-stats?section=connections" "live-$mark" || fail "a running query shows its text to a read-only person"
+wait "$running"
+expect 200 reader GET "/api/platform/projects/$ref/logs/chart"
+expect 403 reader GET "/api/platform/projects/$ref/logs/chart?search=a"
+expect 200 developer GET "/api/platform/projects/$ref/logs/chart?search=a"
 echo "each role does its part and no more; a read-only person sees no key"
 
 step "A person of another organization sees nothing of this one"
@@ -131,7 +151,11 @@ any=11111111-1111-4111-8111-111111111111
 content=/api/platform/projects/$ref/content
 content_there=/api/platform/projects/$there/content
 saved=$(body_of "$(as developer PUT "$content" "$(query_named "Orders $mark" "select 'of $ref'" $any)")" | json "d['id']")
-expect 200 reader GET "$content/item/$saved"
+expect 200 developer GET "$content/item/$saved"
+expect 403 reader GET "$content/item/$saved"
+names=$(as reader GET "$content")$(as reader GET "$content/folders")
+grep -q "Orders $mark" <<<"$names" || fail "a read-only person does not see the names of saved queries"
+! grep -q "of $ref" <<<"$names" || fail "a list of saved queries shows their SQL to a read-only person"
 expect 403 reader PUT "$content" "$(query_named "Reader $mark" "select 1" $any)"
 expect 403 reader DELETE "$content?ids=$saved"
 ! grep -q "Orders $mark" <<<"$(as other GET "$content_there")$(as other GET "$content_there/folders?name=Orders")" ||

@@ -6,24 +6,39 @@ import { getSnippet } from '@/lib/api/snippets.utils'
 
 export default savedQueriesRoute(handler)
 
-async function handler(req: NextApiRequest, res: NextApiResponse, queriesOf: string) {
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) {
   const { method } = req
 
   switch (method) {
     case 'GET':
-      return handleGetAll(req, res, queriesOf)
+      return handleGetAll(req, res, queriesOf, seesSql)
     default:
       res.setHeader('Allow', ['GET'])
       res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
   }
 }
 
-const handleGetAll = async (req: NextApiRequest, res: NextApiResponse, queriesOf: string) => {
+const handleGetAll = async (
+  req: NextApiRequest,
+  res: NextApiResponse,
+  queriesOf: string,
+  seesSql: boolean
+) => {
   try {
     const saved = await getSavedContent(req.query.ref as string, req.query.id as string)
     if (saved) return res.status(200).json(saved)
 
     const snippet = await getSnippet(queriesOf, req.query.id as string)
+    if (!seesSql) {
+      return res
+        .status(403)
+        .json({ message: 'Opening a saved query needs the Developer role for this project.' })
+    }
 
     return res.status(200).json(snippet)
   } catch (error) {

@@ -74,6 +74,14 @@ untested; the pins are validated together.
   made in. A worker takes the tasks of its own project. One that did the tasks of several
   projects has to be connected in each of them.
 
+**What the Read-only role shows** · **[image]**
+
+- **Changed: Read-only members see saved queries by name.** Opening one needs Developer.
+- **Changed: running queries and triggers are listed without their text** for them: Database
+  connections leaves out the SQL, and database webhooks the address and the headers. Searching
+  the logs chart needs Developer, as reading the logs does.
+- The same goes for Developers on the first project, where they read along like Read-only.
+
 **Signing in to the dashboard after a restore** · **[image]**
 
 - **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since

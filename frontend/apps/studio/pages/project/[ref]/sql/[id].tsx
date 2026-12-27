@@ -52,6 +52,7 @@ const SqlEditor: NextPageWithLayout = () => {
 
   const snippetMissing =
     isError && error.code === 404 && error.message.includes('Content not found')
+  const notAllowed = isError && error.code === 403
   const invalidId = isError && error.code === 400 && error.message.includes('Invalid uuid')
 
   // [Joshen] Atm we suspect that replication lag is causing this to happen whereby a newly created snippet
@@ -105,14 +106,16 @@ const SqlEditor: NextPageWithLayout = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router.isReady, id])
 
-  if ((snippetMissing || invalidId) && !snippetMissingImmediatelyAfterCreating) {
+  if (notAllowed || ((snippetMissing || invalidId) && !snippetMissingImmediatelyAfterCreating)) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="w-[400px]">
           <Admonition
             type="default"
-            title={`Unable to find snippet with ID ${id}`}
-            description="This snippet doesn't exist in your project"
+            title={
+              notAllowed ? 'You cannot open this query' : `Unable to find snippet with ID ${id}`
+            }
+            description={notAllowed ? error.message : "This snippet doesn't exist in your project"}
           >
             {!!tabId ? (
               <Button
