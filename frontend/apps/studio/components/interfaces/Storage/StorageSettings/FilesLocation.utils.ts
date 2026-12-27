@@ -53,7 +53,7 @@ export function describeResult(job: StorageJob, onS3: boolean): string | null {
   }
   if (job.kind !== 'move') return null
   const before = number(job.result.missingBefore)
-  return `${describeFiles(job.result)} ${onS3 ? 'are in the S3 bucket now' : 'are on this server now'}, each one checked.${
+  return `Moved ${describeFiles(job.result)} ${onS3 ? 'to the S3 bucket' : 'back to this server'}. Each file was checked.${
     before
       ? ` ${count(before)} listed in the database were missing before the move already, so they could not be copied.`
       : ''
