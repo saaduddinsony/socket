@@ -1670,7 +1670,7 @@ async function projectPlan(body) {
     network: 'unused',
     remote: true,
   })
-  const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
+  const packed = await execIn(`${PREFIX}db`, initScriptsCommand(base.db))
   if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
     throw new HttpError(502, "The database's start scripts could not be read")
   }

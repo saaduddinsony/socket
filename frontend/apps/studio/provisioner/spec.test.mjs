@@ -9,6 +9,7 @@ import {
   assertRestartableService,
   assertProjectRef,
   buildProjectContainers,
+  initScriptsCommand,
   buildRelayContainer,
   maxProjects,
   projectNames,
@@ -677,5 +678,28 @@ describe('the stand-in for a project on a joined server', () => {
   it('refuses a server id or token of the wrong shape', () => {
     expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'main; rm', token: 'a'.repeat(64) })).toThrow()
     expect(() => buildRelayContainer({ ref: 'acmeshop', serverId: 'srv_0123456789ab', token: 'x' })).toThrow()
+  })
+})
+
+describe('the start scripts of a database on a joined server', () => {
+  const bind = (Destination, Type = 'bind') => ({ Type, Source: '/somewhere', Destination })
+  const folder = '/docker-entrypoint-initdb.d'
+  const db = {
+    Mounts: [
+      bind(`${folder}/init-scripts/099-jwt.sql`),
+      bind(`${folder}/init-scripts/100-ai-schema.sql`),
+      bind(`${folder}/migrations/99-realtime.sql`),
+      bind('/var/lib/postgresql/data', 'volume'),
+    ],
+  }
+
+  it("are Socket's own only: the others come with the image, which can be another version", () => {
+    const [, , command] = initScriptsCommand(db)
+    expect(command).toContain(
+      'tar -c -C /docker-entrypoint-initdb.d/ init-scripts/099-jwt.sql migrations/99-realtime.sql |'
+    )
+    expect(() => initScriptsCommand({ Mounts: [] })).toThrow('no start scripts')
+    const odd = { Mounts: [bind(`${folder}/a b;c.sql`)] }
+    expect(() => initScriptsCommand(odd)).toThrow('Not a start script')
   })
 })

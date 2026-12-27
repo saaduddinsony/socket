@@ -182,16 +182,9 @@ export function buildProjectContainers({
   dbEnv.set('JWT_SECRET', jwtSecret)
   // Only the default database service needs it, see postgres.mjs
   dbEnv.delete('SOCKET_DOOR')
-  const scripts = (base.db.Mounts || [])
-    .filter(
-      (mount) =>
-        mount.Type === 'bind' &&
-        mount.Destination.startsWith('/docker-entrypoint-initdb.d/') &&
-        // The AI tables belong to the default project's AI services
-        !mount.Destination.endsWith('ai-schema.sql')
-    )
-    .map((mount) => `${mount.Source}:${mount.Destination}:ro,z`)
-  if (remote) scripts.length = 0
+  const scripts = remote
+    ? []
+    : startScripts(base.db).map((mount) => `${mount.Source}:${mount.Destination}:ro,z`)
   const db = common('db', base.db, dbEnv, {
     Binds: [
       ...scripts,
@@ -324,8 +317,20 @@ export function envDifference(info, wanted) {
   return patch
 }
 
-/** The start scripts of the default database that a project's database does not get. */
-export const SKIPPED_INIT_SCRIPTS = ['ai-schema.sql']
+const INIT_FOLDER = '/docker-entrypoint-initdb.d/'
+
+/**
+ * Socket's own start scripts for a database: the files of volumes/db in the database container.
+ * The others come with its image, and each version of Postgres has its own.
+ */
+export const startScripts = (db) =>
+  (db.Mounts || []).filter(
+    (mount) =>
+      mount.Type === 'bind' &&
+      mount.Destination.startsWith(INIT_FOLDER) &&
+      // The AI tables belong to the default project's AI services
+      !mount.Destination.endsWith('ai-schema.sql')
+  )
 
 /**
  * STORAGE_PREPARE_SQL as a start script. On a joined server nobody runs it from outside before
@@ -334,10 +339,12 @@ export const SKIPPED_INIT_SCRIPTS = ['ai-schema.sql']
 export const STORAGE_INIT_FILE = 'migrations/99-z-socket-storage.sql'
 export const storageInitScript = () => `\\set ON_ERROR_STOP off\n${STORAGE_PREPARE_SQL.map((sql) => `${sql};\n`).join('')}`
 
-/** The command that packs the database's start scripts, for a project on a joined server. */
-export function initScriptsCommand() {
-  const skip = SKIPPED_INIT_SCRIPTS.map((name) => `--exclude=${name}`).join(' ')
-  return ['sh', '-c', `tar -c ${skip} -C /docker-entrypoint-initdb.d . | base64 | tr -d '\\n'`]
+/** The command that packs those scripts, for the database of a project on a joined server. */
+export function initScriptsCommand(db) {
+  const files = startScripts(db).map(({ Destination }) => Destination.slice(INIT_FOLDER.length))
+  if (!files.length) throw new Error('The database container has no start scripts')
+  if (files.some((file) => !/^[\w-][\w./-]*$/.test(file))) throw new Error('Not a start script')
+  return ['sh', '-c', `tar -c -C ${INIT_FOLDER} ${files.join(' ')} | base64 | tr -d '\\n'`]
 }
 
 /** What the relay container of a project on a joined server looks like. */
