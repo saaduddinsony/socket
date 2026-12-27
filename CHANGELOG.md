@@ -112,6 +112,25 @@ untested; the pins are validated together.
   Space stops it. It does not move by itself when your device asks for less motion. A line
   is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
   longer part of Studio, and the globe no longer needs WebGL.
+**Terraform, Stripe and Vercel** · **[image]**
+
+- **Added: Terraform works with your server, using Supabase's own provider.** It creates, renames
+  and deletes projects, makes API keys, and keeps the settings of Auth, the Data API and storage
+  in files. It needs an access token of the new level **Manage projects**, which runs no SQL.
+  Tokens you already have gained nothing. What Socket does not have is refused with a message.
+  See [docs/terraform.md](docs/terraform.md), above all before you import a project that exists.
+- **Added: your Stripe data in a project's database.** Integrations, Stripe Sync Engine used to
+  lead nowhere on a server of your own. It now copies your Stripe account into the project's
+  `stripe` schema and keeps it current. Off until you enter a key. No new container. See
+  [docs/stripe.md](docs/stripe.md).
+- **Added: send a project's address and keys to an app on Vercel** as environment variables, under
+  Integrations, Vercel. See [docs/vercel.md](docs/vercel.md).
+- **Changed: `/v1` shows the settings a project really runs with** for the Data API and storage.
+  Until now it repeated what `docker-compose.yml` starts them with.
+- **Fixed: two API keys made at the same moment** could leave the gateway without either of them.
+- The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
+  (`default_studio-snippets`), not in the database and not in backups. After a restore on another
+  server, enter them again.
 
 **Stack** · **[config]** **[image]**
 

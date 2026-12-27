@@ -21,6 +21,7 @@ vi.mock('../access-tokens', async (original) => ({
   ...(await original<typeof import('../access-tokens')>()),
   verifyAccessToken: mocks.verifyAccessToken,
 }))
+vi.mock('../query', () => ({ executeQuery: mocks.executeQuery }))
 vi.mock('../project-role', () => ({ executeProjectSql: mocks.executeQuery }))
 vi.mock('../generate-types', () => ({ generateTypescriptTypes: mocks.generateTypescriptTypes }))
 vi.mock('../migrations', () => ({
@@ -33,6 +34,9 @@ vi.mock('../metadata', () => ({
   getSocketProjects: mocks.getSocketProjects,
   getSocketOrganizations: vi.fn().mockResolvedValue([{ id: 1, slug: 'acme', name: 'Acme' }]),
   getSocketUserProfile: vi.fn(),
+  createSocketProject: vi.fn(),
+  updateSocketProject: vi.fn(),
+  deleteSocketProject: vi.fn(),
   refreshSocketProjectStatus: vi.fn().mockResolvedValue(null),
   getProjectStack: vi.fn(async (ref: string) => ({
     ref,
@@ -296,7 +300,7 @@ describe('the management API', () => {
     expect(unknown.status).toBe(501)
     expect(unknown.body.message).toContain('/v1/projects/default/vanity-subdomain')
 
-    const method = await call('DELETE', 'projects/default')
+    const method = await call('PUT', 'projects/default')
     expect(method.status).toBe(405)
   })
 

@@ -1,5 +1,5 @@
-// The management API: the part of Supabase's management API that the Supabase CLI needs,
-// answered by Socket at /v1.
+// The management API: the part of Supabase's management API that the Supabase CLI and the
+// Supabase provider for Terraform need, answered by Socket at /v1.
 //
 // A request carries an access token ("Authorization: Bearer sbp_..."). Each route names the
 // permission it needs; a token limited to some projects is refused on every other one, and
@@ -12,7 +12,6 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import {
   type AccessTokenGrant,
-  type AccessTokenPermission,
   bearerToken,
   grantAllows,
   grantCoversProject,
@@ -27,20 +26,26 @@ import {
   removeCustomDomain,
 } from '../custom-domains'
 import { toSupabaseHostname } from '../custom-domains/supabase-shape'
+import { AuthConfigError } from '../auth-config'
 import { generateTypescriptTypes } from '../generate-types'
 import {
+  createSocketProject,
+  deleteSocketProject,
   getProjectStack,
   getSocketOrganizations,
   getSocketProjects,
   getSocketUserProfile,
   refreshSocketProjectStatus,
+  updateSocketProject,
   type SocketOrganization,
   type SocketProject,
 } from '../metadata'
 import { applyAndTrackMigrations, listMigrationVersions } from '../migrations'
+import { getPoolerStatus } from '../pooler'
+import { SettingsError } from '../project-settings'
 import {
-  currentStack,
   hasOwnStack,
+  ProvisionerError,
   runWithDefaultStack,
   runWithProjectStack,
 } from '../project-stack'
@@ -49,36 +54,11 @@ import { assertReadOnlyAccess, ReadOnlyAccessError } from '../read-only-access'
 import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
 import { createLoginRole } from './login-role'
+import { ManagementError, type Answer, type Route } from './types'
+import { settingsRoutes } from './settings-routes'
 import { ResponseError } from '@/types'
 
-export class ManagementError extends Error {
-  constructor(
-    public status: number,
-    message: string
-  ) {
-    super(message)
-    this.name = 'ManagementError'
-  }
-}
-
-type Context = {
-  req: NextApiRequest
-  grant: AccessTokenGrant
-  params: Record<string, string>
-  /** Set on routes under /projects/{ref} */
-  project: SocketProject
-  organizations: SocketOrganization[]
-}
-
-type Answer = { status?: number; body: unknown }
-
-type Route = {
-  method: string
-  path: string
-  /** What the token must allow. A function decides from the request, e.g. read or write SQL. */
-  needs: AccessTokenPermission | ((req: NextApiRequest) => AccessTokenPermission)
-  handle: (context: Context) => Promise<Answer>
-}
+export { ManagementError }
 
 // A supabase/postgres image the CLI can start for `db diff`, by the version the database
 // reports. The CLI puts this after "supabase/postgres:", so it must be a published tag;
@@ -158,6 +138,54 @@ async function databaseVersion(): Promise<string> {
   return POSTGRES_IMAGE_TAG[short] ?? ''
 }
 
+/** What the API answers after a change to a project: Supabase's short form, `id` is a number. */
+const shortProject = (project: SocketProject) => ({
+  id: project.id,
+  ref: cliRefOf(project.ref),
+  name: project.name,
+})
+
+function projectName(name: unknown): string {
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 256) {
+    throw new ManagementError(400, 'name is required: 1 to 256 characters')
+  }
+  return name.trim()
+}
+
+/** Checks a request for a new project, in the shape the Supabase CLI and Terraform send. */
+function newProjectRequest(body: Record<string, any> | undefined, all: SocketOrganization[]) {
+  const input = body ?? {}
+  const name = projectName(input.name)
+
+  const wantedOrganization = input.organization_slug ?? input.organization_id
+  const organization = all.find(({ slug }) => slug === wantedOrganization)
+  if (!organization) {
+    throw new ManagementError(
+      400,
+      `There is no organization "${wantedOrganization ?? ''}" on this server. It has: ${all.map(({ slug }) => slug).join(', ')}.`
+    )
+  }
+
+  if (typeof input.db_pass !== 'string') throw new ManagementError(400, 'db_pass is required')
+  // Every project runs on this server. A size it does not have is refused, not ignored.
+  if (![undefined, null, 'nano'].includes(input.desired_instance_size)) {
+    throw new ManagementError(
+      400,
+      'Projects on Socket share the server and have no instance size. Leave the size out.'
+    )
+  }
+  const region = input.region ?? input.region_selection?.code
+  if (region !== undefined && !/^[a-z][a-z0-9-]{1,39}$/.test(String(region))) {
+    throw new ManagementError(400, 'region must be a region code such as us-east-1')
+  }
+  return {
+    name,
+    organizationSlug: organization.slug,
+    dbPassword: input.db_pass as string,
+    region: region === undefined ? undefined : String(region),
+  }
+}
+
 const notOffered = (what: string) => async (): Promise<Answer> => {
   throw new ManagementError(501, `${what} on Socket yet`)
 }
@@ -208,9 +236,26 @@ const routes: Route[] = [
     }),
   },
   {
+    method: 'POST',
+    path: '/projects',
+    needs: 'projects_write',
+    handle: async ({ req, grant, organizations }) => {
+      if (grant.projectRefs !== null) {
+        throw new ManagementError(
+          403,
+          'This access token is limited to some projects, so it cannot create another one. Use a token for all projects.'
+        )
+      }
+      const wanted = newProjectRequest(req.body, organizations)
+      const project = await createSocketProject(wanted)
+      return { status: 201, body: presentProject(project, organizations) }
+    },
+  },
+  {
     method: 'GET',
     path: '/projects/{ref}',
     needs: 'projects_read',
+    whilePaused: true,
     handle: async ({ project, organizations }) => {
       // Ask the containers, so that a project that has just started is not shown as starting
       const fresh = await refreshSocketProjectStatus(project.ref).catch(() => null)
@@ -221,27 +266,31 @@ const routes: Route[] = [
     },
   },
   {
-    method: 'GET',
-    path: '/projects/{ref}/api-keys',
-    needs: 'projects_read',
-    handle: async ({ grant, project }) => {
-      const stack = currentStack()
-      const key = (name: string, apiKey: string, description: string) => ({
-        name,
-        api_key: apiKey,
-        id: name,
-        type: 'legacy',
-        description,
-      })
-      return {
-        body: [
-          key('anon', stack.anonKey, 'For browsers and apps. Row level security applies.'),
-          // The key that passes every policy is only for a token that was given it
-          ...(grantAllows(grant, 'api_keys_read', project.ref)
-            ? [key('service_role', stack.serviceKey, 'For servers only. Passes every policy.')]
-            : []),
-        ],
+    method: 'PATCH',
+    path: '/projects/{ref}',
+    needs: 'projects_write',
+    whilePaused: true,
+    handle: async ({ req, project }) => {
+      const name = projectName(req.body?.name)
+      const updated = await updateSocketProject(project.ref, { name })
+      return { body: shortProject(updated) }
+    },
+  },
+  {
+    method: 'DELETE',
+    path: '/projects/{ref}',
+    needs: 'projects_write',
+    whilePaused: true,
+    handle: async ({ project }) => {
+      if (project.ref === 'default') {
+        throw new ManagementError(
+          400,
+          'This is the first project of the server. It cannot be deleted.'
+        )
       }
+      // The containers go now, the data stays for 7 days
+      await deleteSocketProject(project.ref)
+      return { body: shortProject(project) }
     },
   },
   {
@@ -331,74 +380,38 @@ const routes: Route[] = [
     path: '/projects/{ref}/config/database/pooler',
     needs: 'projects_read',
     handle: async ({ project }) => {
-      // Socket runs no connection pooler. The CLI falls back to this address when it cannot
-      // reach "db.<project>.<host>", so the database's own public address goes here.
+      const at = (host: string, port: number, mode: 'session' | 'transaction') => {
+        const connection = `postgresql://postgres:[YOUR-PASSWORD]@${host}:${port}/postgres`
+        return {
+          identifier: cliRefOf(project.ref),
+          database_type: 'PRIMARY',
+          is_using_scram_auth: true,
+          db_user: 'postgres',
+          db_host: host,
+          db_port: port,
+          db_name: 'postgres',
+          connection_string: connection,
+          connectionString: connection,
+          default_pool_size: null,
+          max_client_conn: null,
+          pool_mode: mode,
+        }
+      }
+      // The CLI falls back to the first address when it cannot reach "db.<project>.<host>",
+      // so the database's own public address goes first when there is one.
       const host = publicDatabaseHost(project)
-      if (!host) return { body: [] }
-      const connection = `postgresql://postgres:[YOUR-PASSWORD]@${host}:5432/postgres`
+      const pooler = await getPoolerStatus().catch(() => null)
+      const open = pooler?.state === 'running' ? pooler.outside : null
       return {
         body: [
-          {
-            identifier: cliRefOf(project.ref),
-            database_type: 'PRIMARY',
-            is_using_scram_auth: true,
-            db_user: 'postgres',
-            db_host: host,
-            db_port: 5432,
-            db_name: 'postgres',
-            connection_string: connection,
-            connectionString: connection,
-            default_pool_size: null,
-            max_client_conn: null,
-            pool_mode: 'session',
-          },
+          ...(host ? [at(host, 5432, 'session')] : []),
+          ...(open && !host ? [at(open.host, open.sessionPort, 'session')] : []),
+          ...(open ? [at(open.host, open.transactionPort, 'transaction')] : []),
         ],
       }
     },
   },
-  {
-    method: 'GET',
-    path: '/projects/{ref}/config/storage',
-    needs: 'projects_read',
-    handle: async () => {
-      const { data } = await executeProjectSql<{ name: string }>({
-        query: 'select name from storage.migrations order by id desc limit 1',
-        readOnly: true,
-      })
-      const off = { enabled: false }
-      return {
-        body: {
-          fileSizeLimit: 52428800,
-          features: {
-            imageTransformation: { enabled: currentStack().kind === 'default' },
-            s3Protocol: off,
-            purgeCache: off,
-            icebergCatalog: { ...off, maxNamespaces: 0, maxTables: 0, maxCatalogs: 0 },
-            vectorBuckets: { ...off, maxBuckets: 0, maxIndexes: 0 },
-          },
-          capabilities: { list_v2: true, iceberg_catalog: false, object_versioning: false },
-          external: { upstreamTarget: 'main' },
-          migrationVersion: data?.[0]?.name ?? null,
-        },
-      }
-    },
-  },
-  {
-    method: 'GET',
-    path: '/projects/{ref}/postgrest',
-    needs: 'projects_read',
-    handle: async () => ({
-      body: {
-        db_schema: process.env.PGRST_DB_SCHEMAS || 'public,storage,graphql_public',
-        max_rows: Number(process.env.PGRST_DB_MAX_ROWS) || 1000,
-        db_extra_search_path: process.env.PGRST_DB_EXTRA_SEARCH_PATH || 'public,extensions',
-        db_pool: null,
-        db_pool_acquisition_timeout: null,
-        db_pool_max_lifetime: null,
-        db_pool_max_idletime: null,
-      },
-    }),
-  },
+  ...settingsRoutes,
   // Socket has no preview branches behind this API and bans no addresses. The CLI asks
   // before it connects to the database, and an honest "none" lets it go on.
   {
@@ -541,7 +554,7 @@ export async function handleManagementRequest(
     return fail(
       res,
       501,
-      `Socket's management API has no ${req.method} /v1/${segments.join('/')}. See docs/management-api.md for what it offers.`
+      `Socket's management API has no ${req.method} /v1/${segments.join('/')}. See docs/supabase-cli.md for what it offers.`
     )
   }
   const { route, params } = found
@@ -571,8 +584,7 @@ export async function handleManagementRequest(
       }
 
       if (project.status === 'INACTIVE' || project.status === 'PAUSING') {
-        const itself = route.path === '/projects/{ref}'
-        if (!itself) return fail(res, 503, 'This project is paused')
+        if (!route.whilePaused) return fail(res, 503, 'This project is paused')
       }
       const stack = await getProjectStack(project.ref)
       const { status = 200, body } = await runWithProjectStack(stack, () => route.handle(context))
@@ -582,6 +594,11 @@ export async function handleManagementRequest(
     const known = error as { name?: string; message?: string; statusCode?: number }
     if (error instanceof ManagementError || error instanceof ReadOnlyAccessError)
       return fail(res, error.status, error.message)
+    // Messages written for the person who sent the request
+    if (error instanceof SettingsError || error instanceof ProvisionerError) {
+      return fail(res, error.status, error.message)
+    }
+    if (error instanceof AuthConfigError) return fail(res, 400, error.message)
     if (known?.name === 'PgMetaDatabaseError') {
       // What the database said about the caller's own SQL
       return fail(res, 400, known.message ?? 'The database refused the statement')

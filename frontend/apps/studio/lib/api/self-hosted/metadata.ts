@@ -18,6 +18,7 @@ import {
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
 import { writeAuthAddress } from './custom-domains/auth-address'
 import { removeDomainOf } from './custom-domains/store'
+import { getIntegrationSecrets, setIntegrationSecrets } from './integrations/secrets'
 import {
   createBackup,
   dropSafetyCopyIfDue,
@@ -31,6 +32,7 @@ import { organizationData, projectData } from './platform-webhooks/events'
 import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { refreshThirdPartyKeys } from './third-party-auth'
+import { SettingsError } from './project-settings'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { executeProjectSql, prepareProjectRoleInBackground } from './project-role'
 import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
@@ -1234,6 +1236,18 @@ async function setProjectStatus(ref: string, status: string) {
   stackCache.delete(ref)
 }
 
+/** What the project helper accepts (assertSecret in provisioner/spec.mjs). */
+const isUsableDatabasePassword = (password: unknown): password is string =>
+  typeof password === 'string' && /^[A-Za-z0-9._-]{16,}$/.test(password)
+
+export class InvalidDatabasePasswordError extends SettingsError {
+  constructor() {
+    super(
+      'The database password needs at least 16 characters, only letters, digits, ".", "_" and "-". The services of a project carry it in their connection address, where other characters break it.'
+    )
+  }
+}
+
 /**
  * Creates a project with a stack of its own: database, Auth, Data API and storage.
  * Returns as soon as the containers are being started; the status turns to
@@ -1246,6 +1260,8 @@ export async function createSocketProject({
   dbMemoryMb,
   branchOf,
   slug,
+  dbPassword = crypto.randomBytes(24).toString('hex'),
+  region = 'local',
 }: {
   name: string
   organizationSlug?: string
@@ -1255,11 +1271,16 @@ export async function createSocketProject({
   branchOf?: string
   /** The project ID to give it. Left out: one is made from the name. */
   slug?: string
+  /** The database password. Left out: a random one. It ends up in addresses, see the check. */
+  dbPassword?: string
+  /** A label only: every project runs on this server */
+  region?: string
 }): Promise<SocketProject> {
   await ensureMetadataSchema()
 
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('A project needs a name')
+  if (!isUsableDatabasePassword(dbPassword)) throw new InvalidDatabasePasswordError()
 
   let orgId = organizationId ?? 1
   if (organizationSlug) {
@@ -1277,7 +1298,6 @@ export async function createSocketProject({
 
   const ref = generateStackRef()
   const jwtSecret = crypto.randomBytes(32).toString('hex')
-  const dbPassword = crypto.randomBytes(24).toString('hex')
   const anonKey = signProjectKey('anon', ref, jwtSecret)
   const serviceRoleKey = signProjectKey('service_role', ref, jwtSecret)
 
@@ -1314,7 +1334,7 @@ export async function createSocketProject({
         ref, name, organization_id, cloud_provider, status, region,
         db_schema, jwt_secret, anon_key, service_role_key, stack_kind, db_password, branch_of, slug, services
       )
-      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', 'local', 'public', $4, $5, $6, 'stack', $7, $8, $9, $10::jsonb)
+      VALUES ($1, $2, $3, 'localhost', 'COMING_UP', $11, 'public', $4, $5, $6, 'stack', $7, $8, $9, $10::jsonb)
       RETURNING ${PROJECT_COLUMNS}
     `,
     parameters: [
@@ -1328,6 +1348,7 @@ export async function createSocketProject({
       branchOf ?? null,
       projectSlug,
       offered.length ? JSON.stringify(services) : null,
+      region,
     ],
   })
 
@@ -1479,11 +1500,19 @@ export async function waitForProjectStack(ref: string, seconds = 600): Promise<v
   }
 }
 
+let gatewayTurn: Promise<void> = Promise.resolve()
+
 /**
  * Tells the gateway the routes and keys of every project stack, the API keys made in the
  * dashboard, and which projects turned their first two keys off. Cheap when nothing changed.
  */
-async function syncGateway(projects: SocketProject[]) {
+function syncGateway(projects: SocketProject[]): Promise<void> {
+  // One after the other, so that a list read earlier never replaces one read later
+  const mine = gatewayTurn.then(() => sendToGateway(projects))
+  gatewayTurn = mine.catch(() => {})
+  return mine
+}
+async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
@@ -1547,6 +1576,7 @@ async function purgeRemovedProject(ref: string) {
   const authDir = projectAuthConfigDir(ref)
   if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
   await removeProjectBackups(ref).catch(() => {})
+  await forgetIntegrations(ref).catch(() => {})
   await removeProjectEndpoints(ref)
 }
 
@@ -1869,6 +1899,15 @@ export async function setSocketProjectServices(
   // The routes of a service are added now. Until it answers, they answer "not ready".
   await syncGateway(await listStackProjects()).catch(() => {})
   return getSocketProjectServices(ref)
+}
+
+/** The keys of other services that were kept for a project, and what was set up with them. */
+async function forgetIntegrations(ref: string) {
+  if (getIntegrationSecrets(ref, 'stripe')) {
+    const { forgetStripe } = await import('./integrations/stripe')
+    await forgetStripe(ref)
+  }
+  if (getIntegrationSecrets(ref, 'vercel')) setIntegrationSecrets(ref, 'vercel', undefined)
 }
 
 /**
