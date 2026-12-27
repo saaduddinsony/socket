@@ -27,6 +27,8 @@ const account = () => {
   writeFileSync(join(top, 'system', 'package.php'), "<?php return ['package' => '0'];")
   const packed = spawnSync('php', ['-r', 'require $argv[1]."/vendor/autoload.php"; App\\Socket\\Needless::pack($argv[1]);', join(top, 'system')], { encoding: 'utf8' })
   assert.equal(packed.stdout + packed.stderr, '')
+  // As build.sh does: a zip keeps no empty folder but this one
+  spawnSync('find', [join(top, 'system'), '-type', 'd', '-empty', '-not', '-path', '*/bootstrap/cache', '-delete'])
   const limits = ['-d', `open_basedir=${site}`, '-d', `sys_temp_dir=${site}`, '-d', 'enable_post_data_reading=0', '-d', 'post_max_size=1', '-d', 'display_errors=1']
   const servers = []
   const doors = []
@@ -140,6 +142,16 @@ describe('a web server that ignores .htaccess', () => {
     assert.equal(done.status, 200, done.text)
     assert.equal(host.data().length, 1, 'one data folder')
     assert.ok(!existsSync(join(host.top, 'data-probe')), 'the questions leave nothing behind')
+  })
+
+  test('the command for the cron entry works in the package', () => {
+    const run = (...given) => spawnSync('php', [join(host.top, 'system', 'artisan.php'), ...given], { encoding: 'utf8' })
+    const [data] = host.data()
+    rmSync(join(data, 'projects/default/jobs.cron'), { force: true })
+    const { status, stdout, stderr } = run('socket:cron')
+    assert.equal(status, 0, stdout + stderr)
+    assert.ok(existsSync(join(data, 'projects/default/jobs.cron')), 'the jobs were looked through')
+    assert.match(run('list').stdout, /socket:reset-login/)
   })
 
   test('no file of the owner can be read by its address, even by somebody who knows it', async () => {

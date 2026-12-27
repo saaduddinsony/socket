@@ -51,6 +51,9 @@ final class Needless
         $program = (string) file_get_contents("{$system}/artisan");
         file_put_contents("{$system}/artisan.php", preg_replace('/^#!.*\n<\?php\n/', "<?php\n\nPHP_SAPI === 'cli' || exit;\n", $program));
         file_put_contents("{$system}/artisan", "<?php require __DIR__.'/artisan.php';\n");
+        // Every command of the program looks into this folder, and fails where it is missing
+        @mkdir("{$system}/vendor/symfony/console/Resources", 0755, true);
+        file_put_contents("{$system}/vendor/symfony/console/Resources/index.php", "<?php\n");
         self::clear($system);
     }
 
