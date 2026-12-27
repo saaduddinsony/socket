@@ -53,6 +53,8 @@ export const AuditLog = () => {
     search,
   })
   const entries = data?.pages.flatMap((page) => page.entries) ?? []
+  // The Auth service notes an address for a few actions only
+  const withAddresses = entries.some((entry) => entry.ip)
   const filtered = search !== '' || shown !== EVERYTHING
 
   return (
@@ -63,7 +65,7 @@ export const AuditLog = () => {
             size="tiny"
             icon={<Search size={12} />}
             className="w-full sm:w-72"
-            placeholder="Email, phone, user ID or IP address"
+            placeholder="Email, phone or user ID"
             aria-label="Search the log"
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -105,7 +107,7 @@ export const AuditLog = () => {
                   <TableHead>Time</TableHead>
                   <TableHead>What happened</TableHead>
                   <TableHead>Who</TableHead>
-                  <TableHead>IP address</TableHead>
+                  {withAddresses && <TableHead>IP address</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -157,7 +159,9 @@ export const AuditLog = () => {
                             </p>
                           )}
                         </TableCell>
-                        <TableCell className="font-mono text-xs">{entry.ip ?? '-'}</TableCell>
+                        {withAddresses && (
+                          <TableCell className="font-mono text-xs">{entry.ip ?? '-'}</TableCell>
+                        )}
                       </TableRow>
                       {isOpen && (
                         <TableRow>
