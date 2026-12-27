@@ -61,14 +61,21 @@ def _has_reasoning_effort_kwarg(
 
 
 def test_worker_agent_passes_reasoning_effort_from_agent_row_settings():
-    """services/orchestration.py worker Agent uses agent_row.settings."""
-    calls = _agent_calls(PROJECT_SERVICE)
-    assert len(calls) >= 1, f"No Agent(...) calls found in {PROJECT_SERVICE}"
-    matching = [c for c in calls if _has_reasoning_effort_kwarg(c, "agent_row.settings")]
-    assert len(matching) >= 1, (
-        "No Agent(...) call in services/orchestration.py passes "
-        "reasoning_effort from agent_row.settings"
-    )
+    """services/orchestration.py hands a member its settings; SubAgent applies them."""
+    from agentic_project_service.services.sub_agents import SubAgent
+
+    tree = ast.parse(PROJECT_SERVICE.read_text())
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "SubAgent"
+    ]
+    assert len(calls) == 1
+    settings = next(kw.value for kw in calls[0].keywords if kw.arg == "settings")
+    assert ast.unparse(settings) == "agent_row.settings"
+
+    agent = SubAgent(agent_id="a", settings={"reasoning_effort": "low"}, model="gpt-5.4", name="x")
+    assert agent._requested_effort == "low"
 
 
 def test_orchestrator_agent_passes_reasoning_effort_from_orchestrator_config():

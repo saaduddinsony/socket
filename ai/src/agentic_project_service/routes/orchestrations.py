@@ -11,7 +11,7 @@ import uuid as _uuid
 
 import litellm
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 
 from agentic.agent.rules import validate_condition
@@ -45,21 +45,39 @@ from ..models.tenant import (
 )
 from ..services import billing_port as billing
 from ..services.ai_provider_keys_resolver import ProviderKeyDecryptDropped
+from ..services.citation_registry import (
+    CitationRegistry,
+    citation_registry_var,
+    track_tool_call_id,
+)
+from ..services.citations import parse_citations_from_response, persist_citations
 from ..services.context_handler import resolve_tool_call_image_refs
 from ..services.llm_availability import check_model_available
 from ..services.run_gate import admit_run, current_slot
 from ..services.run_lifetime import RunLifetime, start_carried_on
+from ..services.run_citations import (
+    CITATIONS_EVENT,
+    CarryOver,
+    citation_instruction,
+    collect as collect_citations,
+    finish as finish_citations,
+    run_citations,
+    without_citations_event,
+)
 from ..services.run_context import (
     reset_run_id,
     set_run_id,
 )
+from ..services.run_request import with_run_provider_keys
 from ..services.session import (
     SessionNotAccessible,
     _load_tool_calls_for_runs,
     persist_agent_run,
     session_id_error,
 )
+from ..services.sub_agents import is_member_event
 from ..services.tool_caller import ToolCaller
+from ..services.tool_registry import supervisor_tool_error
 from ._runtime_kb import validate_runtime_knowledge_bases
 from ._session_metadata import parse_session_metadata
 
@@ -414,6 +432,28 @@ def delete_orchestration(orch_id):
 # ---------------------------------------------------------------------------
 
 
+# A built-in tool has a name and no id, and every entity needs an id.
+_BUILTIN_TOOL_NAMESPACE = _uuid.UUID("6f0f3c52-6c5b-5b6e-9c55-6d5f0b1f9a11")
+
+
+def _tool_entity(entity_ref_id, config):
+    """Socket: a tool for the supervisor. Returns (entity_ref_id, config, error).
+
+    ``config``: ``{tool_name, config_override?}`` for a built-in tool, or
+    ``{tool_id, config_override?}`` for a custom one, whose id may also come as
+    ``entity_ref_id``.
+    """
+    config = dict(config) if isinstance(config, dict) else {}
+    if entity_ref_id and not config.get("tool_name"):
+        config.setdefault("tool_id", str(entity_ref_id))
+    error = supervisor_tool_error(config)
+    if error:
+        return None, None, error
+    if config.get("tool_name"):
+        return str(_uuid.uuid5(_BUILTIN_TOOL_NAMESPACE, config["tool_name"])), config, None
+    return str(config["tool_id"]), config, None
+
+
 @orchestrations_bp.route("/<orch_id>/entities", methods=["POST"])
 @require_service_role
 def add_entity(orch_id):
@@ -424,6 +464,11 @@ def add_entity(orch_id):
     data = request.get_json()
     entity_type = data.get("entity_type")
     entity_ref_id = data.get("entity_ref_id")
+    config = data.get("config", {})
+    if entity_type == "tool":
+        entity_ref_id, config, tool_error = _tool_entity(entity_ref_id, config)
+        if tool_error:
+            return jsonify({"error": tool_error}), 400
     if not entity_type or not entity_ref_id:
         return jsonify({"error": "entity_type and entity_ref_id are required"}), 400
 
@@ -432,7 +477,7 @@ def add_entity(orch_id):
         entity_type=entity_type,
         entity_ref_id=entity_ref_id,
         role_description=data.get("role_description"),
-        config=data.get("config", {}),
+        config=config,
         position=data.get("position", 0),
     )
     db.session.add(entity)
@@ -489,6 +534,12 @@ def update_entity(orch_id, entity_id):
         return jsonify({"error": "Entity not found"}), 404
 
     data = request.get_json()
+    if entity.entity_type == "tool" and "config" in data:
+        ref_id, config, tool_error = _tool_entity(None, data["config"])
+        if tool_error:
+            return jsonify({"error": tool_error}), 400
+        data = {**data, "config": config}
+        entity.entity_ref_id = ref_id
     for field in ["role_description", "config", "position"]:
         if field in data:
             setattr(entity, field, data[field])
@@ -819,6 +870,94 @@ def _summary_from_events(events: list[dict]) -> str | None:
     return "\n\n".join(parts)
 
 
+def _own_orchestration_session(orch_id: str, session_id: str):
+    """Socket: one session of this orchestration the caller may see.
+
+    Returns (session, None) or (None, error response). A session of another
+    orchestration or another user answers 404 like one that does not exist.
+    """
+    denial = _verify_orchestration_session_access(session_id)
+    if denial is not None:
+        return None, denial
+    session = OrchestrationSessionModel.query.filter_by(session_id=session_id).first()
+    if session is None or str(session.orchestration_id) != orch_id.lower():
+        return None, (jsonify({"error": "Session not found"}), 404)
+    return session, None
+
+
+@orchestrations_bp.route("/<orch_id>/sessions/<session_id>", methods=["GET"])
+@require_user_auth
+def get_orchestration_session(orch_id: str, session_id: str):
+    """Socket: one session, without its messages (those are at .../messages)."""
+    session, denial = _own_orchestration_session(orch_id, session_id)
+    if denial is not None:
+        return denial
+    run_count, last_activity = (
+        db.session.query(
+            func.count(OrchestrationRunModel.id),
+            func.max(
+                func.coalesce(
+                    OrchestrationRunModel.completed_at,
+                    OrchestrationRunModel.started_at,
+                    OrchestrationRunModel.created_at,
+                )
+            ),
+        )
+        .filter(OrchestrationRunModel.session_id == session.id)
+        .one()
+    )
+    return jsonify(
+        {
+            "session_id": session.session_id,
+            "orchestration_id": str(session.orchestration_id),
+            "user_id": str(session.user_id) if session.user_id else None,
+            "metadata": session.metadata_ or {},
+            "run_count": run_count,
+            "last_activity_at": last_activity.isoformat() if last_activity else None,
+            "created_at": session.created_at.isoformat() if session.created_at else None,
+        }
+    )
+
+
+@orchestrations_bp.route("/<orch_id>/sessions/<session_id>", methods=["DELETE"])
+@require_user_auth
+def delete_orchestration_session(orch_id: str, session_id: str):
+    """Socket: delete one session with its runs and what the members did in them.
+
+    A session with a run that is still going answers 409: deleting the run's row
+    would leave the run writing into nothing.
+    """
+    session, denial = _own_orchestration_session(orch_id, session_id)
+    if denial is not None:
+        return denial
+    params = {"session": str(session.id)}
+    running = db.session.execute(
+        text(
+            f"""
+            SELECT 1 FROM "{AI_SCHEMA}".orchestration_runs
+            WHERE session_id = :session AND status = 'running' LIMIT 1
+            """
+        ),
+        params,
+    ).first()
+    if running:
+        return jsonify({"error": "A run of this session is still going; try again later"}), 409
+    # The members' runs do not go with their parent by themselves: the reference
+    # is set to null, which would leave them behind with nothing to find them by.
+    db.session.execute(
+        text(
+            f"""
+            DELETE FROM "{AI_SCHEMA}".agent_runs WHERE parent_orchestration_run_id IN (
+                SELECT id FROM "{AI_SCHEMA}".orchestration_runs WHERE session_id = :session)
+            """
+        ),
+        params,
+    )
+    db.session.delete(session)
+    db.session.commit()
+    return jsonify({"deleted": True})
+
+
 @orchestrations_bp.route("/<orch_id>/sessions/<session_id>/messages", methods=["GET"])
 @require_user_auth
 def get_orchestration_session_messages(orch_id: str, session_id: str):
@@ -884,7 +1023,9 @@ def get_orchestration_session_messages(orch_id: str, session_id: str):
                         {"role": msg.get("role", "user"), "content": msg.get("content", "")}
                     )
 
-        run_events = run.events if isinstance(run.events, list) else []
+        run_events = (
+            without_citations_event(run.events) if isinstance(run.events, list) else []
+        )
 
         # Tool calls for this orchestration run, in (agent_run.created_at,
         # tool_call_events.step) order — matches event ordering inside
@@ -928,6 +1069,9 @@ def get_orchestration_session_messages(orch_id: str, session_id: str):
                     "summary_text": summary,
                     "thinking_blocks": [],
                 }
+            citations = run_citations(run.events)
+            if citations:
+                assistant_msg["citations"] = citations
             if run_events:
                 assistant_msg["events"] = run_events
             if run_tool_calls:
@@ -954,6 +1098,26 @@ def get_orchestration_session_messages(orch_id: str, session_id: str):
 # ---------------------------------------------------------------------------
 
 
+def _carry_over(session_id: str) -> CarryOver:
+    """The units the last answers of an orchestration session cited."""
+    runs = (
+        db.session.query(OrchestrationRunModel.run_id, OrchestrationRunModel.events)
+        .join(
+            OrchestrationSessionModel,
+            OrchestrationSessionModel.id == OrchestrationRunModel.session_id,
+        )
+        .filter(
+            OrchestrationSessionModel.session_id == session_id,
+            OrchestrationRunModel.status == "completed",
+        )
+        .order_by(OrchestrationRunModel.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    cited = [(run_id, run_citations(events)) for run_id, events in runs]
+    return collect_citations([(run_id, found) for run_id, found in cited if found])
+
+
 def _wants_agent_scoped_kbs(data) -> bool:
     raw = data.get("runtime_knowledge_bases")
     return isinstance(raw, list) and any(isinstance(e, dict) and "agent_ids" in e for e in raw)
@@ -974,6 +1138,7 @@ def _orchestration_agent_ids(orch_id: str) -> set[str]:
 @orchestrations_bp.route("/<orch_id>/run/stream", methods=["POST"])
 @require_user_auth
 @admit_run
+@with_run_provider_keys
 def run_orchestration_stream(orch_id: str):
     """Run an orchestration with SSE streaming.
 
@@ -1009,6 +1174,19 @@ def run_orchestration_stream(orch_id: str):
     configured on the orchestration's agents. An end user may continue only
     their own session of this orchestration; any other existing `session_id`
     answers 404.
+
+    Socket adds:
+
+    - `citations_enabled` (bool): the members and the supervisor cite what they
+      found, under keys that count through the whole run. The `complete` event
+      and the stored run carry `citations`, with the page of a paged document.
+      What the last answers of the session cited can be cited again.
+    - `provider_keys` (service role only): ``{openai?, anthropic?, google?,
+      openrouter?}`` for the model calls of this run. Never stored or logged.
+    - `runtime_knowledge_bases` may name one knowledge base more than once, for
+      different `agent_ids` with different filters, and takes `context_mode`.
+    - Events that a member caused carry its `agent_id`, `agent_name` and `run_id`.
+    - The answer is the supervisor's final one, without what was said on the way.
     """
     data = request.get_json()
     message = data.get("message")
@@ -1021,6 +1199,7 @@ def run_orchestration_stream(orch_id: str):
         return jsonify({"error": shape_error}), 400
     user_id = get_current_user_id()
     is_service_role = is_service_role_request()
+    citations_enabled = bool(data.get("citations_enabled", False))
 
     if not is_service_role:
         body_error = end_user_run_body_error(data)
@@ -1098,11 +1277,26 @@ def run_orchestration_stream(orch_id: str):
                 update_orchestration_run,
             )
 
+            # Socket: what the last answers of this conversation cited gets keys in
+            # this run too. Read before the session is bound: an end user's access
+            # to a named session was checked above.
+            carried = _carry_over(session_id) if citations_enabled and session_id else CarryOver()
             orch_row, orchestration = build_orchestration(
                 orch_id,
                 runtime_kb_configs=runtime_kb_configs or None,
                 caller=ToolCaller.from_request(),
+                agent_instruction=citation_instruction() if citations_enabled else None,
+                supervisor_instruction=(
+                    citation_instruction(carried=bool(carried), supervisor=True)
+                    if citations_enabled
+                    else None
+                ),
+                owner_user_id=None if is_service_role else user_id,
             )
+            citation_registry: CitationRegistry | None = None
+            if citations_enabled:
+                citation_registry = CitationRegistry(on_register=event_queue.put)
+                carried.register(citation_registry)
 
             hooks = load_hooks_for_orchestration(orch_id)
 
@@ -1141,7 +1335,14 @@ def run_orchestration_stream(orch_id: str):
                                     }
                                 )
                     if prior_run.content:
-                        history.append({"role": "assistant", "content": prior_run.content})
+                        # Keys count from 1 in every run, so an old mark would
+                        # point at something else in this one.
+                        history.append(
+                            {
+                                "role": "assistant",
+                                "content": carried.rewrite(prior_run.run_id, prior_run.content),
+                            }
+                        )
 
             # Compute reasoning_requested for the orchestrator agent so the FE
             # ReasoningPill renders. Mirrors the agents-route precheck pattern
@@ -1185,6 +1386,7 @@ def run_orchestration_stream(orch_id: str):
             yield f"data: {json.dumps(start_event)}\n\n"
 
             def on_event(e):
+                track_tool_call_id(e)
                 event_queue.put(e)
 
             context = ExecutionContext(
@@ -1254,6 +1456,14 @@ def run_orchestration_stream(orch_id: str):
                             model=payload.get("model"),
                         )
                         db.session.commit()
+                        if citation_registry is not None and payload.get("content"):
+                            _, cited = parse_citations_from_response(
+                                payload["content"], citation_registry.citation_map()
+                            )
+                            persist_citations(
+                                db.session, payload.get("child_execution_id") or "", cited
+                            )
+                            db.session.commit()
                     except Exception:
                         db.session.rollback()
                         logger.exception(
@@ -1278,6 +1488,7 @@ def run_orchestration_stream(orch_id: str):
                 # idempotency keys instead of falling back to uuid4. Spec
                 # line 132: retry must collide on UNIQUE(org_id, idem_key).
                 _orch_run_id_token = set_run_id(run_id)
+                _citations_token = citation_registry_var.set(citation_registry)
                 try:
                     with billing.llm_call_scope():
                         output = orchestration.run(
@@ -1291,6 +1502,7 @@ def run_orchestration_stream(orch_id: str):
                 except Exception as e:
                     error_holder.append(e)
                 finally:
+                    citation_registry_var.reset(_citations_token)
                     reset_run_id(_orch_run_id_token)
                     event_queue.put(None)  # sentinel to signal completion
                     worker_let_go()
@@ -1333,7 +1545,9 @@ def run_orchestration_stream(orch_id: str):
 
                 # β: capture content_delta into the buffer
                 if event_type == "content_delta":
-                    content_buffer += event.get("delta", "")
+                    # Socket: a member's words are its own answer, not this one.
+                    if not is_member_event(event):
+                        content_buffer += event.get("delta", "")
                     delta_count += 1
                     yield f"data: {json.dumps({'event': event_type, **event})}\n\n"
                     continue
@@ -1341,6 +1555,12 @@ def run_orchestration_stream(orch_id: str):
                 # reasoning_delta: forwarded only, NOT persisted
                 if event_type == "reasoning_delta":
                     delta_count += 1
+                    yield f"data: {json.dumps({'event': event_type, **event})}\n\n"
+                    continue
+
+                # citation_registered: forwarded only, as on agent runs. What the
+                # answer cites is stored at the end.
+                if event_type == "citation_registered":
                     yield f"data: {json.dumps({'event': event_type, **event})}\n\n"
                     continue
 
@@ -1365,7 +1585,12 @@ def run_orchestration_stream(orch_id: str):
             # hook edited/blocked the answer, the streamed buffer holds the
             # pre-edit text, so the terminal artifacts intentionally diverge to
             # the vetted output.content below (stream-then-correct).
-            final_content = content_buffer if streaming_enabled else output.content
+            # Socket: output.content is the supervisor's last answer. The buffer
+            # also holds what it said before each delegation, so it only stands in
+            # when a run ended without an answer.
+            final_content = (
+                output.content if output.content or not streaming_enabled else content_buffer
+            )
             if (
                 streaming_enabled
                 and output.content is not None
@@ -1391,6 +1616,16 @@ def run_orchestration_stream(orch_id: str):
                 len(content_buffer),
                 duration_ms,
             )
+
+            run_citation_list: list[dict] = []
+            if citation_registry is not None and final_content:
+                final_content, run_citation_list, _ = finish_citations(
+                    db.session, final_content, citation_registry, carried
+                )
+                if run_citation_list:
+                    events_for_db.append(
+                        {"type": CITATIONS_EVENT, "citations": run_citation_list}
+                    )
 
             # Terminal chunk
             # `is not None`, not truthiness: a PreResponse hook may redact the
@@ -1456,6 +1691,8 @@ def run_orchestration_stream(orch_id: str):
                 # failures from a downstream LLM rejection).
                 "error": output.error if run_status == "failed" else None,
             }
+            if run_citation_list:
+                complete_event["citations"] = run_citation_list
             yield f"data: {json.dumps(complete_event)}\n\n"
 
         except GeneratorExit:
@@ -1558,7 +1795,8 @@ def get_orchestration_run(run_id: str):
             "orchestration_id": (str(run.orchestration_id) if run.orchestration_id else None),
             "status": run.status,
             "content": run.content,
-            "events": run.events,
+            "events": without_citations_event(run.events),
+            "citations": run_citations(run.events),
             "usage": run.usage,
             "model": run.model,
             "error": run.error,

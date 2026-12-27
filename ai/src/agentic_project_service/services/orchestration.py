@@ -8,7 +8,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from agentic import Agent
 from agentic.orchestration.orchestration import Orchestration
 
 from ..db import AI_SCHEMA, db
@@ -23,10 +22,12 @@ from ..services.ai_provider_keys_resolver import (
     get_user_provider_keys_with_dropped,
     resolve_api_key_or_raise_for_drop_using,
 )
+from ..services.hook_loader import load_hooks_for_agent, load_tool_rules_for_agent
 from ..services.session import SessionNotAccessible, same_uuid
 from ..services.settings_registry import get_setting
+from ..services.sub_agents import SubAgent
 from ..services.tool_caller import ToolCaller
-from ..services.tool_registry import load_all_tools_for_agent
+from ..services.tool_registry import load_all_tools_for_agent, load_tools_for_supervisor
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +51,18 @@ def build_orchestration(
     runtime_kb_configs: list[dict] | None = None,
     *,
     caller: ToolCaller,
+    agent_instruction: str | None = None,
+    supervisor_instruction: str | None = None,
+    owner_user_id: str | None = None,
 ) -> tuple[OrchestrationModel, Orchestration]:
     """Build a core Orchestration object from DB models.
 
     ``caller`` is who the run acts for; sub-agents' data tools act as it.
     Required, so a new call site cannot leave the tools acting for nobody.
+
+    Socket: ``agent_instruction`` and ``supervisor_instruction`` are added to the
+    prompts of the members and of the supervisor for this run (citations), and
+    ``owner_user_id`` is the end user who may answer a member's approval request.
 
     Returns (orm_model, core_orchestration).
     """
@@ -100,6 +108,15 @@ def build_orchestration(
         )
         if resolved_key:
             orchestrator_config["api_key"] = resolved_key
+    if supervisor_instruction:
+        orchestrator_config["additional_instructions"] = "\n\n".join(
+            part
+            for part in (
+                orchestrator_config.get("additional_instructions"),
+                supervisor_instruction,
+            )
+            if part
+        )
 
     orchestration = Orchestration(
         name=orch_row.name,
@@ -109,6 +126,7 @@ def build_orchestration(
         settings=settings,
     )
 
+    supervisor_tools: list[str] = []
     for entity in entities:
         if entity.entity_type == "agent":
             agent_row = db.session.get(AgentModel, entity.entity_ref_id)
@@ -119,14 +137,24 @@ def build_orchestration(
                     entity.id,
                 )
                 continue
-            agent = Agent(
+            member_id = str(agent_row.id)
+            entity_config = entity.config or {}
+            # Socket: a member runs with its own settings, tool rules and hooks.
+            agent = SubAgent(
+                agent_id=member_id,
+                settings=agent_row.settings,
+                entity_config=entity_config,
+                tool_rules=load_tool_rules_for_agent(member_id),
+                hooks=load_hooks_for_agent(member_id),
+                owner_user_id=owner_user_id,
                 model=agent_row.model,
-                system_prompt=agent_row.system_prompt or "",
+                system_prompt="\n\n".join(
+                    part for part in (agent_row.system_prompt, agent_instruction) if part
+                ),
                 name=agent_row.name,
                 api_key=resolve_api_key_or_raise_for_drop_using(
                     agent_row.model, provider_keys, dropped
                 ),
-                reasoning_effort=(agent_row.settings or {}).get("reasoning_effort"),
             )
             # Load tools for this sub-agent
             agent_tools = load_all_tools_for_agent(
@@ -138,7 +166,6 @@ def build_orchestration(
                 caller=caller,
             )
 
-            entity_config = entity.config or {}
             orchestration.add_entity(
                 entity_type="agent",
                 agent=agent,
@@ -153,6 +180,28 @@ def build_orchestration(
                 # idx_agent_runs_agent_created index sits on NULLs.
                 agent_id=str(agent_row.id),
             )
+        elif entity.entity_type == "tool":
+            # Socket: a tool the supervisor calls itself.
+            for tool in load_tools_for_supervisor(
+                orch_id,
+                entity,
+                db.session,
+                max_tool_output_length=get_setting("MAX_TOOL_OUTPUT_LENGTH"),
+                default_max_result_chars=get_setting("DEFAULT_MAX_RESULT_CHARS"),
+                caller=caller,
+            ):
+                orchestration.add_entity(
+                    entity_type="tool", tool=tool, position=entity.position or 0
+                )
+                supervisor_tools.append(tool.name)
+
+    if supervisor_tools:
+        # The engine's prompt speaks of the specialists only.
+        orchestration.orchestrator_config["additional_instructions"] = (
+            "You also have tools of your own, to use directly: "
+            f"{', '.join(supervisor_tools)}.\n\n"
+            f"{orchestrator_config.get('additional_instructions') or ''}"
+        ).strip()
 
     return orch_row, orchestration
 

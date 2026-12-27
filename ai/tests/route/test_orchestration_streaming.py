@@ -170,7 +170,7 @@ class TestPersistenceFilter:
 class TestTerminalChunkSource:
     """Terminal `chunk` event content depends on streaming flag (β)."""
 
-    def test_terminal_chunk_uses_buffer_in_streaming_mode(
+    def test_terminal_chunk_is_the_last_answer_in_streaming_mode(
         self, client, app, mock_auth, auth_headers, orch_with_agent, monkeypatch
     ):
         monkeypatch.setenv("AGENT_LLM_STREAMING_ENABLED", "true")
@@ -180,9 +180,8 @@ class TestTerminalChunkSource:
         def fake_run(input, context=None, *, history=None, on_delegate_complete=None, hooks=None):
             for d in deltas:
                 context.emit_event({"type": "content_delta", "delta": d})
-            # Last-step content differs from the buffer (intermediary prose was
-            # streamed but output.content only carries the last step). The
-            # terminal `chunk` MUST come from the buffer.
+            # Socket: what the supervisor said before a delegation was streamed
+            # as it came, but the answer is its last step alone.
             return _make_completed_output(context.execution_id, "Step2: answer.")
 
         with patch(
@@ -200,7 +199,7 @@ class TestTerminalChunkSource:
         events = _parse_sse_events(resp.get_data())
         chunk_events = [e for e in events if e.get("event") == "chunk"]
         assert len(chunk_events) == 1
-        assert chunk_events[0]["content"] == "".join(deltas)
+        assert chunk_events[0]["content"] == "Step2: answer."
 
     def test_terminal_chunk_uses_output_content_when_streaming_disabled(
         self, client, app, mock_auth, auth_headers, orch_with_agent, monkeypatch
@@ -284,7 +283,7 @@ class TestFailurePathPersistsEvents:
 class TestCompleteEventContent:
     """B1: complete.content MUST equal final_content (= buffer in streaming mode)."""
 
-    def test_complete_event_content_matches_buffer_in_streaming_mode(
+    def test_complete_event_content_is_the_last_answer_in_streaming_mode(
         self, client, app, mock_auth, auth_headers, orch_with_agent, monkeypatch
     ):
         monkeypatch.setenv("AGENT_LLM_STREAMING_ENABLED", "true")
@@ -311,13 +310,13 @@ class TestCompleteEventContent:
         events = _parse_sse_events(resp.get_data())
         complete_events = [e for e in events if e.get("event") == "complete"]
         assert len(complete_events) == 1
-        assert complete_events[0]["content"] == "ABCD"
+        assert complete_events[0]["content"] == "D-only"
 
 
 class TestRunContentPersisted:
-    """B1: persisted run.content MUST equal final_content (= buffer in streaming)."""
+    """B1: persisted run.content MUST equal final_content."""
 
-    def test_run_content_persisted_matches_buffer_in_streaming_mode(
+    def test_run_content_persisted_is_the_last_answer_in_streaming_mode(
         self, client, app, mock_auth, auth_headers, orch_with_agent, monkeypatch
     ):
         monkeypatch.setenv("AGENT_LLM_STREAMING_ENABLED", "true")
@@ -347,7 +346,7 @@ class TestRunContentPersisted:
                 {"oid": orch_with_agent},
             ).fetchone()
             assert row is not None
-            assert row[0] == "multi-step-buffered"
+            assert row[0] == "buffered"
 
 
 class TestKeepalivePreserved:

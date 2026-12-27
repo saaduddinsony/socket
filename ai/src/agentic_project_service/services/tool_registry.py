@@ -4,6 +4,8 @@
 import json
 import logging
 import re
+import uuid
+from types import SimpleNamespace
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -770,6 +772,7 @@ def load_all_tools_for_agent(
     runtime_kb_configs: list[dict] | None = None,
     *,
     caller: ToolCaller | None,
+    assignments: list | None = None,
 ) -> dict[str, ToolDefinition]:
     """Load all tools assigned to an agent: built-in + custom.
 
@@ -781,11 +784,16 @@ def load_all_tools_for_agent(
         caller: Who the run acts for, and required so no call site can forget
             it. The database and storage tools act as this caller; with None
             they refuse to run.
+        assignments: Socket: load exactly these instead of what is assigned to
+            an agent, and no knowledge bases or MCP servers
+            (:func:`load_tools_for_supervisor`).
     """
     tools: dict[str, ToolDefinition] = {}
     app = _get_flask_app()
 
-    assignments = AgentTool.query.filter_by(agent_id=agent_id).all()
+    only_given = assignments is not None
+    if not only_given:
+        assignments = AgentTool.query.filter_by(agent_id=agent_id).all()
 
     # A service-role run's database tools act as the agent's own login, which
     # must hold exactly the configured tables first. If that fails they refuse
@@ -950,6 +958,9 @@ def load_all_tools_for_agent(
                 _wrap_tool_execute_with_billing(custom_tool)
                 tools[tool_row.name] = custom_tool
 
+    if only_given:
+        return tools
+
     # 2. Knowledge search tools (auto-generated from ai.agent_knowledge_bases)
     kb_tools = build_kb_tools_for_agent(agent_id, db_session, runtime_kb_configs=runtime_kb_configs)
     tools.update(kb_tools)
@@ -963,6 +974,58 @@ def load_all_tools_for_agent(
     tools.update(mcp_tools)
 
     return tools
+
+
+# A supervisor has no login of its own in the database, and that login is what
+# limits these tools to the tables they were given. Give them to an agent.
+SUPERVISOR_REFUSED_TOOLS = frozenset({"database_query", "database_write"})
+
+
+def supervisor_tool_error(config) -> str | None:
+    """Socket: why ``config`` is not a tool a supervisor can have, or None."""
+    if not isinstance(config, dict):
+        return "a tool needs a 'config' object with 'tool_name' or 'tool_id'"
+    name, tool_id = config.get("tool_name"), config.get("tool_id")
+    if bool(name) == bool(tool_id):
+        return "a tool needs either 'tool_name' (built-in) or 'tool_id' (custom) in 'config'"
+    override = config.get("config_override")
+    if override is not None and not isinstance(override, dict):
+        return "'config_override' must be an object"
+    if override and "rules" in override:
+        # The supervisor's loop takes no tool rules, and a rule that looks set but
+        # is never read is worse than none.
+        return "a supervisor's tool takes no 'rules'; use a hook of the orchestration"
+    if name:
+        if name in SUPERVISOR_REFUSED_TOOLS:
+            return f"{name} works only for an agent; add an agent that has it"
+        if name not in _BUILTIN_DEFS:
+            return "unknown built-in tool"
+        return None
+    try:
+        tool_id = str(uuid.UUID(str(tool_id)))
+    except ValueError:
+        return "'tool_id' must be the id of a custom tool"
+    if Tool.query.filter_by(id=tool_id).first() is None:
+        return "custom tool not found"
+    return None
+
+
+def load_tools_for_supervisor(orch_id: str, entity, db_session, **options) -> list[ToolDefinition]:
+    """Socket: the tool a ``tool`` entity gives to an orchestration's supervisor."""
+    config = entity.config or {}
+    error = supervisor_tool_error(config)
+    if error:
+        logger.warning("Skipping tool entity %s of orchestration %s: %s", entity.id, orch_id, error)
+        return []
+    assignment = SimpleNamespace(
+        tool_type="custom" if config.get("tool_id") else "builtin",
+        tool_name=config.get("tool_name") or "",
+        tool_id=config.get("tool_id"),
+        config_override=config.get("config_override") or {},
+    )
+    return list(
+        load_all_tools_for_agent(orch_id, db_session, assignments=[assignment], **options).values()
+    )
 
 
 def build_mcp_tools_for_agent(

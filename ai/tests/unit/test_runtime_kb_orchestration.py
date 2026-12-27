@@ -90,7 +90,9 @@ def _install_fakes(monkeypatch, entities, agent_rows, load_tools_calls):
 
     monkeypatch.setattr(orch_service, "db", fake_db)
     monkeypatch.setattr(orch_service, "OrchestrationEntityModel", _FakeOrchestrationEntityModel)
-    monkeypatch.setattr(orch_service, "Agent", lambda **kwargs: MagicMock(name="fake-agent"))
+    monkeypatch.setattr(orch_service, "SubAgent", lambda **kwargs: MagicMock(name="fake-agent"))
+    monkeypatch.setattr(orch_service, "load_hooks_for_agent", lambda agent_id: [])
+    monkeypatch.setattr(orch_service, "load_tool_rules_for_agent", lambda agent_id: {})
     monkeypatch.setattr(
         orch_service, "resolve_api_key_or_raise_for_drop_using", lambda *a, **k: "fake-key"
     )

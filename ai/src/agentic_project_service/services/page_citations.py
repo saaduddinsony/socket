@@ -50,6 +50,9 @@ DOWNLOAD_WORKERS = 8
 CLEAR_WIN = 0.25
 # How much of a page's beginning is looked for inside a chunk.
 PAGE_HEAD_CHARS = 60
+MIN_HEAD_CHARS = 12
+# Distinctive words a statement must share with its page; a number is enough.
+MIN_EVIDENCE = 2
 
 _VIRTUAL_PAGES_SUFFIX = "-native"
 _SENTENCE_END = re.compile(r"(?<=[.!?。!?।॥])\s+|\n+")
@@ -149,7 +152,13 @@ def split_chunk(chunk_text: str, page_texts: dict[int, str]) -> dict[int, set[st
     position = 0
     for page in pages[1:]:
         head = _squash(page_texts[page])[:PAGE_HEAD_CHARS]
-        found = squashed.find(head, position) if len(head) >= 12 else -1
+        found = squashed.find(head, position + 1) if len(head) >= MIN_HEAD_CHARS else -1
+        if found < 0 and page == pages[-1]:
+            # The chunk ends inside the first lines of its last page.
+            for length in range(len(head) - 1, MIN_HEAD_CHARS - 1, -1):
+                if squashed.endswith(head[:length]):
+                    found = len(squashed) - length
+                    break
         if found < 0:
             continue
         starts[page] = position = found
@@ -210,7 +219,15 @@ def best_page(statement: str, segments: dict[int, set[str]]) -> int | None:
     best, second = ranked[0], ranked[1]
     if best[0] <= 0 or best[0] - second[0] < CLEAR_WIN * best[0]:
         return None
-    return best[1]
+    # "That is what the document says" must not land on the page with a "the".
+    proof = [w for w in segments[best[1]] & wanted if weights.get(w, 0.0) > 0 and _is_telling(w)]
+    if len(proof) >= MIN_EVIDENCE or any(c.isdigit() for word in proof for c in word):
+        return best[1]
+    return None
+
+
+def _is_telling(word: str) -> bool:
+    return len(word) >= 4 or not word.isascii() or any(c.isdigit() for c in word)
 
 
 def _uuid(value: Any) -> str | None:
