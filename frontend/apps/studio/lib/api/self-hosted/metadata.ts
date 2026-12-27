@@ -3482,10 +3482,12 @@ async function projectOfComputeToken(authToken: string): Promise<string | null> 
     auth_token: string
     signature: string | null
   }>({
-    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes WHERE auth_token IN ($1, $2)`,
+    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes
+            WHERE auth_token IN ($1, $2) ORDER BY id`,
     parameters: [hashComputeToken(authToken), authToken],
   })
   if (error) throw new Error(error.message)
+  // The first one is from the registration. A worker can have given itself more names since.
   const genuine = data?.find((row) =>
     recordIsGenuine(row.signature, 'compute-node', [row.project_ref, row.auth_token])
   )
@@ -3651,22 +3653,25 @@ export async function pullPendingComputeTasks(
   nodeId: string,
   authToken: string
 ): Promise<SocketComputeTask[]> {
-  await ensureMetadataSchema()
+  const projectRef = await projectOfComputeToken(authToken)
+  if (!projectRef) return []
   const { data } = await executeQuery<SocketComputeTask & { signature: string | null }>({
     query: `
       UPDATE _socket_metadata.compute_tasks
       SET status = 'running', started_at = NOW(), node_id = $1
       WHERE id IN (
-        SELECT t.id FROM _socket_metadata.compute_tasks t
-        JOIN _socket_metadata.compute_nodes n
-          ON n.node_id = $1 AND n.auth_token IN ($2, $3) AND n.project_ref = t.project_ref
-        WHERE (t.node_id = $1 OR t.node_id = 'any') AND t.status = 'pending'
-        ORDER BY t.id ASC
+        SELECT id FROM _socket_metadata.compute_tasks
+        WHERE project_ref = $4 AND (node_id = $1 OR node_id = 'any') AND status = 'pending'
+        ORDER BY id ASC
         LIMIT 5
+      )
+      AND EXISTS (
+        SELECT 1 FROM _socket_metadata.compute_nodes n
+        WHERE n.node_id = $1 AND n.auth_token IN ($2, $3)
       )
       RETURNING *
     `,
-    parameters: [nodeId, hashComputeToken(authToken), authToken],
+    parameters: [nodeId, hashComputeToken(authToken), authToken, projectRef],
   })
   // A worker runs what it is given, so only what this dashboard sent is given to it
   return (data ?? []).flatMap(({ signature, ...task }) =>
