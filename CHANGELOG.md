@@ -30,6 +30,24 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Stack** · **[config]** **[image]**
+
+- **Changed: the table service, image resizing and redis listen on an internal network only.**
+  They bind to names on a new network, `default-internal`, shared only with the gateway,
+  Studio, Storage and the AI service. Compose creates the network on the next
+  `docker compose up -d`; nothing in `.env` changes. If you added a service of your own that
+  calls `http://meta:8080`, `http://imgproxy:5001` or `redis:6379`, put it on
+  `default-internal` and use `meta-internal`, `imgproxy-internal` and `redis-internal`.
+
+**OpenShip** · **[image]**
+
+- **Fixed: a redeploy on OpenShip did not update a server that is on 0.10.0.** The small
+  service that OpenShip starts still showed the project helper the older token, which the
+  helper of 0.10.0 refuses. A redeploy kept everything running but left the version as it
+  was, and an update from an older version finished without the log of the service saying
+  so. It now reads the helper's own secret. Nothing to do on the server: redeploy once in
+  OpenShip after this release, or use **Settings → Updates**, which was not affected.
+
 **Project helper** · **[config]** **[image]**
 
 - **Changed: the helper that controls Docker has a secret of its own.** Studio used to

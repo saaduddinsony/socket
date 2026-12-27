@@ -27,8 +27,8 @@ services:
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong:8000
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -67,6 +67,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    networks:
+      - default
+      - internal
 
   project-worker:
     container_name: default-project-worker
@@ -85,8 +88,8 @@ services:
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_URL: http://kong:8000
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -127,16 +130,27 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+    networks:
+      - default
+      - internal
 
   redis:
     container_name: default-redis
     image: redis:7-alpine
     restart: unless-stopped
+    # Takes commands from anyone who reaches it, so it listens only on the internal network
+    # (see `networks:` at the end of this file) and to its own health check. The address
+    # matters, not only the network list: an update keeps the networks a container had.
+    command: ["redis-server", "--bind", "redis-internal", "127.0.0.1"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      internal:
+        aliases:
+          - redis-internal
 
   # =============================================================================
   # Supabase Core Services
@@ -177,7 +191,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "9"
+      KONG_CONFIG_REVISION: "10"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -185,6 +199,9 @@ services:
     # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
     entrypoint: >-
       bash -c 'eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "\nplugins:\n  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+    networks:
+      - default
+      - internal
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -196,7 +213,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -219,7 +236,7 @@ services:
       # when a domain points at this container instead of at Kong.
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
-      STUDIO_PG_META_URL: http://meta:8080
+      STUDIO_PG_META_URL: http://meta-internal:8080
       # lib/api/self-hosted/{constants,query}.ts builds the pg-meta connection
       # string (POSTGRES_*) and encrypts it with PG_META_CRYPTO_KEY for every
       # /query call (SQL Editor + Table Editor). Without these, both fall back
@@ -379,6 +396,7 @@ services:
         condition: service_healthy
     networks:
       - default
+      - internal
       - dokploy-network
     # NO ports: — reachable only via the Kong dashboard route above.
 
@@ -387,7 +405,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -718,7 +736,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -788,7 +806,7 @@ services:
       REGION: stub
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
+      IMGPROXY_URL: http://imgproxy-internal:5001
       # Vector buckets: kept in this project's own Postgres, schema storage_vectors.
       # storage-prepare makes the schema, so a failure there cannot stop Storage.
       VECTOR_ENABLED: "true"
@@ -807,7 +825,10 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.10.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.10.1}
+    networks:
+      - default
+      - internal
 
   imgproxy:
     container_name: default-imgproxy
@@ -821,11 +842,17 @@ services:
       interval: 5s
       retries: 3
     environment:
-      IMGPROXY_BIND: ":5001"
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      IMGPROXY_BIND: "imgproxy-internal:5001"
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
       IMGPROXY_USE_ETAG: "true"
       IMGPROXY_ENABLE_WEBP_DETECTION: "true"
       IMGPROXY_MAX_SRC_RESOLUTION: 16.8
+    networks:
+      default:
+      internal:
+        aliases:
+          - imgproxy-internal
 
   meta:
     container_name: default-meta
@@ -836,12 +863,24 @@ services:
         condition: service_healthy
     environment:
       PG_META_PORT: 8080
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      PG_META_HOST: meta-internal
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
       PG_META_DB_USER: supabase_admin
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://meta-internal:8080/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})\""]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    networks:
+      default:
+      internal:
+        aliases:
+          - meta-internal
 
   realtime:
     container_name: default-realtime
@@ -1189,6 +1228,10 @@ volumes:
 networks:
   default:
     name: default-network
+  # Services that answer without asking for a key (the table service, image resizing, redis)
+  # listen only here. The containers of projects with their own stack are not on it.
+  internal:
+    name: default-internal
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.
