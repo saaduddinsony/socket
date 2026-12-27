@@ -154,6 +154,9 @@ const update = (
     ],
   })
 
+/** Jobs of the backup worker that replace the data */
+const REPLACES = ['restore', 'undo', 'postgres-move', 'postgres-undo']
+
 const BRANCH = 'This is a branch. Copy the project it belongs to.'
 
 /** Why this project cannot be copied now, or null when it can. */
@@ -180,8 +183,11 @@ export async function copyProblem(project: SocketProject): Promise<string | null
   if (!backups.enabled) {
     return 'Copying needs the backups of this server, and they are not set up. Update docker-compose.yml to the current version and restart Socket.'
   }
-  if (backups.running) {
-    return 'A backup or restore of this project is running. Copy the project when it has finished.'
+  // A backup only reads, and the copy waits for it: a new project gets its first one by itself
+  // within a minute, which is easily the minute in which somebody copies it.
+  const { job } = backups
+  if (backups.running && job?.state === 'running' && REPLACES.includes(job.type)) {
+    return 'A restore of this project is running. Copy the project when it has finished.'
   }
   return null
 }

@@ -98,6 +98,7 @@ import {
   STORAGE_PREPARE_SQL,
   storageInitScript,
 } from './spec.mjs'
+import { isOutside, parseEnvFile } from './storage-move.mjs'
 import {
   checkSettingsFiles,
   hasSettings,
@@ -106,6 +107,7 @@ import {
   withSettings,
 } from './storage-settings.mjs'
 import { setAsideName, storageUpgrade } from './storage-upgrade.mjs'
+import { createTurns } from './turns.mjs'
 
 const PORT = Number(process.env.PROVISIONER_PORT || 3002)
 const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
@@ -1375,6 +1377,12 @@ function refuseWhileFilesMove(ref) {
   }
 }
 
+/** The look at the files after a restore is short, so what comes right behind it waits. */
+async function waitForSettle(ref) {
+  const settling = () => movingFiles(ref) && storageMoveOf(ref).job.kind === 'settle'
+  for (let i = 0; i < 40 && settling(); i += 1) await sleep(500)
+}
+
 async function removeMover({ mover }) {
   await docker('DELETE', `/containers/${mover}?force=true`, undefined, { allow: [404, 409] })
 }
@@ -1478,6 +1486,11 @@ function startStorageWork(move, start) {
     .finally(() => removeMover(move).catch(() => {}))
 }
 
+/** Whether a project's Storage works with an S3 bucket. Without a settings file it does not. */
+async function storesOutside(ref) {
+  return isOutside(parseEnvFile((await readStorageSettings(ref))['storage-place']))
+}
+
 /**
  * A restore puts missing files back on this server. When Storage works with an S3 bucket,
  * they go there once the restore of the project is over.
@@ -1489,8 +1502,7 @@ async function settleAfterRestore(ref) {
   try {
     let job = await inspectContainer(name)
     if (!isRestore(job) || !job.State.Running) return
-    // A project that never had settings of its own keeps its files on this server
-    if (ref !== 'default' && !hasSettings(await inspectContainer(move.storage))) return
+    if (ref !== 'default' && !(await storesOutside(ref))) return
     while (isRestore(job) && job.State.Running) {
       await sleep(3000)
       job = await inspectContainer(name)
@@ -1661,6 +1673,10 @@ async function saveStorageSettings(ref, input) {
   }
 }
 
+/** Studio waits and asks again when it reads these words, see `whenFree` in backups.ts. */
+const BACKUP_BUSY = 'A backup or restore of this project is already running.'
+const backupStarts = createTurns()
+
 /**
  * Starts the backup worker for one project, in a container of its own with that project's
  * volumes. A caller chooses what to do, for which project and with which backup: which
@@ -1668,20 +1684,26 @@ async function saveStorageSettings(ref, input) {
  */
 async function startBackupJob(input) {
   const job = checkBackupJobRequest(input)
+  // Two at once would both find no worker and then ask Docker for the same name
+  const done = backupStarts.take(job.ref)
+  if (!done) throw new HttpError(409, BACKUP_BUSY)
+  try {
+    return await launchBackupJob(input, job)
+  } finally {
+    done()
+  }
+}
+
+async function launchBackupJob(input, job) {
   const name = backupJobName(PREFIX, job.ref)
   const running = await inspectContainer(name)
-  if (running?.State?.Running) {
-    throw new HttpError(409, 'A backup or restore of this project is already running.')
-  }
+  if (running?.State?.Running) throw new HttpError(409, BACKUP_BUSY)
   // A restore and an undo replace the database under the server's list of projects
   if (job.usesDocker) {
     const updater = await inspectContainer(UPDATER)
     if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
-    // The short look at the files after a restore: an undo right behind it waits for it
-    const files = storageMoveOf(job.ref)
-    for (let i = 0; i < 40 && files.job.kind === 'settle' && files.job.state === 'running'; i += 1) {
-      await sleep(500)
-    }
+    // An undo right behind a restore waits for its look at the files
+    await waitForSettle(job.ref)
     refuseWhileFilesMove(job.ref)
   }
 
@@ -2031,7 +2053,10 @@ async function route(request) {
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
   await refuseDuringMove(ref)
   // Moving files needs the project as it is, from the first copy to the switch
-  if (method !== 'GET' && !(parts[2] === 'storage-files' && method === 'DELETE')) refuseWhileFilesMove(ref)
+  if (method !== 'GET' && !(parts[2] === 'storage-files' && method === 'DELETE')) {
+    await waitForSettle(ref)
+    refuseWhileFilesMove(ref)
+  }
   if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
     const body = await readBody(request)
     if (
