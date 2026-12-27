@@ -13,6 +13,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
+import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
@@ -1063,6 +1064,19 @@ export async function runProjectBackupsIfDue(): Promise<void> {
     if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
     await runWithProjectStack(stackOfProject(project), () => runBackupIfDue()).catch((error) =>
       console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+    )
+  }
+}
+
+/** The same for the keys of third-party auth providers of every running project with its own stack. */
+export async function refreshProjectThirdPartyKeys(): Promise<void> {
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+    await runWithProjectStack(stackOfProject(project), () => refreshThirdPartyKeys()).catch(
+      (error) =>
+        console.error(`Could not refresh the provider keys of project ${project.ref}:`, error)
     )
   }
 }
