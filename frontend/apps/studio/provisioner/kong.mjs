@@ -180,6 +180,22 @@ function serviceKeyOnly(ref) {
             - p_${ref}_admin`
 }
 
+/**
+ * A read copy's own address. It answers what the project's Data API answers, with the same
+ * keys, and says where writes go instead of passing on one that can only fail.
+ */
+function readsOnly(target) {
+  return `      - name: pre-function
+        config:
+          access:
+            - |
+              local method = kong.request.get_method()
+              local path = kong.request.get_path()
+              if method == 'GET' or method == 'HEAD' or method == 'OPTIONS' then return end
+              if method == 'POST' and string.find(path, '/rest/v1/rpc/', 1, true) then return end
+              return kong.response.exit(405, { code = 'read_copy', message = 'This is a read copy. It answers reads only: send this request to ${target} instead.' })`
+}
+
 /** The cross-origin setting the default routes were started with. */
 export function readCorsOrigin(baseYaml) {
   const match = /^\s+origins:\s*\n\s+-\s*['"]?([^'"\n]+)['"]?\s*$/m.exec(baseYaml)
@@ -190,11 +206,12 @@ export function readCorsOrigin(baseYaml) {
  * @param {string} baseYaml  the gateway's configuration as it was started
  * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[]}[]} projects
  * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
+ * @param {{ref: string, of: string}[]} [copies]  read copies and the project each is a copy of
  */
-export function mergeKongConfig(baseYaml, projects, defaults = {}) {
+export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
   const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
   const defaultLegacy = defaults.legacy !== false
-  if (!projects.length && !defaultKeys.length && defaultLegacy) return baseYaml
+  if (!projects.length && !copies.length && !defaultKeys.length && defaultLegacy) return baseYaml
   const origin = readCorsOrigin(baseYaml)
   const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
@@ -301,6 +318,34 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}) {
     )
   }
 
+  // A copy is another address for reads of the same project: same keys, same groups
+  const publicId = (ref) => table.find((entry) => entry.ref === ref)?.aliases[0] ?? ref
+  const copiesOf = (ref) => copies.filter((copy) => copy.of === ref).map((copy) => assertProjectRef(copy.ref))
+  for (const { ref: copy, of } of copies) {
+    assertProjectRef(copy)
+    if (seen.has(copy)) throw new Error(`${copy} is listed twice`)
+    if (of !== 'default' && !seen.has(assertProjectRef(of))) throw new Error(`There is no project ${of} for the copy ${copy}`)
+    seen.add(copy)
+    const { rest } = projectNames(copy)
+    const group = (kind) => (of === 'default' ? kind : `p_${of}_${kind}`)
+    const plugins = (groups) => [
+      readsOnly(of === 'default' ? '/rest/v1' : `/projects/${publicId(of)}/rest/v1`),
+      cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range', 'Content-Profile']),
+      `      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+${groups.map((kind) => `            - ${group(kind)}`).join('\n')}`,
+    ]
+    services.push(
+      service(copy, [], 'rest-root', `http://${rest}:3000`, '/rest/v1/?$', plugins(['admin'])),
+      service(copy, [], 'rest', `http://${rest}:3000`, '/rest/v1', plugins(['admin', 'anon']))
+    )
+  }
+
   let merged = baseYaml
 
   // The key table of the last plugin. A gateway file from before that plugin has no
@@ -319,8 +364,9 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}) {
         service: read('service'),
         legacy: defaultLegacy,
         keys: defaultKeys,
+        aliases: copiesOf('default'),
       },
-      ...table,
+      ...table.map((entry) => ({ ...entry, aliases: [...entry.aliases, ...copiesOf(entry.ref)] })),
     ]
     merged = `${merged.slice(0, begin)}${KEYS_BEGIN}\n${keyTable(indent, entries)}\n${indent}${merged.slice(end)}`
   } else if (defaultKeys.length || !defaultLegacy || table.some((entry) => entry.keys.length || !entry.legacy)) {

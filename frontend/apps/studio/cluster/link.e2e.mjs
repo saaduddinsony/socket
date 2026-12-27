@@ -111,6 +111,8 @@ function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects) {
     log: (line) => lines.push(line),
     signal: controller.signal,
     projects,
+    // Several agents run in this one process, so each takes a free port
+    feedPort: 0,
   }).catch((error) => lines.push(`stopped: ${error.message}`))
   const stop = async () => {
     controller.abort()

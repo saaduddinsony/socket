@@ -22,8 +22,8 @@ import {
 } from './backups'
 import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
-import { removeProjectBackups, runBackupIfDue } from './backups'
 import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
+import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { prepareDefaultProject, prepareReadOnlyAccessInBackground } from './read-only-access'
 import {
@@ -798,12 +798,16 @@ const keysAskedAt = new Map<string, number>()
  * The secrets of a project as its own containers run with them. This is how a row that cannot
  * be read is made good again, whatever happened to the database or to the key.
  */
-async function secretsOfContainers(ref: string): Promise<Record<ProjectSecret, string> | null> {
+async function secretsOfContainers(
+  ref: string,
+  server: string | null
+): Promise<Record<ProjectSecret, string> | null> {
   if (!provisionerConfigured()) return null
   const asked = keysAskedAt.get(ref)
   if (asked && Date.now() - asked < 30_000) return null
   keysAskedAt.set(ref, Date.now())
-  const found = await callProvisioner<{ secrets: Record<string, string> | null }>(
+  const found = await stackHelper<{ secrets: Record<string, string> | null }>(
+    { ref, server_id: server },
     'GET',
     `/projects/${ref}/secrets`
   ).catch(() => null)
@@ -843,7 +847,7 @@ async function openProjectRow(
     return { project, readable: true }
   }
 
-  const secrets = await secretsOfContainers(row.ref)
+  const secrets = await secretsOfContainers(row.ref, remoteServerOf(row))
   if (!secrets) return { project, readable: false }
   await executeQuery({
     query: `
@@ -1204,7 +1208,7 @@ async function stackHelper<T = any>(
  * The relay that stands in on this server for a project on a joined server, so that the
  * gateway, this dashboard and backups reach it under the project's usual names.
  */
-async function ensureRelay(ref: string, serverId: string) {
+export async function ensureRelay(ref: string, serverId: string) {
   const control = clusterControlToken()
   if (!control) throw new ClusterError(503, 'The service that links servers is not running.')
   await callProvisioner('POST', '/relays', { ref, serverId, token: relayToken(control, serverId, ref) })
@@ -1455,6 +1459,12 @@ async function syncGateway(projects: SocketProject[]) {
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
       })),
+    // Read copies answer under an address of their own, with the keys of their project
+    copies: (await copiesForGateway()).filter(
+      (copy) =>
+        copy.of === 'default' ||
+        projects.some((project) => project.ref === copy.of && !project.removed_at)
+    ),
   })
 }
 
@@ -1586,6 +1596,9 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
   await setProjectStatus(ref, running ? 'RESTORING' : 'PAUSING')
   try {
     await stackHelper(project!, 'POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
+    await setCopiesRunning(ref, running).catch((error) =>
+      console.error(`The read copies of project ${ref} were not reached:`, error)
+    )
     await setProjectStatus(ref, running ? 'ACTIVE_HEALTHY' : 'INACTIVE')
   } catch (error) {
     await setProjectStatus(ref, 'UNKNOWN')
@@ -1673,6 +1686,10 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   const project = await getSocketProjectByRef(ref)
 
   if (hasOwnStack(project)) {
+    // Its read copies first: they hold nothing that its own data does not
+    await removeCopiesOf(ref).catch((error) =>
+      console.error(`The read copies of project ${ref} are removed later:`, error)
+    )
     // The containers go now. The data stays for 7 days, so a mistake can be undone.
     await stackHelper(project!, 'DELETE', `/projects/${ref}`)
     // Its stand-in on this server has nothing to forward to any more

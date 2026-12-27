@@ -161,11 +161,10 @@ COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-comp
 # named volume mounted here then inherits that ownership on first mount (a fresh
 # volume would otherwise be root-owned → EACCES / 500 on the first save).
 # The same goes for the backups and the Auth settings.
-RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config
+RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/service-config /app/cluster-data /app/cluster-token
 
 # The pooler keeps its certificate here, in a volume of its own (same ownership rule as above).
 RUN mkdir -p /var/lib/socket-pooler && chown nextjs:nodejs /var/lib/socket-pooler
-RUN mkdir -p /app/snippets /app/backups /app/auth-config /app/cluster-data /app/cluster-token
 
 RUN chown -R nextjs:nodejs /app
 USER nextjs

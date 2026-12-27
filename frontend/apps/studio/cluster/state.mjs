@@ -13,6 +13,19 @@ import { deriveKey, formatJoinToken, newServerId, SERVER_ID } from './link.mjs'
 
 export const JOIN_MINUTES = 30
 export const MAX_SERVERS = 50
+const COPY_ID = /^copy[a-z]{16}$/
+const PROJECT_REF = /^[a-z][a-z0-9]{3,39}$/
+/** What may be kept about a read copy, and nothing else. */
+const COPY_FIELDS = {
+  ref: (value) => PROJECT_REF.test(value),
+  server: (value) => value === 'main' || SERVER_ID.test(value),
+  // Whether its data goes over the link: not for a copy next to its database
+  feed: (value) => typeof value === 'boolean',
+  createdAt: (value) => Number.isFinite(Date.parse(value)),
+  copiedAt: (value) => value === null || Number.isFinite(Date.parse(value)),
+  // Why it no longer follows, or null
+  lost: (value) => value === null || (typeof value === 'string' && value.length <= 300),
+}
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,59}$/u
 
 export class StateError extends Error {
@@ -77,6 +90,18 @@ export class ClusterState {
     } else {
       this.master = crypto.randomBytes(32)
       fs.writeFileSync(this.masterFile, this.master.toString('hex') + '\n', { mode: 0o600, flag: 'wx' })
+    }
+
+    /** Read copies of databases, and servers a removed one still has to be deleted on. */
+    this.copiesFile = path.join(dir, 'copies.json')
+    /** @type {Map<string, any>} */
+    this.copies = new Map()
+    /** @type {{id: string, server: string}[]} */
+    this.leftovers = []
+    if (fs.existsSync(this.copiesFile)) {
+      const saved = JSON.parse(fs.readFileSync(this.copiesFile, 'utf8'))
+      for (const copy of saved.copies || []) if (COPY_ID.test(copy.id)) this.copies.set(copy.id, copy)
+      this.leftovers = (saved.leftovers || []).filter((item) => COPY_ID.test(item?.id))
     }
 
     /** @type {Map<string, any>} */
@@ -173,9 +198,63 @@ export class ClusterState {
 
   remove(id) {
     const server = this.get(id)
+    if (this.listCopies().some((copy) => copy.server === server.id))
+      throw new StateError(409, `${server.name} holds a read copy. Remove the copy first.`)
     this.servers.delete(server.id)
     this.save()
+    // Nobody can be asked to delete them any more
+    if (this.leftovers.some((item) => item.server === server.id)) {
+      this.leftovers = this.leftovers.filter((item) => item.server !== server.id)
+      this.saveCopies()
+    }
     return server
+  }
+
+  // ---- Read copies. The list is here and not in the database: SQL cannot change where a
+  // database is copied to, and restoring a database does not bring back an old list.
+
+  saveCopies() {
+    const temporary = `${this.copiesFile}.${process.pid}.tmp`
+    fs.writeFileSync(
+      temporary,
+      JSON.stringify({ version: 1, copies: [...this.copies.values()], leftovers: this.leftovers }, null, 2) + '\n',
+      { mode: 0o600 }
+    )
+    fs.renameSync(temporary, this.copiesFile)
+  }
+
+  listCopies() {
+    return [...this.copies.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  }
+
+  /** Adds a copy or changes what is kept about one. */
+  putCopy(id, changes) {
+    if (!COPY_ID.test(String(id))) throw new StateError(400, 'Not a copy')
+    const known = this.copies.get(id)
+    const copy = known ? { ...known } : { id, copiedAt: null, lost: null, createdAt: new Date(this.now()).toISOString() }
+    for (const [field, valid] of Object.entries(COPY_FIELDS)) {
+      if (changes[field] !== undefined) {
+        if (!valid(changes[field])) throw new StateError(400, `Not a valid ${field} for a copy`)
+        // What a copy is a copy of, and where it is, never changes
+        if (known && ['ref', 'server', 'feed'].includes(field) && known[field] !== changes[field])
+          throw new StateError(409, `The ${field} of a copy cannot be changed`)
+        copy[field] = changes[field]
+      } else if (copy[field] === undefined) throw new StateError(400, `A copy needs ${field}`)
+    }
+    if (copy.server !== 'main') this.get(copy.server)
+    this.copies.set(id, copy)
+    this.saveCopies()
+    return copy
+  }
+
+  /** Forgets a copy. `leftover` says that its containers could not be deleted yet. */
+  removeCopy(id, { leftover = false } = {}) {
+    const copy = this.copies.get(id)
+    this.copies.delete(id)
+    if (copy && leftover && copy.server !== 'main') this.leftovers.push({ id, server: copy.server })
+    else this.leftovers = this.leftovers.filter((item) => item.id !== id)
+    this.saveCopies()
+    return copy ?? null
   }
 
   /** The key a server may join with, or null when no unused, unexpired token is out. */

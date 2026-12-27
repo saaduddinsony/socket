@@ -8,6 +8,8 @@
 import http from 'node:http'
 import net from 'node:net'
 
+import { demux } from '../provisioner/docker.mjs'
+import { FEED_HOST } from './feeds.mjs'
 import { TUNNEL_ROLES, tunnelTarget } from './roles.mjs'
 
 export const PROJECT_NETWORK = 'socket-projects'
@@ -16,6 +18,9 @@ const REF = /^[a-z][a-z0-9]{3,39}$/
 const ROLES = Object.keys(TUNNEL_ROLES)
 /** In the order they start. */
 const ORDER = ['db', 'auth', 'rest', 'storage']
+/** What a read copy is made of. */
+const COPY_ROLES = ['db', 'rest']
+export const COPY_LABEL = 'socket.copy-of'
 const AUTH_ENV_FILE = '50-studio.env'
 
 /** Image repositories a project's containers may come from. */
@@ -105,13 +110,16 @@ function onlyKeys(value, allowed, what) {
  */
 export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
   const ref = assertRef(plan?.ref)
-  onlyKeys(plan, ['ref', 'containers', 'initFiles'], 'The plan')
+  onlyKeys(plan, ['ref', 'containers', 'initFiles', 'copyOf'], 'The plan')
+  // A read copy of another project's database: a database that follows, and a Data API
+  const copyOf = plan.copyOf === undefined || plan.copyOf === null ? null : assertRef(plan.copyOf)
   if (!Array.isArray(plan.containers) || plan.containers.length === 0)
     throw new PlanError('The plan has no containers')
   const seen = new Set()
   const containers = plan.containers.map((container) => {
     const role = container?.role
     if (!ROLES.includes(role) || seen.has(role)) throw new PlanError('Unknown or repeated service')
+    if (copyOf && !COPY_ROLES.includes(role)) throw new PlanError('A read copy has no such service')
     seen.add(role)
     const body = container.body || {}
     // A field this server does not know is refused, not passed over: it may be one that
@@ -136,7 +144,11 @@ export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
         Cmd: strings(body.Cmd, 'Cmd'),
         Entrypoint: strings(body.Entrypoint, 'Entrypoint'),
         Healthcheck: assertHealthcheck(body.Healthcheck),
-        Labels: { 'socket.project': ref, 'socket.role': role },
+        Labels: {
+          'socket.project': ref,
+          'socket.role': role,
+          ...(copyOf ? { [COPY_LABEL]: copyOf } : {}),
+        },
         HostConfig: {
           RestartPolicy: { Name: 'unless-stopped' },
           NetworkMode: PROJECT_NETWORK,
@@ -163,7 +175,7 @@ export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
       throw new PlanError('The start scripts are not valid')
     initFiles = Buffer.from(plan.initFiles, 'base64')
   }
-  return { ref, containers, initFiles }
+  return { ref, copyOf, containers, initFiles }
 }
 
 /** One regular file as a tar archive. */
@@ -264,7 +276,11 @@ export function createProjects({
     }
     const me = await inspectContainer(self)
     if (me && !me.NetworkSettings?.Networks?.[PROJECT_NETWORK]) {
-      await docker('POST', `/networks/${PROJECT_NETWORK}/connect`, { Container: me.Id }, { allow: [403, 409] })
+      await docker('POST', `/networks/${PROJECT_NETWORK}/connect`, {
+        Container: me.Id,
+        // The name read copies on this server ask for their data
+        EndpointConfig: { Aliases: [FEED_HOST] },
+      }, { allow: [403, 409] })
     }
     networkReady = true
   }
@@ -330,7 +346,7 @@ export function createProjects({
   }
 
   async function create(accepted) {
-    const { ref, containers, initFiles } = accepted
+    const { ref, copyOf, containers, initFiles } = accepted
     const job = { state: 'running', step: 'Preparing' }
     jobs.set(ref, job)
     const createdVolumes = []
@@ -352,7 +368,9 @@ export function createProjects({
           await putArchive(socketPath, name, '/docker-entrypoint-initdb.d', initFiles)
         }
         await docker('POST', `/containers/${name}/start`)
-        await waitHealthy(name, role === 'db' ? 300 : 150)
+        // A read copy fetches the whole database first, which takes as long as it takes. Its
+        // state is read from the databases themselves, and a failed try starts over by itself.
+        if (!copyOf) await waitHealthy(name, role === 'db' ? 300 : 150)
       }
       job.state = 'done'
       job.step = 'Ready'
@@ -371,8 +389,15 @@ export function createProjects({
 
   async function status(ref) {
     const containers = {}
+    let copyOf = null
+    let image = null
     for (const role of ORDER) {
       const info = await inspectContainer(containerName(ref, role))
+      if (role === 'db' && info) {
+        copyOf = info.Config?.Labels?.[COPY_LABEL] ?? null
+        image = info.Config?.Image ?? null
+      }
+      if (copyOf && !COPY_ROLES.includes(role)) continue
       containers[role] = info
         ? {
             state: info.State.Status,
@@ -381,18 +406,63 @@ export function createProjects({
           }
         : null
     }
-    return { ref, containers, volumes: await projectVolumes(ref), job: jobs.get(ref) ?? null }
+    return {
+      ref,
+      copyOf,
+      image,
+      containers,
+      volumes: await projectVolumes(ref),
+      job: jobs.get(ref) ?? null,
+      ...(copyOf ? { lastLine: await lastLine(containerName(ref, 'db')) } : {}),
+    }
+  }
+
+  /** The last thing a container said: why a read copy cannot start is only there. */
+  async function lastLine(name) {
+    const { status, body } = await dockerRaw('GET', `/containers/${name}/logs?stdout=true&stderr=true&tail=3`)
+    if (status >= 300) return null
+    return demux(body).trim().split('\n').at(-1)?.slice(0, 300) || null
+  }
+
+  async function rolesOf(ref) {
+    const info = await inspectContainer(containerName(ref, 'db'))
+    return info?.Config?.Labels?.[COPY_LABEL] ? COPY_ROLES : ORDER
+  }
+
+  /**
+   * The keys a project's containers run with, for the main server when its own record of them
+   * cannot be read. It made and sent them, so this tells it nothing it was not to know.
+   */
+  async function secrets(ref) {
+    const read = async (role) => {
+      const info = await inspectContainer(containerName(ref, role))
+      return new Map(
+        (info?.Config?.Env ?? []).map((line) => {
+          const at = line.indexOf('=')
+          return [line.slice(0, at), line.slice(at + 1)]
+        })
+      )
+    }
+    const [db, storage] = [await read('db'), await read('storage')]
+    const found = {
+      jwtSecret: storage.get('AUTH_JWT_SECRET') || storage.get('PGRST_JWT_SECRET'),
+      anonKey: storage.get('ANON_KEY'),
+      serviceKey: storage.get('SERVICE_KEY'),
+      dbPassword: db.get('POSTGRES_PASSWORD'),
+    }
+    return { ref, secrets: Object.values(found).every(Boolean) ? found : null }
   }
 
   async function setRunning(ref, running) {
     if (running) await ensureNetwork()
-    for (const role of running ? ORDER : [...ORDER].reverse()) {
+    const roles = await rolesOf(ref)
+    for (const role of running ? roles : [...roles].reverse()) {
       const name = containerName(ref, role)
       const answer = await docker('POST', `/containers/${name}/${running ? 'start' : 'stop'}`, undefined, {
         allow: [304, 404],
       })
       if (answer.status === 404) throw new PlanError(`Project ${ref} has no ${role} container`, 404)
-      if (running) await waitHealthy(name, role === 'db' ? 300 : 150)
+      if (running && roles === ORDER) await waitHealthy(name, role === 'db' ? 300 : 150)
     }
   }
 
@@ -423,7 +493,7 @@ export function createProjects({
         throw new PlanError(
           limit === 0
             ? 'This server takes no projects (SOCKET_MAX_PROJECTS=0 on its socket-node container).'
-            : `This server is set to hold at most ${limit} projects and has ${existing.length + beingCreated}. Delete a project there, or start its socket-node container with a higher SOCKET_MAX_PROJECTS.`,
+            : `This server is set to hold at most ${limit} projects and read copies and has ${existing.length + beingCreated}. Delete a project or a read copy there, or start its socket-node container with a higher SOCKET_MAX_PROJECTS.`,
           409
         )
       }
@@ -442,6 +512,12 @@ export function createProjects({
     if (parts.length === 3 && method === 'POST' && (parts[2] === 'start' || parts[2] === 'stop')) {
       await setRunning(ref, parts[2] === 'start')
       return [200, { ref, running: parts[2] === 'start' }]
+    }
+    if (parts.length === 3 && method === 'GET' && parts[2] === 'secrets') return [200, await secrets(ref)]
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'reload') {
+      // The Data API reads the tables of its database again. A copy's cannot be told by SQL.
+      await docker('POST', `/containers/${containerName(ref, 'rest')}/kill?signal=SIGUSR1`)
+      return [200, { ref, reloaded: true }]
     }
     if (parts.length === 3 && method === 'POST' && parts[2] === 'auth-config') {
       // The Auth service watches this folder and takes the settings up by itself

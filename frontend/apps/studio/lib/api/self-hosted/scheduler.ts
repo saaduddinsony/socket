@@ -1,4 +1,5 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { syncCopies } from './copies'
 import {
   prepareReadOnlyAccessOfProjects,
   runProjectBackupsIfDue,
@@ -67,6 +68,7 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
+    syncCopies().catch((error) => console.error('Could not look after the read copies:', error))
     syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
   }, TICK)
   shared.__socketScheduler.unref()

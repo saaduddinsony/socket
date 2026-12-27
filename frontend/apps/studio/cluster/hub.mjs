@@ -14,6 +14,7 @@ import http from 'node:http'
 import path from 'node:path'
 import net from 'node:net'
 
+import { keepFeed } from './feeds.mjs'
 import {
   JOIN_PREFIX,
   join2,
@@ -100,8 +101,12 @@ function sameToken(given, expected) {
   return a.length === b.length && crypto.timingSafeEqual(a, b)
 }
 
+/** The database of a project as this server reaches it: itself, or the stand-in for it. */
+const projectDatabase = (ref) => ({ host: `socket-${ref}-db`, port: 5432 })
+
 export function createHub({
   state,
+  database = projectDatabase,
   version = process.env.SOCKET_VERSION || '',
   pollMs = POLL_MS,
   log = (message) => console.log(`${new Date().toISOString()} ${message}`),
@@ -117,8 +122,39 @@ export function createHub({
     if (!entry) return
     live.delete(id)
     clearInterval(entry.timer)
+    stopFeeds(entry)
     entry.session.destroy()
     entry.socket.destroy()
+  }
+
+  function stopFeeds(entry) {
+    for (const feed of entry.feeds.values()) feed.stop()
+    entry.feeds.clear()
+  }
+
+  /**
+   * Every read copy on a connected server has a connection waiting there, and no other
+   * copy does. The first project's database holds Socket's own records, so it is never
+   * sent to another server, whatever is asked for here.
+   */
+  function syncFeeds(id) {
+    const entry = live.get(id)
+    if (!entry) return
+    const wanted = new Map(
+      state
+        .listCopies()
+        .filter((copy) => copy.server === id && copy.feed && !copy.lost && copy.ref !== 'default')
+        .map((copy) => [copy.id, copy])
+    )
+    for (const [copy, feed] of entry.feeds) {
+      if (wanted.has(copy)) continue
+      feed.stop()
+      entry.feeds.delete(copy)
+    }
+    for (const [copy, { ref }] of wanted) {
+      if (entry.feeds.has(copy)) continue
+      entry.feeds.set(copy, keepFeed({ session: entry.session, copy, ref, target: database, log }))
+    }
   }
 
   async function poll(id) {
@@ -223,6 +259,7 @@ export function createHub({
       since: new Date().toISOString(),
       failures: 0,
       timer: null,
+      feeds: new Map(),
     }
     live.set(id, entry)
     entry.timer = setInterval(() => poll(id), pollMs)
@@ -230,12 +267,14 @@ export function createHub({
       if (live.get(id) !== entry) return
       live.delete(id)
       clearInterval(entry.timer)
+      stopFeeds(entry)
       state.save()
       log(`${id} lost its link`)
     }
     socket.on('close', gone)
     session.on('close', gone)
     void poll(id)
+    syncFeeds(id)
     log(`${id} linked`)
   }
 
@@ -304,7 +343,25 @@ export function createHub({
     }
   }
 
-  async function control(method, parts, body) {
+  /** The list of read copies. Studio makes and removes them; this service keeps their data flowing. */
+  function controlCopies(method, parts, body, query) {
+    if (parts.length === 1 && method === 'GET')
+      return [200, { copies: state.listCopies(), leftovers: state.leftovers }]
+    if (parts.length === 2 && method === 'POST') {
+      const copy = state.putCopy(parts[1], body || {})
+      if (copy.server !== 'main') syncFeeds(copy.server)
+      return [200, copy]
+    }
+    if (parts.length === 2 && method === 'DELETE') {
+      const copy = state.removeCopy(parts[1], { leftover: query?.get('leftover') === 'true' })
+      if (copy && copy.server !== 'main') syncFeeds(copy.server)
+      return [200, { id: parts[1], removed: !!copy }]
+    }
+    throw new StateError(404, 'Not found')
+  }
+
+  async function control(method, parts, body, query) {
+    if (parts[0] === 'copies') return controlCopies(method, parts, body, query)
     if (parts[0] !== 'servers') throw new StateError(404, 'Not found')
     if (parts.length === 1) {
       if (method === 'GET')
@@ -326,7 +383,7 @@ export function createHub({
         return [200, { id, removed: true }]
       }
     }
-    if (parts[2] === 'projects') return forwardProjects(id, method, parts.slice(2), body)
+    if (parts[2] === 'projects') return forwardProjects(id, method, parts.slice(2), body, query)
     if (parts.length === 3 && parts[2] === 'token' && method === 'POST') {
       const { server, token, expiresAt } = state.renew(id)
       drop(id)
@@ -341,12 +398,12 @@ export function createHub({
    * Project requests go to the joined server as they are. It checks every one itself
    * (projects.mjs): this service is not what keeps a joined server safe.
    */
-  async function forwardProjects(id, method, parts, body) {
+  async function forwardProjects(id, method, parts, body, query) {
     state.get(id)
     const entry = live.get(id)
     if (!entry) throw new StateError(503, 'That server is not connected right now')
     try {
-      const answer = await linkRequest(entry.session, method, `/${parts.join('/')}`, body, {
+      const answer = await linkRequest(entry.session, method, `/${parts.join('/')}${query?.size ? `?${query}` : ''}`, body, {
         // Starting a database can take minutes
         timeoutMs: 300000,
         maxBytes: 1024 * 1024,
@@ -454,7 +511,12 @@ export function createHub({
       try {
         const url = new URL(request.url, 'http://cluster')
         const body = ['POST', 'PATCH'].includes(request.method) ? await readJson(request) : undefined
-        const [status, answer] = await control(request.method, url.pathname.split('/').filter(Boolean), body)
+        const [status, answer] = await control(
+          request.method,
+          url.pathname.split('/').filter(Boolean),
+          body,
+          url.searchParams
+        )
         json(response, status, answer)
       } catch (error) {
         const message = error.message

@@ -161,13 +161,22 @@ export function plainStream(socket) {
   return stream
 }
 
+/**
+ * How much may be on its way at once, per connection and for the whole link. HTTP/2 starts
+ * with 64 KB, which over a distance of 200 ms is 300 KB a second, whatever the line can do.
+ */
+const STREAM_WINDOW = 4 * 1024 * 1024
+const LINK_WINDOW = 16 * 1024 * 1024
+
 /** Main server side: an HTTP/2 client on a secured link. */
 export function requestsOver(socket) {
   const session = http2.connect('http://joined-server', {
     createConnection: () => plainStream(socket),
     // Room for the connections to projects that share this link
     maxSessionMemory: 64,
+    settings: { initialWindowSize: STREAM_WINDOW },
   })
+  session.once('connect', () => session.setLocalWindowSize(LINK_WINDOW))
   session.on('error', () => {})
   return session
 }
@@ -210,6 +219,7 @@ export function linkRequest(session, method, path, body, { timeoutMs = 8000, max
 }
 
 const TUNNEL_PATH = '/tunnel/'
+const FEED_PATH = '/feeds/'
 
 /** Pipes two streams into each other and ends both when either ends. */
 export function join2(a, b) {
@@ -275,8 +285,12 @@ export function linkPing(session, timeoutMs = 5000) {
  * Joined server side: answers the main server's requests on a secured link.
  * `handler({method, path, body})` returns [status, body]. Only JSON, only small bodies.
  */
-export function serveOver(socket, handler, { maxBytes = 65536, tunnel } = {}) {
-  const server = http2.createServer({ maxSessionMemory: tunnel ? 64 : 4 })
+export function serveOver(socket, handler, { maxBytes = 65536, tunnel, feed } = {}) {
+  const server = http2.createServer({
+    maxSessionMemory: tunnel ? 64 : 4,
+    ...(tunnel ? { settings: { initialWindowSize: STREAM_WINDOW } } : {}),
+  })
+  if (tunnel) server.on('session', (session) => session.setLocalWindowSize(LINK_WINDOW))
   server.on('stream', (stream, headers) => {
     if (tunnel && headers[':method'] === 'POST' && String(headers[':path']).startsWith(TUNNEL_PATH)) {
       stream.on('error', () => {})
@@ -292,6 +306,17 @@ export function serveOver(socket, handler, { maxBytes = 65536, tunnel } = {}) {
           stream.respond({ ':status': error.status || 502, 'content-type': 'application/json' })
           stream.end(JSON.stringify({ error: error.message }))
         })
+      return
+    }
+    // A stream kept waiting for a read copy on this server, see feeds.mjs
+    if (feed && headers[':method'] === 'POST' && String(headers[':path']).startsWith(FEED_PATH)) {
+      stream.on('error', () => {})
+      try {
+        feed(String(headers[':path']).slice(FEED_PATH.length), stream)
+      } catch (error) {
+        stream.respond({ ':status': error.status || 400 })
+        stream.end()
+      }
       return
     }
     const chunks = []

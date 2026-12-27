@@ -1,8 +1,10 @@
 // The agent on a joined server.
 //
 // It dials out to the main server, proves who it is, and then answers a short fixed list
-// of requests: report this machine's health, and move to another Socket version. It never
-// runs text it is sent as a command, and it opens no port.
+// of requests: report this machine's health, move to another Socket version, and run the
+// containers of projects and read copies (projects.mjs checks each one). It never runs text
+// it is sent as a command, and it publishes no port. Read copies on this server reach it on
+// the project network, see feeds.mjs.
 //
 //   node apps/studio/cluster/node.mjs                      run (joins first if it has not)
 //   node apps/studio/cluster/node.mjs replace <name> <image>   the update helper, see replace.mjs
@@ -14,6 +16,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { createFeeds, FEED_PORT } from './feeds.mjs'
 import { createHostReader } from './host.mjs'
 import {
   JOIN_PREFIX,
@@ -118,7 +121,7 @@ export async function join({ hub, token, dataDir }) {
 }
 
 /** Serves the main server's requests on one link, until the link ends. */
-export function serve(socket, { readHost, update, projects }) {
+export function serve(socket, { readHost, update, projects, feeds }) {
   return new Promise((resolve) => {
     let lastRequest = Date.now()
     const watchdog = setInterval(() => {
@@ -131,7 +134,7 @@ export function serve(socket, { readHost, update, projects }) {
       // Projects: every request is checked in projects.mjs before Docker hears of it
       if (projects && requestPath.startsWith('/projects')) return projects.handle(method, requestPath, body)
       return [404, { error: 'Not found' }]
-    }, projects ? { maxBytes: 4 * 1024 * 1024, tunnel: projects.connect } : undefined)
+    }, projects ? { maxBytes: 4 * 1024 * 1024, tunnel: projects.connect, feed: feeds?.offer } : undefined)
     socket.on('close', () => {
       clearInterval(watchdog)
       resolve()
@@ -146,6 +149,7 @@ export async function runAgent({
   log = (message) => console.log(`${new Date().toISOString()} ${message}`),
   signal,
   projects: givenProjects,
+  feedPort = Number(process.env.SOCKET_FEED_PORT || FEED_PORT),
 } = {}) {
   const { docker, dockerRaw, inspectContainer } = await import('../provisioner/docker.mjs')
   const version = process.env.SOCKET_VERSION || ''
@@ -162,6 +166,10 @@ export async function runAgent({
 
   const self = process.env.SOCKET_NODE_CONTAINER || os.hostname()
   const projects = givenProjects ?? createProjects({ docker, dockerRaw, inspectContainer, self, log })
+  // Read copies on this server ask here for their data
+  const feeds = createFeeds({ log })
+  feeds.listen(feedPort)
+  signal?.addEventListener('abort', () => feeds.close(), { once: true })
 
   let identity = readIdentity(dataDir)
   const token = joinToken ? parseJoinToken(joinToken) : null
@@ -190,7 +198,7 @@ export async function runAgent({
       log(`linked to ${new URL(hub).host}`)
       signal?.addEventListener('abort', () => socket.destroy(), { once: true })
       refusals = 0
-      await serve(socket, { readHost, update, projects })
+      await serve(socket, { readHost, update, projects, feeds })
       log('the link closed, connecting again')
     } catch (error) {
       refusals = error.stage === 'key' ? refusals + 1 : 0
