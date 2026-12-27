@@ -18,6 +18,7 @@ import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
 import { failAbandonedCopies } from './project-copy'
 import { hasOwnStack, stackOfProject } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
+import { syncPipelines } from './pipelines/manager'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -62,6 +63,11 @@ export function startScheduler() {
   }
   protectRecords()
 
+  const runPipelines = () =>
+    syncPipelines().catch((error) => console.error('Could not look after the pipelines:', error))
+  // Right away too: pipelines go on where they were when Studio starts again
+  runPipelines()
+
   let ticks = 0
   shared.__socketScheduler = setInterval(() => {
     if (ticks++ % KEYS_EVERY === 0) {
@@ -73,6 +79,7 @@ export function startScheduler() {
       )
     }
     loadSignedOut()
+    runPipelines()
     protectRecords()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()

@@ -6,6 +6,7 @@ import type { z } from 'zod'
 import { ensureMetadataSchema } from './metadata'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { databaseMark } from './server-keys'
 import { PgMetaDatabaseError } from './types'
 import {
   cellsSchema,

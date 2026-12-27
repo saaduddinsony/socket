@@ -2055,6 +2055,11 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   }
   if (project) await emitProjectEvent('project.deleted', project, 'REMOVED')
   await removeProjectEndpoints(ref)
+  // Loaded here, because that file needs this one
+  const { deleteRowsOf } = await import('./pipelines/store')
+  await deleteRowsOf(ref).catch((cause) =>
+    console.error('Could not delete the pipelines of project', ref, cause)
+  )
 
   return true
 }

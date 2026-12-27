@@ -57,6 +57,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           key: 'publications',
           url: getDatabaseURL('publications'),
         },
+        { name: 'Pipelines', key: 'pipelines', url: getDatabaseURL('pipelines') },
         { name: 'Cron Jobs', key: 'cron', url: getDatabaseURL('cron') },
         { name: 'Queues', key: 'queues', url: getDatabaseURL('queues') },
         {

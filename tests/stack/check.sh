@@ -349,6 +349,47 @@ done
   fail "the project's gateway requests are filed under the default project"
 echo "table, user and key separation work"
 
+step "Send changes to another database with a pipeline"
+pipelines=/api/platform/projects/$ref/pipelines
+# The other database is the default project's own: this stack has no second Postgres
+pipeline_body() {
+  python3 -c 'import json,sys; print(json.dumps({"kind": "postgres", "name": "Check", "max_wal_mb": 256, "tables": [{"schema": "public", "name": "notes"}], "config": {"host": sys.argv[1], "database": "postgres", "user": "postgres", "password": sys.argv[2], "schema": "pipeline_check", "ssl": "disable"}}))' \
+    "$1" "$(env_value POSTGRES_PASSWORD)"
+}
+sent_note() {
+  body_of "$(studio POST /api/platform/pg-meta/default/query '{"query":"select string_agg(body, chr(44)) as body from pipeline_check.notes"}')" |
+    json "d[0]['body'] if isinstance(d, list) else ''"
+}
+wait_for_note() {
+  local attempt
+  for attempt in $(seq 45); do
+    [ "$(sent_note)" = "$1" ] && return 0
+    sleep 2
+  done
+  fail "the pipeline did not bring \"$1\": $(body_of "$(studio GET "$pipelines")")"
+}
+answer=$(studio POST "$pipelines" "$(pipeline_body 127.0.0.1)")
+[ "$(status_of "$answer")" = 400 ] || fail "a pipeline to the server itself answered $(status_of "$answer")"
+if [ "$(env_value SOCKET_PIPELINES_PRIVATE_ADDRESSES)" = on ]; then
+  # From an earlier run of this check: a pipeline leaves tables of another one alone
+  studio POST /api/platform/pg-meta/default/query '{"query":"drop schema if exists pipeline_check cascade"}' >/dev/null
+  answer=$(studio POST "$pipelines" "$(pipeline_body default-db)")
+  [ "$(status_of "$answer")" = 200 ] || fail "creating a pipeline answered $(status_of "$answer"): $(body_of "$answer")"
+  grep -qF "$(env_value POSTGRES_PASSWORD)" <<<"$answer" && fail "the answer holds the password of the destination"
+  pipeline=$(body_of "$answer" | json "d['id']")
+  wait_for_note "before the backup"
+  sql "update public.notes set body = 'changed'" >/dev/null
+  wait_for_note "changed"
+  sql "update public.notes set body = 'before the backup'" >/dev/null
+  wait_for_note "before the backup"
+  echo "rows are copied, and a change arrives"
+else
+  answer=$(studio POST "$pipelines" "$(pipeline_body default-db)")
+  [ "$(status_of "$answer")" = 400 ] || fail "a pipeline to a private address answered $(status_of "$answer")"
+  pipeline=
+  echo "private addresses are refused; set SOCKET_PIPELINES_PRIVATE_ADDRESSES=on to check a whole pipeline"
+fi
+
 step "Services that ask for no key are out of reach of the project's database"
 "$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
@@ -619,6 +660,19 @@ body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" 
 answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":\"$ref\"}")
 [ "$(status_of "$answer")" = 200 ] || fail "turning it off answered $(status_of "$answer"): $(body_of "$answer")"
 echo "the project went back to $moment: the row of that second is there, the later table is gone"
+
+if [ -n "$pipeline" ]; then
+  step "The pipeline sees that its database was restored, and starts over"
+  for attempt in $(seq 60); do
+    state=$(body_of "$(studio GET "$pipelines")" | json "d[0]['state']")
+    [ "$state" = ended ] && break
+    [ "$attempt" -lt 60 ] || fail "the pipeline is $state after the restore"
+    sleep 2
+  done
+  [ "$(status_of "$(studio POST "$pipelines/$pipeline/start-over")")" = 200 ] || fail "starting over failed"
+  wait_for_note "before the backup"
+  echo "it stopped, said so, and copied the restored rows"
+fi
 
 step "Back up and restore the default project"
 known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")

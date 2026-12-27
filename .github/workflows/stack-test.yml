@@ -56,6 +56,8 @@ jobs:
           python3 gen-keys.py >/dev/null
           # The image built above, which no registry has
           printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
+          # The check sends changes to another database on this same machine
+          sed -i 's/^SOCKET_PIPELINES_PRIVATE_ADDRESSES=.*/SOCKET_PIPELINES_PRIVATE_ADDRESSES=on/' .env
 
       - name: Pull every other image for this machine
         run: |
