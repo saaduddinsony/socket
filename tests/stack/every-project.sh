@@ -275,4 +275,12 @@ else
   echo "this project runs Postgres 15, and the page says what to do"
 fi
 
+step "Deleting the project takes its settings along"
+ok DELETE "/api/platform/projects/$ref" >/dev/null
+for attempt in $(seq 30); do
+  docker ps -aq --filter "name=socket-$internal" | grep -q . || break
+  [ "$attempt" -lt 30 ] || fail "containers of the deleted project are left"
+  sleep 2
+done
+
 step "Everything passed on $(uname -m)"

@@ -55,3 +55,4 @@ contract "The first project keeps to the contract" "$base" "$(env_value ANON_KEY
 keys=$(studio GET "/api/platform/projects/$ref/connection")
 contract "So does a project of its own" "$base/projects/$ref" \
   "$(json "d.get('anon_key') or d['anonKey']" <<<"$keys")" "$(json "d['service_role_key']" <<<"$keys")"
+studio DELETE "/api/platform/projects/$ref" >/dev/null
