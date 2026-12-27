@@ -181,8 +181,14 @@ echo "300 KB uploaded and read back unchanged"
 
 step "Vectors and analytics tables, with the project's own key only"
 storage_json() { # method, path below /storage/v1, optional JSON. Prints the body, fails on an error.
-  local answer
-  answer=$(project "$1" "/storage/v1$2" ${3:+-H 'Content-Type: application/json' -d "$3"})
+  local answer attempt
+  # A restore starts Storage again, often at another address in the network. Each worker of
+  # the gateway looks addresses up every 10 seconds, so one can still ask at the old one.
+  for attempt in $(seq 10); do
+    answer=$(project "$1" "/storage/v1$2" ${3:+-H 'Content-Type: application/json' -d "$3"})
+    [ "$(status_of "$answer")" = 502 ] || break
+    sleep 2
+  done
   case $(status_of "$answer") in 2*) body_of "$answer" ;; *) fail "$1 $2 answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
 }
 nearest_vectors() {
