@@ -709,7 +709,17 @@ function syncGateway(projects, defaults) {
   return result
 }
 
+/** The log collector, and the project IDs it has to know to file a gateway request rightly. */
+let logCollector = null
+let logAliases = []
+
+function tellLogCollector() {
+  if (logCollector?.connected) logCollector.send({ aliases: logAliases }, () => {})
+}
+
 async function applyGateway(projects, defaults = {}) {
+  logAliases = projects.flatMap(({ ref, aliases }) => (aliases ?? []).map((alias) => [alias, ref]))
+  tellLogCollector()
   const first = projects[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
   const plain = !first && !defaultKeys.length && defaults.legacy !== false
@@ -1190,8 +1200,10 @@ export function startLogCollector() {
   const start = () => {
     const child = fork(new URL('./log-collector.mjs', import.meta.url), {
       execArgv: ['--max-old-space-size=96'],
-      stdio: 'inherit',
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     })
+    logCollector = child
+    tellLogCollector()
     child.on('exit', () => setTimeout(start, 10_000))
   }
   start()

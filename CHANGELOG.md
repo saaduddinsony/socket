@@ -55,6 +55,8 @@ untested; the pins are validated together.
   addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
 - **Fixed: links in the emails of a project with its own stack** led to the default project, and
   such a project sent the email texts of the default project instead of its own.
+- **Fixed: requests to a project under the ID you see** were filed under the default project in
+  Logs. They now show in the logs of their own project.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
 - **Fixed: restoring the default project from the dashboard** failed at its last step, and a

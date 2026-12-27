@@ -40,6 +40,8 @@ const lastSeen = new Map()
 let waiting = []
 let dropped = 0
 let known = null
+/** The IDs people see, and the references they lead to. The project helper sends them. */
+let aliases = new Map()
 const secrets = new Set()
 
 function storeRequest(method, path, body, contentType) {
@@ -150,7 +152,7 @@ function follow(id, name, identity) {
       previousLevel,
       service: identity.service,
       project: identity.project,
-      options: { known, hidePersonal: HIDE_PERSONAL },
+      options: { known, hidePersonal: HIDE_PERSONAL, aliases },
     })
     if (!record) return
     previousLevel = record.level
@@ -215,6 +217,9 @@ export async function runCollector() {
     console.log('Log collector: no log store is set (SOCKET_LOGS_URL), nothing to do')
     return
   }
+  process.on('message', (message) => {
+    if (Array.isArray(message?.aliases)) aliases = new Map(message.aliases)
+  })
   for (;;) {
     try {
       await readPositions()

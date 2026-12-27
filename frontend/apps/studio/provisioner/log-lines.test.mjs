@@ -259,6 +259,15 @@ describe('which containers are followed', () => {
     )
     expect(projectFromPath('/rest/v1/todos')).toBeUndefined()
   })
+
+  it('finds the project under the ID people see', () => {
+    const aliases = new Map([['my-shop', 'abcdefghijklmnopqrst']])
+    expect(projectFromPath('/projects/my-shop/rest/v1/todos', aliases)).toBe('abcdefghijklmnopqrst')
+    expect(projectFromPath('/projects/someone-else/rest/v1/todos', aliases)).toBeUndefined()
+    const line =
+      '172.20.0.1 - - [27/Dec/2026:04:38:03 +0000] "GET /projects/my-shop/rest/v1/todos HTTP/1.1" 200 52 "-" "curl"'
+    expect(record(line, { options: { aliases } }).project).toBe('abcdefghijklmnopqrst')
+  })
 })
 
 describe('sinceAfter', () => {

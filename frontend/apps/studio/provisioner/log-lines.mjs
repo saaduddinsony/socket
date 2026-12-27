@@ -152,10 +152,16 @@ export function isDashboardNoise(method, path, status) {
   return method === 'GET' && status < 400 && DASHBOARD_NOISE.test(path)
 }
 
-/** The project a gateway request belongs to, read from its address. */
-export function projectFromPath(path) {
-  const match = /^\/projects\/([a-z]{20})\//.exec(path || '')
-  return match ? match[1] : undefined
+/**
+ * The project a gateway request belongs to, read from its address. A project also answers under
+ * the ID people see, so `aliases` leads from those to the reference its logs are kept under.
+ * @param {string} path
+ * @param {Map<string, string>} [aliases]
+ */
+export function projectFromPath(path, aliases) {
+  const id = /^\/projects\/([a-z0-9-]+)\//.exec(path || '')?.[1]
+  if (!id) return undefined
+  return aliases?.get(id) ?? (/^[a-z]{20}$/.test(id) ? id : undefined)
 }
 
 const pathOnly = (address) => {
@@ -218,7 +224,7 @@ function messageFromJson(object, fields) {
  * @param {string} input.time       RFC 3339 time from Docker
  * @param {'stdout' | 'stderr'} input.stream
  * @param {string} [input.previousLevel]  level of the line before, for lines that continue it
- * @param {{known?: RegExp | null, hidePersonal?: boolean}} [input.options]
+ * @param {{known?: RegExp | null, hidePersonal?: boolean, aliases?: Map<string, string>}} [input.options]
  * @returns {Record<string, string> | null}  null for a line that is not kept
  */
 export function buildRecord({ line, service, project, time, stream, previousLevel, options }) {
@@ -256,7 +262,7 @@ export function buildRecord({ line, service, project, time, stream, previousLeve
       if (agent && agent !== '-') fields.user_agent = agent
       level = levelForStatus(Number(status))
       message = `${method} ${address} ${status}`
-      if (service === 'kong') recordProject = projectFromPath(path) ?? project
+      if (service === 'kong') recordProject = projectFromPath(path, options?.aliases) ?? project
     } else {
       level = levelFromText(raw)
       // A line that starts with white space continues the one before (a query, a stack trace)
