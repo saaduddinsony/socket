@@ -1385,7 +1385,7 @@ final class Compiler
         if ($from !== []) {
             $sql .= ' from '.implode(', ', $from);
         }
-        $where = array_filter([$query['where'] === null ? null : $this->condition($query['where'], $scope), $locked]);
+        $where = array_filter([$query['where'] === null ? null : $this->condition($query['where'], $scope), $locked], fn ($test) => $test !== null && $test !== '');
         if ($where !== []) {
             $sql .= ($from === [] ? ' from dual' : '').' where '.implode(' and ', $where);
         }
