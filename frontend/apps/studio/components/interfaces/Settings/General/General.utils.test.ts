@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { summarizeProjectAccess } from './General.utils'
+import { projectIdChange, summarizeProjectAccess } from './General.utils'
 
 const roles = {
   org_scoped_roles: [
@@ -194,5 +194,36 @@ describe('summarizeProjectAccess', () => {
       'alpha-id',
     ])
     expect(summary.hiddenMembersCount).toBe(1)
+  })
+})
+
+describe('projectIdChange', () => {
+  it('is nothing while the ID is the one the project has', () => {
+    expect(projectIdChange({ from: 'shop', to: 'shop' })).toBeNull()
+    expect(projectIdChange({ from: 'shop', to: '' })).toBeNull()
+  })
+
+  it('names the new API address of a project whose address carries its ID', () => {
+    expect(
+      projectIdChange({
+        from: 'shop',
+        to: 'store',
+        restUrl: 'https://api.example.com/projects/shop/rest/v1/',
+      })
+    ).toEqual({
+      from: 'shop',
+      to: 'store',
+      apiUrl: 'https://api.example.com/projects/store',
+    })
+  })
+
+  it('leaves the API address out for the default project', () => {
+    expect(
+      projectIdChange({
+        from: 'default',
+        to: 'shop',
+        restUrl: 'https://api.example.com/rest/v1/',
+      })
+    ).toEqual({ from: 'default', to: 'shop' })
   })
 })

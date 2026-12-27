@@ -611,6 +611,9 @@ const RunsPage: NextPageWithLayout = () => {
 
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
+    // A link from an agent's page names the agent to open.
+    const linkedAgentId = new URLSearchParams(window.location.search).get("agent");
+    if (linkedAgentId) return linkedAgentId;
     try {
       const stored = localStorage.getItem(`runs-page:${ref}`);
       if (stored) return JSON.parse(stored).agentId || null;
@@ -647,6 +650,7 @@ const RunsPage: NextPageWithLayout = () => {
   // Orchestration support
   const [selectedType, setSelectedType] = useState<"agent" | "orchestration">(() => {
     if (typeof window === "undefined") return "agent";
+    if (new URLSearchParams(window.location.search).get("agent")) return "agent";
     try {
       const stored = localStorage.getItem(`runs-page:${ref}`);
       if (stored) {
@@ -1722,7 +1726,7 @@ const RunsPage: NextPageWithLayout = () => {
             type="button"
             onClick={() => { setSelectedType("agent"); setSelectedOrchId(null); setSelectedSessionId(null); setMessages([]); }}
             className={cn(
-              "flex-1 text-xs py-1.5 rounded-md border transition-colors",
+              "flex-1 text-xs py-1.5 rounded-full border transition-colors",
               selectedType === "agent"
                 ? "bg-brand-200 border-brand-400 text-brand-600"
                 : "bg-surface-200 border-default text-foreground-muted hover:text-foreground"
@@ -1734,7 +1738,7 @@ const RunsPage: NextPageWithLayout = () => {
             type="button"
             onClick={() => { setSelectedType("orchestration"); setSelectedAgentId(null); setSelectedSessionId(null); setMessages([]); }}
             className={cn(
-              "flex-1 text-xs py-1.5 rounded-md border transition-colors",
+              "flex-1 text-xs py-1.5 rounded-full border transition-colors",
               selectedType === "orchestration"
                 ? "bg-brand-200 border-brand-400 text-brand-600"
                 : "bg-surface-200 border-default text-foreground-muted hover:text-foreground"
@@ -1819,6 +1823,12 @@ const RunsPage: NextPageWithLayout = () => {
             <span className="text-foreground-muted">Model:</span>{" "}
             <span className="text-foreground">{selectedAgent.model || "—"}</span>
           </div>
+          <Link
+            href={`/project/${ref}/agents/${selectedAgent.id}`}
+            className="inline-block text-foreground underline decoration-foreground-muted/50 underline-offset-4 hover:decoration-foreground"
+          >
+            Open agent settings
+          </Link>
           {selectedAgent.system_prompt != null && selectedAgent.system_prompt !== "" && (
             <div>
               <span className="text-foreground-muted block mb-1">System prompt:</span>
@@ -1835,7 +1845,7 @@ const RunsPage: NextPageWithLayout = () => {
         <button
           onClick={handleNewConversation}
           disabled={!(selectedType === "agent" ? selectedAgentId : selectedOrchId)}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md text-sm font-medium
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full text-sm font-medium
             bg-transparent hover:bg-brand-200
             text-brand-600 hover:text-brand-600
             disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent

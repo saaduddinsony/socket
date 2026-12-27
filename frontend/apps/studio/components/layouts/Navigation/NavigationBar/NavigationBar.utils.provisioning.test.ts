@@ -7,11 +7,8 @@ const linksOf = (status: string) =>
     .map((route) => route.link)
     .filter((link): link is string => typeof link === 'string')
 
-// The group also carries an external docs link and an infrastructure route,
-// neither of which the project's status moves; only Project Settings does.
 const settingsLinksOf = (status: string) =>
   generateSettingsRoutes('abc', { status } as any)
-    .filter((route) => route.key === 'settings')
     .map((route) => route.link)
     .filter((link): link is string => typeof link === 'string')
 
@@ -42,7 +39,7 @@ describe('settings routes while the project is not active', () => {
 
   it('point at the settings pages once ACTIVE_HEALTHY', () => {
     expect(
-      settingsLinksOf('ACTIVE_HEALTHY').some((link) => link.startsWith('/project/abc/settings'))
+      settingsLinksOf('ACTIVE_HEALTHY').every((link) => link.startsWith('/project/abc/'))
     ).toBe(true)
   })
 })

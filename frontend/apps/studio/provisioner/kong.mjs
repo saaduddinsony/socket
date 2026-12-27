@@ -1,7 +1,7 @@
 // Adds the routes and keys of project stacks to the gateway's configuration.
 // Pure functions: the text goes in, the text comes out.
 
-import { assertProjectRef, projectNames } from './spec.mjs'
+import { assertProjectAlias, assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
   'Accept',
@@ -99,16 +99,45 @@ function fileHeaders() {
               kong.response.set_header('X-Content-Type-Options', 'nosniff')`
 }
 
-function service(ref, name, url, path, plugins) {
+/**
+ * The plugin that slows password guessing, as the default Auth route has it in the
+ * gateway's own configuration. Empty when that configuration is older.
+ */
+export function readSignInGuard(baseYaml) {
+  const match = /^ *# socket-signin-guard:start\n([\s\S]*?)\n *# socket-signin-guard:end$/m.exec(
+    baseYaml
+  )
+  return match ? match[1] : ''
+}
+
+function service(ref, aliases, name, url, path, plugins) {
+  // The project's own ID first, then the IDs people gave it: all lead to the same service.
+  // A path that ends in a dollar sign is a pattern and must be quoted.
+  const paths = [ref, ...aliases]
+    .map((id) => `/projects/${id}${path}`)
+    .map((full) => `          - ${path.endsWith('$') ? quote(full) : full}`)
+    .join('\n')
   return `  - name: p-${ref}-${name}
     url: ${url}
     routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
-          - /projects/${ref}${path}
+${paths}
     plugins:
 ${plugins.join('\n')}`
+}
+
+/** Lets only the service key of the project through. */
+function serviceKeyOnly(ref) {
+  return `      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - p_${ref}_admin`
 }
 
 /** The cross-origin setting the default routes were started with. */
@@ -119,11 +148,12 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[]}[]} projects
  */
 export function mergeKongConfig(baseYaml, projects) {
   if (!projects.length) return baseYaml
   const origin = readCorsOrigin(baseYaml)
+  const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
   const acls = []
   const services = []
@@ -133,6 +163,11 @@ export function mergeKongConfig(baseYaml, projects) {
     const ref = assertProjectRef(project.ref)
     if (seen.has(ref)) throw new Error(`Project ${ref} is listed twice`)
     seen.add(ref)
+    const aliases = [...new Set(project.aliases ?? [])].map(assertProjectAlias)
+    for (const alias of aliases) {
+      if (seen.has(alias)) throw new Error(`The project ID ${alias} is listed twice`)
+      seen.add(alias)
+    }
     const names = projectNames(ref)
     consumers.push(
       `  - username: p_${ref}_anon\n    keyauth_credentials:\n      - key: ${assertKey('anonKey', project.anonKey)}`,
@@ -150,19 +185,44 @@ export function mergeKongConfig(baseYaml, projects) {
     const authCors = cors(origin, REST_HEADERS, ['Content-Length', 'Content-Range'])
     services.push(
       // Links in emails and sign-in with other providers arrive without an API key
-      service(ref, 'auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [
+      service(ref, aliases, 'auth-verify', `http://${names.auth}:9999/verify`, '/auth/v1/verify', [
         authCors,
       ]),
-      service(ref, 'auth-callback', `http://${names.auth}:9999/callback`, '/auth/v1/callback', [
-        authCors,
+      service(
+        ref,
+        aliases,
+        'auth-callback',
+        `http://${names.auth}:9999/callback`,
+        '/auth/v1/callback',
+        [authCors]
+      ),
+      service(
+        ref,
+        aliases,
+        'auth-authorize',
+        `http://${names.auth}:9999/authorize`,
+        '/auth/v1/authorize',
+        [authCors]
+      ),
+      service(
+        ref,
+        aliases,
+        'auth',
+        `http://${names.auth}:9999`,
+        '/auth/v1',
+        [authCors, keyAuth(ref), signInGuard].filter(Boolean)
+      ),
+      // The list of every table, column and function: for the service key only
+      service(ref, aliases, 'rest-root', `http://${names.rest}:3000`, '/rest/v1/?$', [
+        restCors,
+        serviceKeyOnly(ref),
       ]),
-      service(ref, 'auth-authorize', `http://${names.auth}:9999/authorize`, '/auth/v1/authorize', [
-        authCors,
+      service(ref, aliases, 'rest', `http://${names.rest}:3000`, '/rest/v1', [
+        restCors,
+        keyAuth(ref),
       ]),
-      service(ref, 'auth', `http://${names.auth}:9999`, '/auth/v1', [authCors, keyAuth(ref)]),
-      service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // Storage checks the token itself, as it does for the default project
-      service(ref, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
+      service(ref, aliases, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),
         fileHeaders(),
       ])
@@ -177,7 +237,8 @@ export function mergeKongConfig(baseYaml, projects) {
   ]) {
     const pattern = new RegExp(`^${key}:[ \\t]*$`, 'm')
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
-    merged = merged.replace(pattern, `${key}:\n${items.join('\n')}`)
+    // A function, so that a dollar sign in the new text is not read as a replacement pattern
+    merged = merged.replace(pattern, () => `${key}:\n${items.join('\n')}`)
   }
   return merged
 }

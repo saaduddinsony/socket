@@ -33,7 +33,7 @@ const MigrationsPage: NextPageWithLayout = () => {
           <div className="flex items-center gap-2">
             <Button asChild type="default" size="tiny">
               <Link href={`/project/${projectRef}/database/import-export`}>
-                Import & Export / Migrations
+                Import & Export
               </Link>
             </Button>
           </div>

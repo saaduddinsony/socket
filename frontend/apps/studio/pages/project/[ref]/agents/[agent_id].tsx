@@ -5,6 +5,7 @@ import Link from "next/link";
 import { agentsApi, AgentStats, hasAiAuth } from "@/lib/ai-api";
 import { useProjectSupabaseClient, Agent } from "@/hooks/ai/useProjectSupabaseClient";
 import {
+  Button,
   Tabs_Shadcn_ as Tabs,
   TabsList_Shadcn_ as TabsList,
   TabsTrigger_Shadcn_ as TabsTrigger,
@@ -90,7 +91,10 @@ const AgentDetailPage: NextPageWithLayout = () => {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </Link>
-          <h1 className="text-2xl font-semibold text-foreground">{agent.name}</h1>
+          <h1 className="heading-title">{agent.name}</h1>
+          <Button asChild type="default" className="ml-auto">
+            <Link href={`/project/${ref}/runs?agent=${agent.id}`}>Test in Runs</Link>
+          </Button>
         </div>
 
         {/* Tabs */}

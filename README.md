@@ -23,7 +23,8 @@
   <a href="#quickstart">Quickstart</a> •
   <a href="#multi-tenancy">Multi-Tenancy</a> •
   <a href="#design-system">Design System</a> •
-  <a href="#security">Security</a>
+  <a href="#security">Security</a> •
+  <a href="#credits">Credits</a>
 </p>
 
 ---
@@ -135,6 +136,33 @@ Log in using the `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in your `.env`.
 - **Coolify**: Deploy using the [templates/coolify.yaml](templates/coolify.yaml) template.
 
 Point your domain at the **`kong`** service on port **8000**, not at `studio`. Kong serves the dashboard and all APIs (`/rest/v1`, `/auth/v1`, `/storage/v1`, `/mcp`) on one domain. Studio shows the sign-in page for the dashboard.
+
+---
+
+### 🚢 Option D: Deploy on OpenShip
+[OpenShip](https://github.com/oblien/openship) starts containers itself instead of running Docker Compose, so it gets a file of its own: [deploy/openship/docker-compose.yml](deploy/openship/docker-compose.yml), which `openship.json` in this repository selects for you. It starts one small service that sets Socket up as the ordinary install in `/opt/socket` on the server and passes requests on to it. This needs a Socket release newer than 0.9.2.
+
+1. **Once on the OpenShip server**, allow services to use Docker. Socket needs this to create a stack per project and to update itself:
+   ```bash
+   echo 'OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true' >> ~/.openship/compose/.env
+   openship up
+   ```
+   **Read this before you turn it on.** The setting is not limited to Socket. It applies to the whole OpenShip server: from then on every project on it, and so every person who is allowed to deploy there, can mount any folder of the server into a container, and the Docker socket as well. Whoever can do that controls the server and can read the data of every other app on it, Socket's database and keys included. Turn it on only on a server where you trust everyone who can deploy. A server that runs only Socket, or only your own apps, is fine. Do not turn it on where clients or outside people deploy their own projects; give Socket a server of its own instead, or install it with Option A next to OpenShip.
+2. In OpenShip choose **New Project → Repositories**, pick this repository (or your fork) and deploy. No variables are required: Socket makes its own keys on the first deploy.
+3. Open the **socket** service, make it public and give it your domain. It listens on port **8000** and serves the dashboard and all APIs.
+
+The first deploy downloads the services and takes a few minutes; the address shows "Socket is starting" until it is done. The dashboard user and password are printed once in the log of the `socket` service and kept in `/opt/socket/.env`. To choose them yourself, set `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in the project's variables before the first deploy.
+
+| Variable (all optional) | Meaning |
+| --- | --- |
+| `SOCKET_PUBLIC_URL` | The address people reach Socket at, such as `https://api.example.com` |
+| `SOCKET_STUDIO_VERSION` | A version such as `1.2.3` keeps the server on that release. Empty follows the newest release |
+| `SOCKET_INSTALL_DIR` | The folder on the server that holds the install. Default `/opt/socket` |
+| any setting of `.env.example` | For example `SMTP_HOST` or `OPENAI_API_KEY`. Applied on every deploy |
+
+**What a redeploy does.** It starts the small service again, which finds the install as it was. The database, uploaded files, keys and settings belong to the install in `/opt/socket` and its Docker volumes, not to the OpenShip project, so a redeploy, a restart, or deleting and re-creating the project in OpenShip removes none of them. A redeploy after a new Socket release updates the install the same way **Settings → Updates** does: backup first, and back to the version before if the new one does not start. Keys are written once and never changed afterwards, also when a variable in OpenShip says otherwise.
+
+Deleting the project in OpenShip leaves Socket running. To stop it, run `docker compose stop` in `/opt/socket` on the server.
 
 ---
 
@@ -314,7 +342,17 @@ docker compose up -d
 
 ---
 
+## Credits
+
+Socket stands on the work of two open-source projects, and we are grateful to both.
+
+- **[Supabase](https://github.com/supabase/supabase)** built the foundation: the dashboard that Socket's dashboard descends from, and the Auth, Storage, Realtime and database services that Socket runs. Socket speaks the same API so that the Supabase client libraries work with it.
+- **[Powabase](https://github.com/powabase-ai/powabase)** turned that into a self-hosted stack with an AI service for agents and knowledge bases. Socket started as a copy of Powabase's Apache 2.0 stack and dashboard, and still runs Powabase's AI service.
+
+Thanks also to PostgreSQL, PostgREST, Kong, Redis and imgproxy, which Socket runs unchanged.
+
+Socket is an independent project. It is not affiliated with or endorsed by Supabase or Powabase. The exact notices are in [NOTICE](NOTICE) and [frontend/apps/studio/NOTICE](frontend/apps/studio/NOTICE).
+
 ## License
 
-This project is licensed under the Apache 2.0 License.
-Built on the open-source Supabase and Powabase data planes.
+Socket is licensed under the [Apache License 2.0](LICENSE). The code it took from Supabase and Powabase stays under the same licence, with their copyright notices kept.
