@@ -79,7 +79,7 @@ async function describeSchema(): Promise<string> {
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
       WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition
         AND n.nspname NOT LIKE 'pg\\_%'
-        AND n.nspname NOT IN ('information_schema', '_socket_metadata', '_realtime', 'supabase_migrations',
+        AND n.nspname NOT IN ('information_schema', 'ai', '_socket_metadata', '_realtime', 'supabase_migrations',
                               'vault', 'pgsodium', 'extensions', 'graphql', 'net', 'supabase_functions')
       GROUP BY n.nspname, c.relname
       ORDER BY (n.nspname = 'public') DESC, n.nspname IN ('auth', 'storage', 'realtime'), n.nspname, c.relname
