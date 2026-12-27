@@ -30,6 +30,11 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Data pipelines** · **[image]**
+
+- **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
+  or that stopped and has to start over. The reason stays on the Pipelines page.
+
 **Postgres 17** · **[config]** · **[image]**
 
 - **New: new servers and new projects start with Postgres 17.** The version of a new project can
