@@ -33,8 +33,17 @@ const issue = {
 
 const settings = (row: Record<string, unknown>) =>
   executeQuery.mockImplementation(async ({ query }: { query: string }) => ({
-    data: /SELECT webhook_url/.test(query)
-      ? [{ webhook_url: null, webhook_headers: {}, email_to: null, ...row }]
+    data: /SELECT target/.test(query)
+      ? [
+          {
+            target: JSON.stringify({
+              webhook_url: null,
+              webhook_headers: {},
+              email_to: null,
+              ...row,
+            }),
+          },
+        ]
       : [],
     error: null,
   }))

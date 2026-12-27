@@ -258,6 +258,9 @@ describe('which containers are followed', () => {
       'abcdefghijklmnopqrst'
     )
     expect(projectFromPath('/rest/v1/todos')).toBeUndefined()
+    const aliases = new Map([['my-shop', 'abcdefghijklmnopqrst']])
+    expect(projectFromPath('/projects/my-shop/rest/v1/todos', aliases)).toBe('abcdefghijklmnopqrst')
+    expect(projectFromPath('/projects/someone-else/rest/v1/todos', aliases)).toBeUndefined()
   })
 })
 
