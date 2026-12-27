@@ -142,6 +142,7 @@ describe('project refs', () => {
       'socket-acmeshop-db-data',
       'socket-acmeshop-db-config',
       'socket-acmeshop-storage-data',
+      'socket-acmeshop-storage-config',
     ])
   })
 })
@@ -213,7 +214,10 @@ describe('buildProjectContainers', () => {
     expect(env(storage).POSTGREST_URL).toBe('http://socket-acmeshop-rest:3000')
     expect(env(storage).AUTH_JWT_SECRET).toBe(secrets.jwtSecret)
     expect(env(storage).ENABLE_IMAGE_TRANSFORMATION).toBe('false')
-    expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
+    expect(storage.body.HostConfig.Binds).toEqual([
+      'socket-acmeshop-storage-data:/var/lib/storage',
+      'socket-acmeshop-storage-config:/etc/socket-config:ro',
+    ])
   })
 
   it("keeps vector buckets in the project's own database", () => {
@@ -250,6 +254,7 @@ describe('buildProjectContainers', () => {
     expect(storage.body.HostConfig.Binds).toEqual([
       'socket-acmeshop-storage-data:/var/lib/storage',
       'default_default_storage-catalog:/opt/socket:ro',
+      'socket-acmeshop-storage-config:/etc/socket-config:ro',
     ])
     expect(storage.body.Cmd).toEqual(cmd)
   })

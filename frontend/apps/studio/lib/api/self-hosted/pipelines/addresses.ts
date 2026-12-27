@@ -1,4 +1,4 @@
-// Which addresses a pipeline may connect to.
+// Which addresses a pipeline may connect to, and a project's files in an outside S3 bucket.
 //
 // Studio runs inside the server's own network, next to services that ask for no login.
 // A destination is typed in by a person, so without this check anybody who may make a
@@ -84,7 +84,7 @@ export function addressProblem(raw: string, rules: AddressRules = {}): string | 
   if (never.check(address, family)) return 'This address belongs to the server itself'
   if (privateNetworks.check(address, family)) {
     if (!(rules.privateAllowed ?? privateAddressesAllowed())) {
-      return 'This address is inside a private network. Set SOCKET_PIPELINES_PRIVATE_ADDRESSES=on for Studio if pipelines may reach it'
+      return 'This address is inside a private network. Set SOCKET_PIPELINES_PRIVATE_ADDRESSES=on for Studio to allow it'
     }
     if (rules.refuseOwnNetworks && ownNetworks().check(address, family)) {
       return "This address is on Socket's own network, where its services are"

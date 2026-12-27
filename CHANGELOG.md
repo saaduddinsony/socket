@@ -5,7 +5,7 @@
 > `docker compose pull` is enough. Release tooling does not write here — the
 > commit-derived record lives in `CHANGELOG-RELEASES.md`.
 
-All notable changes to the Powabase OSS self-hosted stack.
+All notable changes to the Socket self-hosted stack.
 
 Changes are grouped by component rather than by change type, and only changes
 that affect a self-hosted deployment are listed here.
@@ -51,6 +51,50 @@ untested; the pins are validated together.
 - A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
 - The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
 
+**Data pipelines** · **[image]**
+
+- **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
+  or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
+  the same changes again and again, because the destination refuses one row, counts too.
+
+**Every project gets what the first one has** · **[image]**
+
+- **New: storage settings for every project.** The upload size limit, the S3 access key, the key
+  for signed links and "Where files are kept" (an outside S3 bucket) worked on the first project
+  only. Each project now has its own. A project that has none keeps running as it does; saving
+  the first setting starts its Storage service again, which takes a few seconds. Each project
+  needs a bucket of its own.
+- **New: Realtime limits for every project** that has Realtime switched on.
+- Projects on a joined server get the storage settings once Socket on that server is updated
+  too. An outside bucket and Realtime are not available there yet, and the pages say so.
+- For projects other than the first, the address of an outside S3 service must be public. For
+  one inside your private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`.
+- **New: live MySQL tables work** (Database, MySQL connections), in every project on Postgres 17.
+  On Postgres 15 the page says so and offers a one-time copy. The connection to MySQL is not
+  encrypted, so use it inside a private network or for data that may travel openly.
+- **New: Custom Reports are saved**, in Socket's own database, and their charts show requests and
+  traffic of the last 7 days. They could not be saved before.
+- **New: stop a query or close a session** under Observability, Database connections, which also
+  shows what holds a waiting query up.
+- **New: Authentication, Audit log** lists sign-ins, sign-ups and account changes, with search.
+- **Fixed: the S3 address** shown under Storage, S3 left out the project for every project but
+  the first.
+- **Fixed: copying a project** waits for a backup that is running. It could refuse or fail when the
+  automatic backup started in the same moment.
+- **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
+- **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
+**Saved queries belong to a project** · **[image]**
+
+- **Changed: every project has its own saved queries and folders** in the SQL Editor. A branch
+  works with the queries of its project.
+- **Queries from before** move to the first project by themselves on a server that has no other
+  project. On a server with several, nothing says where a query belongs, so they stay where they
+  are, and the owners of the server get a note in the SQL Editor to put them into a project. No
+  query is deleted.
+- **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
+  made in. A worker takes the tasks of its own project. One that did the tasks of several
+  projects has to be connected in each of them.
+
 **Postgres 17** · **[config]** · **[image]**
 
 - **New: new servers and new projects start with Postgres 17.** The version of a new project can
@@ -70,6 +114,23 @@ untested; the pins are validated together.
   project had an unlogged queue.
 - **Changed: `restore-backup.sh`** follows the same rules as a restore from the dashboard, and
   refuses a backup from a newer Postgres version before it changes anything.
+
+**AI, approving an agent's tool** · **[image]**
+
+- **Fixed: a run that waits for an approval now shows its question** on the Runs page, and the
+  answer reaches the run. Before, the page showed nothing until the wait was over, and the
+  tool was then refused. Approving through the API was not affected.
+- **Fixed: the Runs page shows an answer while it is being written**, instead of all at once at
+  the end.
+- **Fixed: a second question in the same run** stayed hidden after the first was answered.
+
+**Project Copilot** · **[image]**
+
+- **Fixed: Project Copilot said "Action Confirmed and Executed"** when it was told to delete
+  something, although it never ran anything. It now says that nothing was deleted, and where
+  to do it. Its texts and its settings page no longer promise more than it does: its answers
+  are prepared, it uses no AI model yet, and the only thing it reads is the list of tables. The
+  switch for a warning before a deletion is gone, because there was nothing to warn about.
 
 **Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
 
@@ -100,7 +161,10 @@ untested; the pins are validated together.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
 - **Fixed: a restore into a new project** brings the roles and the Vault key of the project
-  the backup is from, so Vault secrets can be read there.
+  the backup is from, so Vault secrets can be read there. It also no longer fails when the
+  first scheduled backup of the new project runs at the same moment.
+- **Fixed: an undo right after a restore of the default project** was refused for a few seconds.
+
 **AI service** `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` · **[image]**
 
 - **New image name.** The AI service is now built from `ai/` in this repository, for Intel/AMD

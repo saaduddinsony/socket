@@ -164,7 +164,7 @@ export const SQLEditor = () => {
   const limit = snapV2.limit
   const results = snapV2.results[id]?.[0]
   const snippetIsLoading = !(
-    id in snapV2.snippets && snapV2.snippets[id].snippet.content !== undefined
+    snapV2.snippets[id]?.projectRef === ref && snapV2.snippets[id].snippet.content !== undefined
   )
   const isLoading = urlId === 'new' ? false : snippetIsLoading
 

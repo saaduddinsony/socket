@@ -69,6 +69,9 @@ export const StorageSettings = () => {
   const { ref: projectRef } = useParams()
   const { data: project } = useSelectedProjectQuery()
 
+  // A project with a stack of its own runs a resizer only while that service is on
+  const resizingIsAService = (project as { stack_kind?: string } | undefined)?.stack_kind === 'stack'
+
   const showMigrationCallout = useFlag('storageMigrationCallout')
 
   const { can: canReadStorageSettings, isLoading: isLoadingPermissions } = useAsyncCheckPermissions(
@@ -296,6 +299,17 @@ export const StorageSettings = () => {
                                 description={
                                   <>
                                     Optimize and resize images on the fly.{' '}
+                                    {resizingIsAService && (
+                                      <>
+                                        Switch Image resizing on or off for this project in its{' '}
+                                        <InlineLink
+                                          href={`/project/${projectRef}/settings/general#services`}
+                                        >
+                                          services
+                                        </InlineLink>
+                                        .{' '}
+                                      </>
+                                    )}
                                     <InlineLink
                                       href={`${DOCS_URL}/guides/storage/serving/image-transformations`}
                                     >
@@ -309,7 +323,9 @@ export const StorageSettings = () => {
                                   <Switch
                                     size="large"
                                     disabled={
-                                      !hasAccessToImageTransformations || !canUpdateStorageSettings
+                                      resizingIsAService ||
+                                      !hasAccessToImageTransformations ||
+                                      !canUpdateStorageSettings
                                     }
                                     checked={field.value}
                                     onCheckedChange={field.onChange}

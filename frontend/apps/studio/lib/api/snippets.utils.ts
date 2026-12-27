@@ -114,28 +114,43 @@ const buildFolder = (name: string) => {
 const sanitizeName = (name: string): string => {
   // Remove path traversal sequences and normalize
   const sanitized = path.basename(name)
-  if (sanitized !== name || name.includes('\0')) {
+  if (sanitized !== name || name === '.' || name === '..' || name.includes('\0')) {
     throw new Error('Invalid name: path traversal or null bytes detected')
   }
   return sanitized
+}
+
+/** Holds a folder for every project, named after its internal ID. */
+const PROJECTS_DIR = '.projects'
+
+/**
+ * The folder with the saved queries of one project. Every function below works inside it.
+ * @param ref the project's internal ID, as `apiWrapper` puts it into the request
+ */
+export function snippetsDirOf(ref: string): string {
+  if (SNIPPETS_DIR === '') {
+    throw new Error(
+      'SNIPPETS_MANAGEMENT_FOLDER env var is not set. Please set it to use snippets properly.'
+    )
+  }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(ref)) throw new Error('This is not a project ID')
+  return path.join(SNIPPETS_DIR, PROJECTS_DIR, ref)
 }
 
 /**
  * Gets a complete snapshot of the filesystem structure including files and folders
  * @returns An array of files and folders with their metadata
  */
-export async function getFilesystemEntries(): Promise<FilesystemEntry[]> {
-  if (SNIPPETS_DIR === '') {
-    throw new Error(
-      'SNIPPETS_MANAGEMENT_FOLDER env var is not set. Please set it to use snippets properly.'
-    )
-  }
+export async function getFilesystemEntries(ref: string): Promise<FilesystemEntry[]> {
+  return readEntries(snippetsDirOf(ref))
+}
 
+async function readEntries(root: string): Promise<FilesystemEntry[]> {
   // Ensure the snippets directory exists
   try {
-    await fs.access(SNIPPETS_DIR)
+    await fs.access(root)
   } catch {
-    await fs.mkdir(SNIPPETS_DIR, { recursive: true })
+    await fs.mkdir(root, { recursive: true })
   }
 
   const entries: FilesystemEntry[] = []
@@ -152,7 +167,8 @@ export async function getFilesystemEntries(): Promise<FilesystemEntry[]> {
 
       if (item.isDirectory()) {
         // if the folder entry is under another folder, skip it. Subdirectories are not supported.
-        if (folderName) {
+        // The folders of the projects are not folders that somebody made.
+        if (folderName || item.name === PROJECTS_DIR) {
           continue
         }
 
@@ -188,12 +204,12 @@ export async function getFilesystemEntries(): Promise<FilesystemEntry[]> {
     }
   }
 
-  await readEntriesRecursively(SNIPPETS_DIR, null)
+  await readEntriesRecursively(root, null)
   return entries
 }
 
-export const getSnippet = async (snippetId: string) => {
-  const entries = await getFilesystemEntries()
+export const getSnippet = async (ref: string, snippetId: string) => {
+  const entries = await getFilesystemEntries(ref)
   const foundSnippet = entries.find((e) => e.type === 'file' && e.id === snippetId)
 
   if (!foundSnippet) {
@@ -211,21 +227,24 @@ export const getSnippet = async (snippetId: string) => {
 /**
  * Gets a filtered paginated list of snippets based on the provided criteria
  */
-export const getSnippets = async ({
-  searchTerm,
-  limit,
-  cursor,
-  sort,
-  sortOrder,
-  folderId,
-}: {
-  searchTerm?: string
-  limit?: number
-  cursor?: string
-  sortOrder?: 'asc' | 'desc'
-  sort?: 'name' | 'inserted_at'
-  folderId?: string | null
-}): Promise<{ cursor: string | undefined; snippets: Snippet[] }> => {
+export const getSnippets = async (
+  ref: string,
+  {
+    searchTerm,
+    limit,
+    cursor,
+    sort,
+    sortOrder,
+    folderId,
+  }: {
+    searchTerm?: string
+    limit?: number
+    cursor?: string
+    sortOrder?: 'asc' | 'desc'
+    sort?: 'name' | 'inserted_at'
+    folderId?: string | null
+  }
+): Promise<{ cursor: string | undefined; snippets: Snippet[] }> => {
   // Normalize and set default values
   const normalizedSearchTerm = searchTerm?.trim() ?? ''
   const normalizedLimit = limit ?? 100
@@ -242,7 +261,7 @@ export const getSnippets = async ({
     throw new Error('Limit cannot exceed 1000')
   }
 
-  const entries = await getFilesystemEntries()
+  const entries = await getFilesystemEntries(ref)
   const files = entries.filter(
     (entry): entry is FilesystemEntry & { type: 'file'; content: string } =>
       entry.type === 'file' && entry.content !== undefined && entry.content !== null
@@ -302,8 +321,8 @@ export const getSnippets = async ({
 /**
  * Saves a snippet to the filesystem
  */
-export async function saveSnippet(snippet: Snippet): Promise<Snippet> {
-  const entries = await getFilesystemEntries()
+export async function saveSnippet(ref: string, snippet: Snippet): Promise<Snippet> {
+  const entries = await getFilesystemEntries(ref)
   const existingSnippet = entries.find((entry) => entry.id === snippet.id && entry.type === 'file')
 
   if (existingSnippet) {
@@ -325,7 +344,9 @@ export async function saveSnippet(snippet: Snippet): Promise<Snippet> {
   const folderId = snippet.folder_id || null
   const folder = entries.find((f) => f.id === folderId && f.type === 'folder')
 
-  const folderPath = folder ? path.join(SNIPPETS_DIR, folder.name) : SNIPPETS_DIR
+  const folderPath = folder
+    ? path.join(snippetsDirOf(ref), folder.name)
+    : snippetsDirOf(ref)
   const filePath = path.join(folderPath, `${snippetName}.sql`)
   await fs.writeFile(filePath, content || '', 'utf-8')
   const stats = await fs.stat(filePath)
@@ -337,8 +358,8 @@ export async function saveSnippet(snippet: Snippet): Promise<Snippet> {
 /**
  * Deletes a snippet from the filesystem
  */
-export async function deleteSnippet(id: string): Promise<void> {
-  const entries = await getFilesystemEntries()
+export async function deleteSnippet(ref: string, id: string): Promise<void> {
+  const entries = await getFilesystemEntries(ref)
   const found = entries.find((entry) => entry.id === id && entry.type === 'file')
 
   if (!found) {
@@ -347,7 +368,7 @@ export async function deleteSnippet(id: string): Promise<void> {
 
   const filename = `${found.name}.sql`
   const currentFolder = entries.find((f) => f.id === found.folderId && f.type === 'folder')
-  const paths = compact([SNIPPETS_DIR, currentFolder?.name, filename])
+  const paths = compact([snippetsDirOf(ref), currentFolder?.name, filename])
   const filePath = path.join(...paths)
 
   try {
@@ -362,8 +383,12 @@ export async function deleteSnippet(id: string): Promise<void> {
 /**
  * Updates a snippet in the filesystem. It also handles renaming and moving.
  */
-export async function updateSnippet(id: string, updates: DeepPartial<Snippet>): Promise<Snippet> {
-  const entries = await getFilesystemEntries()
+export async function updateSnippet(
+  ref: string,
+  id: string,
+  updates: DeepPartial<Snippet>
+): Promise<Snippet> {
+  const entries = await getFilesystemEntries(ref)
   const foundSnippet = entries
     .filter(
       (entry): entry is FilesystemEntry & { type: 'file'; content: string } => entry.type === 'file'
@@ -397,9 +422,9 @@ export async function updateSnippet(id: string, updates: DeepPartial<Snippet>): 
   )
 
   // it's easier to delete the old file first and then recreate a new one
-  await deleteSnippet(snippet.id)
+  await deleteSnippet(ref, snippet.id)
 
-  const updatedSnippet = await saveSnippet({
+  const updatedSnippet = await saveSnippet(ref, {
     name: updates.name ?? snippet.name,
     content: updates.content ?? snippet.content,
     // folder_id can be null
@@ -409,8 +434,8 @@ export async function updateSnippet(id: string, updates: DeepPartial<Snippet>): 
   return updatedSnippet
 }
 
-export const getFolders = async (folderId: string | null = null): Promise<Folder[]> => {
-  const entries = await getFilesystemEntries()
+export const getFolders = async (ref: string, folderId: string | null = null): Promise<Folder[]> => {
+  const entries = await getFilesystemEntries(ref)
   const folders = entries
     .filter(
       (entry): entry is FilesystemEntry & { type: 'folder' } =>
@@ -423,17 +448,17 @@ export const getFolders = async (folderId: string | null = null): Promise<Folder
 /**
  * Creates a new folder as an actual directory
  */
-export async function createFolder(_folderName: string): Promise<Folder> {
+export async function createFolder(ref: string, _folderName: string): Promise<Folder> {
   const folderName = sanitizeName(_folderName)
 
-  const entries = await getFilesystemEntries()
+  const entries = await getFilesystemEntries(ref)
   const existingFolder = entries.find((folder) => folder.name === folderName)
 
   if (existingFolder) {
     throw new Error(`Folder with name ${folderName} already exists`)
   }
 
-  const folderPath = path.join(SNIPPETS_DIR, folderName)
+  const folderPath = path.join(snippetsDirOf(ref), folderName)
 
   await fs.mkdir(folderPath, { recursive: true })
   const newFolder = buildFolder(folderName)
@@ -445,15 +470,15 @@ export async function createFolder(_folderName: string): Promise<Folder> {
  * Deletes a folder directory from the filesystem
  * @throws {Error} If the folder doesn't exist
  */
-export async function deleteFolder(id: string): Promise<void> {
-  const entries = await getFilesystemEntries()
+export async function deleteFolder(ref: string, id: string): Promise<void> {
+  const entries = await getFilesystemEntries(ref)
   const folder = entries.find((f) => f.id === id && f.type === 'folder')
 
   if (!folder) {
     throw new Error(`Folder with id ${id} not found`)
   }
 
-  const folderPath = path.join(SNIPPETS_DIR, folder.name)
+  const folderPath = path.join(snippetsDirOf(ref), folder.name)
   try {
     await fs.rm(folderPath, { recursive: true, force: true })
   } catch (error) {
@@ -463,4 +488,76 @@ export async function deleteFolder(id: string): Promise<void> {
     // If folder doesn't exist, still throw the original error
     throw new Error(`Folder with id ${id} not found`)
   }
+}
+
+// ---------------------------------------------------------------------------
+// Queries from before every project had a folder of its own. They are directly in
+// SNIPPETS_DIR, and nothing in them says which project they were written in.
+
+export type UnassignedSnippet = {
+  id: string
+  name: string
+  folder: string | null
+  sql: string
+  inserted_at: string
+}
+
+export async function getUnassignedSnippets(): Promise<UnassignedSnippet[]> {
+  if (SNIPPETS_DIR === '') return []
+  const entries = await readEntries(SNIPPETS_DIR)
+  const folderNames = new Map(
+    entries.filter((entry) => entry.type === 'folder').map((entry) => [entry.id, entry.name])
+  )
+  return entries
+    .filter((entry) => entry.type === 'file')
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      folder: entry.folderId ? (folderNames.get(entry.folderId) ?? null) : null,
+      sql: entry.content ?? '',
+      inserted_at: entry.createdAt.toISOString(),
+    }))
+    .sort((a, b) => b.inserted_at.localeCompare(a.inserted_at))
+}
+
+/**
+ * Moves queries without a project into one. They stay in the folder they are in, and one whose
+ * name is taken there gets a number behind it. Without `ids`: all of them.
+ * @returns how many were moved
+ */
+export async function assignSnippets(ref: string, ids?: string[]): Promise<number> {
+  const unassigned = await getUnassignedSnippets()
+  const wanted = ids ? unassigned.filter((snippet) => ids.includes(snippet.id)) : unassigned
+  const root = snippetsDirOf(ref)
+  let moved = 0
+  for (const { name, folder } of wanted) {
+    const target = path.join(root, folder ?? '')
+    await fs.mkdir(target, { recursive: true })
+    const from = path.join(SNIPPETS_DIR, folder ?? '', `${name}.sql`)
+    for (let number = 1; ; number++) {
+      const to = path.join(target, number === 1 ? `${name}.sql` : `${name} (${number}).sql`)
+      try {
+        // A link fails when the name is taken, where a move would replace the file there
+        await fs.link(from, to)
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException
+        if (code === 'EEXIST') continue
+        // Somebody else moved it a moment ago
+        if (code === 'ENOENT') break
+        throw error
+      }
+      await fs.unlink(from)
+      moved++
+      break
+    }
+    // Only goes when nothing is left in it
+    if (folder) await fs.rmdir(path.join(SNIPPETS_DIR, folder)).catch(() => {})
+  }
+  return moved
+}
+
+/** For a project that is gone for good. */
+export async function deleteSnippetsOf(ref: string): Promise<void> {
+  if (SNIPPETS_DIR === '') return
+  await fs.rm(snippetsDirOf(ref), { recursive: true, force: true })
 }

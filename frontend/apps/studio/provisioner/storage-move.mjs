@@ -48,7 +48,9 @@ export function parseEnvFile(text) {
 
 async function readPlace(file) {
   try {
-    return parseEnvFile(await fsp.readFile(file, 'utf8'))
+    const place = parseEnvFile(await fsp.readFile(file, 'utf8'))
+    // The helper takes a place away by leaving an empty file
+    return Object.keys(place).length ? place : null
   } catch (error) {
     if (error.code === 'ENOENT') return null
     throw error
@@ -340,7 +342,7 @@ export async function checkBucket(places, serverId, takeOver = false) {
     if (marker && marker.server !== serverId) {
       if (takeOver) return { marked: false }
       throw new MoveError(
-        'This bucket already holds the files of another Socket server. Use a bucket of its own for each server, or turn on "Take over the files of a lost server" if that server is gone.'
+        'This bucket already holds the files of another Socket server or project. Use a bucket of its own for each project, or turn on "Take over the files of a lost server" if that server is gone.'
       )
     }
     if (!marker && !takeOver && (await places.listRemote()).size > 0) {

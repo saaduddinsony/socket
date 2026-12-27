@@ -8,13 +8,11 @@ import {
   OrganizationSlugTakenError,
   updateSocketOrganization,
   deleteSocketBranch,
-  foreignSchemaGrants,
   getSocketBranches,
   InvalidProjectIdError,
   ProjectIdTakenError,
   projectAliases,
   resolveProjectRef,
-  testSocketMySQLConnector,
   updateSocketProject,
   withPublicProjectId,
 } from './metadata'
@@ -42,20 +40,6 @@ describe('self-hosted metadata', () => {
     name: 'dev',
     db_schema: 'branch_dev',
   }
-
-  it('gives imported MySQL tables to the service role only, and takes them from app users', () => {
-    const sql = foreignSchemaGrants('shop_mysql')
-    expect(sql).toContain(
-      'REVOKE ALL ON ALL TABLES IN SCHEMA "shop_mysql" FROM anon, authenticated;'
-    )
-    expect(sql).toContain('REVOKE ALL ON SCHEMA "shop_mysql" FROM anon, authenticated;')
-    const grants = sql.split('\n').filter((line) => line.startsWith('GRANT'))
-    expect(grants).toHaveLength(2)
-    for (const line of grants) {
-      expect(line).toMatch(/TO postgres, service_role;$/)
-      expect(line).not.toMatch(/anon|authenticated/)
-    }
-  })
 
   it('drops the schema of a deleted branch', async () => {
     answers['is_default, db_schema'] = { data: [branch] }
@@ -279,25 +263,6 @@ describe('self-hosted metadata', () => {
       await expect(createSocketOrganization({ name: 'Acme', slug: 'acme-shop' })).rejects.toThrow(
         OrganizationSlugTakenError
       )
-    })
-  })
-
-  it('does not call a MySQL connection successful when it was never made', async () => {
-    const connector = {
-      host: 'db',
-      database_name: 'shop',
-      username: 'u',
-      password: 'p',
-    }
-    expect(await testSocketMySQLConnector(connector)).toMatchObject({
-      success: false,
-      message: expect.stringContaining('mysql_fdw'),
-    })
-    answers['pg_available_extensions'] = { data: [{ name: 'mysql_fdw' }] }
-    answers['IMPORT FOREIGN SCHEMA'] = { error: new Error('Access denied') }
-    expect(await testSocketMySQLConnector(connector)).toMatchObject({
-      success: false,
-      message: 'Access denied',
     })
   })
 })

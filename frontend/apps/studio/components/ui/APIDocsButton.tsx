@@ -4,8 +4,7 @@ import { BookOpenText } from 'lucide-react'
 import { ButtonTooltip } from './ButtonTooltip'
 import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
-
-const SOCKET_DOCS_URL = 'https://github.com/saaduddinsony/socket'
+import { getDocsLandingUrl } from '@/lib/constants/docs'
 
 interface APIDocsButtonProps {
   source: string
@@ -23,7 +22,7 @@ export const APIDocsButton = ({ source, label, tooltip }: APIDocsButtonProps) =>
       size="tiny"
       type="default"
       onClick={() => {
-        window.open(POWABASE_DOCS_URL, '_blank', 'noopener,noreferrer')
+        window.open(getDocsLandingUrl(), '_blank', 'noopener,noreferrer')
         sendEvent({
           action: 'api_docs_opened',
           properties: {

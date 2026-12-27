@@ -2,7 +2,7 @@ export const EXAMPLE_PROJECTS = [
   {
     framework: 'Svelte',
     title: 'Svelte kanban board',
-    description: 'A Trello clone using Supabase as the storage system.',
+    description: 'A board for tasks that is saved in your database',
     url: 'https://github.com/joshnuss/supabase-kanban',
     type: 'app',
   },

@@ -77,6 +77,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     pickRange(req.query.startDate, req.query.endDate),
     ownStackRef()
   )
+  // A chart with one bar for each day gets the average of the day
+  const daily = req.query.interval === '1d'
+  const groups = new Map<string, MetricPoint[]>()
+  for (const point of points) {
+    const key = daily ? new Date(point.at).toISOString().slice(0, 10) : point.at
+    groups.set(key, [...(groups.get(key) ?? []), point])
+  }
+  const average = (name: string, group: MetricPoint[]) => {
+    const values = group.map(ATTRIBUTES[name].read).filter((value) => value !== undefined)
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined
+  }
 
   // Attributes that Socket does not measure are left out, which the charts show as "no data"
   const series: Record<string, unknown> = {}
@@ -95,10 +106,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   return res.status(200).json({
-    data: points.map((point) => ({
-      period_start: point.at,
+    data: [...groups].map(([period_start, group]) => ({
+      period_start,
       values: Object.fromEntries(
-        Object.keys(series).map((name) => [name, ATTRIBUTES[name].read(point)?.toString()])
+        Object.keys(series).map((name) => [name, average(name, group)?.toString()])
       ),
     })),
     series,

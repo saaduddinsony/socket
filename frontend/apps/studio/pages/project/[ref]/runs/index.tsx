@@ -40,6 +40,7 @@ import {
   applyTerminalChunkAppend,
 } from "@/lib/stream-handlers";
 import { ApprovalCard } from "@/components/interfaces/AI/Agents/ApprovalCard";
+import { approvalQuestion } from "@/components/interfaces/AI/Agents/approval-question";
 import { StreamingActivityFeed } from "@/components/interfaces/AI/Agents/StreamingActivityFeed";
 import {
   useProjectSupabaseClient,
@@ -1602,12 +1603,11 @@ const RunsPage: NextPageWithLayout = () => {
           setReasoningEventTick((t) => t + 1);
         }
       } else if (event.event === "approval_requested") {
-        // A run can ask more than once. Only the agent of an orchestration names its own
-        // run in the question; otherwise it is the run that is being shown.
-        const runId = event.run_id ?? streamingRunIdRef.current;
-        if (!runId) return;
+        const question = approvalQuestion(event, streamingRunIdRef.current);
+        if (!question) return;
+        // A run can ask more than once
         setApprovalResolved(null);
-        setPendingApproval({ runId, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
+        setPendingApproval(question);
       } else if (event.event === "error") {
         // The fetch/stream resolves normally even when the run itself failed
         // server-side — this SSE event is the only signal, so it must restore
