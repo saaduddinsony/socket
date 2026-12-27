@@ -55,7 +55,11 @@ done
 docker compose ps --format '{{.Service}}: {{.Status}}'
 
 step "The dashboard is closed until someone signs in"
-answer=$(studio GET /api/platform/projects)
+for attempt in $(seq 10); do # the gateway asks every second whether Studio is there
+  answer=$(studio GET /api/platform/projects)
+  [ "$(status_of "$answer")" = 503 ] || break
+  sleep 1
+done
 [ "$(status_of "$answer")" = 401 ] || fail "expected 401 signed out, got $(status_of "$answer")"
 
 step "Sign in"
