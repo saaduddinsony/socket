@@ -69,6 +69,12 @@ untested; the pins are validated together.
 - A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
 - The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
 
+**The SQL and code assistants** · **[image]**
+
+- **Fixed: they work on the project they are opened in.** They read the tables and policies of
+  the first project whichever one was open, because they took the project from the request body and
+  not the address. They now run against the project named, for members of its organization only.
+
 **Data pipelines** · **[image]**
 
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,

@@ -8,6 +8,11 @@ vi.mock('@/lib/ai/tools/tool-sanitizer', () => ({
   sanitizeMessagePart: vi.fn((part) => part),
 }))
 
+// Which project it works on is up to assistant-route.test.ts
+vi.mock('@/lib/api/self-hosted/assistant-route', () => ({
+  assistantRoute: (handler: any) => handler,
+}))
+
 test('generateV4 calls the tool sanitizer', async () => {
   const mockReq = {
     method: 'POST',

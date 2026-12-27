@@ -20,7 +20,7 @@ import {
   type AssistantModelId,
 } from '@/lib/ai/model.utils'
 import { getTools } from '@/lib/ai/tools'
-import apiWrapper from '@/lib/api/apiWrapper'
+import { assistantRoute } from '@/lib/api/self-hosted/assistant-route'
 import { executeProjectSql } from '@/lib/api/self-hosted/project-role'
 import { getURL } from '@/lib/helpers'
 
@@ -49,10 +49,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse, claims?: JwtPa
   }
 }
 
-const wrapper = (req: NextApiRequest, res: NextApiResponse) =>
-  apiWrapper(req, res, handler, { withAuth: true })
-
-export default wrapper
+export default assistantRoute(handler)
 
 const requestBodySchema = z.object({
   messages: z.array(z.any()),
