@@ -5,6 +5,7 @@ import { syncAllPullRequests } from './branching/pull-requests'
 import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
+import { syncCopies } from './copies'
 import {
   getSocketProjects,
   listRunningStacks,
@@ -129,6 +130,7 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
+    syncCopies().catch((error) => console.error('Could not look after the read copies:', error))
     syncSavedSettings().catch((error) =>
       console.error('Could not check the saved settings:', error)
     )

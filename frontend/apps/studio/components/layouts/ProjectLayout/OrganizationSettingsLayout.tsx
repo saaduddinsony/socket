@@ -21,13 +21,14 @@ interface OrganizationSettingsSectionsProps extends OrganizationSettingsMenuItem
 
 export const normalizeOrganizationSettingsPath = (path: string) => path.split('#')[0]
 
-/** A self-hosted server sends its webhooks and keeps its audit log itself, and is updated from its own dashboard. */
+/** A self-hosted server sends its webhooks and keeps its audit log itself, and is updated and gets more servers from its own dashboard. */
 const selfHostedLinks = (slug?: string) =>
   IS_PLATFORM
     ? []
     : [
         { key: 'webhooks', label: 'Webhooks', href: `/org/${slug}/webhooks` },
         { key: 'audit', label: 'Audit Logs', href: `/org/${slug}/audit` },
+        { key: 'servers', label: 'Servers', href: `/org/${slug}/servers` },
         { key: 'updates', label: 'Updates', href: `/org/${slug}/updates` },
       ]
 

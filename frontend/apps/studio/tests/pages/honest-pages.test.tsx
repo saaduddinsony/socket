@@ -36,10 +36,7 @@ vi.mock('@/components/layouts/ProjectLayout', () => ({
   ProjectLayout: ({ children }: any) => children,
 }))
 
-import {
-  InfrastructureDiagramCanvas,
-  READ_REPLICAS_AVAILABLE,
-} from '@/components/interfaces/ProjectHome/InfrastructureDiagramCanvas'
+import { InfrastructureDiagramCanvas } from '@/components/interfaces/ProjectHome/InfrastructureDiagramCanvas'
 import MergeBranchPage from '@/pages/project/[ref]/merge'
 
 describe('branch merge page', () => {
@@ -90,7 +87,6 @@ describe('branch merge page', () => {
 
 describe('infrastructure drawing', () => {
   it('has no Add Location and ignores replica boxes an older version kept in the browser', () => {
-    expect(READ_REPLICAS_AVAILABLE).toBe(false)
     localStorage.setItem(
       'socket-topology-replicas-default',
       JSON.stringify([
@@ -113,5 +109,17 @@ describe('infrastructure drawing', () => {
     expect(screen.queryByText(/Read Replica/)).toBeNull()
     // Nothing has been moved and no replica is drawn, so there is nothing to reset
     expect(screen.queryByText(/Reset view/i)).toBeNull()
+  })
+
+  it('draws the read copies it is given, with what was measured', () => {
+    render(
+      <InfrastructureDiagramCanvas
+        projectRef="abc"
+        copies={[{ id: 'copya', server: 'Frankfurt 1', summary: 'Up to date', tone: 'good' }]}
+      />
+    )
+    const link = screen.getByRole('link', { name: /Read copy on Frankfurt 1/ })
+    expect(link.getAttribute('href')).toBe('/project/abc/database/copies')
+    expect(link.textContent).toContain('Up to date')
   })
 })

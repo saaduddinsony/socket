@@ -42,6 +42,8 @@ type Rule = readonly [Scope, string, Min, Min]
 export const RULES: readonly Rule[] = [
   // --- The server -----------------------------------------------------------------------
   ['server', '/api/self-hosted/updates', 'any', 'O'],
+  ['server', '/api/self-hosted/servers', 'O', 'O'],
+  ['server', '/api/self-hosted/servers/[...]', 'O', 'O'],
   ['server', '/api/self-hosted/server-location', 'any', 'O'],
   ['server', '/api/platform/infrastructure/server-resources', 'any', 'O'],
   // The problems of the whole server, and where alerts about them go
@@ -151,6 +153,9 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/content', 'R', 'D'],
   ['project', '/api/platform/projects/[ref]/content/[...]', 'R', 'D'],
   // Logs hold email addresses, IP addresses and pieces of data
+  // Read copies: a copy costs memory and disk, and goes to a server of the owners
+  ['project', '/api/platform/projects/[ref]/copies', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/copies/[x]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/logs', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/logs/chart', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/logs/destinations', 'A', 'A'],

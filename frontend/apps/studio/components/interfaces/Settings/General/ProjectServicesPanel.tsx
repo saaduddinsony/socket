@@ -191,7 +191,8 @@ export const ProjectServicesPanel = () => {
                     <p className="text-xs text-foreground-lighter">
                       {service.available
                         ? `${memoryText(service.memoryMb)} for this project while it is on`
-                        : `Not available: this server's compose file has no ${service.missing.join(', ')} service`}
+                        : service.reason ??
+                          `Not available: this server's compose file has no ${service.missing.join(', ')} service`}
                     </p>
                     {service.heldBack === 'low_memory' && !service.enabled && (
                       <p className="text-xs text-warning">

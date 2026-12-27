@@ -92,7 +92,13 @@ const Wizard: NextPageWithLayout = () => {
 
   const isSubmitting = isCreatingNewProject || isSuccessNewProject
 
-  function handleCreate({ name, aiProviderKeys, computeSizeId, projectId }: NewProjectFormSubmit) {
+  function handleCreate({
+    name,
+    aiProviderKeys,
+    computeSizeId,
+    projectId,
+    serverId,
+  }: NewProjectFormSubmit) {
     if (!currentOrg) return toast.error('No organization selected')
     setKeyFieldErrors({})
     createProject(
@@ -103,6 +109,7 @@ const Wizard: NextPageWithLayout = () => {
         aiProviderKeys,
         computeSizeId,
         projectId,
+        serverId,
       },
       {
         onError: (err) => {
