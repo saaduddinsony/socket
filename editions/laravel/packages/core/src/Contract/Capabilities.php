@@ -24,7 +24,7 @@ final class Capabilities
         $translated = fn (string $note) => $db->mysql ? $other($note) : $yes();
         $providers = new Providers($auth, []);
         $oauth = array_filter(Providers::NAMES, fn ($name) => $providers->isOn($name)) !== [] || $this->project->setting('auth_providers', []) !== [];
-        $live = (bool) ($server['websocket'] ?? false);
+        $live = \Socket\Core\Realtime\Sockets::running($this->project);
         $push = fn () => $live ? $yes() : $other('Short requests in place of a WebSocket, with the add-on for supabase-js');
         $images = extension_loaded('gd') || extension_loaded('imagick');
 
@@ -46,7 +46,7 @@ final class Capabilities
                 'database.triggers' => $translated('They run for changes made through Socket'), 'database.extensions' => $db->mysql ? $no('Extensions need Postgres') : $yes('The ones the host allows'),
                 'database.sql_policies' => $translated('Postgres policies, translated for MySQL'), 'database.vector' => $db->mysql ? $no('Vector search needs Postgres') : $when(isset($this->project->catalog()->extensions['vector']), 'The vector extension is not installed'),
                 'database.cron' => $other('Run by the host\'s cron'),
-                'functions.typescript' => $kept('TypeScript functions need Deno, which a shared host does not have'), 'functions.secrets' => $yes(), 'functions.schedules' => $other('Run by the host\'s cron'), 'functions.php' => $yes(),
+                'functions.typescript' => \Socket\Core\Functions\Runner::deno($this->project) !== null ? $yes() : $kept('TypeScript functions need Deno, which this server does not have'), 'functions.secrets' => $yes(), 'functions.schedules' => $other('Run by the host\'s cron'), 'functions.php' => $when($this->project->setting('functions.php') === true, 'PHP functions are switched off in the dashboard'),
                 'admin.settings' => $yes(), 'admin.schema_apply' => $yes(), 'admin.export' => $yes(), 'admin.import' => $yes(), 'admin.rows' => $yes(), 'admin.users' => $yes(),
                 'backups' => $no('Not in this edition yet'), 'backups.restore' => $no('Not in this edition yet'), 'backups.offsite' => $no('Not in this edition yet'), 'backups.point_in_time' => $no('It needs a Postgres server of its own'),
                 'tools.supabase_cli' => $no('Not in this edition yet'), 'tools.mcp' => $no('Not in this edition yet'), 'tools.mcp_sign_in' => $no('Not in this edition yet'),

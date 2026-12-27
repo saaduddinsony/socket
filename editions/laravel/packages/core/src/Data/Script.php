@@ -380,7 +380,8 @@ final class Script
             case 'net.http_get':
             case 'net.http_delete':
                 $post = $name === 'net.http_post';
-                $db->run($sql('insert into {net.http_request_queue} (method, url, headers, body, timeout_milliseconds, created_at) values (?, ?, ?, ?, ?, ?)'), [
+                $this->rows->project->queued = true;
+                $db->run($sql('insert into {net.http_request_queue} (method, url, headers, body, timeout_milliseconds, created_at, tries) values (?, ?, ?, ?, ?, ?, 0)'), [
                     strtoupper(substr($name, 9)), (string) $get(0, 'url'), $get($post ? 3 : 2, 'headers', '{}') ?? '{}', $post ? $get(1, 'body', '{}') : null,
                     (int) ($get($post ? 4 : 3, 'timeout_milliseconds') ?? 5000), $this->rows->now(),
                 ]);

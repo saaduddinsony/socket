@@ -17,7 +17,9 @@ final class Server
 
     public function handle(Request $request): Reply
     {
-        if ($request->method === 'OPTIONS' && $request->header('origin') !== '' && $request->header('access-control-request-method') !== '') {
+        // A function answers a browser's questions about other addresses itself
+        $function = str_starts_with($request->path, '/functions/v1/');
+        if (! $function && $request->method === 'OPTIONS' && $request->header('origin') !== '' && $request->header('access-control-request-method') !== '') {
             return new Reply(204, '', self::CORS + [
                 'access-control-allow-methods' => 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS,TRACE,CONNECT',
                 'access-control-allow-headers' => $request->header('access-control-request-headers') ?: '*',
@@ -36,7 +38,7 @@ final class Server
             $this->project->host?->log('api', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine(), 'path' => $request->path]);
             $reply = Reply::json(['code' => 'unexpected_failure', 'message' => 'Something went wrong in Socket. The project\'s logs say what.', 'error' => 'Internal Server Error', 'statusCode' => '500'], 500);
         }
-        $reply->headers += self::CORS + ['x-content-type-options' => 'nosniff'];
+        $reply->headers += ($function ? [] : self::CORS) + ['x-content-type-options' => 'nosniff'];
 
         return $reply;
     }

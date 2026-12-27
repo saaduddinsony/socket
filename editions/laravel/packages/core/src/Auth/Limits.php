@@ -44,4 +44,16 @@ final class Limits
     {
         $this->project->db->run($this->project->sql('delete from {auth.attempts} where bucket = ?'), [self::name($kind, $who)]);
     }
+
+    /** Codes, links and sessions whose time is long over */
+    public static function tidy(Project $project): void
+    {
+        $sql = $project->sql(...);
+        $db = $project->db;
+        $db->exec($sql('delete from {auth.attempts} where resets_at < ?'), [Time::now()]);
+        $db->exec($sql('delete from {auth.one_time_tokens} where expires_at < ?'), [Time::in(-86_400)]);
+        $db->exec($sql('delete from {auth.flow_state} where expires_at < ?'), [Time::in(-86_400)]);
+        $db->exec($sql('delete from {auth.sessions} where not_after is not null and not_after < ?'), [Time::in(-86_400)]);
+        $db->exec($sql('delete from {auth.refresh_tokens} where revoked = ? and updated_at < ?'), [true, Time::in(-30 * 86_400)]);
+    }
 }

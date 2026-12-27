@@ -218,15 +218,17 @@ final class Db
     }
 
     /** True for at most one process at a time. The lock goes with the connection. */
+    private const LOCK = "concat('socket:', left(sha2(concat(database(), '/', ?), 256), 40))";
+
     public function lock(string $name, int $wait = 0): bool
     {
-        $name = 'socket:'.substr(hash('sha256', $name), 0, 40);
         if ($this->mysql) {
-            return (int) $this->value('select get_lock(?, ?)', [$name, $wait]) === 1;
+            // The names are shared by everybody on the database server, so ours holds the database's
+            return (int) $this->value('select get_lock('.self::LOCK.', ?)', [$name, $wait]) === 1;
         }
         $deadline = microtime(true) + $wait;
         do {
-            if ($this->value('select pg_try_advisory_lock(hashtext(?))', [$name])) {
+            if ($this->value("select pg_try_advisory_lock(hashtext('socket:' || ?))", [$name])) {
                 return true;
             }
             if ($wait > 0) {
@@ -239,7 +241,6 @@ final class Db
 
     public function unlock(string $name): void
     {
-        $name = 'socket:'.substr(hash('sha256', $name), 0, 40);
-        $this->run($this->mysql ? 'select release_lock(?)' : 'select pg_advisory_unlock(hashtext(?))', [$name])->closeCursor();
+        $this->run($this->mysql ? 'select release_lock('.self::LOCK.')' : "select pg_advisory_unlock(hashtext('socket:' || ?))", [$name])->closeCursor();
     }
 }

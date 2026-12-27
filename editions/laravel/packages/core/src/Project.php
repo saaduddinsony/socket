@@ -18,6 +18,9 @@ final class Project
 
     private ?Engine\Engine $engine = null;
 
+    /** Whether this request asked for a webhook, so that it is sent right after the answer */
+    public bool $queued = false;
+
     /**
      * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,url:string,site_url?:string,data_dir:string}  $config
      * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage

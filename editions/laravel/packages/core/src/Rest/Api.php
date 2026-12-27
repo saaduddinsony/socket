@@ -105,11 +105,7 @@ final class Api
             throw new Fail(406, 'PGRST106', 'Invalid schema: '.$schema, hint: 'Only the following schemas are exposed: '.implode(', ', $schemas));
         }
         if ($path === '') {
-            if (! $this->caller->isService()) {
-                throw new Fail(403, '42501', 'The list of tables and functions needs the service key');
-            }
-
-            return Reply::json((new Describe($this->project))->openApi($schema), 200, ['content-type' => 'application/openapi+json; charset=utf-8']);
+            return Reply::json((new Describe($this->project))->openApi($schema, $this->caller), 200, ['content-type' => 'application/openapi+json; charset=utf-8']);
         }
         if (preg_match('#^rpc/([^/]+)$#', $path, $m)) {
             return $this->call($schema, $m[1]);

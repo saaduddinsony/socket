@@ -27,12 +27,16 @@ final class Describe
         }, 'format' => $type]);
     }
 
-    public function openApi(string $schema): array
+    /** Only what the caller has rights on is named */
+    public function openApi(string $schema, \Socket\Core\Caller $caller): array
     {
         $catalog = $this->project->catalog();
         $paths = ['/' => ['get' => ['tags' => ['Introspection'], 'summary' => 'OpenAPI description (this document)', 'produces' => ['application/openapi+json', 'application/json'], 'responses' => ['200' => ['description' => 'OK']]]]];
         $definitions = [];
         foreach ($catalog->of($schema) as $table) {
+            if (array_filter(['select', 'insert', 'update', 'delete'], fn ($right) => $catalog->isGranted("{$schema}.{$table['name']}", $caller->role, $right)) === []) {
+                continue;
+            }
             $properties = [];
             $required = [];
             foreach ($table['columns'] as $name => $column) {
@@ -68,7 +72,7 @@ final class Describe
         foreach ($catalog->functions as $key => $overloads) {
             [$from, $name] = explode('.', $key, 2);
             $function = $overloads[0];
-            if ($from !== $schema || $function['returns'] === 'trigger' || $function['off'] !== null) {
+            if ($from !== $schema || $function['returns'] === 'trigger' || $function['off'] !== null || (! $caller->isService() && array_intersect([$caller->role, 'public'], $function['grants'] ?? []) === [])) {
                 continue;
             }
             $properties = [];

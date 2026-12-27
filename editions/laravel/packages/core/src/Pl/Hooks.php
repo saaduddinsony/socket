@@ -24,7 +24,8 @@ final class Hooks
             [$url, $method, $headers, $params, $timeout] = array_pad($trigger['args'], 5, null);
             $payload = '{"type":'.Json::encode(strtoupper($event)).',"table":'.Json::encode($table['name']).',"schema":'.Json::encode($table['schema'])
                 .',"record":'.($new === null ? 'null' : Rows::rowJson($table, $new)).',"old_record":'.($old === null ? 'null' : Rows::rowJson($table, $old)).'}';
-            $rows->db->run($rows->project->sql('insert into {net.http_request_queue} (method, url, headers, body, timeout_milliseconds, created_at) values (?, ?, ?, ?, ?, ?)'), [
+            $rows->project->queued = true;
+            $rows->db->run($rows->project->sql('insert into {net.http_request_queue} (method, url, headers, body, timeout_milliseconds, created_at, tries) values (?, ?, ?, ?, ?, ?, 0)'), [
                 strtoupper($method ?: 'POST'), (string) $url, $headers ?: '{}', $payload, (int) ($timeout ?: 5000), $rows->now(),
             ]);
 
