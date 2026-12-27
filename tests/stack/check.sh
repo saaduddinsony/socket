@@ -209,10 +209,77 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
 echo "300 KB uploaded and read back unchanged"
 
+<<<<<<< HEAD
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
+=======
+step "Vectors and analytics tables, with the project's own key only"
+graphql_answers() {
+  answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+  [ "$(body_of "$answer" | json "d['data']['__typename']")" = Query ] || fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
+storage_json() { # method, path below /storage/v1, optional JSON. Prints the body, fails on an error.
+  local answer attempt
+  # A restore starts Storage again, often at another address in the network. Each worker of
+  # the gateway looks addresses up every 10 seconds, so one can still ask at the old one.
+  for attempt in $(seq 10); do
+    answer=$(project "$1" "/storage/v1$2" ${3:+-H 'Content-Type: application/json' -d "$3"})
+    [ "$(status_of "$answer")" = 502 ] || break
+    sleep 2
+  done
+  case $(status_of "$answer") in 2*) body_of "$answer" ;; *) fail "$1 $2 answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
+}
+nearest_vectors() {
+  storage_json POST /vector/QueryVectors \
+    '{"vectorBucketName":"embeddings","indexName":"docs","queryVector":{"float32":[0.9,0.1,0]},"topK":2}' |
+    json "' '.join(v['key'] for v in d['vectors'])"
+}
+vector_tables() { docker exec "$1" psql -U postgres -qtAc "select count(*) from pg_tables where schemaname = 'storage_vectors'"; }
+in_default=$(vector_tables default-db)
+storage_json POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
+storage_json POST /vector/CreateIndex \
+  '{"vectorBucketName":"embeddings","indexName":"docs","dataType":"float32","dimension":3,"distanceMetric":"cosine"}' >/dev/null
+storage_json POST /vector/PutVectors '{"vectorBucketName":"embeddings","indexName":"docs","vectors":[
+  {"key":"near","data":{"float32":[1,0,0]}},{"key":"far","data":{"float32":[0,1,0]}}]}' >/dev/null
+[ "$(nearest_vectors)" = "near far" ] || fail "the closest vectors were: $(nearest_vectors)"
+storage_json POST /iceberg/bucket '{"name":"lake"}' >/dev/null
+storage_json POST /iceberg/v1/lake/namespaces '{"namespace":["app"],"properties":{}}' >/dev/null
+storage_json POST /iceberg/v1/lake/namespaces/app/tables '{"name":"events","properties":{},"schema":
+  {"type":"struct","fields":[{"id":1,"name":"id","type":"long","required":true}]}}' >/dev/null
+analytics_table() {
+  storage_json GET /iceberg/v1/lake/namespaces/app/tables/events | json "d['metadata']['schemas'][0]['fields'][0]['name']"
+}
+[ "$(analytics_table)" = id ] || fail "the analytics table has other columns"
+# Deletes the table with its files, as the dashboard does
+drop_analytics_table() {
+  storage_json DELETE '/iceberg/v1/lake/namespaces/app/tables/events?purgeRequested=true' >/dev/null
+  answer=$(project GET /storage/v1/iceberg/v1/lake/namespaces/app/tables/events)
+  [ "$(status_of "$answer")" = 404 ] || fail "a deleted analytics table answered $(status_of "$answer")"
+}
+# Not with the default project's keys, and nothing of it in the default project
+for path in /iceberg/bucket /iceberg/v1/lake/namespaces; do
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$api/storage/v1$path")
+  case $code in 2*) fail "the default project's key opened $path of the new project" ;; esac
+done
+[ "$(vector_tables "socket-$internal-db")" = 1 ] || fail "the vectors are not in the project's own database"
+[ "$(vector_tables default-db)" = "$in_default" ] || fail "the default project's database holds the new project's vectors"
+# The dashboard sees the same
+answer=$(studio GET "/api/platform/storage/$ref/vector-buckets/embeddings/indexes")
+[ "$(body_of "$answer" | json "(d['indexes'][0]['indexName'], d['indexes'][0]['dimension'])")" = "('docs', 3)" ] ||
+  fail "the dashboard lists $(body_of "$answer")"
+answer=$(studio GET "/api/platform/storage/$ref/analytics-buckets/lake/namespaces/app/tables/events")
+[ "$(body_of "$answer" | json "(d['name'], d['rows'])")" = "('events', 0)" ] || fail "the dashboard shows $(body_of "$answer")"
+# The catalog inside Storage answers to nobody but Storage
+listening=$(docker exec "socket-$internal-storage" node -e "
+  const {readFileSync:r,existsSync:e}=require('fs')
+  const rows=['/proc/net/tcp','/proc/net/tcp6'].filter(e).flatMap(f=>r(f,'utf8').split('\n').slice(1)).map(l=>l.trim().split(/\s+/)).filter(l=>l[3]==='0A')
+  console.log(rows.map(l=>l[1]).filter(a=>!a.startsWith('0100007F')&&!a.startsWith('0B00007F')).map(a=>parseInt(a.split(':')[1],16)).join(' '))")
+[ "$listening" = 5000 ] || [ "$listening" = "5000 5001" ] || fail "Storage listens to others on: $listening"
+echo "vectors found by distance, an analytics table made, both kept in the project"
+>>>>>>> b0ed1ed (test(stack): GraphQL answers before and after a restore)
 
 step "Back up the project"
 # A project runs one backup job at a time, and its first scheduled backup may be under way
@@ -256,7 +323,14 @@ answer=$(sql "select to_regclass('public.made_later') is null as gone, (select c
 body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" || fail "after the restore: $(body_of "$answer")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
+<<<<<<< HEAD
 echo "row, table list and user are as they were at the backup; the stored file is still there"
+=======
+[ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
+[ "$(analytics_table)" = id ] || fail "the deleted analytics table did not come back"
+graphql_answers "after the restore"
+echo "row, table list, user, vectors and the deleted analytics table are as they were at the backup"
+>>>>>>> b0ed1ed (test(stack): GraphQL answers before and after a restore)
 
 step "Restore the same backup from the dashboard, then undo it"
 wait_for_job() { # restore, undo or pitr-on; the project, when it is another one
@@ -298,6 +372,14 @@ wait_for_job restore
 [ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+<<<<<<< HEAD
+=======
+[ "$(storage_json GET /iceberg/v1/lake/namespaces | json "d['namespaces']")" = "[['app']]" ] ||
+  fail "the analytics bucket is not as it was at the backup"
+graphql_answers "after the dashboard restore"
+# Its files are needed again by the undo
+drop_analytics_table
+>>>>>>> b0ed1ed (test(stack): GraphQL answers before and after a restore)
 answer=$(studio GET "/api/platform/database/$ref/backups")
 [ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
 answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
