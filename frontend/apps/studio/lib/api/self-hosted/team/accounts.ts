@@ -21,7 +21,15 @@ import {
 import { type Caller, getDirectory, invalidateDirectory, roleIn } from './directory'
 import { hashPassword, passwordProblem, verifyPassword } from './passwords'
 import { accountIsGenuine, memberIsGenuine, signAccount, signMember } from './records'
-import { atLeast, isRole, ROLE, type Role, roleName, SERVER_LOGIN_ID } from './roles'
+import {
+  atLeast,
+  isRole,
+  ROLE,
+  type Role,
+  roleName,
+  SERVER_LOGIN_ID,
+  SERVER_ORGANIZATION_ID,
+} from './roles'
 import { TeamError } from './team-error'
 import {
   hashRecoveryCode,
@@ -845,6 +853,90 @@ async function createAccount(
         sessions_valid_from_ms: 0,
       }),
     ],
+  })
+  return id
+}
+
+/**
+ * A dashboard login with no password, for someone a company identity provider vouches for. They
+ * sign in only through that provider, never with a password, so password_hash stays null. Signed
+ * like any other account, so the directory believes it.
+ */
+async function createPasswordlessAccount(
+  email: string,
+  names: { first_name?: unknown; last_name?: unknown }
+): Promise<string> {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 100) : '')
+  const id = randomUUID()
+  // A row with this address that Socket did not write is nobody's login, and in the way
+  await query({
+    query: `DELETE FROM _socket_metadata.dashboard_users
+            WHERE email = $1 AND gotrue_id <> '${SERVER_LOGIN_ID}'`,
+    parameters: [email],
+  })
+  await query({
+    query: `INSERT INTO _socket_metadata.dashboard_users
+              (gotrue_id, email, first_name, last_name, password_hash, signature)
+            VALUES ($1, $2, $3, $4, NULL, $5)`,
+    parameters: [
+      id,
+      email,
+      text(names.first_name),
+      text(names.last_name),
+      signAccount({
+        id,
+        email,
+        username: null,
+        password_hash: null,
+        totp_secret: null,
+        totp_enabled_at: null,
+        sessions_valid_from_ms: 0,
+      }),
+    ],
+  })
+  return id
+}
+
+/**
+ * The account that company sign-in should sign in, given a provider-verified email and the role
+ * a domain rule grants. A new address becomes a passwordless account in the server organization
+ * at that role. An address that already has a login keeps the login and, crucially, the role it
+ * was already given: a domain rule only grants a baseline to people new to the dashboard, so it
+ * can never raise a member above their invitation nor lower an owner or administrator. The caller
+ * has already checked, against the identity provider, that the address belongs to the company.
+ */
+export async function ensureCompanyMember(
+  email: string,
+  names: { first_name?: unknown; last_name?: unknown },
+  role: Role
+): Promise<string> {
+  const address = normalizeEmail(email)
+  const existing = await getAccountByLogin(address)
+  if (existing?.is_server_login) {
+    throw new TeamError(409, 'That address is the server login and cannot be used for company sign-in.')
+  }
+  if (existing) {
+    // Keep whatever role this person already holds in the server organization; a domain rule
+    // never changes an existing member. Add the baseline only when they have no genuine
+    // membership there yet (a row Socket did not sign does not count).
+    const hasGenuineMembership = await memberOf(SERVER_ORGANIZATION_ID, existing.id)
+      .then(() => true)
+      .catch(() => false)
+    if (hasGenuineMembership) return existing.id
+    await saveMember({
+      organization_id: SERVER_ORGANIZATION_ID,
+      gotrue_id: existing.id,
+      email: existing.email,
+      role_id: role,
+    })
+    return existing.id
+  }
+  const id = await createPasswordlessAccount(address, names)
+  await saveMember({
+    organization_id: SERVER_ORGANIZATION_ID,
+    gotrue_id: id,
+    email: address,
+    role_id: role,
   })
   return id
 }
