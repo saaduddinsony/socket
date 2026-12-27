@@ -137,6 +137,17 @@ final class Catalog
         return $this->enums[str_contains($type, '.') ? $type : "public.{$type}"] ?? null;
     }
 
+    /** What a row of this type holds, when the type is a table's name */
+    public function rowOf(?string $type): ?array
+    {
+        if ($type === null) {
+            return null;
+        }
+        [$schema, $name] = str_contains($type, '.') ? explode('.', $type, 2) : ['public', $type];
+
+        return $this->find($schema, $name);
+    }
+
     public static function kindOf(array $column): string
     {
         return Types::kind($column['type']);

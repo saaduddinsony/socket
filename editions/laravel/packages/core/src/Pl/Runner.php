@@ -152,6 +152,9 @@ final class Runner
         if ($row !== null) {
             $rows = array_map(fn ($item) => array_combine(array_keys($row), array_values($item)), count($types) === count($row) ? $rows : throw new SqlError("return type mismatch in function {$function['name']}", '42P13'));
             $types = $row;
+        } elseif ($function['setof']) {
+            $rows = array_map(fn ($item) => [$function['name'] => $this->convert(reset($item), reset($types), $function['returns'])], $rows);
+            $types = [$function['name'] => $function['returns']];
         }
         if ($function['setof']) {
             return ['value' => null, 'type' => $function['returns'], 'rows' => $rows, 'types' => $types];

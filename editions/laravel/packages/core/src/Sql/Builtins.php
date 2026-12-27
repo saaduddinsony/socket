@@ -966,8 +966,9 @@ final class Builtins
         if (($function['off'] ?? null) !== null) {
             throw new Unsupported("The function {$call['name']} is kept but does not run here: {$function['off']}");
         }
-        if ($function['language'] !== 'sql') {
-            return $this->ownRows($function, $args, $call, $alias, $scope);
+        $body = $function['language'] === 'sql' ? self::onlyReads($function['body']) : null;
+        if ($body === null) {
+            return $this->ownRows($function, $args, $call, $item, $alias, $scope);
         }
         $inside = new Scope;
         $inputs = array_values(array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out'));
@@ -984,14 +985,20 @@ final class Builtins
         $before = $this->c->enforce;
         $this->c->enforce = $before && ! $function['definer'];
         try {
-            $query = $this->c->select(Parser::statement(trim($function['body'])), $inside);
+            $query = $this->c->select($body, $inside);
         } finally {
             $this->c->enforce = $before;
         }
         $columns = $query['cols'];
         $sql = $query['sql'];
-        if ($function['table'] !== null) {
-            $names = array_column($function['table'], 'name');
+        $row = $function['table'] === null ? $this->c->catalog->rowOf($function['returns']) : null;
+        if ($function['table'] !== null || ($row !== null && count($row['columns']) === count($columns))) {
+            $names = $row !== null ? array_keys($row['columns']) : array_column($function['table'], 'name');
+            $sql = 'select '.implode(', ', array_map(fn ($old, $new) => 'r.'.Db::quote($old).' as '.Db::quote($new), array_keys($columns), $names))." from ({$sql}) as r";
+            $columns = array_combine($names, array_values($columns));
+        }
+        if (isset($item['columns']) || ($function['table'] === null && $row === null && count($columns) === 1)) {
+            $names = ($item['columns'] ?? [$alias]) + array_keys($columns);
             $sql = 'select '.implode(', ', array_map(fn ($old, $new) => 'r.'.Db::quote($old).' as '.Db::quote($new), array_keys($columns), $names))." from ({$sql}) as r";
             $columns = array_combine($names, array_values($columns));
         }
@@ -1000,8 +1007,24 @@ final class Builtins
         return "({$sql}) as ".Db::quote($alias);
     }
 
+    /** The query that a function in SQL is, or null when it is more than one or changes something */
+    private static function onlyReads(string $body): ?array
+    {
+        if (count(Lexer::statements($body)) !== 1) {
+            return null;
+        }
+        $query = Parser::statement(trim($body));
+        foreach ([$query, ...array_column($query['with'] ?? [], 'q')] as $part) {
+            if (! in_array($part['k'], ['select', 'set', 'values'], true) || isset($part['lock'])) {
+                return null;
+            }
+        }
+
+        return $query;
+    }
+
     /** Rows of a function that runs step by step: it runs first, and its rows are put into the query */
-    private function ownRows(array $function, array $args, array $call, string $alias, Scope $scope): string
+    private function ownRows(array $function, array $args, array $call, array $item, string $alias, Scope $scope): string
     {
         $values = [];
         foreach (array_values(array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out')) as $index => $input) {
@@ -1013,6 +1036,16 @@ final class Builtins
             $values[] = $this->c->as($x, $input['type']);
         }
         ['rows' => $rows, 'types' => $types] = ($this->c->callRows)($function, $values);
+        if (count($types) === 1 && $function['table'] === null && $this->c->catalog->rowOf($function['returns']) === null) {
+            // One plain value has the name of the function, or the name that the query gives it
+            $rows = array_map(fn ($row) => [$alias => reset($row)], $rows);
+            $types = [$alias => reset($types)];
+        }
+        if (isset($item['columns'])) {
+            $names = $item['columns'] + array_keys($types);
+            $rows = array_map(fn ($row) => array_combine($names, $row), $rows);
+            $types = array_combine($names, $types);
+        }
         [$sql] = [$this->c->rowsSql($rows, $types)];
         $this->c->claim($scope, $alias)->table($alias, $types);
 

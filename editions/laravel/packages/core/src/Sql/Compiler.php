@@ -84,8 +84,12 @@ final class Compiler
                 if ($policy['action'] === 'insert' && $which === 'using') {
                     $text = 'false';
                 }
+                if ($text === null) {
+                    // It says nothing about this action, so it opens nothing
+                    continue;
+                }
                 try {
-                    $condition = $text === null ? '1' : $this->condition(Parser::expression($text), $this->rowScope($table, $alias));
+                    $condition = $this->condition(Parser::expression($text), $this->rowScope($table, $alias));
                 } catch (Unsupported) {
                     // A rule that cannot be checked never lets anyone in
                     $condition = '0';
@@ -709,12 +713,12 @@ final class Compiler
             $items = json_decode(Values::fromText($r->literal, $l->type), true);
             $tests = array_map(fn ($item) => "json_contains({$l->sql}, {$this->binds->add(Json::encode($item))})", $items);
 
-            return new X($tests === [] ? '0' : '('.implode(' or ', $tests).')', 'boolean', $constant);
+            return new X($tests === [] ? "(case when {$l->sql} is not null then 0 end)" : '('.implode(' or ', $tests).')', 'boolean', $constant);
         }
         if ($r->items !== null) {
             $tests = array_map(fn ($item) => "json_contains({$l->sql}, {$this->jsonOf($this->as($item, Types::element($l->type)))})", $r->items);
 
-            return new X($tests === [] ? '0' : '('.implode(' or ', $tests).')', 'boolean', $constant);
+            return new X($tests === [] ? "(case when {$l->sql} is not null then 0 end)" : '('.implode(' or ', $tests).')', 'boolean', $constant);
         }
         if (version_compare($this->db->version, $this->db->maria ? '10.9' : '8.0.17', '<')) {
             throw SqlError::unsupported('Comparing two lists of rows with &&');
@@ -811,7 +815,13 @@ final class Compiler
     private function in(array $node, Scope $scope): X
     {
         if ($node['e']['k'] === 'row') {
-            throw SqlError::unsupported('IN with several columns');
+            if (isset($node['q'])) {
+                throw SqlError::unsupported('IN with several columns');
+            }
+            $tests = array_map(fn ($item) => $item['k'] === 'row' ? $this->rows('=', $node['e']['items'], $item['items'], $scope)->sql : throw new SqlError('operator does not exist: record = value', '42883'), $node['list']);
+            $sql = '('.implode(' or ', $tests).')';
+
+            return new X($node['not'] ? "(not {$sql})" : $sql, 'boolean');
         }
         $e = $this->expr($node['e'], $scope);
         if (isset($node['q'])) {
@@ -855,7 +865,7 @@ final class Compiler
         $r = $this->expr($node['r'], $scope);
         if ($r->literal !== null) {
             $items = Values::parseArray($r->literal) ?? throw new SqlError('malformed array literal', '22P02');
-            $r = new X('', 'unknown', true, items: array_map(fn ($item) => new X('', 'unknown', true, literal: $item), $items));
+            $r = new X('', 'unknown', true, items: array_map(fn ($item) => $item === null ? new X('null', 'null', true) : new X('', 'unknown', true, literal: $item), $items));
         }
         if ($r->parts !== null && $node['op'] === '=' && $any) {
             $e = $this->as($l, 'text')->sql;
@@ -875,7 +885,10 @@ final class Compiler
         }
         if ($r->kind() === 'array' || $r->kind() === 'json') {
             $element = $r->kind() === 'array' ? Types::element($r->type) : 'text';
-            $contains = "json_contains({$r->sql}, {$this->jsonOf($this->as($l, $element))})";
+            // As Postgres has it: nothing is in an empty list, and a null in the list leaves it open
+            $l = $this->as($l, $element);
+            $one = $this->jsonValue($this->jsonText($l));
+            $contains = "case when {$r->sql} is null then null when json_length({$r->sql}) = 0 then 0 when {$l->sql} is null then null when json_contains({$r->sql}, {$one}) then 1 when json_contains({$r->sql}, 'null') then null else 0 end";
             if ($node['op'] === '=' && $any) {
                 return new X("({$contains})", 'boolean', $l->constant && $r->constant);
             }
@@ -926,7 +939,8 @@ final class Compiler
     private function index(array $node, Scope $scope): X
     {
         $list = $this->expr($node['e'], $scope);
-        $index = $this->expr($node['i'], $scope);
+        // The one list of Postgres that begins at 0
+        $index = $this->expr(($node['e']['p'] ?? null) === ['tg_argv'] ? ['k' => 'bin', 'op' => '+', 'l' => $node['i'], 'r' => ['k' => 'lit', 'type' => 'int', 'v' => '1']] : $node['i'], $scope);
         if ($index->kind() === 'unknown') {
             $index = $this->as($index, 'integer');
         }
@@ -1029,7 +1043,7 @@ final class Compiler
             $value = Values::fromText($x->literal, $type, $this->catalog->enumOf($type));
             if (in_array(Types::kind($type), ['json', 'array'], true)) {
                 return new X($this->jsonValue($this->binds->add($value)), $type, true, items: Types::kind($type) === 'array'
-                    ? array_map(fn ($item) => new X('', $item === null ? 'null' : 'unknown', true, literal: $item === null ? null : (is_string($item) ? $item : Json::encode($item))), json_decode($value, true)) : null);
+                    ? array_map(fn ($item) => $item === null ? new X('null', 'null', true) : new X('', 'unknown', true, literal: is_string($item) ? $item : Json::encode($item)), json_decode($value, true)) : null);
             }
 
             return new X($this->binds->add($value), $type, true);

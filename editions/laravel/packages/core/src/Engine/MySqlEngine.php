@@ -79,7 +79,7 @@ final class MySqlEngine implements Engine
             $ready[] = $values;
         }
         $how = $conflict === null ? null : ['columns' => $conflict['columns'], 'set' => $conflict['update'] ? 'all' : null, 'given' => $columns];
-        $done = $this->rows($caller)->insert($table, $ready, $how);
+        $done = $this->rows($caller)->insert($table, $ready, $how, shown: $keys);
 
         return array_values(array_column(array_filter($done, fn ($item) => $item['did'] !== 'skip'), 'key'));
     }
@@ -108,12 +108,12 @@ final class MySqlEngine implements Engine
             $set[$name] = Values::fromJson($value, $type, $catalog->enumOf($type));
         }
 
-        return $this->rows($caller)->update($table, $this->where($where), $set);
+        return $this->rows($caller)->update($table, $this->where($where), $set, shown: $keys || $where !== '');
     }
 
     public function delete(Caller $caller, array $table, string $where, ?\Closure $first = null): int
     {
-        return count($this->rows($caller)->delete($table, $this->where($where), $first));
+        return count($this->rows($caller)->delete($table, $this->where($where), $first, shown: $first !== null || $where !== ''));
     }
 
     public function byKeys(array $table, array $keys, string $alias): string

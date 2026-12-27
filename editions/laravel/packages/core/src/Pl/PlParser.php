@@ -389,7 +389,7 @@ final class PlParser extends Parser
 
             return ['s' => 'forrow', 'label' => null, 'vars' => $names, 'q' => $query, 'do' => $this->parseLoopBody()];
         }
-        if ($this->startsQuery()) {
+        if ($this->isOp('(') && $this->startsQuery(1)) {
             $mark = $this->at;
             $query = $this->parseQuery();
             if ($this->takeWord('loop')) {
