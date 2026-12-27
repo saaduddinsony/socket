@@ -52,6 +52,10 @@ jobs:
       - name: Build the AI image for this machine
         run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
 
+      # Not part of the stack: a server gets it when someone switches it on
+      - name: Build the code runner for this machine
+        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)" code-runner
+
       - name: Create .env with fresh secrets
         run: |
           cp .env.example .env
@@ -102,6 +106,15 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/ai.sh
+
+      - name: Let an agent run programs, and send programs that try to get out
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: |
+          node --test code-runner/tests/parts.test.mjs
+          tests/stack/code.sh
+
       - name: Move databases with real data from Postgres 15 to 17, and back
         if: matrix.server == 'moved'
         env:
