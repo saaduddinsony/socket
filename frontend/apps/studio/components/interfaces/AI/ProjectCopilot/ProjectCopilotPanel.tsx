@@ -136,13 +136,13 @@ export const ProjectCopilotPanel = () => {
     }
   }, [token, ref, retryTick])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
       mountedRef.current = false
       abortRef.current?.abort()
-    },
-    []
-  )
+    }
+  }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -304,7 +304,8 @@ export const ProjectCopilotPanel = () => {
       setLive({ text: '', changes: [] })
 
       const question: ProjectCopilotMessage = {
-        id: `asked-${crypto.randomUUID()}`,
+        // Not crypto.randomUUID, which a browser has only on https
+        id: `asked-${Date.now()}`,
         session_id: turnSessionId,
         role: 'user',
         content: message,
