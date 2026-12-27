@@ -1612,6 +1612,20 @@ services:
           - /api/v1/projects/[^/]+/compute/tasks/[^/]+/result$
           - /download/socket-worker.sh
 
+  # Links from joined servers. No key is checked here: the cluster service accepts a
+  # link only from a server that proves, inside the connection, a key of its own.
+  # Nothing but a link is answered on this port, and the service cannot reach Docker
+  # or the database. There is no rate limit here on purpose: behind a proxy every caller
+  # has the same address, so a limit would let one stranger shut every server out. The
+  # cluster service bounds unproven connections itself.
+  - name: socket-link
+    url: http://cluster:3003/link
+    routes:
+      - name: socket-link-route
+        strip_path: true
+        paths:
+          - /socket-link/v1$
+
   # Studio dashboard - catch-all route for everything not matched above.
   # Kong does not ask for a login here. Studio does, on its own sign-in page
   # (frontend/apps/studio/proxy.ts), so this route needs a Studio image that

@@ -7,28 +7,9 @@ import {
   type PointerEvent,
 } from 'react'
 import { useRouter } from 'next/router'
-import {
-  Database,
-  RotateCcw,
-  Plus,
-  Server,
-  Trash2,
-} from 'lucide-react'
-import { toast } from 'sonner'
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogSection,
-  DialogTitle,
-  Skeleton,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-  cn,
-} from 'ui'
+import Link from 'next/link'
+import { Database, DatabaseZap, RotateCcw } from 'lucide-react'
+import { Skeleton, cn } from 'ui'
 
 interface ServerResources {
   cpu?: { usagePercent: number; cores: number; model: string }
@@ -36,12 +17,18 @@ interface ServerResources {
   disk?: { usedPercent: number; totalFormatted: string }
   database?: { activeConnections: number; maxConnections: number }
   host?: { region?: string; regionCode?: string; country?: string }
+  /** Set for a project on a joined server */
+  server?: { name: string; role: string; state: string }
 }
 
-// Socket cannot deploy a read replica yet. Until it can, "Add Location" is left out and
-// boxes an earlier version drew (kept in the browser only, with made-up replication
-// figures) are not shown. The drawing code stays for the day a real replica exists.
-export const READ_REPLICAS_AVAILABLE = false
+/** A read copy that exists, and what was measured about it. */
+export interface DrawnCopy {
+  id: string
+  server: string
+  /** "2 seconds behind" */
+  summary: string
+  tone: 'good' | 'waiting' | 'bad'
+}
 
 // Size of a card on the canvas, used to keep a dragged card inside it.
 const CARD_WIDTH = 330
@@ -81,38 +68,20 @@ export function clampToCanvas(
   }
 }
 
-interface ReplicaNode {
-  id: string
-  name: string
-  regionName: string
-  regionCode: string
-  flag: string
-  compute: string
-  latency: string
-  status: 'healthy' | 'syncing'
-}
-
 interface InfrastructureDiagramCanvasProps {
   projectRef: string
   serverResources?: ServerResources
   isLoading?: boolean
+  copies?: DrawnCopy[]
 }
 
-const AVAILABLE_REGIONS = [
-  { code: 'us-east-1', name: 'East US (North Virginia)', flag: '🇺🇸', latency: '~38ms' },
-  { code: 'eu-central-1', name: 'Central Europe (Frankfurt)', flag: '🇩🇪', latency: '~72ms' },
-  { code: 'ap-south-1', name: 'South Asia (Mumbai)', flag: '🇮🇳', latency: '~35ms' },
-  { code: 'ap-northeast-1', name: 'Northeast Asia (Tokyo)', flag: '🇯🇵', latency: '~68ms' },
-  { code: 'eu-west-1', name: 'Western Europe (Ireland)', flag: '🇮🇪', latency: '~85ms' },
-  { code: 'us-west-1', name: 'West US (North California)', flag: '🇺🇸', latency: '~120ms' },
-  { code: 'sa-east-1', name: 'South America (São Paulo)', flag: '🇧🇷', latency: '~180ms' },
-  { code: 'ap-southeast-2', name: 'Oceania (Sydney)', flag: '🇦🇺', latency: '~92ms' },
-]
+const COPY_ROW_HEIGHT = 40
 
 export function InfrastructureDiagramCanvas({
   projectRef,
   serverResources,
   isLoading = false,
+  copies = [],
 }: InfrastructureDiagramCanvasProps) {
   const router = useRouter()
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -122,33 +91,7 @@ export function InfrastructureDiagramCanvas({
   const primaryRegionName = serverResources?.host?.region || 'This server'
   const primaryCompute = serverResources?.cpu?.cores
     ? `${serverResources.cpu.cores} Cores`
-    : '2 Cores'
-
-  // Replicas State (persisted in localStorage)
-  const [replicas, setReplicas] = useState<ReplicaNode[]>([])
-  const [isAddLocationOpen, setIsAddLocationOpen] = useState(false)
-  const [selectedRegionCode, setSelectedRegionCode] = useState<string>('us-east-1')
-
-  useEffect(() => {
-    if (!READ_REPLICAS_AVAILABLE) return
-    try {
-      const stored = localStorage.getItem(`socket-topology-replicas-${projectRef}`)
-      if (stored) {
-        setReplicas(JSON.parse(stored))
-      }
-    } catch {
-      // noop
-    }
-  }, [projectRef])
-
-  const saveReplicas = (newReplicas: ReplicaNode[]) => {
-    setReplicas(newReplicas)
-    try {
-      localStorage.setItem(`socket-topology-replicas-${projectRef}`, JSON.stringify(newReplicas))
-    } catch {
-      // noop
-    }
-  }
+    : 'Not measured'
 
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 550,
@@ -172,44 +115,20 @@ export function InfrastructureDiagramCanvas({
     }
   }, [])
 
-  // Calculate clean default layout coordinates
-  const getDefaultPositions = useCallback(
-    (reps: ReplicaNode[]) => {
-      const isNarrow = canvasSize.width < 680
-      if (reps.length === 0) {
-        return { primary: { x: 0, y: 0 }, replicas: {} }
-      }
-      if (isNarrow) {
-        // Vertical stacking layout when width is restricted
-        const repMap: Record<string, { x: number; y: number }> = {}
-        reps.forEach((rep, idx) => {
-          repMap[rep.id] = { x: 0, y: 70 + idx * 125 }
-        })
-        return { primary: { x: 0, y: -65 }, replicas: repMap }
-      } else {
-        // Horizontal side-by-side layout when width is generous
-        const repMap: Record<string, { x: number; y: number }> = {}
-        reps.forEach((rep, idx) => {
-          const offset = (idx - (reps.length - 1) / 2) * 110
-          repMap[rep.id] = { x: 175, y: offset }
-        })
-        return { primary: { x: -175, y: 0 }, replicas: repMap }
-      }
-    },
-    [canvasSize.width]
-  )
-
   const cardSize = cardSizeFor(canvasSize.width)
   const [primaryPos, setPrimaryPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
-  const [replicaPositions, setReplicaPositions] = useState<Record<string, { x: number; y: number }>>({})
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
 
-  // Re-layout when replicas list or container breakpoint changes
+  // The card starts in the middle of what the read copies leave free
+  const defaultPrimary = clampToCanvas(
+    { x: 0, y: copies.length > 0 ? -((copies.length * COPY_ROW_HEIGHT) / 2 + 6) : 0 },
+    canvasSize,
+    cardSize
+  )
+  const defaultY = defaultPrimary.y
   useEffect(() => {
-    const defaults = getDefaultPositions(replicas)
-    setPrimaryPos(defaults.primary)
-    setReplicaPositions(defaults.replicas)
-  }, [replicas, getDefaultPositions])
+    setPrimaryPos({ x: 0, y: defaultY })
+  }, [defaultY])
 
   // Dragging state
   const dragRef = useRef<{
@@ -230,7 +149,7 @@ export function InfrastructureDiagramCanvas({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>, nodeId: string) => {
     if (e.button !== 0) return
-    const init = nodeId === 'primary' ? primaryShown : replicaPositions[nodeId] || { x: 0, y: 70 }
+    const init = primaryShown
     dragRef.current = {
       nodeId,
       startX: e.clientX,
@@ -257,17 +176,9 @@ export function InfrastructureDiagramCanvas({
     const { x: newX, y: newY } = clampToCanvas(
       { x: dragRef.current.initialX + dx, y: dragRef.current.initialY + dy },
       canvasSize,
-      draggedNodeId === 'primary' ? cardSize : undefined
+      cardSize
     )
-
-    if (draggedNodeId === 'primary') {
-      setPrimaryPos({ x: newX, y: newY })
-    } else {
-      setReplicaPositions((prev) => ({
-        ...prev,
-        [draggedNodeId]: { x: newX, y: newY },
-      }))
-    }
+    setPrimaryPos({ x: newX, y: newY })
   }
 
   const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
@@ -281,11 +192,7 @@ export function InfrastructureDiagramCanvas({
     }
   }
 
-  const handleResetView = () => {
-    const defaults = getDefaultPositions(replicas)
-    setPrimaryPos(defaults.primary)
-    setReplicaPositions(defaults.replicas)
-  }
+  const handleResetView = () => setPrimaryPos(defaultPrimary)
 
   const openDatabase = () => router.push(`/project/${projectRef}/observability/database`)
 
@@ -311,41 +218,7 @@ export function InfrastructureDiagramCanvas({
 
   // What is drawn: the stored position, pulled inside the canvas if the panel has shrunk since.
   const primaryShown = clampToCanvas(primaryPos, canvasSize, cardSize)
-  const defaultPrimary = getDefaultPositions(replicas).primary
-  const hasMoved =
-    primaryShown.x !== defaultPrimary.x ||
-    primaryShown.y !== defaultPrimary.y ||
-    (READ_REPLICAS_AVAILABLE && replicas.length > 0)
-
-  const handleAddLocation = () => {
-    const reg = AVAILABLE_REGIONS.find((r) => r.code === selectedRegionCode) || AVAILABLE_REGIONS[0]
-    if (replicas.some((r) => r.regionCode === reg.code)) {
-      toast.error(`A replica node in ${reg.name} is already deployed`)
-      return
-    }
-
-    const newReplica: ReplicaNode = {
-      id: `rep-${Date.now()}`,
-      name: `Read Replica (${reg.name.split(' ')[0]})`,
-      regionName: reg.name,
-      regionCode: reg.code,
-      flag: reg.flag,
-      compute: primaryCompute,
-      latency: reg.latency,
-      status: 'healthy',
-    }
-
-    const updated = [...replicas, newReplica]
-    saveReplicas(updated)
-    setIsAddLocationOpen(false)
-    toast.success(`Deployed active read replica in ${reg.name}`)
-  }
-
-  const handleRemoveReplica = (id: string, name: string) => {
-    const updated = replicas.filter((r) => r.id !== id)
-    saveReplicas(updated)
-    toast.success(`Removed replica node: ${name}`)
-  }
+  const hasMoved = primaryShown.x !== defaultPrimary.x || primaryShown.y !== defaultPrimary.y
 
   // Telemetry formatting
   const cpuText =
@@ -376,7 +249,7 @@ export function InfrastructureDiagramCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
     >
-      {/* Top Left Controls: Reset View (and Add Location once replicas exist) */}
+      {/* Top Left Controls: Reset View */}
       <div className="absolute top-3.5 left-3.5 z-20 flex items-center gap-1.5">
         {hasMoved && (
           <button
@@ -390,76 +263,48 @@ export function InfrastructureDiagramCanvas({
           </button>
         )}
 
-        {READ_REPLICAS_AVAILABLE && (
-          <button
-            type="button"
-            onClick={() => setIsAddLocationOpen(true)}
-            className="h-7.5 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-brand hover:text-brand-600 bg-surface-100/90 hover:bg-surface-200 border border-default shadow-xs transition-all backdrop-blur-xs cursor-pointer"
-            title="Add a database replica or server location"
-          >
-            <Plus size={13} />
-            <span>Add Location</span>
-          </button>
-        )}
       </div>
 
-      {/* SVG Connector Lines between Primary and Replicas */}
-      {replicas.length > 0 && (
-        <svg className="absolute inset-0 w-full h-full pointer-events-none z-0">
-          {replicas.map((rep) => {
-            const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
-            const centerW = canvasSize.width / 2
-            const centerH = canvasSize.height / 2
-
-            const isVertical = Math.abs(primaryPos.x - repPos.x) < 80
-            const x1 = centerW + primaryPos.x + (isVertical ? 0 : primaryPos.x < repPos.x ? 150 : -150)
-            const y1 = centerH + primaryPos.y + (isVertical ? (primaryPos.y < repPos.y ? 55 : -55) : 0)
-            const x2 = centerW + repPos.x + (isVertical ? 0 : repPos.x < primaryPos.x ? 150 : -150)
-            const y2 = centerH + repPos.y + (isVertical ? (repPos.y < primaryPos.y ? 55 : -55) : 0)
-            const mx = (x1 + x2) / 2
-            const my = (y1 + y2) / 2
-
-            return (
-              <g key={`edge-${rep.id}`}>
-                <path
-                  d={`M ${x1} ${y1} Q ${mx} ${my}, ${x2} ${y2}`}
-                  fill="none"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 4"
-                  className="stroke-border-stronger opacity-70 dark:opacity-50"
-                />
-              </g>
-            )
-          })}
-        </svg>
-      )}
-
-      {/* Theme-aware Latency Pills (rendered above edges & card borders so never clipped) */}
-      {replicas.length > 0 && (
-        <div className="absolute inset-0 w-full h-full pointer-events-none z-20">
-          {replicas.map((rep) => {
-            const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
-            const centerW = canvasSize.width / 2
-            const centerH = canvasSize.height / 2
-            const isVertical = Math.abs(primaryPos.x - repPos.x) < 80
-            const x1 = centerW + primaryPos.x + (isVertical ? 0 : primaryPos.x < repPos.x ? 150 : -150)
-            const y1 = centerH + primaryPos.y + (isVertical ? (primaryPos.y < repPos.y ? 55 : -55) : 0)
-            const x2 = centerW + repPos.x + (isVertical ? 0 : repPos.x < primaryPos.x ? 150 : -150)
-            const y2 = centerH + repPos.y + (isVertical ? (repPos.y < primaryPos.y ? 55 : -55) : 0)
-            const mx = (x1 + x2) / 2
-            const my = (y1 + y2) / 2
-
-            return (
-              <span
-                key={`pill-${rep.id}`}
-                style={{ left: `${mx}px`, top: `${my}px`, transform: 'translate(-50%, -50%)' }}
-                className="absolute px-2 py-0.5 rounded-full bg-surface-200 border border-strong text-[10px] font-mono font-medium text-foreground-light shadow-sm whitespace-nowrap"
-              >
-                {rep.latency}
-              </span>
-            )
-          })}
-        </div>
+      {/* The line from the database to its read copies, and the copies themselves */}
+      {copies.length > 0 && (
+        <>
+          <svg className="absolute inset-0 w-full h-full pointer-events-none z-0" aria-hidden>
+            <line
+              x1={canvasSize.width / 2 + primaryShown.x}
+              y1={canvasSize.height / 2 + primaryShown.y}
+              x2={canvasSize.width / 2}
+              y2={canvasSize.height - copies.length * COPY_ROW_HEIGHT}
+              strokeWidth="1.5"
+              strokeDasharray="4 4"
+              className="stroke-border-stronger"
+            />
+          </svg>
+          <ul className="absolute inset-x-0 bottom-2.5 z-10 m-0 flex list-none flex-col items-center gap-1.5 p-0 px-4">
+            {copies.map((copy) => (
+              <li key={copy.id} className="max-w-full">
+                <Link
+                  href={`/project/${projectRef}/database/copies`}
+                  className="flex h-[34px] max-w-full items-center gap-2 rounded-full border border-default bg-surface-100 px-3.5 text-xs shadow-xs transition-colors hover:border-foreground-muted"
+                >
+                  <DatabaseZap size={13} className="shrink-0 text-foreground-light" aria-hidden />
+                  <span className="truncate text-foreground">Read copy on {copy.server}</span>
+                  <span
+                    className={cn(
+                      'shrink-0 whitespace-nowrap tabular-nums',
+                      copy.tone === 'good'
+                        ? 'text-foreground-light'
+                        : copy.tone === 'waiting'
+                          ? 'text-warning'
+                          : 'text-destructive'
+                    )}
+                  >
+                    {copy.summary}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
 
       {/* Primary Database Card Node */}
@@ -599,159 +444,6 @@ export function InfrastructureDiagramCanvas({
         )}
       </div>
 
-      {/* Additional Location / Read Replica Nodes */}
-      {replicas.map((rep) => {
-        const repPos = replicaPositions[rep.id] || { x: 0, y: 70 }
-        return (
-          <div
-            key={rep.id}
-            style={{
-              transform: `translate3d(calc(-50% + ${repPos.x}px), calc(-50% + ${repPos.y}px), 0)`,
-              touchAction: 'none',
-            }}
-            onPointerDown={(e) => handlePointerDown(e, rep.id)}
-            onClick={() => {
-              if (!dragRef.current.hasMoved) {
-                router.push(`/project/${projectRef}/observability/database`)
-              }
-            }}
-            className={cn(
-              'absolute left-1/2 top-1/2 transition-shadow duration-150',
-              activeDragId === rep.id ? 'cursor-grabbing z-30 scale-[1.01]' : 'cursor-grab z-10'
-            )}
-          >
-            <div
-              className={cn(
-                'group relative w-[330px] rounded-xl border border-default bg-surface-100/95 dark:bg-surface-100/85 backdrop-blur-md p-4 shadow-xs transition-all duration-150',
-                'hover:border-foreground-muted hover:shadow-md hover:bg-surface-100',
-                activeDragId === rep.id && 'shadow-lg border-blue-500/60 ring-1 ring-blue-500/20'
-              )}
-            >
-              {/* Top Row: Icon, Title & Region, Country Flag */}
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500/10 text-blue-500 border border-blue-500/20 shrink-0">
-                    <Server size={17} strokeWidth={1.8} />
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-foreground tracking-tight leading-tight">
-                      {rep.name}
-                    </div>
-
-                    <div className="text-xs text-foreground-light truncate mt-0.5">
-                      {rep.regionName}
-                    </div>
-
-                    <div className="text-[11px] text-foreground-lighter font-mono mt-1 whitespace-nowrap">
-                      {rep.regionCode} · {rep.compute}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1 mt-0.5">
-                  <span className="text-base select-none">{rep.flag}</span>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleRemoveReplica(rep.id, rep.name)
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-1 text-foreground-lighter hover:text-destructive transition-opacity cursor-pointer"
-                        title="Remove replica"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" className="text-xs">
-                      Remove replica
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
-              </div>
-
-              {/* Separator */}
-              <div className="my-3 border-t border-default/60" />
-
-              {/* Resource Metrics Strip for Replica */}
-              <div className="flex items-center justify-between text-[11px] font-mono text-foreground-lighter tracking-tight">
-                <span className="whitespace-nowrap">
-                  Replication <strong className="text-emerald-500 font-semibold">Active</strong>
-                </span>
-                <span className="text-foreground-lighter/60">·</span>
-                <span className="whitespace-nowrap">
-                  Lag <strong className="text-foreground font-semibold">0ms</strong>
-                </span>
-                <span className="text-foreground-lighter/60">·</span>
-                <span className="whitespace-nowrap">
-                  Latency <strong className="text-foreground font-semibold">{rep.latency}</strong>
-                </span>
-              </div>
-            </div>
-          </div>
-        )
-      })}
-
-      {/* Add Location / Read Replica Modal */}
-      <Dialog open={isAddLocationOpen} onOpenChange={setIsAddLocationOpen}>
-        <DialogContent size="medium">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Server size={18} className="text-brand" />
-              <span>Add Database Location / Read Replica</span>
-            </DialogTitle>
-          </DialogHeader>
-          <DialogSection className="space-y-4">
-            <p className="text-xs text-foreground-lighter">
-              Deploy an active read replica in an additional region to minimize latency for global users and enable continuous replication.
-            </p>
-
-            <div className="space-y-2">
-              <label className="text-xs font-medium text-foreground">Select Geographic Region</label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                {AVAILABLE_REGIONS.map((reg) => {
-                  const isSelected = selectedRegionCode === reg.code
-                  const isAlreadyAdded = replicas.some((r) => r.regionCode === reg.code)
-                  return (
-                    <button
-                      key={reg.code}
-                      type="button"
-                      disabled={isAlreadyAdded}
-                      onClick={() => setSelectedRegionCode(reg.code)}
-                      className={cn(
-                        'flex items-center justify-between p-2.5 rounded-lg border text-left transition-all cursor-pointer',
-                        isSelected
-                          ? 'border-brand bg-brand-500/10 text-foreground'
-                          : 'border-default bg-surface-100 hover:border-foreground-muted text-foreground-light',
-                        isAlreadyAdded && 'opacity-40 cursor-not-allowed'
-                      )}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-lg">{reg.flag}</span>
-                        <div className="truncate">
-                          <div className="text-xs font-medium truncate">{reg.name}</div>
-                          <div className="text-[10px] font-mono text-foreground-lighter">{reg.code}</div>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-mono text-foreground-lighter shrink-0">{reg.latency}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </DialogSection>
-          <DialogFooter className="flex justify-end gap-2">
-            <Button type="default" onClick={() => setIsAddLocationOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="primary" onClick={handleAddLocation}>
-              Deploy Location
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

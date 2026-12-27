@@ -175,7 +175,11 @@ export async function savePooler(input: Partial<PoolerSettings>): Promise<Pooler
     outside: input.outside === true,
     hosts: own === 'localhost' || hosts.includes(own) ? hosts : [own, ...hosts],
   }
-  const helper = await ask<HelperStatus>('POST', `/pooler/${poolerRef()}`, { settings })
+  const helper = await ask<HelperStatus>('POST', `/pooler/${poolerRef()}`, {
+    settings,
+    // On a joined server the helper cannot look the password up at the database container
+    ...(currentStack().serverId ? { dbPassword: currentStack().postgresPassword } : {}),
+  })
   return describePooler(helper)
 }
 

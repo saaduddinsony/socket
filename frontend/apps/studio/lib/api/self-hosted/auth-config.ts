@@ -392,6 +392,14 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
   writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
   rmSync(path.join(dir, OLD_SETTINGS_FILE), { force: true })
   writeAtomically(path.join(dir, ENV_FILE), toEnvFile(saved))
+  // A project on a joined server: its Auth service reads a copy there. If the server is out
+  // of contact now, the regular sync hands it over when it is back.
+  const { ref, serverId } = currentStack()
+  if (serverId) {
+    void import('./metadata')
+      .then((metadata) => metadata.pushRemoteAuthConfig(ref, serverId))
+      .catch((error) => console.error(`Auth settings of ${ref} did not reach its server yet:`, error))
+  }
   return next
 }
 

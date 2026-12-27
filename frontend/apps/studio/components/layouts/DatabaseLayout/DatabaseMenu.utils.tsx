@@ -108,6 +108,11 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           key: 'pooler',
           url: getDatabaseURL('pooler'),
         },
+        {
+          name: 'Read copies',
+          key: 'copies',
+          url: getDatabaseURL('copies'),
+        },
         // Settings — gated: needs Supabase cloud infra (disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },

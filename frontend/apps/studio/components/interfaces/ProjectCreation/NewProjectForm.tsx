@@ -1,13 +1,24 @@
 import { useEffect, useState } from 'react'
-import { Button, Input_Shadcn_, Label_Shadcn_ } from 'ui'
+import {
+  Button,
+  Input_Shadcn_,
+  Label_Shadcn_,
+  Select_Shadcn_,
+  SelectContent_Shadcn_,
+  SelectItem_Shadcn_,
+  SelectTrigger_Shadcn_,
+  SelectValue_Shadcn_,
+} from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { ComputeTierPicker } from '@/components/interfaces/Billing/ComputeTierPicker'
 import { ComputeUpgradeUpsell } from '@/components/interfaces/Billing/ComputeUpgradeUpsell'
 import { FollowingIdField } from '@/components/ui/FollowingIdField'
+import { formatDelay } from '@/components/interfaces/Organization/Servers/Servers.utils'
 import Panel from '@/components/ui/Panel'
 import { COMPUTE_TIERS, ComputeTierId, PlanTierId } from '@/data/billing/compute-tiers.display'
 import { useProjectCreationEligibilityQuery } from '@/data/billing/project-creation-eligibility-query'
+import { useServersQuery } from '@/data/servers/servers-query'
 import { useIsBillingUiEnabled } from '@/hooks/misc/useIsBillingUiEnabled'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
@@ -27,6 +38,8 @@ export interface NewProjectFormSubmit {
   computeSizeId: ComputeTierId
   /** Self-hosted: the project ID. Left out, the server makes one from the name. */
   projectId?: string
+  /** The joined server to run the project on. Undefined: this server. */
+  serverId?: string
 }
 
 interface NewProjectFormProps {
@@ -58,6 +71,8 @@ interface NewProjectFormProps {
   /** Plan tier used to price the compute-tier cards. Defaults to 'free'. */
   planTier?: PlanTierId
 }
+
+const MAIN_SERVER = 'main'
 
 const EMPTY_KEYS: AIProviderKeysValue = {
   openai: '',
@@ -106,6 +121,15 @@ export const NewProjectForm = ({
   const projectIdError = !IS_PLATFORM && projectId ? projectIdProblem(projectId) : null
   const [aiProviderKeys, setAiProviderKeys] = useState<AIProviderKeysValue>(EMPTY_KEYS)
   const [computeSizeId, setComputeSizeId] = useState<ComputeTierId>('nano')
+  // Other servers are offered only when one is connected: with a single server there is
+  // nothing to choose
+  const { data: serverList } = useServersQuery({ enabled: !IS_PLATFORM })
+  const joinedServers = (serverList?.servers ?? []).filter(
+    (server) => server.role === 'joined' && server.state === 'connected'
+  )
+  const [serverId, setServerId] = useState(MAIN_SERVER)
+  const chosenServer = joinedServers.find((server) => server.id === serverId)
+  const mainLocation = serverList?.servers.find((server) => server.role === 'main')?.location
 
   // Eligibility resolves asynchronously after mount; if the currently-selected
   // tier becomes locked, reset to the always-allowed Sandbox so the form can't
@@ -131,6 +155,7 @@ export const NewProjectForm = ({
       aiProviderKeys: keys,
       computeSizeId,
       ...(!IS_PLATFORM && projectId ? { projectId } : {}),
+      serverId: chosenServer?.id,
     })
   }
 
@@ -198,7 +223,11 @@ export const NewProjectForm = ({
             ) : (
               <Admonition
                 type="default"
-                title="Every project runs on its own, on this server"
+                title={
+                  chosenServer
+                    ? `Every project runs on its own. This one will run on ${chosenServer.name}`
+                    : 'Every project runs on its own, on this server'
+                }
                 description={
                   <div className="space-y-3">
                     <p className="text-sm leading-normal">
@@ -261,6 +290,33 @@ export const NewProjectForm = ({
                       : 'Used in the dashboard address and in the API address. Leave it empty and Socket makes one.'}
                   </p>
                 )}
+              </div>
+            )}
+            {!IS_PLATFORM && joinedServers.length > 0 && (
+              <div className="space-y-1">
+                <Label_Shadcn_ htmlFor="projectServer">Server</Label_Shadcn_>
+                <Select_Shadcn_ value={serverId} onValueChange={setServerId}>
+                  <SelectTrigger_Shadcn_ id="projectServer">
+                    <SelectValue_Shadcn_ />
+                  </SelectTrigger_Shadcn_>
+                  <SelectContent_Shadcn_>
+                    <SelectItem_Shadcn_ value={MAIN_SERVER}>
+                      Main server{mainLocation ? ` · ${mainLocation}` : ''}
+                    </SelectItem_Shadcn_>
+                    {joinedServers.map((server) => (
+                      <SelectItem_Shadcn_ key={server.id} value={server.id}>
+                        {server.name}
+                        {server.location ? ` · ${server.location}` : ''}
+                        {server.delayMs !== null ? ` · ${formatDelay(server.delayMs)} away` : ''}
+                      </SelectItem_Shadcn_>
+                    ))}
+                  </SelectContent_Shadcn_>
+                </Select_Shadcn_>
+                <p className="text-xs text-foreground-light">
+                  {chosenServer
+                    ? `The database, Auth, Data API and files of this project run on ${chosenServer.name}. Requests still arrive at the main server and travel over the encrypted link, so each one takes ${chosenServer.delayMs !== null ? `about ${formatDelay(chosenServer.delayMs)}` : 'a little'} longer. It cannot be moved to another server yet.`
+                    : 'Where the database, Auth, Data API and files of this project run. It cannot be moved to another server yet.'}
+                </p>
               </div>
             )}
             {computeTierEnabled && (

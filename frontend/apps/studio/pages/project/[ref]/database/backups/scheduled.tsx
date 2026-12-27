@@ -323,7 +323,9 @@ const BackupsPage: NextPageWithLayout = () => {
                             type="default"
                             icon={<RotateCcw />}
                             disabled={isRunning}
-                            onClick={() => setRestoreHere(backup)}
+                            onClick={() =>
+                              data.onJoinedServer ? setRestoreNew(backup) : setRestoreHere(backup)
+                            }
                           >
                             <span className="sr-only md:not-sr-only">Restore</span>
                           </Button>
@@ -369,27 +371,37 @@ const BackupsPage: NextPageWithLayout = () => {
               </Table>
             </Card>
 
-            <PointInTime
-              projectRef={ref!}
-              pitr={data.pitr}
-              isBusy={isRunning}
-              onRestoreHere={setMomentHere}
-              onRestoreNew={setMomentNew}
-            />
+            {data.onJoinedServer ? (
+              <Admonition
+                type="default"
+                title="This project runs on a joined server"
+                description="Its backups are made and kept on the main server, with its uploaded files, so they outlive the joined server. Restore brings one back as a new project on the main server. Restoring in place and going back to any minute work for projects on the main server only."
+              />
+            ) : (
+              <PointInTime
+                projectRef={ref!}
+                pitr={data.pitr}
+                isBusy={isRunning}
+                onRestoreHere={setMomentHere}
+                onRestoreNew={setMomentNew}
+              />
+            )}
 
             <OffsiteStorage projectRef={ref!} offsite={data.offsite} />
 
-            <div className="text-sm text-foreground-light">
-              <h2 className="text-base text-foreground">When the dashboard is not reachable</h2>
-              <p className="mt-1">
-                A backup on this server can also be restored from the server&apos;s command line. In
-                the folder with docker-compose.yml, run:
-              </p>
-              <pre className="mt-2 rounded-md border bg-surface-100 p-3 font-mono text-xs overflow-x-auto">
-                ./restore-backup.sh {hasOwnStack ? `--project ${ref} ` : ''}
-                {data.backups.find((backup) => backup.local)?.name ?? '<backup name>'}
-              </pre>
-            </div>
+            {!data.onJoinedServer && (
+              <div className="text-sm text-foreground-light">
+                <h2 className="text-base text-foreground">When the dashboard is not reachable</h2>
+                <p className="mt-1">
+                  A backup on this server can also be restored from the server&apos;s command line. In
+                  the folder with docker-compose.yml, run:
+                </p>
+                <pre className="mt-2 rounded-md border bg-surface-100 p-3 font-mono text-xs overflow-x-auto">
+                  ./restore-backup.sh {hasOwnStack ? `--project ${ref} ` : ''}
+                  {data.backups.find((backup) => backup.local)?.name ?? '<backup name>'}
+                </pre>
+              </div>
+            )}
           </>
         )}
       </ScaffoldSection>

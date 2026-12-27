@@ -17,8 +17,11 @@ export class StorageServiceError extends Error {
 export const BUCKETS_UNAVAILABLE =
   'The Storage service of this project was started by an older version of Socket, which does not have this kind of bucket.'
 
+const ON_JOINED_SERVER =
+  'This project runs on a joined server, and this kind of bucket is only available for projects on the main server for now.'
+
 async function storageRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const { apiUrl, serviceKey } = currentStack()
+  const { apiUrl, serviceKey, serverId } = currentStack()
   const response = await fetch(`${apiUrl}/storage/v1${path}`, {
     method,
     headers: {
@@ -43,7 +46,7 @@ async function storageRequest<T>(method: string, path: string, body?: unknown): 
   const nested = data?.error?.message
   const message = typeof nested === 'string' ? nested : data?.message
   if (response.status === 404 && /^Route .+ not found$/.test(String(message))) {
-    throw new StorageServiceError(501, BUCKETS_UNAVAILABLE)
+    throw new StorageServiceError(501, serverId ? ON_JOINED_SERVER : BUCKETS_UNAVAILABLE)
   }
   throw new StorageServiceError(
     response.status,
@@ -60,16 +63,19 @@ export type BucketTypesUpgrade = {
   job: { state: 'running' | 'done' | 'failed'; step: string; error?: string } | null
 }
 
-/** The default project follows docker-compose.yml, so only a stack of its own can be behind. */
+/**
+ * The default project follows docker-compose.yml, so only a stack of its own can be behind. A
+ * joined server is not reached by this server's helper.
+ */
 export async function getBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
   const stack = currentStack()
-  if (stack.kind === 'default') return { needed: false, job: null }
+  if (stack.kind === 'default' || stack.serverId) return { needed: false, job: null }
   return await callProvisioner('GET', `/projects/${stack.ref}/storage-upgrade`)
 }
 
 export async function startBucketTypesUpgrade(): Promise<BucketTypesUpgrade> {
   const stack = currentStack()
-  if (stack.kind === 'default') return { needed: false, job: null }
+  if (stack.kind === 'default' || stack.serverId) return { needed: false, job: null }
   return await callProvisioner('POST', `/projects/${stack.ref}/storage-upgrade`)
 }
 

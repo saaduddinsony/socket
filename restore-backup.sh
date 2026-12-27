@@ -81,6 +81,10 @@ if [ -n "$project" ]; then
   # The AI service of a project, when it is switched on, works on the same database.
   # Realtime is shared: its connections are closed below and it connects again by itself.
   services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\$"
+  # A project placed on a joined server has only a stand-in container here
+  if docker inspect "socket-$project-relay" >/dev/null 2>&1; then
+    fail "Project $project runs on a joined server. This script restores only projects that run on this server. Nothing was changed."
+  fi
   docker inspect "$DB" >/dev/null 2>&1 ||
     fail "No project with a stack of its own has the ID $project on this server."
   [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||
