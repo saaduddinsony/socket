@@ -70,4 +70,5 @@ def test_whatever_makes_a_storage_container_prepares_the_database_first():
     makers = [body for body in functions if "buildProjectContainers({" in body and "/containers/create" in body]
     assert makers
     for body in makers:
-        assert "prepareForStorage(" in body, body.splitlines()[0]
+        # The plan for a joined server brings the same statements with the start scripts
+        assert "prepareForStorage(" in body or "initScriptsCommand(" in body, body.splitlines()[0]
