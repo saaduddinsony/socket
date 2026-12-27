@@ -46,10 +46,10 @@ def test_the_key_plugin_survives_the_shell_the_file_goes_through():
 
 def test_socket_services_use_the_port_that_is_not_published():
     listen = KONG_SERVICE["environment"]["KONG_PROXY_LISTEN"]
-    assert "0.0.0.0:8000" in listen and "0.0.0.0:8002" in listen
+    assert "0.0.0.0:8000" in listen and "kong-internal:8002" in listen
     assert not any("8002" in str(port) for port in KONG_SERVICE["ports"])
     for name in ("studio", "project-api", "project-worker"):
-        assert COMPOSE["services"][name]["environment"]["SUPABASE_URL"] == "http://kong:8002"
+        assert COMPOSE["services"][name]["environment"]["SUPABASE_URL"] == "http://kong-internal:8002"
     # The plugin lets the first keys through there, and only there
     assert "kong.request.get_port() ~= 8002" in KONG_TEXT
 

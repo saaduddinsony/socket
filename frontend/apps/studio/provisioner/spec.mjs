@@ -256,8 +256,9 @@ export const STORAGE_MOVE_STARTS = ['check', 'move', 'clear']
  * @param {object} storage  `docker inspect` of the Storage container
  * @param {string} program  the text of storage-move.mjs
  * @param {string} pass     what to do, see storage-move.mjs
+ * @param {string} network  the network with the database and a way out, for the S3 service
  */
-export function buildStorageMoveContainer({ storage, program, pass }) {
+export function buildStorageMoveContainer({ storage, program, pass, network }) {
   const mounts = storage.Mounts ?? []
   const config = mounts.find((mount) => mount.Destination === '/etc/socket-config')
   if (!config) {
@@ -279,7 +280,7 @@ export function buildStorageMoveContainer({ storage, program, pass }) {
     Labels: { 'socket.storage-move': pass },
     HostConfig: {
       Binds: mounts.map((mount) => `${mount.Name ?? mount.Source}:${mount.Destination}`),
-      NetworkMode: Object.keys(storage.NetworkSettings?.Networks ?? {})[0],
+      NetworkMode: network,
       RestartPolicy: { Name: 'no' },
       SecurityOpt: ['no-new-privileges:true'],
       LogConfig: { Type: 'json-file', Config: { 'max-size': '1m', 'max-file': '1' } },

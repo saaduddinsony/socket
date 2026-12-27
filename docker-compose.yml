@@ -25,10 +25,10 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8002
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -67,6 +67,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    networks:
+      - default
+      - internal
 
   project-worker:
     container_name: default-project-worker
@@ -83,10 +86,10 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8002
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis-internal:6379/0
+      CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # BYOK LLM provider keys — you supply your own in .env (see .env.example).
@@ -127,16 +130,27 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+    networks:
+      - default
+      - internal
 
   redis:
     container_name: default-redis
     image: redis:7-alpine
     restart: unless-stopped
+    # Takes commands from anyone who reaches it, so it listens only on the internal network
+    # (see `networks:` at the end of this file) and to its own health check. The address
+    # matters, not only the network list: an update keeps the networks a container had.
+    command: ["redis-server", "--bind", "redis-internal", "127.0.0.1"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      internal:
+        aliases:
+          - redis-internal
 
   # =============================================================================
   # Supabase Core Services
@@ -173,12 +187,13 @@ services:
       KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
-      # on the internal network only: this port is not published.
-      KONG_STATUS_LISTEN: 0.0.0.0:8100
-      # 8002 is for Socket's own services (Studio, the AI service). It is not published.
+      # from Studio's internal network only: this port asks for no key.
+      KONG_STATUS_LISTEN: kong-internal:8100
+      # 8002 is for Socket's own services (Studio, the AI service). It is not published, and
+      # it listens on the internal network only.
       # Requests there may keep using a project's first two API keys after these were
       # turned off for everyone else, see the last section of volumes/api/kong.yml.
-      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, 0.0.0.0:8002
+      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, kong-internal:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
       KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
@@ -191,7 +206,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "10"
+      KONG_CONFIG_REVISION: "11"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -202,6 +217,11 @@ services:
     # known from the first request after a start.
     entrypoint: >-
       bash -c 'if [ -r /etc/socket-config/kong.env ]; then . /etc/socket-config/kong.env; fi; eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+    networks:
+      default:
+      internal:
+        aliases:
+          - kong-internal
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -213,7 +233,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -227,7 +247,7 @@ services:
       # server-side via these NON-public vars (lib/api/self-hosted/*,
       # pages/api/platform/*) — the NEXT_PUBLIC_* siblings above are inert
       # at runtime (baked at build time) and kept only for parity.
-      SUPABASE_URL: http://kong:8002
+      SUPABASE_URL: http://kong-internal:8002
       SUPABASE_PUBLIC_URL: ${API_EXTERNAL_URL}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}     # server-side only
@@ -236,7 +256,7 @@ services:
       # when a domain points at this container instead of at Kong.
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
-      STUDIO_PG_META_URL: http://meta:8080
+      STUDIO_PG_META_URL: http://meta-internal:8080
       # lib/api/self-hosted/{constants,query}.ts builds the pg-meta connection
       # string (POSTGRES_*) and encrypts it with PG_META_CRYPTO_KEY for every
       # /query call (SQL Editor + Table Editor). Without these, both fall back
@@ -258,10 +278,18 @@ services:
       SOCKET_BACKUP_DIR: /app/backups
       SOCKET_BACKUP_INTERVAL_HOURS: ${SOCKET_BACKUP_INTERVAL_HOURS:-24}
       SOCKET_BACKUP_RETENTION_DAYS: ${SOCKET_BACKUP_RETENTION_DAYS:-7}
+      SOCKET_BACKUP_OFFSITE_RETENTION_DAYS: ${SOCKET_BACKUP_OFFSITE_RETENTION_DAYS:-30}
+      SOCKET_RESTORE_UNDO_DAYS: ${SOCKET_RESTORE_UNDO_DAYS:-3}
+      SOCKET_PITR_DAYS: ${SOCKET_PITR_DAYS:-7}
+      SOCKET_PITR_MAX_GB: ${SOCKET_PITR_MAX_GB:-10}
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
       SOCKET_SERVER_LOCATION_DETECT: ${SOCKET_SERVER_LOCATION_DETECT:-}
+      # The address at which the database answers from outside, for `supabase db push`.
+      # Empty: the Supabase CLI is told there is none.
+      SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
+      SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
       AUTH_CONFIG_DIR: /app/auth-config
       # Settings saved in Studio that a service only reads when it starts. Studio writes
       # them here from the database, and the services below read them on every start,
@@ -274,7 +302,7 @@ services:
       # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
       # Request counts for the Observability pages
-      KONG_METRICS_URL: http://default-kong:8100/metrics
+      KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
@@ -407,6 +435,7 @@ services:
         condition: service_healthy
     networks:
       - default
+      - internal
       - dokploy-network
     # NO ports: — reachable only via the Kong dashboard route above.
 
@@ -415,7 +444,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -814,7 +843,10 @@ services:
       REGION: stub
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
+      IMGPROXY_URL: http://imgproxy-internal:5001
+    networks:
+      - default
+      - internal
 
   imgproxy:
     container_name: default-imgproxy
@@ -828,11 +860,17 @@ services:
       interval: 5s
       retries: 3
     environment:
-      IMGPROXY_BIND: ":5001"
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      IMGPROXY_BIND: "imgproxy-internal:5001"
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
       IMGPROXY_USE_ETAG: "true"
       IMGPROXY_ENABLE_WEBP_DETECTION: "true"
       IMGPROXY_MAX_SRC_RESOLUTION: 16.8
+    networks:
+      default:
+      internal:
+        aliases:
+          - imgproxy-internal
 
   meta:
     container_name: default-meta
@@ -843,12 +881,24 @@ services:
         condition: service_healthy
     environment:
       PG_META_PORT: 8080
+      # Listens only on the internal network (see `networks:` at the end of this file)
+      PG_META_HOST: meta-internal
       PG_META_DB_HOST: db
       PG_META_DB_PORT: 5432
       PG_META_DB_NAME: ${POSTGRES_DB}
       PG_META_DB_USER: supabase_admin
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://meta-internal:8080/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})\""]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    networks:
+      default:
+      internal:
+        aliases:
+          - meta-internal
 
   realtime:
     container_name: default-realtime
@@ -1197,6 +1247,10 @@ volumes:
 networks:
   default:
     name: default-network
+  # Services that answer without asking for a key (the table service, image resizing, redis)
+  # listen only here. The containers of projects with their own stack are not on it.
+  internal:
+    name: default-internal
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.

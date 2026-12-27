@@ -168,17 +168,28 @@ Deleting the project in OpenShip leaves Socket running. To stop it, run `docker 
 
 ## Backups
 
-Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
+Socket backs up every project every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. A backup holds the database (tables, users, sign-in data, Socket's own tables) and the uploaded files. Files are kept as second names for the same data inside the files volume, so they take no extra space.
 
-Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
+Under **Database > Backups** you can:
 
-To restore, run this on the server. Without a name it lists the backups:
+- make a backup now and watch its steps,
+- **restore** a backup into the project. The data from before the restore is kept for 3 days (`SOCKET_RESTORE_UNDO_DAYS`), and **Undo restore** brings it back. Files are only ever added, never removed,
+- restore a backup **into a new project**, to look at it without touching the running one,
+- download or delete a backup.
+
+**Copies off the server.** Backups on the server are lost with the server. On the same page, enter any S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): every backup is then encrypted on the server and copied there. Socket shows the backup key once. Keep it somewhere else, because nobody can read the copies without it. Scheduled copies stay 30 days (`SOCKET_BACKUP_OFFSITE_RETENTION_DAYS`).
+
+**Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G, which is part of the database image), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
+
+**Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
+
+When the dashboard is not reachable, a backup on the server can also be restored from the command line. Without a name it lists the backups:
 
 ```bash
 ./restore-backup.sh socket-20261226T030000Z-scheduled.dump
 ```
 
-The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was.
+The current database is renamed and kept, not overwritten. If the restore fails, everything stays as it was. The script restores the database only; the dashboard also puts back files.
 
 When you copy uploaded files to another server, keep their extended attributes: Storage holds each file's content type there, and a file without them answers downloads with a 500 error.
 
@@ -272,12 +283,22 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 
 ## Connecting AI Assistants (MCP)
 
-Socket includes an MCP server at `https://your-domain/mcp`. It needs a key: your `SERVICE_ROLE_KEY`, or a personal access token created in the dashboard's account settings.
+Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool.
 
-- **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
-- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+**Sign in with Socket** (needs HTTPS): give the tool the address and nothing else. It opens your dashboard, you sign in, and a page asks whether to let the tool into that project.
 
-The key gives full access to your database. Add `?read_only=true` to the URL to block writes.
+- **Claude (web, desktop or phone)**: add a custom connector with that URL and leave the other fields empty.
+- **Claude Code**: `claude mcp add --transport http socket "https://your-domain/mcp"`, then `/mcp` and authenticate.
+
+Connected apps are listed under **Account > Access Tokens**, where you can disconnect them. Details: [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**With a key instead**: send an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`, as `Authorization: Bearer <key>`. In Claude Code: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`. Or install the plugin, which asks for the address and an access token and brings skills for working on a Socket project: `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
+
+Either way the server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write at all, and an app that signed in writes only if you also allowed that when you approved it. The Claude plugin, with its skills for AI coding tools, is in its own repository, [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin).
+
+## Using the Supabase CLI
+
+The [Supabase CLI](https://github.com/supabase/cli) can list and link Socket projects, generate TypeScript types, run queries, and push, pull and compare migrations. Create an access token in the dashboard, then follow the three commands shown there. Details and limits: [docs/supabase-cli.md](docs/supabase-cli.md).
 
 ---
 

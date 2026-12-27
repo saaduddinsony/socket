@@ -128,6 +128,22 @@ describe('checking before the switch', () => {
     })
   })
 
+  it('wants the files of a restore that can be undone, without counting them as lost', async () => {
+    const { places } = world({
+      local: { 'stub/a/1/v': 5, 'stub/a/before/v': 7 },
+      remote: { 'stub/a/1/v': 5 },
+    })
+    const current = async () => new Set(['stub/a/1/v'])
+    const known = async () => new Set(['stub/a/1/v', 'stub/a/before/v', 'stub/a/gone/v'])
+    await expect(verify({ places, outward: true, known, current })).rejects.toThrow(/1 files/)
+    await copyMissing({ places, outward: true, known, report: () => {} })
+    expect(await verify({ places, outward: true, known, current })).toEqual({
+      files: 1,
+      bytes: 5,
+      missingBefore: 0,
+    })
+  })
+
   it('names old versions and files from before versions the way Storage does', () => {
     expect(keyOf('stub', { bucket_id: 'b', name: 'x/y.txt', version: 'v1' })).toBe(
       'stub/b/x/y.txt/v1'
@@ -226,11 +242,17 @@ describe('the container that moves files', () => {
       { Name: 'socket-storage', Destination: '/var/lib/storage' },
       { Name: 'default_service-config', Destination: '/etc/socket-config' },
     ],
-    NetworkSettings: { Networks: { default: {}, internal: {} } },
+    NetworkSettings: { Networks: { internal: {}, default: {} } },
   }
 
   it("has Storage's image and volumes, no Docker socket and no open port", () => {
-    const body = buildStorageMoveContainer({ storage, program: 'code', pass: 'copy' })
+    const body = buildStorageMoveContainer({
+      storage,
+      program: 'code',
+      pass: 'copy',
+      network: 'net',
+    })
+    expect(body.HostConfig.NetworkMode).toBe('net')
     expect(body.Image).toBe('sha256:1')
     expect(body.HostConfig.Binds).toEqual([
       'socket-storage:/var/lib/storage',

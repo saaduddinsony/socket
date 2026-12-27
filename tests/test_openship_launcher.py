@@ -87,3 +87,13 @@ def test_readme_says_what_the_host_mount_setting_allows():
     assert "OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true" in section
     assert "every project on it" in section
     assert "controls the server" in section
+
+
+def test_launcher_shows_the_helper_the_secret_the_helper_expects():
+    """The helper checks its own secret file when the compose file gives it one (0.10.0 on)."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    helper_env = compose["services"]["provisioner"]["environment"]
+    launcher = (ROOT / "frontend/apps/studio/provisioner/launch.mjs").read_text()
+    if "SOCKET_PROVISIONER_TOKEN_FILE" in helper_env:
+        assert "helperTokenFile(" in launcher
+        assert "execIn(`${PREFIX}provisioner`" in launcher

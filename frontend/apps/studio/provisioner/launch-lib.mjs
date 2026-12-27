@@ -225,3 +225,15 @@ export function waitingResponse({ step, error }) {
     body,
   ].join('\r\n')
 }
+
+/** Where the project helper keeps a secret of its own, from the environment Docker reports for it. */
+export function helperTokenFile(containerEnv) {
+  const prefix = 'SOCKET_PROVISIONER_TOKEN_FILE='
+  const entry = (containerEnv || []).find((line) => line.startsWith(prefix))
+  const file = entry ? entry.slice(prefix.length).trim() : ''
+  return file.startsWith('/') ? file : null
+}
+
+export function isHelperSecret(value) {
+  return /^[0-9a-f]{64}$/.test(value)
+}

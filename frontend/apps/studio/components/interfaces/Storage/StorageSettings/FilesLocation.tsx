@@ -61,6 +61,14 @@ type PlaceForm = z.infer<typeof PlaceSchema>
 type KeyForm = z.infer<typeof KeySchema>
 type SectionProps = { projectRef: string | undefined; canEdit: boolean }
 
+const FAILED_TITLES: Record<NonNullable<StorageJob['kind']>, string> = {
+  check: 'The connection does not work',
+  move: 'The move did not finish',
+  sweep: 'The move did not finish',
+  clear: 'The copy was not removed completely',
+  settle: 'Files that a restore put back are not in the S3 bucket yet',
+}
+
 const fieldLayout = '[&>div]:md:w-1/2 [&>div>div]:w-full'
 
 const PLACE_FIELDS = [
@@ -234,7 +242,8 @@ const ReadyToMove = ({
           <li>Storage switches only after every file was found in the bucket.</li>
           <li>The files on this server stay there as a copy until you remove them.</li>
           <li>
-            Backups of the database do not hold files. Ask your S3 service how it protects them.
+            Backups made from then on do not hold the files. Ask your S3 service how it protects
+            them.
           </li>
           <li>Uploads that were paused halfway have to start again.</li>
         </ul>
@@ -323,8 +332,8 @@ const OnS3 = ({ projectRef, canEdit, s3 }: SectionProps & { s3: S3Place }) => {
       </CardContent>
       <CardContent>
         <p className="text-sm text-foreground-light">
-          Backups of the database do not hold the files. Files you delete from now on may still be
-          in the copy that the move left on this server.
+          Backups made now do not hold the files. Files you delete from now on may still be in the
+          copy that the move left on this server.
         </p>
       </CardContent>
       <CardFooter className="flex-wrap justify-end gap-2">
@@ -370,7 +379,7 @@ const OnS3 = ({ projectRef, canEdit, s3 }: SectionProps & { s3: S3Place }) => {
           base: { variant: 'destructive' },
           title: 'After this the S3 bucket holds the only copy',
           description:
-            'If the bucket is lost, the files are lost. Files that were deleted since the move are removed here too. A file that the bucket should hold but does not is kept.',
+            'If the bucket is lost, the files are lost. Backups from before the move keep the files they hold, and take up that space until they are removed. Files that were deleted since the move are removed here too. A file that the bucket should hold but does not is kept.',
         }}
       />
     </>
@@ -439,9 +448,7 @@ export const FilesLocation = () => {
         {job.state === 'failed' && (
           <Admonition
             type="warning"
-            title={
-              job.kind === 'check' ? 'The connection does not work' : 'The move did not finish'
-            }
+            title={FAILED_TITLES[job.kind ?? 'move']}
             description={job.error}
           />
         )}

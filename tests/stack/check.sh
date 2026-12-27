@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a started Socket stack through what a client does on day one, on whatever
-# processor this machine has: sign in, create a project, store a file, back up, restore.
+# processor this machine has: sign in, create a project, store a file, back up, restore, undo.
 #
 #   tests/stack/check.sh            in the folder with docker-compose.yml and .env
 #
@@ -80,6 +80,37 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorizat
 [ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
 echo "/rest/v1/ 200 with the service key, 403 with the public key"
 
+step "An access token works for the Supabase CLI and AI tools, and only reads"
+answer=$(studio POST /api/platform/profile/access-tokens '{"name":"stack check"}')
+[ "$(status_of "$answer")" = 201 ] || fail "creating an access token answered $(status_of "$answer")"
+token_id=$(body_of "$answer" | json 'd["id"]')
+token=$(body_of "$answer" | json 'd["token"]')
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code without a token, expected 401"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $service" "$base/v1/projects")
+[ "$code" = 401 ] || fail "/v1/projects answered $code with the service key, expected 401"
+cli_ref=$(curl -sS -H "Authorization: Bearer $token" "$base/v1/projects" |
+  json 'next(p["ref"] for p in d if p["socket_ref"] == "default")')
+code=$(curl -sS -o "$work/types" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects/$cli_ref/types/typescript")
+[ "$code" = 200 ] && grep -q 'export type Database' "$work/types" || fail "generated types answered $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -d '{"query":"create table public.stack_check_refused (id int)"}' "$base/v1/projects/$cli_ref/database/query")
+[ "$code" = 400 ] || fail "a read-only token's write answered $code, expected 400"
+mcp() {
+  curl -sS -o "$work/mcp" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/mcp$1"
+}
+code=$(mcp '')
+[ "$code" = 200 ] && grep -q execute_sql "$work/mcp" || fail "/mcp answered $code with a token"
+code=$(mcp '?read_only=false')
+[ "$code" = 403 ] || fail "/mcp let a read-only token ask for writing ($code), expected 403"
+answer=$(studio DELETE "/api/platform/profile/access-tokens/$token_id")
+[ "$(status_of "$answer")" = 200 ] || fail "deleting the token answered $(status_of "$answer")"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects")
+[ "$code" = 401 ] || fail "a deleted token still answered $code"
+echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -134,6 +165,9 @@ answer=$(project POST /auth/v1/admin/users -H 'Content-Type: application/json' \
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$api/rest/v1/notes")
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the default project's key opened the new project ($code)"
 echo "table, user and key separation work"
+
+step "Services that ask for no key are out of reach of the project's database"
+"$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
 step "API keys made in the dashboard open the project, and stop when deleted"
 with_key() { # key, path: the status the project's API answers
@@ -205,7 +239,20 @@ done
 echo "emptied and deleted"
 
 step "Back up the project"
-answer=$(studio POST "/api/platform/database/$ref/backups")
+# A project runs one backup job at a time, and its first scheduled backup may be under way
+wait_until_idle() {
+  local attempt
+  for attempt in $(seq 60); do
+    [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "d['socket']['running']")" = False ] && return 0
+    sleep 3
+  done
+  fail "a backup job of the project did not finish in 3 minutes"
+}
+for attempt in $(seq 5); do
+  wait_until_idle
+  answer=$(studio POST "/api/platform/database/$ref/backups")
+  [ "$(status_of "$answer")" = 409 ] || break
+done
 [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
 for attempt in $(seq 30); do
   backup=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
@@ -237,6 +284,78 @@ kept=$(body_of "$(studio GET "$versions/versions")" | json "(d['status'], d['old
 [ "$kept" = "('ENABLED', 2)" ] || fail "old versions after the restore: $kept"
 echo "row, table list and user are as they were at the backup; the stored file and its old versions are still there"
 
+step "Restore the same backup from the dashboard, then undo it"
+wait_for_job() { # restore, undo or pitr-on
+  local attempt state
+  for attempt in $(seq 100); do
+    state=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
+      JOB="$1" json "'running' if d['socket']['running'] or d['socket']['job']['type'] != os.environ['JOB'] else d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" || true)
+    [ "$state" = "done None" ] && return 0
+    [ "$state" = running ] || [ -z "$state" ] || fail "the $1: $state"
+    sleep 3
+  done
+  fail "the $1 did not finish in 5 minutes"
+}
+notes_body() {
+  local attempt
+  for attempt in $(seq 40); do
+    answer=$(project GET '/rest/v1/notes?select=body')
+    [ "$(status_of "$answer")" = 200 ] && { body_of "$answer" | json "d[0]['body']"; return 0; }
+    sleep 3
+  done
+  fail "Data API answered $(status_of "$answer")"
+}
+answer=$(sql "update public.notes set body = 'after the backup'")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+# Storage was restarted by the restore above and may need a moment
+for attempt in $(seq 20); do
+  answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
+  case "$(status_of "$answer")" in 502 | 503) sleep 3 ;; *) break ;; esac
+done
+[ "$(status_of "$answer")" = 200 ] || fail "deleting the file answered $(status_of "$answer"): $(body_of "$answer")"
+# The backup above may still be copying off the server
+wait_until_idle
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"wrong\"}")
+[ "$(status_of "$answer")" = 400 ] || fail "a restore without the right confirmation answered $(status_of "$answer")"
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job restore
+[ "$(notes_body)" = "before the backup" ] || fail "the dashboard restore did not bring the row back"
+fetch_file
+cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
+answer=$(studio GET "/api/platform/database/$ref/backups")
+[ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
+answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
+[ "$(status_of "$answer")" = 202 ] || fail "undo answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job undo
+[ "$(notes_body)" = "after the backup" ] || fail "the undo did not bring back the data from before the restore"
+echo "restored with the deleted file back, then undone"
+
+step "Go back to a chosen second"
+answer=$(studio PUT "/api/platform/database/$ref/backups/pitr")
+[ "$(status_of "$answer")" = 202 ] || fail "turning on going back to a minute answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job pitr-on
+from=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "d['socket']['pitr']['from'] or ''")
+[ -n "$from" ] || fail "no moment to go back to after turning it on"
+[ "$(notes_body)" = "after the backup" ] || fail "the project did not come back after its database restarted"
+answer=$(sql "update public.notes set body = 'the moment to return to'")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+sleep 2
+moment=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+sleep 2
+answer=$(sql "update public.notes set body = 'a mistake'; create table public.made_by_mistake (id int);")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"moment\":\"$moment\",\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "going back answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job restore
+[ "$(notes_body)" = "the moment to return to" ] || fail "going back to $moment gave: $(body_of "$answer")"
+answer=$(sql "select to_regclass('public.made_by_mistake') is null as gone, (select count(*) from auth.users) as users")
+body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" || fail "after going back: $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter "name=socket-$ref-db-moment")" ] || fail "the copy that rebuilt the moment was left behind"
+answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 200 ] || fail "turning it off answered $(status_of "$answer"): $(body_of "$answer")"
+echo "the project went back to $moment: the row of that second is there, the later table is gone"
+
 step "Back up and restore the default project"
 known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")
 answer=$(studio POST /api/platform/database/default/backups)
@@ -259,6 +378,29 @@ answer=$(studio GET "/api/platform/projects/$ref/status")
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 echo "default project restored; the new project is still listed"
 
+step "Connection pooler: on from the dashboard, nothing published, the project's own password"
+answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{}}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning the pooler on answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['socket']['state']")" = running ] || fail "the pooler is not running: $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['socket']['outside']")" = None ] || fail "outside access is on without being asked for"
+pooler="socket-$internal-pooler"
+[ -z "$(docker port "$pooler")" ] || fail "the pooler publishes a port: $(docker port "$pooler")"
+project_password=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "socket-$internal-db" | sed -n 's/^POSTGRES_PASSWORD=//p')
+for port in 6543 5432; do
+  got=$(docker exec -e PGPASSWORD="$project_password" "socket-$internal-db" \
+    psql "host=$pooler port=$port user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1')
+  [ "$got" = 1 ] || fail "no answer through the pooler on port $port"
+done
+# Another project's password must not get in
+if docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
+  psql "host=$pooler port=6543 user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1' >/dev/null 2>&1; then
+  fail "the project's pooler accepted the default project's password"
+fi
+answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{"outside":true}}')
+[ "$(status_of "$answer")" = 400 ] || fail "outside access with no allowed address answered $(status_of "$answer"), expected 400"
+[ -z "$(docker port "$pooler")" ] || fail "a refused change opened a port"
+echo "pooled connections in both modes; no port published; outside access needs a list"
+
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/restore")")" = 200 ] || fail "resume failed"
@@ -268,6 +410,7 @@ for attempt in $(seq 40); do
   [ "$attempt" -lt 40 ] || fail "Data API answered $(status_of "$answer") after resume"
   sleep 3
 done
+[ "$(docker inspect -f '{{.State.Running}}' "$pooler")" = true ] || fail "the pooler did not come back after resume"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
 [ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 echo "paused, resumed with its data, deleted"

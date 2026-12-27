@@ -38,14 +38,77 @@ untested; the pins are validated together.
   on working, stops Storage for a moment to copy the rest and to check each file, and only
   then switches. The files on this server stay until someone removes them, and the same page
   moves everything back. Nothing changes until someone uses it.
-- **Backups of the database do not hold files**, wherever these are. A bucket has to be
-  protected at the S3 service.
+- **Backups made while the files are in a bucket hold the database only**, and say so on the
+  Backups page. The bucket has to be protected at the S3 service. Older backups keep the
+  files they hold: a restore puts them back, and into the bucket.
 - **Added: signed links can have a key of their own**, which can be changed (same page).
   Changing it stops every link made with the key before it. Links from before the first key
   are signed with the JWT secret and work until they expire.
 - **Changed: the gateway asks for a service's address again after one second**
   (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
   had been started again.
+
+**Stack** · **[config]** **[image]**
+
+- **Changed: the table service, image resizing and redis listen on an internal network only.**
+  They bind to names on a new network, `default-internal`, shared only with the gateway,
+  Studio, Storage and the AI service. Compose creates the network on the next
+  `docker compose up -d`; nothing in `.env` changes. If you added a service of your own that
+  calls `http://meta:8080`, `http://imgproxy:5001` or `redis:6379`, put it on
+  `default-internal` and use `meta-internal`, `imgproxy-internal` and `redis-internal`.
+
+**OpenShip** · **[image]**
+
+- **Fixed: a redeploy on OpenShip did not update a server that is on 0.10.0.** The small
+  service that OpenShip starts still showed the project helper the older token, which the
+  helper of 0.10.0 refuses. A redeploy kept everything running but left the version as it
+  was, and an update from an older version finished without the log of the service saying
+  so. It now reads the helper's own secret. Nothing to do on the server: redeploy once in
+  OpenShip after this release, or use **Settings → Updates**, which was not affected.
+
+**Sign in with Socket** · **[image]**
+
+- **Added: Claude and other AI tools connect by signing in, without a key to copy.** Give
+  the tool your project's MCP address. It opens your dashboard, you sign in, and a page
+  shows which app is asking, for which project, where you are sent afterwards and what the
+  app may do. A connection reads only unless the address ends in `?read_only=false` and
+  you choose "Read and write" on that page. It is for one project, its token lasts an
+  hour and is renewed in the background, and it ends after 30 days without use or when the
+  dashboard password changes. **Account, Access Tokens** lists the connected apps and
+  disconnects them. It needs HTTPS (or `http://localhost`); an install on plain HTTP is
+  unchanged. Keys in an `Authorization` header work as before. Adding your server to
+  Claude as a custom connector works today and needs no directory listing. See
+  [docs/sign-in-with-socket.md](docs/sign-in-with-socket.md).
+
+**Supabase CLI and AI tools** · **[image]** · **[config]**
+
+- **Added: the Supabase CLI works against Socket.** Studio now answers the part of the
+  Supabase management API that the CLI uses, at `/v1` on your Socket address: `projects
+  list`, `link`, `gen types`, `db query`, `migration list`, and `db push`, `db pull` and
+  `db diff`. The dashboard shows the three setup commands under Account, Access Tokens.
+  `db push`, `db pull` and `db diff` connect to Postgres directly, so they also need the
+  database reachable from your computer: set the new `SOCKET_DB_PUBLIC_HOST` in `.env`
+  once it is (first project only for now), or use an SSH tunnel with `--db-url`. Functions
+  and secrets commands answer that Socket does not offer them yet. See
+  [docs/supabase-cli.md](docs/supabase-cli.md).
+- **Changed: access tokens are limited.** A new token is given one of three levels (read
+  only, read and write, full access) and can be limited to chosen projects. Read only is
+  the default. Tokens now look like `sbp_...`, which the Supabase CLI requires. Only a
+  hash is stored, and deleting a token also removes the temporary database logins it
+  made. Tokens made before this release keep working with the access they had.
+- **Added: MCP for every project.** A project with its own stack has its MCP server at
+  `/projects/<id>/mcp`. The first project stays at `/mcp`.
+- **Changed: MCP only reads unless you ask for more.** Until now a key could write through
+  `/mcp` unless the address had `?read_only=true`. Now it can only read unless the
+  address has `?read_only=false`, and a read-only access token cannot write either way.
+  **If an AI tool of yours writes through `/mcp`, add `?read_only=false` to its address.**
+- **Added: a Claude plugin**, in its own repository
+  ([socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin)): a connection to your own project and
+  three skills that tell AI coding tools how to work with a Socket project, review row
+  level security and set up the connection. In Claude Code:
+  `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
+- **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
+  through the gateway landed on a connection Studio was closing.
 
 **Project helper** · **[config]** **[image]**
 

@@ -295,6 +295,29 @@ export async function knownKeys({ databaseUrl, tenant, require }) {
   }
 }
 
+/**
+ * After a restore the database from before is kept for some days, so that the restore can be
+ * undone. The files it lists are wanted as well until then.
+ */
+export async function keptDatabases({ databaseUrl, require }) {
+  const { Client } = require('pg')
+  const client = new Client({ connectionString: databaseUrl })
+  await client.connect()
+  try {
+    const { rows } = await client.query(
+      `select datname from pg_database
+        where datallowconn and starts_with(datname, left(current_database(), 30) || '_before_')`
+    )
+    return rows.map(({ datname }) => {
+      const url = new URL(databaseUrl)
+      url.pathname = `/${encodeURIComponent(datname)}`
+      return url.href
+    })
+  } finally {
+    await client.end()
+  }
+}
+
 /** Tries everything a move needs, with one small object, and looks whose bucket it is. */
 export async function checkBucket(places, serverId) {
   try {
@@ -386,9 +409,10 @@ export async function copyMissing({ places, outward, known, report, waitMs = 200
 }
 
 /** Looks for every file of the database in the new place, with the size it has in the old one. */
-export async function verify({ places, outward, known }) {
+export async function verify({ places, outward, known, current = known }) {
   // First the rows: Storage writes a file before its row, so each of these has its file
   const rows = await known()
+  const listed = await current()
   const [local, remote] = await Promise.all([places.listLocal(), places.listRemote()])
   const [source, target] = outward ? [local, remote] : [remote, local]
   const missing = missingIn(target, source, rows)
@@ -400,7 +424,7 @@ export async function verify({ places, outward, known }) {
   let files = 0
   let bytes = 0
   const nowhere = []
-  for (const key of rows) {
+  for (const key of listed) {
     if (!target.has(key)) nowhere.push(key)
     else {
       files += 1
@@ -409,11 +433,11 @@ export async function verify({ places, outward, known }) {
   }
   // Not in the old place either, so the move did not lose them. Say it all the same, but
   // leave out what was deleted while the lists were made.
-  const still = nowhere.length ? await known() : rows
+  const still = nowhere.length ? await current() : listed
   return { files, bytes, missingBefore: nowhere.filter((key) => still.has(key)).length }
 }
 
-async function main(pass) {
+async function main(asked) {
   const config = process.env.SOCKET_CONFIG_DIR
   const file = (name) => path.join(config, `storage-place.${name}`)
   const env = { ...process.env }
@@ -429,6 +453,10 @@ async function main(pass) {
     say({ progress })
   }
 
+  // After a restore: the same as a sweep, and nothing to do while files are on this server
+  if (asked === 'settle' && !isOutside(current)) return say({ result: { needed: false } })
+  const pass = asked === 'settle' ? 'sweep' : asked
+
   if (pass === 'undo') {
     // The previous place, or no file at all: this server
     if (fs.existsSync(file('prev.env'))) await fsp.rename(file('prev.env'), file('env'))
@@ -443,7 +471,14 @@ async function main(pass) {
     throw new MoveError('The files are on this server already.')
   const outward = isOutside(target)
   const places = openPlaces({ env, s3Env, require })
-  const known = () => knownKeys({ databaseUrl: env.DATABASE_URL, tenant: places.tenant, require })
+  const keysOf = (databaseUrl) => knownKeys({ databaseUrl, tenant: places.tenant, require })
+  const now = () => keysOf(env.DATABASE_URL)
+  const known = async () => {
+    const keys = await now()
+    for (const url of await keptDatabases({ databaseUrl: env.DATABASE_URL, require }))
+      for (const key of await keysOf(url)) keys.add(key)
+    return keys
+  }
   const { marked } = await checkBucket(places, s3Env.SOCKET_STORAGE_SERVER_ID)
   if (outward && pass !== 'clear') await assertNoTables(places)
 
@@ -461,7 +496,7 @@ async function main(pass) {
     await copyMissing({ places, outward, known, report })
     if (pass === 'copy') return say({ result: { copied: true } })
 
-    const result = await verify({ places, outward, known })
+    const result = await verify({ places, outward, known, current: now })
     // The switch: Storage reads the new file at its next start
     if (current) await fsp.copyFile(file('env'), file('prev.env'))
     else await fsp.rm(file('prev.env'), { force: true })
@@ -472,7 +507,7 @@ async function main(pass) {
   if (pass === 'sweep') {
     // Storage may have been started in the old place for a moment, by a redeploy for example
     await copyMissing({ places, outward, known, report })
-    return say({ result: await verify({ places, outward, known }) })
+    return say({ result: await verify({ places, outward, known, current: now }) })
   }
 
   if (pass === 'clear') {

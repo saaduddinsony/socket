@@ -112,7 +112,8 @@ export function hasValidDashboardSession(
  *
  * Everything here is either harmless or authenticates the caller itself:
  * - the sign-in page and its two API routes, which is where the login is entered
- * - `/mcp` checks for a service role key or a personal access token
+ * - `/mcp` checks for a service role key or an access token
+ * - `/v1` (the management API) checks for an access token
  * - `/socket/v1` checks for a key of the project it is asked about
  * - the compute routes check the worker's node token
  * - the Auth service downloads the email templates, which are no secret
@@ -129,6 +130,13 @@ const PUBLIC_ROUTES = [
   /^\/monaco-editor\/[^?]+\.(js|css|ttf|map)$/,
   /^\/mcp$/,
   /^\/api\/mcp$/,
+  /^\/projects\/[^/]+\/mcp$/,
+  // "Sign in with Socket": what an app reads and calls before it holds a token. The consent
+  // page and its API (/oauth/authorize, /api/self-hosted/oauth) are NOT here: they need the login.
+  /^\/\.well-known\/oauth-(protected-resource|authorization-server)(\/[^?]*)?$/,
+  /^\/api\/mcp\/oauth\/(token|register|revoke|protected-resource|authorization-server)$/,
+  // The management API checks for an access token
+  /^\/(api\/management\/)?v1\/[^?]+$/,
   // The capabilities document and the admin API check the project's own keys
   /^\/(projects\/[^/]+\/)?socket\/v1\/[^?]+$/,
   /^\/api\/get-utc-time$/, // container health check
@@ -143,13 +151,12 @@ export function isPublicRoute(pathname: string): boolean {
 }
 
 /**
- * OAuth discovery documents probed by MCP clients. Self-hosted Socket has no OAuth server for MCP,
- * and only a 404 tells clients that. A 401 makes them attempt a sign-in that can never succeed.
+ * A discovery document MCP clients probe for that Socket does not have: it is no OpenID
+ * provider. Only a 404 tells clients that. A 401 would make them attempt a sign-in there
+ * that can never succeed. (The two OAuth documents exist: see lib/api/self-hosted/oauth.)
  */
 export function isOAuthDiscoveryRoute(pathname: string): boolean {
-  return /^\/\.well-known\/(oauth-protected-resource|oauth-authorization-server|openid-configuration)(\/|$)/.test(
-    pathname
-  )
+  return /^\/\.well-known\/openid-configuration(\/|$)/.test(pathname)
 }
 
 /**

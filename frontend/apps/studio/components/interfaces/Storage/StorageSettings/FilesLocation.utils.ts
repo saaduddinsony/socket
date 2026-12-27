@@ -20,6 +20,8 @@ export function describeStep(job: StorageJob): string {
       return 'Copying what is left and checking every file. Uploads and downloads wait for a moment.'
     case 'sweep':
       return 'Done. Looking for files that came in between.'
+    case 'settle':
+      return 'Taking files that a restore put back to the S3 bucket'
     case 'clear':
       return 'Removing the copy on this server'
     default:

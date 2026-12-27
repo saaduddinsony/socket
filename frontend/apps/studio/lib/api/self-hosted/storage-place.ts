@@ -41,8 +41,8 @@ export type S3Place = {
 
 export type StorageJob = {
   state: 'idle' | 'running' | 'done' | 'failed'
-  kind?: 'check' | 'move' | 'clear' | 'sweep'
-  step?: 'check' | 'copy' | 'finish' | 'sweep' | 'clear'
+  kind?: 'check' | 'move' | 'clear' | 'sweep' | 'settle'
+  step?: 'check' | 'copy' | 'finish' | 'sweep' | 'clear' | 'settle'
   progress?: { files: number; ofFiles: number; bytes: number; ofBytes: number }
   result?: Record<string, number | boolean | string>
   error?: string
