@@ -35,7 +35,7 @@ import { projectIdProblem, suggestProjectId } from './project-id'
 import { invalidateDirectory } from './team/directory-cache'
 import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
 import { refreshThirdPartyKeys } from './third-party-auth'
-import { SettingsError } from './project-settings'
+import { deleteProjectSettingsOf, SettingsError } from './project-settings'
 import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
 import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
@@ -1786,11 +1786,26 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   await removeProjectBackups(ref).catch(() => {})
   await forgetIntegrations(ref).catch(() => {})
   await removeProjectEndpoints(ref)
-  // Loaded here, because that file needs this one
+  // Loaded here, because those files need this one
   const { deleteFunctionsOf } = await import('./functions/store')
-  await deleteFunctionsOf(ref).catch((cause) =>
-    console.error('Could not delete the functions of project', ref, cause)
-  )
+  const { deleteSavedContentOf } = await import('./saved-content')
+  const forget = {
+    functions: () => deleteFunctionsOf(ref),
+    settings: () => deleteProjectSettingsOf(ref),
+    reports: () => deleteSavedContentOf(ref),
+    'MySQL connections': async () => {
+      const { error } = await executeQuery({
+        query: `DELETE FROM _socket_metadata.remote_mysql_servers WHERE project_ref = $1`,
+        parameters: [ref],
+      })
+      if (error) throw error
+    },
+  }
+  for (const [what, run] of Object.entries(forget)) {
+    await run().catch((cause) =>
+      console.error(`Could not delete the ${what} of project`, ref, cause)
+    )
+  }
   return true
 }
 

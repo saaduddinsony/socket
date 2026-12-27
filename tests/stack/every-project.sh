@@ -100,9 +100,12 @@ before=$(ok GET /api/platform/projects/default/config/storage)
 echo "3 MB: refused here, taken there"
 
 step "The limit stays when the service is made again"
+resizing() { ok GET "$settings/storage" | json "d['features']['imageTransformation']['enabled']"; }
+services '{"realtime":true,"images":false}'
+[ "$(resizing)" = False ] || fail "image resizing is off, and the settings say it is on"
 refused 'resizing' PATCH "$settings/storage" '{"features":{"imageTransformation":{"enabled":true}}}'
 services '{"realtime":true,"images":true}'
-[ "$(ok GET "$settings/storage" | json "d['features']['imageTransformation']['enabled']")" = True ] || fail "image resizing is on, and the settings say it is off"
+[ "$(resizing)" = True ] || fail "image resizing is on, and the settings say it is off"
 [ "$(upload own a)" != 200 ] || fail "the limit was lost when Storage was made again"
 ok PATCH "$settings/storage" '{"fileSizeLimit":20000000}' >/dev/null
 [ "$(upload own a)" = 200 ] || fail "a file of 3 MB was refused with a limit of 20 MB"

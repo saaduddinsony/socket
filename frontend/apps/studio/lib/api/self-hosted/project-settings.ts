@@ -140,6 +140,16 @@ export async function deleteProjectSetting(ref: string, key: ProjectSettingKey) 
   if (error) throw error
 }
 
+/** Forgets everything saved for a project that is removed for good. */
+export async function deleteProjectSettingsOf(ref: string) {
+  await ensureProjectSettingsTable()
+  const { error } = await metadataQuery({
+    query: `DELETE FROM _socket_metadata.project_settings WHERE project_ref = $1`,
+    parameters: [ref],
+  })
+  if (error) throw error
+}
+
 /** Every project that has a saved value for this subject. */
 export async function listProjectSettings<T>(
   key: ProjectSettingKey

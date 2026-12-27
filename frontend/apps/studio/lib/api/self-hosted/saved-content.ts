@@ -184,6 +184,12 @@ export async function saveContent(ref: string, body: unknown) {
   return toContent(row)
 }
 
+/** Forgets the reports and saved searches of a project that is removed for good. */
+export async function deleteSavedContentOf(ref: string) {
+  await ensureTable()
+  await run(`DELETE FROM _socket_metadata.saved_content WHERE project_ref = $1`, [ref])
+}
+
 /** @returns the IDs that were here. The others may be saved SQL. */
 export async function deleteSavedContent(ref: string, ids: string[]): Promise<string[]> {
   await ensureTable()

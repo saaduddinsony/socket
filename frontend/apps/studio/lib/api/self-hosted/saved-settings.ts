@@ -3,7 +3,7 @@
 // Each step does nothing when the service already has its saved settings, so this is cheap.
 // It is what makes a saved setting come back after a restart, a redeploy or a restore.
 
-import { getProjectStack, isProjectStackPaused } from './metadata'
+import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './metadata'
 import { restorePostgrestSettings } from './postgrest-config'
 import { listProjectSettings, type ProjectSettingKey } from './project-settings'
 import { runWithDefaultStack, runWithProjectStack } from './project-stack'
@@ -30,8 +30,12 @@ async function forProjectsWith(
   for (const ref of new Set(rows.map((row) => row.ref))) {
     if (ref === 'default') continue
     await step(`${name} of ${ref}`, async () => {
-      const stack = await getProjectStack(ref)
-      if (stack.kind !== 'stack' || isProjectStackPaused(ref)) return false
+      const stack = await getProjectStack(ref).catch((error) => {
+        // Its settings stay until it is removed for good
+        if (error instanceof ProjectRemovedError) return undefined
+        throw error
+      })
+      if (stack?.kind !== 'stack' || isProjectStackPaused(ref)) return false
       return runWithProjectStack(stack, run)
     })
   }
