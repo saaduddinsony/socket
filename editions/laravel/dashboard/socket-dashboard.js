@@ -1,0 +1,169 @@
+/*
+ * What the dashboard needs in the browser when PHP and possibly MySQL stand behind it.
+ *
+ * 1. Requests to /api go to where this Socket is installed, which may be a folder.
+ * 2. The pages ask a database what it holds with queries on Postgres' own catalog. MySQL has no such
+ *    catalog, so a small Postgres in this browser tab answers them. It holds the shape of the tables
+ *    and nothing that is in them. Every other query goes to the server.
+ */
+;(() => {
+  const base = new URL(document.currentScript.src).pathname.replace(/\/socket-dashboard\.js$/, '')
+  const send = window.fetch.bind(window)
+  const projects = new Map()
+
+  /** The query without comments, and without what stands in quotes */
+  const bare = (sql) =>
+    sql
+      .replace(/--[^\n]*/g, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, "''")
+      .replace(/'(?:[^']|'')*'/g, "''")
+
+  const catalog =
+    /\b(pg_catalog|information_schema|pg_(class|namespace|attribute|attrdef|constraint|index|indexes|proc|type|enum|policy|policies|trigger|roles|authid|auth_members|extension|available_extensions|available_extension_versions|publication|publication_tables|publication_rel|description|depend|views|matviews|tables|sequences|sequence|settings|stat_\w+|statio_\w+|database|user|language|foreign_\w+|user_mapping\w*|rewrite|rules|event_trigger|cast|operator|opclass|am|get_\w+|total_relation_size|relation_size|table_size|indexes_size|database_size|size_pretty|table_is_visible|collation|range|inherits|partitioned_table|locks|timezone_names|cron_\w*))\b|::\s*reg(class|proc|procedure|type|role|namespace)|\bcurrent_setting\s*\(|\bversion\s*\(\s*\)|\bshow\s+\w+/i
+  const writes = /\b(insert\s+into|update\s+("?\w+"?\.)?"?\w+"?\s+set|delete\s+from|merge\s+into|create|alter|drop|grant|revoke|truncate|comment\s+on|refresh|vacuum|analyze|do|call|copy|notify|set\s+(local\s+)?role|reindex)\b/i
+
+  /** Whether the catalog alone answers it: it changes nothing and reads no table of the project */
+  const isCatalogQuery = (sql) => {
+    const text = bare(sql)
+    if (!catalog.test(text)) return false
+    const rest = text.replace(/\bset\s+(local\s+)?(search_path|statement_timeout)\b[^;]*;/gi, ' ')
+    if (writes.test(rest)) return false
+    const own = new Set([...rest.matchAll(/(?:\bwith\b(?:\s+recursive)?|,|\))\s*"?(\w+)"?\s*(?:\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)].map((m) => m[1].toLowerCase()))
+    for (const [, schema, name, call] of rest.matchAll(/\b(?:from|join)\s+(?:only\s+|lateral\s+)?(?:"?(\w+)"?\s*\.\s*)?"?(\w+)"?(\s*\()?/gi)) {
+      if (call || /^(select|lateral|unnest|generate_series)$/i.test(name)) continue
+      if (schema ? /^(pg_catalog|information_schema)$/i.test(schema) : /^pg_/i.test(name) || own.has(name.toLowerCase())) continue
+      // "extract(epoch from now())" and the like name no table
+      if (!schema && !new RegExp(`\\b(from|join)\\s+(only\\s+)?"?${name}"?\\s*(as\\s|\\w|,|;|$|\\))`, 'i').test(rest)) continue
+      return false
+    }
+    return true
+  }
+
+  class Schema {
+    constructor(ref) {
+      this.ref = ref
+      this.version = null
+      this.wanted = null
+      this.checked = 0
+      this.turn = Promise.resolve()
+    }
+
+    /** One at a time: a query never meets a half loaded schema */
+    ask(sql) {
+      const answer = this.turn.then(async () => {
+        await this.refresh()
+        if (!this.db) return null
+        const results = await this.db.exec(sql)
+        const last = [...results].reverse().find((result) => result.fields.length > 0)
+        return last?.rows ?? []
+      })
+      this.turn = answer.catch(() => {})
+      return answer
+    }
+
+    async refresh() {
+      const stale = this.version === null || (this.wanted !== null && this.wanted !== this.version)
+      if (!stale && Date.now() - this.checked < 5000) return
+      const known = this.version === null ? '' : `?version=${this.version}`
+      const response = await send(`${base}/api/platform/pg-meta/${this.ref}/socket-schema${known}`, { headers: { accept: 'application/json' } })
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? 'The schema could not be read')
+      const news = await response.json()
+      this.checked = Date.now()
+      this.mysql = news.mysql
+      if (!news.mysql || news.version === this.version) {
+        this.version = this.wanted = news.version
+        if (news.sizes && this.db) await this.sizes(news.sizes)
+        return
+      }
+      await this.load(news)
+      this.version = this.wanted = news.version
+    }
+
+    async load(news) {
+      if (!this.db) {
+        const { PGlite } = await import(`${base}/pglite/index.js`)
+        this.db = await PGlite.create()
+        await this.db.exec(
+          `set client_min_messages = error; set allow_system_table_mods = on;
+           create table pg_catalog.socket_sizes (name text primary key, bytes bigint, rows bigint);`
+        )
+      } else {
+        // The numbers that tables have in Postgres only go up, so a changed schema gets a new one
+        await this.db.close()
+        this.db = null
+        return this.load(news)
+      }
+      try {
+        await this.db.exec(news.sql.join(';\n'))
+      } catch {
+        // One statement that this Postgres does not take must not cost the others
+        for (const statement of news.sql) {
+          await this.db.exec(statement).catch((error) => console.debug('[socket] left out of the schema:', error.message, statement.slice(0, 200)))
+        }
+      }
+      // How large the tables are is known on the server
+      await this.db
+        .exec(
+          `create or replace function pg_catalog.pg_total_relation_size(regclass) returns bigint language sql stable as 'select coalesce((select s.bytes from pg_catalog.socket_sizes s join pg_catalog.pg_class c on c.oid = $1 join pg_catalog.pg_namespace n on n.oid = c.relnamespace where s.name = n.nspname || ''.'' || c.relname), 0)::bigint';
+           create or replace function pg_catalog.pg_table_size(regclass) returns bigint language sql stable as 'select pg_catalog.pg_total_relation_size($1)';`
+        )
+        .catch((error) => console.debug('[socket]', error.message))
+      await this.sizes(news.sizes ?? {})
+    }
+
+    async sizes(sizes) {
+      const rows = Object.entries(sizes)
+      await this.db.query(
+        `insert into pg_catalog.socket_sizes select * from jsonb_to_recordset($1::jsonb) as x(name text, bytes bigint, rows bigint)
+         on conflict (name) do update set bytes = excluded.bytes, rows = excluded.rows`,
+        [JSON.stringify(rows.map(([name, [bytes, count]]) => ({ name, bytes, rows: count })))]
+      )
+      await this.db.exec(
+        `update pg_catalog.pg_class c set reltuples = s.rows from pg_catalog.socket_sizes s, pg_catalog.pg_namespace n
+         where n.oid = c.relnamespace and s.name = n.nspname || '.' || c.relname and c.relkind in ('r', 'm')`
+      )
+    }
+  }
+
+  const schemaOf = (ref) => projects.get(ref) ?? projects.set(ref, new Schema(ref)).get(ref)
+
+  const json = (body, status = 200) => new Response(JSON.stringify(body, (_, value) => (typeof value === 'bigint' ? Number(value) : value)), { status, headers: { 'content-type': 'application/json' } })
+
+  const failed = (error) => {
+    const text = `ERROR:  ${error.code ?? 'XX000'}: ${error.message}`
+    return json({ message: error.message, code: error.code, formattedError: text, error: text }, 400)
+  }
+
+  window.fetch = async (input, init) => {
+    const request = input instanceof Request
+    let url = new URL(request ? input.url : String(input), location.href)
+    if (url.origin === location.origin && base && /^\/(api|auth\/v1)\//.test(url.pathname)) {
+      url = new URL(base + url.pathname + url.search, url)
+      input = request ? new Request(url, input) : url.href
+    }
+    const query = url.origin === location.origin ? url.pathname.slice(base.length).match(/^\/api\/platform\/pg-meta\/([\w-]+)\/query$/) : null
+    if (!query) return send(input, init)
+
+    const text = request ? await input.clone().text() : init?.body
+    const schema = schemaOf(query[1])
+    let sql = null
+    try {
+      sql = JSON.parse(text).query
+    } catch {}
+    if (typeof sql === 'string' && schema.mysql !== false && isCatalogQuery(sql)) {
+      try {
+        const rows = await schema.ask(sql)
+        if (rows !== null) return json(rows)
+      } catch (error) {
+        console.debug('[socket] the schema in this tab did not answer:', error.message, sql.slice(0, 500))
+        return failed(error)
+      }
+    }
+    const response = await send(input, init)
+    const version = response.headers.get('x-socket-schema')
+    if (version !== null) schema.wanted = Number(version)
+    return response
+  }
+  window.socketDashboard = { base, isCatalogQuery, schemaOf }
+})()

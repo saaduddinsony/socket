@@ -64,8 +64,8 @@ final class Pages
         $rules ??= json_decode((string) @file_get_contents($this->folder().'/redirects.json'), true) ?: [];
         $path = $path === '/' ? $path : rtrim($path, '/');
         foreach ($rules as [$from, $to]) {
-            if (preg_match('#^'.preg_replace('/:(\w+)/', '(?<$1>[^/]+)', $from).'$#D', $path, $m)) {
-                return preg_replace_callback('/:(\w+)/', fn ($name) => $m[$name[1]] ?? '', $to);
+            if (preg_match("#{$from}#D", $path, $m)) {
+                return rtrim(preg_replace_callback('/:(\w+)/', fn ($name) => $m[$name[1]] ?? '', $to), '/');
             }
         }
 

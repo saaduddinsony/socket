@@ -20,6 +20,9 @@ printf 'Require all denied\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfMod
 cp "$here/../../LICENSE" "$here/../../NOTICE" "$top/system/"
 cp "$here/INSTALL.txt" "$top/"
 if [ -n "$dashboard" ]; then cp -R "$dashboard" "$top/system/dashboard"; fi
+# Hosts refuse to run a file that others may write to
+find "$top" -type d -exec chmod 755 {} +
+find "$top" -type f -exec chmod 644 {} +
 mkdir -p "$out"
 rm -f "$out/socket-php-$version.zip"
 (cd "$work" && zip -qr -X "$out/socket-php-$version.zip" socket)

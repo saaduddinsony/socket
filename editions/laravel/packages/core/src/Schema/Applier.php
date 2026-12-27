@@ -265,6 +265,8 @@ final class Applier
 
     private function put(array $table): void
     {
+        // The number that Postgres would give it. The dashboard's addresses have it, so it stays for good.
+        $table['oid'] ??= $this->catalog->oid = max($this->catalog->oid, 20_000) + 400;
         $this->catalog->tables[$table['schema'].'.'.$table['name']] = $table;
     }
 

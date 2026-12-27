@@ -580,6 +580,16 @@ const nextConfig = {
   },
 }
 
+// The edition for shared hosting (editions/laravel) serves the dashboard as plain files. Its PHP
+// answers the API and does what the rules above say about other addresses and headers.
+if (process.env.SOCKET_STATIC === 'true') {
+  delete nextConfig.rewrites
+  delete nextConfig.redirects
+  delete nextConfig.headers
+  nextConfig.output = 'export'
+  nextConfig.images = { unoptimized: true }
+}
+
 // Make sure adding Sentry options is the last code to run before exporting, to
 // ensure that your source maps include changes from all other Webpack plugins
 module.exports =

@@ -289,12 +289,10 @@ final class ProjectApi
     private function schema(): Reply
     {
         $catalog = $this->project->catalog();
-        $etag = '"'.$catalog->version.'-'.\Socket\Core\Contract\Api::VERSION.'"';
-        if ($this->request->header('if-none-match') === $etag) {
-            return new Reply(304, '', ['etag' => $etag]);
-        }
+        $mysql = $this->project->db->mysql;
+        $same = $this->request->param('version') === (string) $catalog->version;
 
-        return Reply::json(['version' => $catalog->version, 'mysql' => $this->project->db->mysql, 'sql' => $this->project->db->mysql ? (new Dump($catalog))->everything() : [], 'sizes' => $this->project->db->mysql ? $this->sizes() : (object) []], 200, ['etag' => $etag, 'cache-control' => 'private, no-cache']);
+        return Reply::json(['version' => $catalog->version, 'mysql' => $mysql, 'sizes' => $mysql ? $this->sizes() : (object) []] + ($mysql && ! $same ? ['sql' => (new Dump($catalog))->everything()] : []), 200, ['cache-control' => 'private, no-store']);
     }
 
     /** About how many rows and bytes each table has, as the database remembers it */
@@ -302,7 +300,7 @@ final class ProjectApi
     {
         $by = [];
         foreach ($this->project->db->all('select table_name as n, table_rows as r, data_length as d, index_length as i from information_schema.tables where table_schema = database()') as $row) {
-            $by[$row['n']] = [(int) $row['r'], (int) $row['d'], (int) $row['i']];
+            $by[$row['n']] = [(int) $row['d'] + (int) $row['i'], (int) $row['r']];
         }
         $sizes = [];
         foreach ($this->project->catalog()->tables as $name => $table) {

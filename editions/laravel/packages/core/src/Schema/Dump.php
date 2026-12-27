@@ -59,12 +59,12 @@ final class Dump
         return $sql.($column['nullable'] ? '' : ' not null');
     }
 
-    public function table(array $table): string
+    public function table(array $table, bool $identity = true): string
     {
         if ($table['kind'] === 'view') {
             return 'create '.(empty($table['materialized']) ? '' : 'materialized ').'view '.self::name($table['schema'], $table['name']).' as '.rtrim($table['sql'], "; \n").';';
         }
-        $lines = array_map(fn ($column) => '  '.$this->column($column), array_values($table['columns']));
+        $lines = array_map(fn ($column) => '  '.$this->column($identity ? $column : ['identity' => null, 'nullable' => $column['nullable'] && $column['identity'] === null] + $column), array_values($table['columns']));
         if ($table['pk'] !== []) {
             $lines[] = '  constraint '.self::id("{$table['name']}_pkey").' primary key ('.self::list($table['pk']).')';
         }
@@ -122,7 +122,7 @@ final class Dump
             "create function storage.foldername(name text) returns text[] language sql immutable as 'select null::text[]'", "create function storage.filename(name text) returns text language sql immutable as 'select null::text'", "create function storage.extension(name text) returns text language sql immutable as 'select null::text'", "create function realtime.topic() returns text language sql stable as 'select null::text'",
             'create schema if not exists supabase_functions', "create function supabase_functions.http_request() returns trigger language plpgsql as 'begin return new; end'", 'create publication supabase_realtime'];
         $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'public', ...$this->catalog->schemas]));
-        $statements = array_map(fn ($part) => trim($part), \Socket\Core\Sql\Lexer::statements($this->sql(array_values(array_diff($schemas, ['socket'])))));
+        $statements = array_map(fn ($part) => trim($part), \Socket\Core\Sql\Lexer::statements($this->sql(array_values(array_diff($schemas, ['socket'])), true)));
         $last = array_map(function (string $key) {
             return 'alter publication supabase_realtime add table '.self::name(...explode('.', $key, 2));
         }, $this->catalog->publication);
@@ -130,8 +130,14 @@ final class Dump
         return [...$first, ...array_values(array_filter($statements)), ...$last];
     }
 
-    /** @param list<string> $schemas */
-    public function sql(array $schemas): string
+    /** Uses up numbers until the next table gets the one it has here */
+    private static function number(array $table): string
+    {
+        return "do $$ begin while pg_nextoid('pg_catalog.pg_class', 'oid', 'pg_catalog.pg_class_oid_index')::bigint < ".($table['oid'] - 1).' loop end loop; end $$;';
+    }
+
+    /** @param list<string> $schemas @param bool $numbered with the numbers of the tables too, for a Postgres in the dashboard */
+    public function sql(array $schemas, bool $numbered = false): string
     {
         $sql = [];
         foreach ($schemas as $schema) {
@@ -169,8 +175,21 @@ final class Dump
         }
         $after = array_filter($functions, fn ($text) => preg_match('/returns\s+(setof\s+)?(?:"?\w+"?\.)?"?('.implode('|', array_map(fn ($table) => preg_quote($table['name'], '/'), $tables) ?: ['\0']).')"?\b/i', $text));
         array_push($sql, ...array_diff($functions, $after));
+        if ($numbered) {
+            uasort($tables, fn ($a, $b) => $a['oid'] <=> $b['oid']);
+        }
         foreach ($tables as $table) {
-            $sql[] = $this->table($table);
+            if ($numbered) {
+                $sql[] = self::number($table);
+            }
+            $sql[] = $this->table($table, ! $numbered);
+        }
+        foreach ($numbered ? $tables : [] as $table) {
+            foreach ($table['columns'] as $column) {
+                if ($column['identity'] !== null) {
+                    $sql[] = 'alter table '.self::name($table['schema'], $table['name']).' alter column '.self::id($column['name'])." add generated {$column['identity']} as identity;";
+                }
+            }
         }
         array_push($sql, ...$after);
         foreach ($tables as $table) {

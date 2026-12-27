@@ -14,6 +14,10 @@ final class Query
 
     public function run(string $sql): Reply
     {
+        if ($this->project->db->mysql && str_contains($sql, 'pg_temp.count_estimate(') && preg_match('/else \(((?:select count).*)\)\s+end as count/is', $sql, $m)) {
+            // The pages ask Postgres for an estimate of a large table. Here the rows are counted.
+            $sql = "select ({$m[1]}) as count, false as is_estimate";
+        }
         try {
             $engine = $this->project->engine();
             $before = $this->project->catalog()->version;

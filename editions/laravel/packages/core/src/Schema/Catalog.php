@@ -23,6 +23,9 @@ final class Catalog
     public int $version = 0;
 
     /** @var list<string> */
+    /** The last number given to a table */
+    public int $oid = 0;
+
     public array $schemas = ['public'];
 
     /** @var array<string,array> */
@@ -58,7 +61,7 @@ final class Catalog
     /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
     public array $stored = [];
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step'];
+    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid'];
 
     public static function fromArray(array $data, int $version = 0): self
     {
