@@ -117,6 +117,9 @@
 28. `function_logs` (requests, `console` output, starts and errors of functions; kept 7 days and at most 20,000 lines per project)
 29. `branch_merges` (every merge between a branch and its project: direction, the steps, the backup taken before, the result)
 30. `branch_github` (the GitHub repository whose pull requests get a branch each, with the access token encrypted)
+31. `platform_webhook_endpoints`, `platform_webhook_deliveries` (addresses that are told about projects and organizations, their signing secret and headers sealed, and every message with its attempts, kept 30 days; created by `platform-webhooks/store.ts`)
+32. `custom_domains` (one row per project: the name, where it stands, a token that proves a request arrived; created by `custom-domains/store.ts`)
+33. `project_copies` (each copy of a project with its step and result; created by `project-copy.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -346,6 +349,24 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - **Third-party auth** (Clerk, Firebase, Auth0, Amazon Cognito, WorkOS, any OpenID Connect issuer): a project accepts another provider's sign-in tokens on its data API. The provider is added by its issuer address under Sign In / Providers; Studio reads its public keys and keeps them in the project's own database (`_socket_auth.third_party_issuers`, created on first use, not part of `_socket_metadata`). `_socket_auth.apply()` hands PostgREST the project's secret plus those keys through `pgrst.jwt_secret` on the `authenticator` role, and `_socket_auth.check_request()` runs before every request: a token signed with the project's own secret passes untouched, any other token must name a listed issuer and is then always treated as `authenticated`, whatever role it asks for. Keys are read again every hour by the Studio scheduler, which also repairs the role setting after a restore (it is not in a `pg_dump`). Code: `lib/api/self-hosted/third-party-auth.ts` and `.sql.ts`. Storage and Realtime do not accept these tokens yet. A change of the project's JWT secret must be followed by `select _socket_auth.apply()`.
 - **Limits**: a project with its own stack keeps the Auth version it was created with, so the new options only work there for projects created after this update. The dashboard asks each project's Auth for its version (`/api/platform/auth/[ref]/version`, `NewerAuthGate`) and shows a notice instead of passkeys, company SSO, custom providers and the OAuth server on an older one. A project's Auth gets its own issuer and outside addresses in `provisioner/spec.mjs`. Moving existing project stacks to newer service versions is a separate step in the provisioner. SSO was tested up to the redirect to the identity provider and with a mock provider for OIDC, not with Okta or Entra.
 
+### Copying and Moving a Project
+- **Moving** (`project-transfer.ts`) changes one row, `projects.organization_id`, and those of its branches. Nothing a project runs on is named after its organization.
+- **Copying** (`project-copy.ts`): a new project is made, a backup of the project (only here, not off the server) is filled into it by the backup worker (`restore` job with `copy: true`), then functions, Data API settings, sign-in settings and service switches follow. The backup is removed afterwards. When the data could not be filled in, the new project is removed for good (`discardUnfinishedProject`); a setting that failed is told in `notes` and the copy stays.
+- What the worker does beyond a restore: it makes the roles that are missing (without passwords), carries the settings of roles, takes the Vault key of the other project (`/source-db-config`, read-only), and switches `pg_cron` jobs off. A copy of the default project leaves `_socket_metadata`, `ai`, the schemas of older projects and Realtime's list of projects behind.
+- `copyProblem()` says in words why a project cannot be copied now. One copy of a project runs at a time.
+
+### Custom Domains
+- **States**: `dns` (the name does not lead here yet), `proxy` (something else on the server answers), `certificate`, `ready`, `active`. The scheduler goes over all domains every minute (`syncCustomDomains`). Only `activate` changes what the dashboard, emails and sign-ins use.
+- **Three ways to answer** (`provisioner/domains.mjs`, pure parts in `domains-lib.mjs`): `caddy` takes ports 80 and 443 when they are free; `traefik` stands behind the Traefik of Dokploy or Coolify with labels; `manual` shows an nginx example. The helper finds out by itself, every time.
+- **The container** `default-domains` (Caddy, Apache-2.0) exists only while a domain does. Certificates live in the volume `default_domains-data`, which is kept: Let's Encrypt gives only a few per week. It knows the APIs of its projects and nothing else; every other path is a 404.
+- **The address of the Auth service** is a file of its own, `40-address.env`, next to `50-studio.env` (`custom-domains/auth-address.ts`). Auth applies a change within seconds. Every project with its own stack has the file, because without it the links in its emails led to the default project. It holds the internal project ID, which never changes, so the callback address shown in the dashboard does too (`data/config/auth-callback-url.ts`).
+- The dashboard, `/mcp` and the AI API stay at Socket's own address.
+
+### Webhooks About Projects and Organizations
+- `emitPlatformEvent()` (`platform-webhooks/deliver.ts`) is called where something happens, in `metadata.ts` and the modules above. A new kind of event goes into `events.ts`, and never carries a key.
+- Sent at once, then after 1 minute, 5 minutes, 30 minutes, 2 hours and 8 hours. An endpoint that answers 410 is switched off. Redirects are not followed.
+- The address was typed by a person and the answer is shown to them, so it must be public (`oauth/safe-fetch.ts`), unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true`.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branches of the older kind** (a copy of the tables in a schema of the same database, made before branches had a database of their own): kept and listed, with their data. They can be compared (added and removed tables) and deleted, not merged, and the page says so.
@@ -446,6 +467,13 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    It is the only place where a project's first keys still work after they were turned off. It is not in `ports:`. A proxy, a template or a tunnel must never point at it (`tests/test_api_keys_gateway.py`).
 42. **The AI tables are saved before a newer AI service changes them**:
    `powabase-ai` runs its own migrations on start and the older version refuses the newer tables. `ai-backup` (one-off, database image) dumps the `ai` schema to `ai/` in the backups volume when `ai.alembic_version` differs from `AI_SCHEMA_HEAD`, then leaves a note in the `default_ai-gate` volume. `project-api` and `project-worker` start through a small Python wait in their `entrypoint` that asks the database and accepts only a note younger than 15 minutes. The wait is in the services themselves, not in `depends_on`, because some hosts ignore start order and a failed backup must not stop the deployment. When the AI image changes, set `AI_SCHEMA_HEAD` (three places, `tests/test_ai_backup_gate.py`) to the newest file in the image's `/app/migrations/versions`. Never go past `powabase-ai` 0.15.0: later versions are not Apache 2.0.
+43. **`pg_cron` exists only in the database named in the server's settings**:
+   `CREATE EXTENSION pg_cron` fails in a database called `postgres_restoring_...`. The backup worker restores it, with its jobs, after the new database has taken the name `postgres` (`filterToc().late`).
+44. **A container can have more than one volume and more than one network**:
+   Do not take "the first" of either. The Storage container also holds the settings volume, and the gateway is on the networks of functions and of the internal services too. Look for the path (`storageRootOf`) or for the network the database is on (`socketNetwork` in `provisioner/domains.mjs`).
+45. **What the gateway sends back in `Location` has its own port and `http`**:
+   Whoever answers for a domain rewrites it, or uploads that continue (TUS) break. Caddy does it in `domains-lib.mjs`, the nginx example with `proxy_redirect`.
+
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
@@ -496,8 +524,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Done: scheduled backups of database and uploaded files, encrypted copies on S3-compatible storage, restore and undo from the dashboard, restore on another server. going back to any minute. Still open: saved changes (WAL) off the server.
 
 ### Phase 3 — Multi-Tenancy & Branching Automation
-- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, Realtime and observability per project, a domain per project, and a limit on the number of projects per server.
-- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, a domain per project, and a limit on the number of projects per server.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, and a limit on the number of projects per server.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, and a limit on the number of projects per server.
 - Automate dynamic Kong/Traefik routing for branch custom domains (`updateSocketBranchDomain`) and per-project isolated PostgREST endpoints without manual restarts.
 - Add schema diff and dry-run SQL merge/promote workflows from sandbox branches into `public` (`main`).
 

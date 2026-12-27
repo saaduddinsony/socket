@@ -68,7 +68,7 @@ def test_a_project_can_be_restored_by_its_id_only():
 def test_scheduler_backs_up_projects_with_their_own_stack():
     studio = OSS / "frontend/apps/studio/lib/api/self-hosted"
     assert "runProjectBackupsIfDue()" in (studio / "scheduler.ts").read_text()
-    assert "removeProjectBackups(project.ref)" in (studio / "metadata.ts").read_text()
+    assert "removeProjectBackups(ref)" in (studio / "metadata.ts").read_text()
 
 
 def test_restore_reads_the_backup_with_studios_tools():
