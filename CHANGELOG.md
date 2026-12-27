@@ -30,6 +30,18 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Signing in to the dashboard after a restore** · **[image]**
+
+- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
+  0.23.0 when the backup of the first project was older than the last change of the server's own
+  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
+  minute after the restore, with the settings it had on the day of the backup, and its password
+  is the one in `.env` as always. Projects and their data were never affected.
+- A server that is in this state comes out of it with this update. On an older version, run
+  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
+- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
+  is wrong and what to do.
+
 **Replace a project's signing secret** · **[config]** · **[image]**
 
 - **New: Settings, JWT Keys** replaces the secret that signs a project's tokens and its anon and
