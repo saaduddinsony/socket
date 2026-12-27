@@ -40,6 +40,11 @@ export function generateObservabilityMenuItems(
       url: `/project/${ref}/observability${preservedQueryParams}`,
     },
     {
+      name: 'Issues',
+      key: 'issues',
+      url: `/project/${ref}/issues`,
+    },
+    {
       name: 'Logs',
       key: 'logs',
       url: `/project/${ref}/logs`,

@@ -241,7 +241,7 @@ const ProjectLinks = () => {
   const platformWebhooksEnabled = useIsPlatformWebhooksEnabled()
 
   // Logs sit in the Observability section, under an address of their own
-  const activeRoute = router.pathname.split('/')[3]?.replace(/^logs$/, 'observability')
+  const activeRoute = router.pathname.split('/')[3]?.replace(/^(logs|issues)$/, 'observability')
 
   const {
     projectAuthAll: authEnabled,

@@ -13,6 +13,7 @@ import {
   Search,
 } from 'lucide-react'
 import Link from 'next/link'
+import { useRouter } from 'next/router'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -87,6 +88,21 @@ export const LogsExplorer = () => {
   const [until, setUntil] = useState(() => new Date().toISOString())
 
   const search = useDebounced(searchText, 400)
+
+  // A link from the Issues list opens the logs of one service, or its errors
+  const router = useRouter()
+  const { service: serviceInAddress, level: levelInAddress } = router.query
+  useEffect(() => {
+    if (
+      typeof serviceInAddress === 'string' &&
+      /^[a-z0-9][a-z0-9_-]{0,40}$/.test(serviceInAddress)
+    ) {
+      setServices([serviceInAddress])
+    }
+    if (typeof levelInAddress === 'string' && levelInAddress in LEVEL_LABELS) {
+      setLevels([levelInAddress as LogLevel])
+    }
+  }, [serviceInAddress, levelInAddress])
 
   useEffect(() => {
     if (!live) return

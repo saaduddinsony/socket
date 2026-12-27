@@ -262,6 +262,26 @@ export async function queryLogChart(
   return { step, buckets: [...byTime.values()] }
 }
 
+/** How many error lines each service of each project wrote in the last minutes. */
+export async function queryErrorCounts(
+  minutes = 10
+): Promise<{ project: string; service: string; errors: number }[]> {
+  assertSelfHosted()
+  const text = await ask('/select/logsql/query', {
+    query: `level:="error" _time:${Math.max(1, Math.floor(minutes))}m | stats by (project, service) count() errors`,
+  })
+  return text
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { project?: string; service?: string; errors?: string })
+    .filter((row) => row.project && row.service)
+    .map((row) => ({
+      project: row.project!,
+      service: row.service!,
+      errors: Number(row.errors) || 0,
+    }))
+}
+
 /** The services that wrote anything for this project in the period. */
 export async function queryLogServices(filter: LogFilter): Promise<string[]> {
   assertSelfHosted()

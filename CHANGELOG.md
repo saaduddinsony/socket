@@ -54,6 +54,12 @@ the Studio image and run `docker compose up -d`. The update button does both.
   name and password the tool wants. New lines follow every few seconds, without keys in
   them; a tool that was down gets what it missed, up to a day back. Each destination can
   be tested, paused and removed. Up to 10 per project.
+- **New: Observability > Issues, with alerts.** Every minute Socket checks its services
+  (stopped, unhealthy, restarting), disk, memory, database connections, backups,
+  certificates, waiting updates and errors in the logs, and lists what is wrong until it is
+  over. Alerts go to a webhook (Slack and Discord work as they are) or by email through the
+  server's mail service: one when a problem begins, one when it ends. Without either, the
+  page says that no alert can be sent. `SOCKET_HEALTH_CHECKS=off` turns the checks off.
 - The MCP `get_logs` tool now answers from the same logs. `SOCKET_LOGS=off` turns
   collecting off.
 

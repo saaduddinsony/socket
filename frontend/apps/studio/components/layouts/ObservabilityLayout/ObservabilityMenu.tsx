@@ -30,8 +30,8 @@ const ObservabilityMenu = () => {
   const { profile } = useProfile()
   const { ref, id } = useParams()
   const pageKey = (
-    router.pathname.split('/')[3] === 'logs'
-      ? 'logs'
+    ['logs', 'issues'].includes(router.pathname.split('/')[3])
+      ? router.pathname.split('/')[3]
       : id || router.pathname.split('/')[4] || 'observability'
   ) as string
   const showOverview = useFlag('observabilityOverview')

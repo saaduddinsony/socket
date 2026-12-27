@@ -147,6 +147,53 @@ answer=$(studio DELETE "/api/platform/projects/default/logs/destinations/$drain"
 sql "drop table if exists public.stackcheck_log_lines; notify pgrst, 'reload schema';" >/dev/null
 echo "the line arrived in Loki's format, without keys, and the destination's own key stays on the server"
 
+step "Issues: a stopped service is listed, one alert when it begins and one when it is over"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/issues")
+[ "$code" = 401 ] || fail "the issues list answered $code without the dashboard login"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{}' "$base/api/platform/issues/alerts")
+[ "$code" = 401 ] || fail "changing alerts answered $code without the dashboard login"
+# The Data API of this stack plays the tool that receives alerts
+sql "create table if not exists public.stackcheck_alerts (text text, content text, source text, server text, event text, issue jsonb); notify pgrst, 'reload schema';" >/dev/null
+answer=$(studio PUT /api/platform/issues/alerts '{"webhookUrl":"","emailTo":""}')
+[ "$(status_of "$answer")" = 200 ] || fail "clearing the alert settings answered $(status_of "$answer"): $(body_of "$answer")"
+body_of "$answer" | json "d['cannotSend']" | grep -q 'No alert can be sent' || fail "nothing is set up, and the dashboard does not say so: $(body_of "$answer")"
+answer=$(studio PUT /api/platform/issues/alerts "$(python3 -c '
+import json, sys
+print(json.dumps({"webhookUrl": "http://kong:8000/rest/v1/stackcheck_alerts", "emailTo": "",
+                  "webhookHeaders": {"apikey": sys.argv[1], "Authorization": "Bearer " + sys.argv[1]}}))' "$service")")
+[ "$(status_of "$answer")" = 200 ] || fail "saving the webhook answered $(status_of "$answer"): $(body_of "$answer")"
+! body_of "$answer" | grep -qF "$service" || fail "the webhook's key came back to the dashboard"
+for attempt in $(seq 10); do
+  answer=$(studio POST /api/platform/issues/alerts/test '{}')
+  [ "$(body_of "$answer" | json "d['delivered']")" = True ] && break
+  [ "$attempt" -lt 10 ] || fail "the test alert did not get through: $(body_of "$answer")"
+  sleep 2
+done
+alerts_for() { # event: prints how many alerts about image resizing arrived
+  curl -sS -H "apikey: $service" -H "Authorization: Bearer $service" \
+    "$base/rest/v1/stackcheck_alerts?select=text&event=eq.$1&text=like.*Image%20resizing*" | json "len(d)"
+}
+issue_state() { # prints open, over or none for the image resizing problem
+  body_of "$(studio GET /api/platform/issues)" | json "next(('over' if i['endedAt'] else 'open' for i in d['issues'] if 'Image resizing' in i['title']), 'none')"
+}
+docker stop default-imgproxy >/dev/null
+for attempt in $(seq 40); do
+  [ "$(issue_state)" = open ] && [ "$(alerts_for opened)" -ge 1 ] && break
+  [ "$attempt" -lt 40 ] || { docker start default-imgproxy >/dev/null; fail "the stopped service was not listed or no alert arrived: $(body_of "$(studio GET /api/platform/issues)")"; }
+  sleep 5
+done
+docker start default-imgproxy >/dev/null
+for attempt in $(seq 60); do
+  [ "$(issue_state)" = over ] && [ "$(alerts_for ended)" -ge 1 ] && break
+  [ "$attempt" -lt 60 ] || fail "the problem did not end after the service was started again: $(body_of "$(studio GET /api/platform/issues)")"
+  sleep 5
+done
+[ "$(alerts_for opened)" = 1 ] || fail "$(alerts_for opened) alerts for one problem"
+[ "$(alerts_for ended)" = 1 ] || fail "$(alerts_for ended) alerts for the end of one problem"
+studio PUT /api/platform/issues/alerts '{"webhookUrl":"","emailTo":""}' >/dev/null
+sql "drop table if exists public.stackcheck_alerts; notify pgrst, 'reload schema';" >/dev/null
+echo "listed while it lasted, one alert at the start and one at the end, and the dashboard says when nothing can be sent"
+
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
@@ -265,7 +312,11 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
 done
-answer=$(studio GET "/api/platform/projects/$ref/status")
+for attempt in $(seq 12); do # the schema service starts a little after the Data API
+  answer=$(studio GET "/api/platform/projects/$ref/status" || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  sleep 5
+done
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 echo "default project restored; the new project is still listed"
 

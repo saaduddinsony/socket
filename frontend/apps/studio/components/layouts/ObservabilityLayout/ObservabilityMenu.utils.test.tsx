@@ -197,6 +197,7 @@ describe('generateObservabilityMenuItems - complete structure', () => {
     expect(sectionTitles(menu)).toEqual(['GENERAL', 'PRODUCT'])
     expect(itemKeys(menu[0])).toEqual([
       'observability',
+      'issues',
       'logs',
       'query-performance',
       'api-overview',
@@ -220,6 +221,7 @@ describe('generateObservabilityMenuItems - complete structure', () => {
     const generalSection = findSection(menu, 'GENERAL')
     expect(itemKeys(generalSection)).toEqual([
       'observability',
+      'issues',
       'logs',
       'query-insights',
       'api-overview',

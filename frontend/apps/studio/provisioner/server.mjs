@@ -7,6 +7,7 @@ import crypto from 'node:crypto'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
 
+import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import {
@@ -350,6 +351,10 @@ async function route(request) {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
     return [200, await syncGateway(body.projects)]
+  }
+
+  if (method === 'GET' && url.pathname === '/containers') {
+    return [200, { containers: await listContainerHealth({ docker, inspectContainer, prefix: PREFIX }) }]
   }
 
   if (url.pathname === '/update') {

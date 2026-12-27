@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
@@ -27,6 +28,7 @@ export function startScheduler() {
       console.error('Scheduled project backups failed:', error)
     )
     recordSample().catch((error) => console.error('Could not record metrics:', error))
+    runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )

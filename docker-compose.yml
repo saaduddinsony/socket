@@ -246,6 +246,15 @@ services:
       SOCKET_LOGS_URL: http://logs:9428
       SOCKET_LOGS: ${SOCKET_LOGS:-on}
       SOCKET_LOG_RETENTION_DAYS: ${SOCKET_LOG_RETENTION_DAYS:-7}
+      # Alerts about problems on the server go out through the same mail service as Auth's mails
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Socket}
+      SOCKET_SITE_URL: ${SITE_URL:-}
+      SOCKET_HEALTH_CHECKS: ${SOCKET_HEALTH_CHECKS:-on}
       AUTH_CONFIG_DIR: /app/auth-config
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://default-kong:8100/metrics
