@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/nextjs'
 
 import { constructHeaders } from '../apiHelpers'
+import { stackConnectionString } from './project-stack'
 import { databaseErrorSchema, PgMetaDatabaseError, WrappedResult } from './types'
 import { assertSelfHosted, encryptString, getConnectionString } from './util'
 import { PG_META_URL } from '@/lib/constants/index'
@@ -11,6 +12,9 @@ export type QueryOptions = {
   readOnly?: boolean
   /** SQL of a person, not of Socket. Use `executeProjectSql`, which gets the database ready first. */
   asOwner?: boolean
+  /** A login of the project's database, in place of the three above, and where it looks for names */
+  login?: string
+  searchPath?: string
   headers?: HeadersInit
 }
 
@@ -24,11 +28,15 @@ export async function executeQuery<T = unknown>({
   parameters,
   readOnly = false,
   asOwner = false,
+  login,
+  searchPath,
   headers,
 }: QueryOptions): Promise<WrappedResult<T[]>> {
   assertSelfHosted()
 
-  const connectionString = getConnectionString({ readOnly, asOwner })
+  const connectionString = login
+    ? `${stackConnectionString(login)}${searchPath ? `?options=${encodeURIComponent(`-c search_path=${searchPath}`)}` : ''}`
+    : getConnectionString({ readOnly, asOwner })
   const connectionStringEncrypted = encryptString(connectionString)
 
   const requestBody: { query: string; parameters?: unknown[] } = { query }

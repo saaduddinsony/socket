@@ -41,8 +41,9 @@ untested; the pins are validated together.
   press **Run**, and the card then shows what the database really answered. Each run is in the
   audit log.
 - **New: Project Settings, Project Copilot** picks the model and decides whether Copilot may read
-  rows, which then go to the provider of the model. That is off at first, and log lines and
-  database errors then reach it without the values in them.
+  rows, which then go to the provider of the model. That is off at first.
+  Columns whose name says that they hold a secret stay out either way, whatever a query calls
+  them, and log lines and database errors reach the model without the values in them.
 - **Changed: a chat belongs to one person in one project**, and is stored encrypted. Chats from
   before stay with the login from `.env`.
 - [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.

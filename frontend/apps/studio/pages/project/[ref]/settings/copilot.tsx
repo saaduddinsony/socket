@@ -165,9 +165,8 @@ function CopilotSettings({ projectRef }: { projectRef: string }) {
             </label>
             <p id={`${id}-rows-about`} className="text-sm text-foreground-light">
               Rows of your tables then go to the provider of the model when a question needs them,
-              up to 50 at a time. Columns that hold passwords, keys or tokens stay hidden. When this
-              is off, Copilot sees only how your tables are built, and gets log lines and errors
-              without the values in them.
+              up to 50 at a time. Columns that hold passwords, keys or tokens by their name stay
+              out. When this is off, Copilot sees only how your tables are built.
             </p>
           </div>
           <Switch
@@ -181,7 +180,7 @@ function CopilotSettings({ projectRef }: { projectRef: string }) {
       </Card>
       <p className="text-sm text-foreground-lighter">
         Only administrators and owners can change this page. Lines of your logs also go to the
-        provider when a question needs them.
+        provider when a question needs them, without the values in them.
       </p>
     </div>
   )

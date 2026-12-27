@@ -12,6 +12,7 @@ import { ruleFor } from '../team/access-rules'
 import { isReadOnlySql } from '../team/audit'
 import { atLeast, type Role } from '../team/roles'
 import { CopilotError } from './copilot-error'
+import type { LeftOut } from './read-scope'
 import { MAX_ROWS, readRows } from './read-sql'
 import { rowsForModel } from './safe-text'
 import type { Change, Proposal } from './store'
@@ -47,6 +48,8 @@ export type ToolContext = {
   readRows: boolean
   /** Keeps a proposed change and shows it to the person */
   propose: (proposal: Proposal) => Promise<Change>
+  /** Tells the person which columns were kept from the model */
+  leftOut: (columns: LeftOut[]) => void
   /** Starts a walkthrough on the person's screen. False when one was started already. */
   guide: (id: string) => boolean
 }
@@ -235,7 +238,7 @@ export const TOOLS: readonly Tool[] = [
   {
     name: 'read_logs',
     description:
-      'The newest log lines of one service of this project, at most 60. Errors of SQL are in postgres, refused API requests in api, failed sign-ins in auth.',
+      'The newest log lines of one service of this project, at most 60, without the values in them. Errors of SQL are in postgres, refused API requests in api, failed sign-ins in auth.',
     parameters: object(
       {
         service: { type: 'string', enum: [...LOG_SERVICES] },
@@ -252,7 +255,7 @@ export const TOOLS: readonly Tool[] = [
     ),
     like: ['GET', (ref) => `/api/platform/projects/${ref}/logs`],
     label: 'Reading the logs…',
-    run: async ({ service, minutes, containing }, { projectRef, readRows: whole }) => {
+    run: async ({ service, minutes, containing }, { projectRef }) => {
       if (!LOG_SERVICES.includes(service as (typeof LOG_SERVICES)[number])) {
         throw new CopilotError(400, 'refused', 'There is no such service.')
       }
@@ -264,25 +267,20 @@ export const TOOLS: readonly Tool[] = [
         iso_timestamp_end: to.toISOString(),
       })) as { result?: Record<string, unknown>[] }
       const lines = found.result ?? []
-      const messages = lines.map((line) => String(line.event_message ?? ''))
-      // Without rows, a line has to be searched after its values are out: whether a search
-      // finds something would tell them too
-      const shown = whole ? messages : await logMessagesWithoutValues(messages)
+      // Whether a search finds something tells of a value too, so it comes after they are out
+      const messages = await logMessagesWithoutValues(
+        lines.map((line) => String(line.event_message ?? ''))
+      )
       const wanted = text(containing)?.toLowerCase()
-      const matches = (index: number) => {
-        const all = whole ? JSON.stringify(lines[index]) : (shown[index] ?? '')
-        return !wanted || all.toLowerCase().includes(wanted)
-      }
       return lines
-        .map((line, index) => ({ line, message: shown[index], index }))
-        .filter(({ index }) => matches(index))
-        .slice(0, 60)
-        .map(({ line, message }) => ({
+        .map((line, index) => ({
           time: line.timestamp,
           level: line.level,
           service: line.service,
-          message: message === null ? LEFT_OUT : message.slice(0, 400),
+          message: messages[index]?.slice(0, 400) ?? LEFT_OUT,
         }))
+        .filter(({ message }) => !wanted || message.toLowerCase().includes(wanted))
+        .slice(0, 60)
     },
   },
   {
@@ -306,18 +304,20 @@ export const TOOLS: readonly Tool[] = [
   },
   {
     name: 'read_rows',
-    description: `Runs one SELECT that can only read, and returns at most ${MAX_ROWS} rows. Columns that hold secrets come back hidden. Prefer counts and sums over single rows of people.`,
+    description: `Runs one SELECT that can only read, and returns at most ${MAX_ROWS} rows. Name the columns: one that holds a secret by its name cannot be read, compared or sorted by, and neither can a whole row with it. Views that read one and functions of the project are closed too. Prefer counts and sums over single rows of people.`,
     parameters: object({ sql: { type: 'string', description: 'One SELECT statement' } }, ['sql']),
     like: ['POST', (ref) => `/api/platform/pg-meta/${ref}/query`],
     label: 'Reading rows…',
     only: ({ readRows: allowed }) => allowed,
-    run: async ({ sql }, { readRows: allowed }) => {
+    run: async ({ sql }, { readRows: allowed, leftOut }) => {
       if (!allowed)
         throw new CopilotError(403, 'refused', 'This project does not let you read rows.')
-      const rows = await readRows(sql)
+      const { rows, leftOut: columns } = await readRows(sql)
+      leftOut(columns)
       return {
         rows: rowsForModel(rows, MAX_ROWS),
         more: rows.length > MAX_ROWS,
+        ...(columns.length > 0 && { left_out: columns }),
       }
     },
   },

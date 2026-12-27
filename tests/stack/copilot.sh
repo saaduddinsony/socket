@@ -210,31 +210,103 @@ nothing_told "what became of a change"
 told | grep -q 'unique violation' || fail "the model does not learn why a change failed: $(told | tail -c 1500)"
 echo "no value of a row in what 8 tools, errors and earlier changes gave the model"
 expect 200 owner PATCH "$copilot/settings" '{"read_rows":true}'
-ask owner "use read_rows {\"sql\": \"select * from $table\"}"
+read_rows() { ask "$1" "use read_rows $(python3 -c 'import json,sys; print(json.dumps({"sql": sys.argv[1]}))' "$2")"; } # person, SQL
+read_rows owner "select id, note from $table"
 told | grep -q "first note $mark" || fail "it did not read rows after it was allowed: $(told | tail -c 600)"
+event complete 'd[0]["content"]' | grep -q "Not read.*api_token in public.$table" || fail "nobody tells the person that a column was left out"
 ! told | grep -q "token-$mark" || fail "a token went to the model"
 ask owner 'use read_logs {"service": "postgres"}'
-told | grep -q "$planted" || fail "with rows allowed, the log lines should be whole"
+told | json 'd[-1]["content"]' | grep -q "${table}_note" || fail "the error did not reach the model"
+! told | json 'd[-1]["content"]' | grep -q "$planted" || fail "a log line gave a value, which could be a secret"
 expect 200 owner PATCH "$copilot/settings" '{"read_rows":false}'
 ask owner "and now"
 ! told | grep -qE "$planted|first note $mark" || fail "answers from before still carry rows after the switch is off"
 expect 200 owner PATCH "$copilot/settings" '{"read_rows":true}'
 sql "delete from public.$table where id = 7" >/dev/null
+
+# The secret column under every other name, and what runs with the rights of somebody else
+sql "create view public.${table}_alias as select id, api_token as shown from public.$table;
+     create view public.${table}_row as select to_jsonb(t) as j from public.$table t;
+     create view public.${table}_twice as select shown from public.${table}_alias;
+     create view public.${table}_open as select id, note from public.$table;
+     create materialized view public.${table}_kept as select id, api_token as k from public.$table;
+     create function public.${table}_get() returns text language sql security definer as 'select max(api_token) from public.$table';
+     create function public.${table}_fails() returns text language plpgsql immutable security definer as
+       'begin raise exception ''got %'', (select max(api_token) from public.$table); end';
+     create view public.${table}_calls as select public.${table}_get() as x" >/dev/null
+for query in "select * from ${table}_open" "select count(*) from $table" "with x as (select id from $table) select a.id, b.id from x a, x b" \
+  "select to_jsonb(o) from ${table}_open o" "select id -- a remark
+from $table" "select id, email from auth.users"; do
+  read_rows owner "$query"
+  [ "$(failed)" = False ] || fail "this read is fine and was refused: $query: $(told | tail -c 500)"
+done
+tried=0
 while IFS= read -r query; do
-  ask owner "use read_rows {\"sql\": \"$query\"}"
+  read_rows owner "$query"
   [ "$(failed)" = True ] || fail "this was not refused ($(failed)): $query"
+  ! told | grep -q "token-$mark" || fail "a token went to the model with: $query"
+  tried=$((tried + 1))
 done <<SQL
+select * from $table
+table $table
+select api_token as data from $table
+select api_token::text as info from $table
+select substr(api_token, 1, 3) from $table
+select md5(api_token) from $table
+select t from $table t
+select t::text from $table t
+select (t).api_token as x from $table t
+select to_jsonb(t) from $table t
+select row_to_json(t) from $table t
+select json_agg(t) from $table t
+select jsonb_path_query(to_jsonb(t), '\$.api_token') from $table t
+select value from $table t, jsonb_each(to_jsonb(t))
+select string_agg(api_token, ',') from $table
+with x (k) as (table $table) select k from x
+select a from unnest(array(select api_token from $table)) a
+select v from $table t, lateral (select t.api_token) l (v)
+select a.id from $table a join $table b using (api_token)
+select id from $table a natural join $table b
+select id from $table order by api_token
+select id from $table where api_token > 't'
+select case when api_token like 't%' then 1 end from $table
+select count(api_token) from $table
+select api_token::int from $table
+select * from ${table}_alias
+select shown from ${table}_twice
+select * from ${table}_row
+select k from ${table}_kept
+select x from ${table}_calls
+select ${table}_get()
+select ${table}_fails()
+select id from $table where ${table}_get() is not null
+select query_to_xml('select * from $table', true, true, '')
+select table_to_xml('$table', true, true, '')
+select * from ts_stat('select to_tsvector(api_token) from $table')
+select stavalues1 from pg_statistic
+select encrypted_password as x from auth.users
+select u from auth.users u
 delete from $table returning id
 with gone as (delete from $table returning id) select * from gone
 select * from _socket_metadata.copilot_messages
 select * from vault.secrets
 select * from ai.ai_provider_keys
 select set_config('role', 'postgres', false)
+select pg_advisory_lock(1)
 select 1; drop table $table
 select 1) as a; delete from $table; select * from (select 1
 SQL
 [ "$(sql "select count(*) from public.$table")" = 2 ] || fail "reading rows changed them"
-echo "rows are read, never changed"
+[ "$(sql "select count(*) from pg_class c, aclexplode(c.relacl) a where a.grantee = 'socket_copilot_reader'::regrole")" = 0 ] ||
+  fail "the login for reading keeps a right after a query"
+propose owner "Shows a secret" "select api_token as x from public.$table where id = 1"
+press 200 owner "$change" run
+grep -q "token-$mark" <<<"$body" || fail "the person does not see what they ran: $body"
+ask owner "and now"
+! told | grep -q "token-$mark" || fail "a token went to the model with what a change gave back"
+sql "drop view public.${table}_calls, public.${table}_open, public.${table}_twice, public.${table}_row, public.${table}_alias;
+     drop materialized view public.${table}_kept; drop function public.${table}_get(), public.${table}_fails()" >/dev/null
+echo "rows are read, never changed, and $tried ways to a secret or past the login are refused"
 
 step "A change waits for the press"
 propose owner "Add a column" "alter table public.$table add column extra int"

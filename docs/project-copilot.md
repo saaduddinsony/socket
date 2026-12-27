@@ -20,7 +20,7 @@ Without a model it gives no answers and says why.
 | --- | --- | --- |
 | Tables | names, sizes, columns, keys, indexes, triggers, policies, API rights | everyone who can open Copilot |
 | Database | functions, extensions, enums, storage buckets and their policies | everyone who can open Copilot |
-| Logs | the newest lines of the API, Postgres, Auth, Storage and Realtime, without values unless the switch for rows is on | developers and above |
+| Logs | the newest lines of the API, Postgres, Auth, Storage and Realtime, without the values in them | developers and above |
 | Checks | the security and performance checks of the Advisors page | everyone who can open Copilot |
 | Rows | at most 50 rows of one `SELECT` | developers and above, and only when the switch is on |
 
@@ -38,8 +38,8 @@ deletes something or opens access to more people. It runs when you press **Run**
 
 - It runs exactly the SQL on the card, once, as one transaction. If a part fails, all of it is
   taken back.
-- The card then shows what the database answered. Copilot gets to know whether it worked, and
-  sees the rows only when it may read rows.
+- The card then shows what the database answered. Copilot gets to know whether it worked, not
+  what came back.
 - Only the person it was written for can run it, with the role they have at that moment.
 - Each run is in the audit log of the organization, with its SQL.
 
@@ -52,26 +52,42 @@ Your question, the chat so far and what Copilot looked up go to the provider of 
 your own key. That can include names of tables, policies, functions, log lines and, with the
 switch on, rows.
 
-Taken out before that: values that look like keys, tokens or passwords, and columns whose name
-says that they hold one, such as `encrypted_password` or `api_token`. This goes by names and
-shapes, so a secret in a column called `notes` is not recognized. Leave the switch for rows off
-in a project where that matters.
+Values that look like keys, tokens or passwords are taken out of everything before that.
 
-With the switch for rows off, values of rows stay out of everything Copilot gets:
+### Columns that hold secrets
 
-- Log lines and database errors can repeat a value: the key of a duplicate, the texts of a
-  statement, the filter of a request. Only wordings that Socket knows get through, such as
-  `duplicate key value violates unique constraint "orders_email_key"`, and only names that your
-  database has. Details, statements and every other text are left out, and Copilot is told so.
-  The whole line is on the Logs page, for you.
+A column whose name says that it holds a secret, such as `api_token`, `password_hash` or
+`totp_seed`, never goes to the model, with the switch for rows on or off. Postgres decides that,
+not the wording of a query: Copilot reads as a login of its own, `socket_copilot_reader`, which
+gets a right to the other columns of the tables a query names, for that query only. So such a
+column cannot be renamed, turned into JSON, joined, compared or sorted by. A query for a whole
+row of such a table is refused, and Copilot then names the columns it needs.
+
+Views and functions run with the rights of the person who made them. So a view that reads a
+secret column is closed to Copilot as a whole, and it cannot call functions of your project. It
+cannot read Vault, sessions, keys of model providers or Socket's own records either.
+
+Under its answer you read which columns were left out. This goes by names, so a secret in a
+column called `notes` is not recognized, unless it has the shape of a known key. Leave the
+switch for rows off in a project where that matters.
+
+### Values in logs and errors
+
+Log lines and database errors can repeat a value: the key of a duplicate, the texts of a
+statement, the filter of a request. So values are left out of them, with the switch on or off:
+
+- Only wordings that Socket knows get through, such as `duplicate key value violates unique
+  constraint "orders_email_key"`, and only names that your database has. Details, statements and
+  every other text are left out, and Copilot is told so. The whole line is on the Logs page.
 - A search in the logs looks only at what is left, so it cannot be used to guess a value.
-- Of a change you ran, Copilot learns whether it worked and how many rows came back.
-- Answers from a time when the switch was on are no longer sent along.
+- Of a change you ran, Copilot learns whether it worked and how many rows came back, not the rows.
 
-What it does get is how the database is built, and that can hold texts you wrote there yourself:
-defaults, conditions of policies, names of enums, comments, and the first lines of functions. It
-also gets about how many rows a table has. What you type into the chat goes to the provider as
-you typed it.
+With the switch off, answers from a time when it was on are no longer sent along.
+
+What Copilot does get is how the database is built, and that can hold texts you wrote there
+yourself: defaults, conditions of policies, names of enums, comments, and the first lines of
+functions. It also gets about how many rows a table has. What you type into the chat goes to the
+provider as you typed it.
 
 Text in your tables and logs may come from strangers, and could try to give Copilot orders. It is
 told to treat all of that as information. If it is fooled anyway, it still cannot run a change

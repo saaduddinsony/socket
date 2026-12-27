@@ -6,6 +6,7 @@ import { GUIDE_SEQUENCES } from '@/components/interfaces/AI/GuideBubbles/guide-s
 
 const runStep = vi.fn()
 const executeProjectSql = vi.fn()
+const executeQuery = vi.fn()
 const store = vi.hoisted(() => ({
   assertSession: vi.fn(),
   getSettings: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('./store', () => store)
 vi.mock('../project-role', () => ({
   executeProjectSql: (...args: unknown[]) => executeProjectSql(...args),
 }))
+vi.mock('../query', () => ({ executeQuery: (...args: unknown[]) => executeQuery(...args) }))
 vi.mock('../read-only-access', () => ({ assertReadOnlyAccess: vi.fn() }))
 const getLints = vi.hoisted(() => vi.fn())
 const getLogs = vi.hoisted(() => vi.fn())
@@ -38,8 +40,9 @@ vi.mock('../team/request', () => ({
 const { decideChange, keptRows } = await import('./changes')
 const { answer, historyFor, instructions, outcomeOf } = await import('./chat')
 const { CopilotError } = await import('./copilot-error')
-const { readRows, wrapRead } = await import('./read-sql')
-const { rowsForModel, toolResult, withoutKeys } = await import('./safe-text')
+const { readRows } = await import('./read-sql')
+const { READER } = await import('./read-scope')
+const { rowsForModel, SECRET_COLUMN, toolResult, withoutKeys } = await import('./safe-text')
 const { errorWithoutValues, LEFT_OUT, logMessagesWithoutValues } = await import('./without-values')
 const { removesSomething, TOOLS, toolsFor, WALKTHROUGHS } = await import('./tools')
 
@@ -123,39 +126,129 @@ describe('what leaves for the AI provider', () => {
   })
 })
 
+// What Postgres itself refuses is tried on a real database: tests/stack/copilot.sh
 describe('reading rows', () => {
-  it('runs one SELECT with a limit, as the login that can only read', async () => {
-    await readRows('select id from orders;  ')
-    expect(executeProjectSql).toHaveBeenCalledWith({
-      query: 'SELECT * FROM (\nselect id from orders\n) AS asked LIMIT 51',
-      readOnly: true,
+  const orders = {
+    oid: '16400',
+    schema: 'public',
+    name: 'orders',
+    direct: true,
+    closed: false,
+    asked: [] as string[],
+    secret: ['api_token'],
+    open: ['id', 'email'],
+  }
+  const look = (more: object = {}, calls: string[] = []) =>
+    executeQuery.mockImplementation(async ({ query }) => ({
+      data: /CREATE TEMP VIEW/.test(query)
+        ? [{ calls, relations: [{ ...orders, ...more }] }]
+        : [{ id: 1 }],
+      error: undefined,
+    }))
+  const steps = () =>
+    executeQuery.mock.calls.map(([{ query, login }]) => {
+      if (login === READER) return 'read'
+      if (login) return /CREATE TEMP VIEW/.test(query) ? 'look' : 'one statement'
+      return /GRANT SELECT/.test(query) ? 'open' : query
     })
+  const whole = ['one statement', 'look', 'open', 'read', `DROP OWNED BY ${READER}`]
+  beforeEach(() => {
+    look()
+  })
+
+  it('checks that it is one statement before it is put anywhere else', async () => {
+    executeQuery.mockResolvedValueOnce({
+      data: undefined,
+      error: new Error('cannot insert multiple commands into a prepared statement'),
+    })
+    await expect(readRows('select 1) as a; drop table orders; select (1')).rejects.toThrow(
+      'multiple'
+    )
+    expect(executeQuery).toHaveBeenCalledTimes(1)
+    expect(executeQuery.mock.calls[0][0]).toMatchObject({
+      parameters: [1],
+      login: 'supabase_read_only_user',
+    })
+  })
+
+  it('gives its login a right for the query, runs it as that login, and takes the right away', async () => {
+    await expect(readRows('select id from orders;  ')).resolves.toEqual({
+      rows: [{ id: 1 }],
+      leftOut: [{ table: 'public.orders', columns: ['api_token'] }],
+    })
+    expect(steps()).toEqual(whole)
+    expect(executeQuery.mock.calls[2][0].query).toContain('c.oid IN (16400)')
+    expect(executeQuery.mock.calls[3][0]).toMatchObject({
+      query: 'SELECT asked.* FROM (\nselect id from orders\n) AS asked LIMIT $1',
+      parameters: [51],
+    })
+  })
+
+  it('takes the right away after an error too, and explains a refusal of Postgres', async () => {
+    const answers = executeQuery.getMockImplementation()!
+    executeQuery.mockImplementation(async (options) =>
+      options.login === READER
+        ? { data: undefined, error: new Error('permission denied for table orders') }
+        : answers(options)
+    )
+    await expect(readRows('select to_jsonb(orders) from orders')).rejects.toThrow(
+      'public.orders (id, email)'
+    )
+    expect(steps().at(-1)).toBe(`DROP OWNED BY ${READER}`)
+  })
+
+  it.each([
+    ['a column that holds a secret', { asked: ['api_token'] }, [], 'api_token may hold secrets'],
+    ['a closed view', { closed: true }, [], 'is closed to you'],
+    ['a function of the project', {}, ['get_token'], 'get_token'],
+  ])('refuses %s before anything is opened', async (_name, more, calls, words) => {
+    look(more, calls)
+    await expect(readRows('select 1 from orders')).rejects.toThrow(words)
+    expect(steps()).toEqual(['one statement', 'look'])
+  })
+
+  it('reads one after the other, so that no query has the rights of another', async () => {
+    await Promise.all([readRows('select 1'), readRows('select 2')])
+    const rights = steps().filter((step) => !['one statement', 'look'].includes(step))
+    expect(rights).toEqual([...whole.slice(2), ...whole.slice(2)])
   })
 
   it.each([
     ['a change', 'delete from orders'],
-    ['a change behind a comment', '/* select */ drop table orders'],
-    ['records of other projects', 'select * from _socket_metadata.projects'],
-    [
-      'the same, with a comment in the name',
-      'select * from _socket/**/_metadata.projects, "_socket_metadata".projects',
-    ],
-    ['a name written in escapes', 'select * from U&"\\005Fsocket_metadata".projects'],
-    [
-      'a query made from text',
-      "select query_to_xml('select * from ' || '_soc' || 'ket_metadata.projects', true, true, '')",
-    ],
-    ['stored secrets', 'select * from vault.decrypted_secrets'],
-    ['provider keys', 'select * from ai.ai_provider_keys'],
-    ['settings', "select current_setting('x')"],
-    ['another server', "select * from dblink('host=db', 'select 1') as t(a int)"],
-    ['records behind a text that looks like a comment', "select '--', * from vault.secrets"],
-    ['a function behind a comment', "select dblink/**/('host=db', 'select 1')"],
-    ['a function in quotes', `select "pg_read_file" ('/etc/passwd')`],
     ['nothing', '   '],
     ['no text', { sql: 1 }],
-  ])('refuses %s', (_name, sql) => {
-    expect(() => wrapRead(sql)).toThrow(CopilotError)
+  ])('refuses %s', async (_name, sql) => {
+    await expect(readRows(sql)).rejects.toThrow(CopilotError)
+    expect(executeQuery).not.toHaveBeenCalled()
+  })
+
+  it('knows a secret by the name of its column', () => {
+    for (const name of [
+      'api_token',
+      'password_hash',
+      'encrypted_password',
+      'apiKey',
+      'signing_key',
+      'totp_seed',
+      'otp',
+      'webhook_secret',
+      'recovery_codes',
+      'refreshToken',
+      'pin',
+      'pwd',
+    ])
+      expect(SECRET_COLUMN.test(name), name).toBe(true)
+    for (const name of [
+      'id',
+      'email',
+      'keyboard',
+      'spinner',
+      'shipping',
+      'public_key_id',
+      'saltwater',
+      'hashtag',
+    ])
+      expect(SECRET_COLUMN.test(name), name).toBe(false)
   })
 })
 
@@ -436,17 +529,19 @@ describe('what the model is told about earlier changes', () => {
     result: { rowCount: 1, rows: [{ email: 'a@b.co' }] },
   })
 
-  it('says what ran, and holds rows only where it may read rows', () => {
-    expect(outcomeOf(ran, false)).toContain('it worked, and the last statement returned 1 row]')
-    expect(outcomeOf(ran, false)).not.toContain('a@b.co')
-    expect(outcomeOf(ran, true)).toContain('a@b.co')
-    expect(outcomeOf(change(), true)).toContain('has not run')
-    expect(outcomeOf(change({ status: 'dismissed' }), true)).toContain('did not run')
-    expect(outcomeOf(change({ status: 'failed', result: { error: 'no table' } }), true)).toContain(
+  it('says what ran, and never its rows, which can hold secrets under any name', () => {
+    expect(outcomeOf(ran)).toContain('it worked, and the last statement returned 1 row.')
+    expect(outcomeOf(ran)).not.toContain('a@b.co')
+    expect(outcomeOf(change())).toContain('has not run')
+    expect(outcomeOf(change({ status: 'dismissed' }))).toContain('did not run')
+    expect(outcomeOf(change({ status: 'failed', result: { error: 'x' } }), 'no table')).toContain(
       'nothing changed: no table'
     )
+    expect(outcomeOf(change({ status: 'failed', result: { error: 'a@b.co' } }))).not.toContain(
+      'a@b.co'
+    )
     expect(
-      outcomeOf(change({ status: 'failed', result: { error: 'broke', unsure: true } }), true)
+      outcomeOf(change({ status: 'failed', result: { error: 'broke', unsure: true } }), 'broke')
     ).toContain('may or may not')
   })
 
@@ -666,21 +761,74 @@ describe('while the switch for rows is off', () => {
   })
 })
 
-it('gives whole log lines and errors where rows may be read', async () => {
-  getLogs.mockResolvedValue({ result: [{ event_message: 'user a@b.co signed in' }] })
+it('leaves values out of logs and changes even where rows may be read, since they can be secrets', async () => {
+  const secret = 'plantedsecret1'
+  executeProjectSql.mockResolvedValue({ data: [], error: undefined })
+  getLogs.mockResolvedValue({ result: [{ event_message: `ERROR:  Key (api_token)=(${secret})` }] })
   const read = TOOLS.find(({ name }) => name === 'read_logs')!
-  const context: any = { projectRef: 'shop', readRows: true }
-  expect(await read.run({ service: 'auth', containing: 'A@B' }, context)).toMatchObject([
-    { message: 'user a@b.co signed in' },
-  ])
-  expect(executeProjectSql).not.toHaveBeenCalled()
-  const failed = change({
-    status: 'failed',
-    result: { error: 'Key (email)=(a@b.co) already exists.' },
-  })
-  const [, last] = await historyFor(
-    [message('user', 'q'), message('assistant', 'x', [failed])],
+  const lines = await read.run({ service: 'postgres' }, {
+    projectRef: 'shop',
+    readRows: true,
+  } as any)
+  expect(lines).toMatchObject([{ message: LEFT_OUT }])
+  const history = await historyFor(
+    [
+      message('user', 'q'),
+      message('assistant', 'x', [
+        change({
+          status: 'failed',
+          result: { error: `Key (api_token)=(${secret}) already exists.` },
+        }),
+        change({ status: 'done', result: { rowCount: 1, rows: [{ shown: secret }] } }),
+      ]),
+    ],
     true
   )
-  expect(last.content).toContain('a@b.co')
+  expect(JSON.stringify(history)).not.toContain(secret)
+})
+
+it('tells the person which columns were left out', async () => {
+  store.getSettings.mockResolvedValue({ model: 'auto', read_rows: true })
+  executeQuery.mockImplementation(async ({ query }) => ({
+    data: /CREATE TEMP VIEW/.test(query)
+      ? [
+          {
+            calls: [],
+            relations: [
+              {
+                oid: '1',
+                schema: 'public',
+                name: 'a',
+                direct: true,
+                closed: false,
+                asked: [],
+                secret: ['pin'],
+                open: ['id'],
+              },
+            ],
+          },
+        ]
+      : [{ id: 1 }],
+    error: undefined,
+  }))
+  const call = { id: 'c', name: 'read_rows', arguments: '{"sql":"select id from a"}' }
+  runStep.mockResolvedValueOnce({ text: '', calls: [call, call], model: 'm' })
+  runStep.mockImplementationOnce(async (_body, _signal, onText) => {
+    await onText('One row.')
+    return { text: 'One row.', calls: [], model: 'm' }
+  })
+  const events: any[] = []
+  await answer({
+    owner,
+    role: ROLE.OWNER,
+    sessionId: 's',
+    message: 'How many?',
+    signal: new AbortController().signal,
+    onStart: () => {},
+    send: (event) => events.push(event),
+  })
+  const note =
+    'One row.\n\nNot read, because the names say that they may hold secrets: pin in public.a.'
+  expect(events.at(-1)).toMatchObject({ event: 'complete', content: note })
+  expect(store.saveMessage.mock.calls.at(-1)![1]).toMatchObject({ content: note, sawRows: true })
 })

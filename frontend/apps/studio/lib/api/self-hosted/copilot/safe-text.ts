@@ -21,8 +21,9 @@ export function withoutKeys(text: string): string {
   return SECRETS.reduce((all, [pattern, instead]) => all.replace(pattern, instead), text)
 }
 
-const SECRET_COLUMN =
-  /password|passwd|secret|token|api_?key|private_?key|encrypted|credential|_hash$/i
+/** Columns that hold secrets, going by their name. Postgres gets the same pattern, see read-scope.ts */
+export const SECRET_COLUMN =
+  /passw|passphrase|^(pass|pwd|pin|salt|hash|otp|cvv|cvc)$|_(pwd|pin|salt|hash|otp|seed|cvv|cvc)$|totp|secret|token|(api|access|private|signing|encryption|service|webhook)_?key|encrypted|credential|recovery_?code|backup_?code/i
 
 const MAX_CELL = 300
 
