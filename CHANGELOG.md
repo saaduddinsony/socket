@@ -73,6 +73,17 @@ untested; the pins are validated together.
 - **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
   made in. A worker takes the tasks of its own project. One that did the tasks of several
   projects has to be connected in each of them.
+**Signing in to the dashboard after a restore** · **[image]**
+
+- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
+  0.23.0 when the backup of the first project was older than the last change of the server's own
+  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
+  minute after the restore, with the settings it had on the day of the backup, and its password
+  is the one in `.env` as always. Projects and their data were never affected.
+- A server that is in this state comes out of it with this update. On an older version, run
+  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
+- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
+  is wrong and what to do.
 
 **Postgres 17** · **[config]** · **[image]**
 
