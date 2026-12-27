@@ -224,6 +224,11 @@ for _ in $(seq 60); do
   sleep 1
 done
 start_services
+# Socket seals its own records in this database again. It does that when it sees this file.
+if [ -z "$project" ]; then
+  docker exec "$STUDIO" sh -c "date > $BACKUP_DIR/database-replaced" ||
+    echo "Could not write $BACKUP_DIR/database-replaced in $STUDIO. Access tokens in this backup may need to be made again." >&2
+fi
 echo "Done. $what now runs on $backup."
 echo "The previous database is kept as '$old_database'. When you no longer need it:"
 echo "  docker exec $DB psql -U supabase_admin -d template1 -c 'drop database \"$old_database\"'"

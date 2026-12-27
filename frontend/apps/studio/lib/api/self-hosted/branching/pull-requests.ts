@@ -22,20 +22,20 @@
 // Socket asks GitHub; GitHub never calls Socket. So this works on a server that cannot be
 // reached from the internet, and there is no address for a stranger to post to.
 
-import crypto from 'node:crypto'
-
 import { getProjectStack, getSocketProjectByRef } from '../metadata'
 import { Readable } from 'node:stream'
 
 import { restoreSql } from '../pg-tools'
-import { defaultStack, runWithProjectStack, type ProjectStack } from '../project-stack'
+import { runWithProjectStack, type ProjectStack } from '../project-stack'
 import { executeQuery as executeProjectQuery } from '../query'
+import { readSecret, storeSecret } from '../server-keys'
 import {
   BranchError,
   branchQuery as query,
   createStackBranch,
   deleteStackBranch,
   getBranchRow,
+  isGenuineBranch,
 } from './branches'
 
 export const DEFAULT_MIGRATIONS_PATH = 'supabase/migrations'
@@ -91,11 +91,13 @@ export type PullRequestState = {
   checked_at?: string
 }
 
+type Approvals = Record<string, string> | null
+
 type SettingsRow = Omit<PullRequestSettings, 'has_token' | 'waiting'> & {
   token_enc: string | null
   waiting: WaitingPullRequest[] | null
   /** Pull request number to the one commit a person said yes to */
-  approvals: Record<string, string> | null
+  approvals: Approvals
 }
 
 type OpenPullRequest = {
@@ -118,37 +120,44 @@ type PrBranch = {
 }
 
 // ---------------------------------------------------------------------------
-// The token is kept encrypted with a key made from this server's JWT secret
+// The token is sealed for one project, one repository and what may run without a yes, so a
+// row that was changed outside the dashboard has no token and nothing runs from it. A yes
+// is sealed for its pull request the same way. See server-keys.ts.
 // ---------------------------------------------------------------------------
 
-function tokenKey() {
-  const secret = defaultStack().jwtSecret
-  if (!secret)
-    throw new BranchError(500, 'This server has no JWT secret to protect the token with.')
-  return crypto.createHash('sha256').update(`socket-github-token:${secret}`).digest()
+type TokenOwner = Pick<SettingsRow, 'project_ref' | 'repo' | 'migrations_path' | 'auto_run_own'>
+
+const tokenPurpose = (row: TokenOwner) =>
+  `github-token:${JSON.stringify([row.project_ref, row.repo, row.migrations_path, row.auto_run_own === true])}`
+const approvalPurpose = (row: Pick<SettingsRow, 'project_ref' | 'repo'>, number: string) =>
+  `github-approval:${JSON.stringify([row.project_ref, row.repo, number])}`
+
+export const encryptToken = (token: string, owner: TokenOwner) =>
+  storeSecret(token, tokenPurpose(owner))
+
+export function decryptToken(stored: string, owner: TokenOwner): string {
+  const token = readSecret(stored, tokenPurpose(owner))
+  if (token === undefined) {
+    throw new BranchError(409, 'The saved access token cannot be read. Enter it again and save.')
+  }
+  return token
 }
 
-export function encryptToken(token: string): string {
-  const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', tokenKey(), iv)
-  const body = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
-  return [
-    'v1',
-    iv.toString('base64'),
-    cipher.getAuthTag().toString('base64'),
-    body.toString('base64'),
-  ].join(':')
-}
-
-export function decryptToken(stored: string): string {
-  const [version, iv, tag, body] = stored.split(':')
-  if (version !== 'v1' || !iv || !tag || !body) throw new Error('The saved token cannot be read.')
-  const decipher = crypto.createDecipheriv('aes-256-gcm', tokenKey(), Buffer.from(iv, 'base64'))
-  decipher.setAuthTag(Buffer.from(tag, 'base64'))
-  return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]).toString(
-    'utf8'
+const sealApprovals = (row: Pick<SettingsRow, 'project_ref' | 'repo'>, approvals: Approvals) =>
+  Object.fromEntries(
+    Object.entries(approvals ?? {}).map(([number, sha]) => [
+      number,
+      storeSecret(sha, approvalPurpose(row, number)),
+    ])
   )
-}
+
+const openApprovals = (row: SettingsRow): Approvals =>
+  Object.fromEntries(
+    Object.entries(row.approvals ?? {}).flatMap(([number, sealed]) => {
+      const sha = readSecret(sealed, approvalPurpose(row, number))
+      return sha === undefined ? [] : [[number, sha]]
+    })
+  )
 
 // ---------------------------------------------------------------------------
 // GitHub
@@ -217,7 +226,7 @@ async function settingsRow(projectRef: string): Promise<SettingsRow | null> {
     `SELECT ${SETTINGS_COLUMNS} FROM _socket_metadata.branch_github WHERE project_ref = $1`,
     [projectRef]
   )
-  return rows[0] ?? null
+  return rows[0] ? { ...rows[0], approvals: openApprovals(rows[0]) } : null
 }
 
 const publicSettings = ({ token_enc, approvals, ...row }: SettingsRow): PullRequestSettings => ({
@@ -287,7 +296,7 @@ export async function savePullRequestSettings(
   const sameRepo = !!current && current.repo.toLowerCase() === repo.toLowerCase()
 
   const newToken = typeof input.token === 'string' ? input.token.trim() : ''
-  const token = newToken || (current?.token_enc ? decryptToken(current.token_enc) : '')
+  const token = newToken || (current?.token_enc ? decryptToken(current.token_enc, current) : '')
   if (!token) throw new BranchError(400, 'An access token for the repository is needed.')
 
   // Saved only when GitHub really shows the repository to this token
@@ -303,6 +312,17 @@ export async function savePullRequestSettings(
     input.report_status === undefined
       ? (current?.report_status ?? true)
       : input.report_status === true
+  // Only an explicit true turns it on, and it does not carry over to another repository
+  const autoRunOwn =
+    input.auto_run_own === undefined
+      ? sameRepo && current!.auto_run_own === true
+      : input.auto_run_own === true
+  const owner = {
+    project_ref: projectRef,
+    repo,
+    migrations_path: migrationsPath,
+    auto_run_own: autoRunOwn,
+  }
 
   await query(
     `INSERT INTO _socket_metadata.branch_github
@@ -317,16 +337,13 @@ export async function savePullRequestSettings(
     [
       projectRef,
       repo,
-      newToken ? encryptToken(newToken) : current!.token_enc,
+      encryptToken(token, owner),
       migrationsPath,
       enabled,
       reportStatus,
       maxBranches,
-      JSON.stringify(sameRepo ? (current!.approvals ?? {}) : {}),
-      // Only an explicit true turns it on, and it does not carry over to another repository
-      input.auto_run_own === undefined
-        ? sameRepo && current!.auto_run_own === true
-        : input.auto_run_own === true,
+      JSON.stringify(sealApprovals(owner, sameRepo ? current!.approvals : {})),
+      autoRunOwn,
     ]
   )
   return (await getPullRequestSettings(projectRef))!
@@ -450,12 +467,13 @@ const shared = globalThis as unknown as { __socketPrSync?: Set<string> }
 const running = () => (shared.__socketPrSync ??= new Set<string>())
 
 async function prBranches(projectRef: string): Promise<PrBranch[]> {
-  return query<PrBranch>(
-    `SELECT id, name, status, status_detail, stack_ref, pr_number, pr_state
+  const rows = await query<PrBranch & { project_ref: string; signature: string | null }>(
+    `SELECT id, project_ref, signature, name, status, status_detail, stack_ref, pr_number, pr_state
      FROM _socket_metadata.branches
      WHERE project_ref = $1 AND pr_number IS NOT NULL AND kind = 'stack'`,
     [projectRef]
   )
+  return rows.filter(isGenuineBranch)
 }
 
 async function saveState(branchId: string, state: PullRequestState) {
@@ -636,7 +654,7 @@ export async function syncPullRequests(projectRef: string): Promise<SyncResult> 
 
   const result: SyncResult = { created: 0, applied: 0, removed: 0, errors: [] }
   try {
-    const token = decryptToken(settings.token_enc)
+    const token = decryptToken(settings.token_enc, settings)
     const open = await listOpenPullRequests(settings, token)
     const branches = await prBranches(projectRef)
     const maxBranches = settings.max_branches ?? DEFAULT_MAX_BRANCHES
@@ -703,7 +721,7 @@ export async function syncPullRequests(projectRef: string): Promise<SyncResult> 
     await query(
       `UPDATE _socket_metadata.branch_github SET waiting = $2::jsonb, approvals = $3::jsonb
        WHERE project_ref = $1`,
-      [projectRef, JSON.stringify(waiting), JSON.stringify(approvals)]
+      [projectRef, JSON.stringify(waiting), JSON.stringify(sealApprovals(settings, approvals))]
     )
 
     await query(
@@ -740,7 +758,7 @@ export async function approvePullRequest(projectRef: string, number: unknown, sh
     (entry) => entry.number === number && entry.reason === 'approval'
   )
   if (!waiting) throw new BranchError(409, 'This pull request is not waiting for a yes.')
-  const token = decryptToken(settings.token_enc)
+  const token = decryptToken(settings.token_enc, settings)
   let pr: { state: string; head: { sha: string } }
   try {
     pr = await github(token, `${repoPath(settings.repo)}/pulls/${number}`)
@@ -759,7 +777,7 @@ export async function approvePullRequest(projectRef: string, number: unknown, sh
     `UPDATE _socket_metadata.branch_github
      SET approvals = COALESCE(approvals, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
      WHERE project_ref = $1`,
-    [projectRef, String(number), sha]
+    [projectRef, String(number), storeSecret(sha, approvalPurpose(settings, String(number)))]
   )
 }
 

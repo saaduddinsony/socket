@@ -489,6 +489,31 @@ async function servicesStatus(ref) {
   return result
 }
 
+/**
+ * The keys a project's containers run with, for Studio when its own record of them cannot be
+ * read. Null when the containers are not there.
+ */
+async function projectSecrets(ref) {
+  const names = projectNames(ref)
+  const read = async (role) => {
+    const info = await inspectContainer(names[role])
+    return new Map(
+      (info?.Config?.Env ?? []).map((line) => {
+        const at = line.indexOf('=')
+        return [line.slice(0, at), line.slice(at + 1)]
+      })
+    )
+  }
+  const [db, storage] = await Promise.all([read('db'), read('storage')])
+  const secrets = {
+    jwtSecret: storage.get('AUTH_JWT_SECRET') || storage.get('PGRST_JWT_SECRET'),
+    anonKey: storage.get('ANON_KEY'),
+    serviceKey: storage.get('SERVICE_KEY'),
+    dbPassword: db.get('POSTGRES_PASSWORD'),
+  }
+  return { ref, secrets: Object.values(secrets).every(Boolean) ? secrets : null }
+}
+
 async function setRunning(ref, running) {
   const names = projectNames(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
@@ -701,6 +726,7 @@ async function refreshPoolers() {
 let appliedHash = null
 
 async function syncGateway(projects, defaults = {}) {
+  tellLogCollector(projects)
   const first = projects[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
   const plain = !first && !defaultKeys.length && defaults.legacy !== false
@@ -1118,6 +1144,8 @@ async function route(request) {
     void updateStack({ ...body, ref })
     return [202, { ref, started: true, changes: plan.map(({ role, reason, from, to }) => ({ role, reason, from, to })) }]
   }
+  if (method === 'GET' && parts.length === 3 && parts[2] === 'secrets')
+    return [200, await projectSecrets(ref)]
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
@@ -1165,6 +1193,19 @@ export function startProvisioner({
   return server
 }
 
+let collector = null
+let projectAliases = null
+
+/** The log collector files the gateway's lines by project, and addresses carry the IDs people see. */
+function tellLogCollector(projects) {
+  const next = projects.flatMap((project) =>
+    (Array.isArray(project?.aliases) ? project.aliases : []).map((alias) => [alias, project.ref])
+  )
+  if (JSON.stringify(next) === JSON.stringify(projectAliases)) return
+  projectAliases = next
+  if (collector?.connected) collector.send({ aliases: next })
+}
+
 /**
  * The log collector reads container output, which needs Docker. It runs here, as a child
  * with a memory cap, so that no other service needs access to Docker and a fault in it
@@ -1178,6 +1219,8 @@ export function startLogCollector() {
       execArgv: ['--max-old-space-size=96'],
       stdio: 'inherit',
     })
+    collector = child
+    if (projectAliases) child.send({ aliases: projectAliases })
     child.on('exit', () => setTimeout(start, 10_000))
   }
   start()

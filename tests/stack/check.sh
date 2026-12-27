@@ -339,6 +339,9 @@ echo "table, user and key separation work"
 step "Services that ask for no key are out of reach of the project's database"
 "$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
+step "A token for the default project gives nothing of this one"
+SOCKET_JAR=$jar "$(dirname "$0")/other-projects.sh" "$internal"
+
 step "API keys made in the dashboard open the project, and stop when deleted"
 with_key() { # key, path: the status the project's API answers
   curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$api$2" || true
@@ -375,6 +378,11 @@ answer=$(project POST /storage/v1/object/files/folder/file.bin -H 'Content-Type:
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from the file uploaded"
 echo "300 KB uploaded and read back unchanged"
+
+step "A scheduled job in the project's database, to be in the backup"
+answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
+jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
 
 step "Back up the project"
 # A project runs one backup job at a time, and its first scheduled backup may be under way
@@ -421,10 +429,10 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during th
 echo "row, table list and user are as they were at the backup; the stored file is still there"
 
 step "Restore the same backup from the dashboard, then undo it"
-wait_for_job() { # restore, undo or pitr-on
+wait_for_job() { # restore, undo or pitr-on; the project, when it is another one
   local attempt state
   for attempt in $(seq 100); do
-    state=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
+    state=$(body_of "$(studio GET "/api/platform/database/${2:-$ref}/backups")" |
       JOB="$1" json "'running' if d['socket']['running'] or d['socket']['job']['type'] != os.environ['JOB'] else d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" || true)
     [ "$state" = "done None" ] && return 0
     [ "$state" = running ] || [ -z "$state" ] || fail "the $1: $state"
@@ -457,6 +465,7 @@ answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"
 [ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
 wait_for_job restore
 [ "$(notes_body)" = "before the backup" ] || fail "the dashboard restore did not bring the row back"
+[ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
 answer=$(studio GET "/api/platform/database/$ref/backups")
@@ -518,6 +527,50 @@ done
 [ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
 function_answers
 echo "default project restored; the new project is still listed and the server function still answers"
+
+step "Restore the default project from the dashboard, then undo it"
+default_sql() { docker exec default-db psql -U supabase_admin -d postgres -qtAc "$1"; }
+printf 'the default project' >"$work/small.txt"
+curl -sS -o /dev/null -X POST -H "apikey: $service" -H "Authorization: Bearer $service" \
+  -H 'Content-Type: application/json' -d '{"id":"stack-check","name":"stack-check","public":true}' "$base/storage/v1/bucket"
+curl -sS -o /dev/null -X POST -H "apikey: $service" -H "Authorization: Bearer $service" \
+  -H 'Content-Type: text/plain' --data-binary "@$work/small.txt" "$base/storage/v1/object/stack-check/small.txt"
+default_sql "create extension if not exists pg_cron" >/dev/null
+default_sql "select cron.schedule('default-check', '0 3 * * *', 'select 1');
+  create table public.default_check (body text); insert into public.default_check values ('before')" >/dev/null
+known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")
+answer=$(studio POST /api/platform/database/default/backups)
+[ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 60); do
+  backup=$(body_of "$(studio GET /api/platform/database/default/backups)" |
+    KNOWN="$known" json "'' if d['socket']['running'] else next((b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split()), '')")
+  [ -n "$backup" ] && break
+  [ "$attempt" -lt 60 ] || fail "no backup of the default project after two minutes"
+  sleep 2
+done
+default_sql "update public.default_check set body = 'after'"
+answer=$(studio POST /api/platform/database/default/backups/restore "{\"name\":\"$backup\",\"confirm\":\"default\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job restore default
+[ "$(default_sql 'select body from public.default_check')" = before ] || fail "the restore did not bring the row back"
+[ "$(jobs_of default-db)" = default-check ] || fail "the scheduled job is not there after the restore"
+for attempt in $(seq 40); do
+  got=$(curl -sS "$base/storage/v1/object/public/stack-check/small.txt" || true)
+  [ "$got" = "the default project" ] && break
+  [ "$attempt" -lt 40 ] || fail "the file of the default project reads '$got' after the restore"
+  sleep 3
+done
+[ "$(notes_body)" = "$(docker exec "socket-$internal-db" psql -U supabase_admin -d postgres -qtAc 'select body from public.notes')" ] ||
+  fail "the other project does not answer after the default restore"
+answer=$(studio PUT /api/platform/database/default/backups/restore '{}')
+[ "$(status_of "$answer")" = 202 ] || fail "undo answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job undo default
+[ "$(default_sql 'select body from public.default_check')" = after ] || fail "the undo did not bring today's data back"
+[ "$(notes_body)" != "" ] || fail "the other project does not answer after the undo"
+echo "row, scheduled job and file came back; the undo brought today's data back; the other project still answers"
+
+step "A token for the default project still gives nothing of the other one"
+SOCKET_JAR=$jar "$(dirname "$0")/other-projects.sh" "$internal"
 
 step "Connection pooler: on from the dashboard, nothing published, the project's own password"
 answer=$(studio PATCH "/api/platform/database/$ref/pooling" '{"enabled":true,"settings":{}}')

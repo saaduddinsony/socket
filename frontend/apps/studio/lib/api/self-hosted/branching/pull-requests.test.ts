@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../metadata', () => ({
   getProjectStack: vi.fn(),
   getSocketProjectByRef: vi.fn(async () => ({ ref: 'default', branch_of: null })),
 }))
 vi.mock('../pg-tools', () => ({ restoreSql: vi.fn() }))
-vi.mock('../query', () => ({ executeQuery: vi.fn() }))
+vi.mock('../query', () => ({ executeQuery: vi.fn(async () => ({ data: [] })) }))
 vi.mock('../project-stack', () => ({
-  defaultStack: () => ({ jwtSecret: 'a-secret-of-this-server' }),
   runWithProjectStack: (_stack: unknown, fn: () => unknown) => fn(),
+  runWithDefaultStack: (fn: () => unknown) => fn(),
 }))
 vi.mock('./branches', () => {
   class BranchError extends Error {
@@ -25,6 +28,7 @@ vi.mock('./branches', () => {
     createStackBranch: vi.fn(),
     deleteStackBranch: vi.fn(),
     getBranchRow: vi.fn(),
+    isGenuineBranch: () => true,
   }
 })
 
@@ -41,6 +45,21 @@ import {
   savePullRequestSettings,
   syncPullRequests,
 } from './pull-requests'
+import { ensureServerKeys, forgetServerKeysForTests, isSealedRecord } from '../server-keys'
+
+let dir: string
+beforeAll(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pull-requests-'))
+  vi.stubEnv('SOCKET_BACKUP_DIR', dir)
+  vi.stubEnv('PG_META_CRYPTO_KEY', 'an-env-key-of-more-than-16-characters')
+  forgetServerKeysForTests()
+  await ensureServerKeys()
+})
+afterAll(() => {
+  forgetServerKeysForTests()
+  vi.unstubAllEnvs()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
 
 const pr = (number: number, sha: string, from = 'acme/shop') => ({
   number,
@@ -184,18 +203,36 @@ describe('migrationFiles', () => {
   })
 })
 
+const owner = {
+  project_ref: 'default',
+  repo: 'acme/shop',
+  migrations_path: 'supabase/migrations',
+  auto_run_own: true,
+}
+
 describe('the saved token', () => {
   it('is not stored as it was typed, and reads back the same', () => {
-    const stored = encryptToken('github_pat_example')
+    const stored = encryptToken('github_pat_example', owner)
     expect(stored).not.toContain('github_pat_example')
-    expect(decryptToken(stored)).toBe('github_pat_example')
-    expect(encryptToken('github_pat_example')).not.toBe(stored)
+    expect(decryptToken(stored, owner)).toBe('github_pat_example')
+    expect(encryptToken('github_pat_example', owner)).not.toBe(stored)
   })
 
   it('is refused when it was tampered with', () => {
-    const parts = encryptToken('abc').split(':')
-    parts[3] = Buffer.from('zzz').toString('base64')
-    expect(() => decryptToken(parts.join(':'))).toThrow()
+    const stored = encryptToken('abc', owner)
+    expect(() => decryptToken(stored.slice(0, -4) + 'zzzz', owner)).toThrow('Enter it again')
+  })
+
+  it('is no use for another repository, project, folder or run setting', () => {
+    const stored = encryptToken('abc', owner)
+    for (const change of [
+      { repo: 'stranger/shop' },
+      { project_ref: 'other' },
+      { migrations_path: 'evil' },
+      { auto_run_own: false },
+    ]) {
+      expect(() => decryptToken(stored, { ...owner, ...change })).toThrow('Enter it again')
+    }
   })
 })
 
@@ -253,7 +290,9 @@ describe('with GitHub', () => {
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer tok-123')
     const insert = vi.mocked(branchQuery).mock.calls.find(([sql]) => /INSERT/.test(sql))!
     expect(JSON.stringify(insert[1])).not.toContain('tok-123')
-    expect(decryptToken((insert[1] as string[])[2])).toBe('tok-123')
+    expect(decryptToken((insert[1] as string[])[2], { ...owner, auto_run_own: false })).toBe(
+      'tok-123'
+    )
   })
 
   const settings = {
@@ -272,6 +311,8 @@ describe('with GitHub', () => {
   }
   const branchRow = {
     id: 'br_x',
+    project_ref: 'default',
+    signature: null,
     name: 'pr-5',
     status: 'MIGRATIONS_PASSED',
     status_detail: null,
@@ -282,7 +323,7 @@ describe('with GitHub', () => {
   const tables = (branches: unknown[]) =>
     vi.mocked(branchQuery).mockImplementation(async (sql: string) => {
       if (/FROM _socket_metadata.branch_github/.test(sql)) {
-        return [{ ...settings, token_enc: encryptToken('tok') }] as any
+        return [{ ...settings, token_enc: encryptToken('tok', owner) }] as any
       }
       if (/pr_number IS NOT NULL/.test(sql)) return branches as any
       return []
@@ -341,7 +382,7 @@ describe('with GitHub', () => {
         ? ([
             {
               ...settings,
-              token_enc: encryptToken('tok'),
+              token_enc: encryptToken('tok', owner),
               waiting: [{ number: 5, reason: 'approval', sha: 'new' }],
             },
           ] as any)
@@ -355,7 +396,9 @@ describe('with GitHub', () => {
     expect(writes()).toEqual([])
 
     await approvePullRequest('default', 5, 'new')
-    expect(writes()[0][1]).toEqual(['default', '5', 'new'])
+    const saved = writes()[0][1] as string[]
+    expect(saved.slice(0, 2)).toEqual(['default', '5'])
+    expect(isSealedRecord(saved[2])).toBe(true)
 
     fetchMock.mockResolvedValue(answer(200, { state: 'closed', head: { sha: 'new' } }))
     await expect(approvePullRequest('default', 5, 'new')).rejects.toThrow('not open')
