@@ -724,7 +724,7 @@ export const RESERVED_SCHEMAS = new Set([
 ])
 
 export const isReservedSchema = (schema: string) =>
-  RESERVED_SCHEMAS.has(schema) || schema.startsWith('pg_')
+  RESERVED_SCHEMAS.has(schema) || schema.startsWith('pg_') || schema.startsWith('_socket')
 
 const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 

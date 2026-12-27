@@ -1,6 +1,11 @@
 import crypto from 'crypto-js'
 
-import { ENCRYPTION_KEY, POSTGRES_USER_READ_ONLY, POSTGRES_USER_READ_WRITE } from './constants'
+import {
+  ENCRYPTION_KEY,
+  POSTGRES_USER_OWNER,
+  POSTGRES_USER_READ_ONLY,
+  POSTGRES_USER_READ_WRITE,
+} from './constants'
 import { constructPgMetaHeaders, stackConnectionString } from './project-stack'
 import { IS_PLATFORM } from '@/lib/constants'
 
@@ -17,14 +22,24 @@ export function encryptString(stringToEncrypt: string): string {
   return crypto.AES.encrypt(stringToEncrypt, ENCRYPTION_KEY).toString()
 }
 
-export function getConnectionString({ readOnly }: { readOnly: boolean }) {
-  const postgresUser = readOnly ? POSTGRES_USER_READ_ONLY : POSTGRES_USER_READ_WRITE
+// Socket's own SQL names every table with its schema and calls only functions of Postgres. With
+// nothing else in the search path, a function that a person made cannot take the place of one.
+const OWN_SEARCH_PATH = `options=${encodeURIComponent('-c search_path=pg_catalog')}`
 
-  // The database of the project this request is about
-  return stackConnectionString(postgresUser)
+/** The database of the project this request is about, for Socket itself or for the project's owner */
+export function getConnectionString({
+  readOnly,
+  asOwner = false,
+}: {
+  readOnly: boolean
+  asOwner?: boolean
+}) {
+  if (readOnly) return stackConnectionString(POSTGRES_USER_READ_ONLY)
+  if (asOwner) return stackConnectionString(POSTGRES_USER_OWNER)
+  return `${stackConnectionString(POSTGRES_USER_READ_WRITE)}?${OWN_SEARCH_PATH}`
 }
 
-/** Headers for a request to the database tools service, naming the current project's database. */
+/** Headers for a request to the database tools service, as the owner of the current project. */
 export function pgMetaHeaders(headers: { [prop: string]: any }) {
-  return constructPgMetaHeaders(headers, encryptString, POSTGRES_USER_READ_WRITE)
+  return constructPgMetaHeaders(headers, encryptString, POSTGRES_USER_OWNER)
 }

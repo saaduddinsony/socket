@@ -61,6 +61,8 @@ export async function connectSource(stack: ProjectStack, signal?: AbortSignal): 
     user: POSTGRES_USER_READ_WRITE,
     password: stack.postgresPassword,
     application_name: 'socket-pipeline',
+    // A superuser never calls a function that a person made by the name of one of PostgreSQL
+    options: '-c search_path=pg_catalog',
     connectionTimeoutMillis: 15_000,
     keepAlive: true,
   })

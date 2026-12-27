@@ -3,6 +3,7 @@ import type { Connection as CoreConnection } from 'mysql2'
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise'
 
 import { restoreSql } from './pg-tools'
+import { prepareProjectRole } from './project-role'
 import { assertSelfHosted } from './util'
 
 /**
@@ -701,7 +702,12 @@ export async function migrateMySql(
     const plan = planMigration(source.tables, config.database, targetSchema, zeroDates)
     const counts = new Map<string, number>()
 
-    await restoreSql(Readable.from(generateSql(connection, plan, counts), { objectMode: false }))
+    await prepareProjectRole()
+    await restoreSql(
+      Readable.from(generateSql(connection, plan, counts), { objectMode: false }),
+      undefined,
+      { asOwner: true }
+    )
 
     return {
       tables: source.tables.length,

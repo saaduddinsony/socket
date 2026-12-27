@@ -216,6 +216,8 @@ done
 lose_settings() { # where the files are expected afterwards, SQL to run in between
   docker compose rm -sf studio storage kong >/dev/null 2>&1
   [ -z "${2:-}" ] || docker exec default-db psql -U supabase_admin -d postgres -qc "$2"
+  # The finished backup job still holds the volume
+  docker rm -f default-backup-job-default >/dev/null 2>&1 || true
   docker volume rm "$(docker volume ls -q | grep 'default_service-config$')" >/dev/null
   docker compose up -d >/dev/null 2>&1
   for attempt in $(seq 90); do

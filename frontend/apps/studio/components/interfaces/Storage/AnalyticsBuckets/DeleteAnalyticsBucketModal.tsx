@@ -50,7 +50,7 @@ export const DeleteAnalyticsBucketModal = ({
       onConfirm={onConfirmDelete}
       alert={{
         title: 'You cannot recover this bucket once deleted',
-        description: 'Database backups do not include the files of analytics tables',
+        description: 'Only a backup of the project made before now still has it',
       }}
     >
       <p className="text-sm">

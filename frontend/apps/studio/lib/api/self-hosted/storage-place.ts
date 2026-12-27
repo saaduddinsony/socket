@@ -67,6 +67,9 @@ type SavedPlace =
 
 type FileValues = Record<string, string>
 
+/** What the secret key is sealed for, see sealSecret */
+const PLACE_PURPOSE = 'storage-place:default'
+
 const OWN_STACK =
   'The files of a project with a stack of its own stay on this server for now. Only the default project can keep its files in S3.'
 
@@ -270,8 +273,6 @@ export async function changeAccessKey(input: Record<string, unknown>, waitMs = 1
   await savePlace(values)
   await restartService('storage')
 }
-
-const PLACE_PURPOSE = 'storage-place:default'
 
 async function savePlace(values: FileValues) {
   const place = placeOf(values)

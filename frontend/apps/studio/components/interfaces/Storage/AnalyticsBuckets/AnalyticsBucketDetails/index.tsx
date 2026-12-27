@@ -80,7 +80,7 @@ export const AnalyticsBucketDetails = () => {
             <div>
               <ScaffoldSectionTitle>Tables</ScaffoldSectionTitle>
               <ScaffoldSectionDescription>
-                Table files live in the server’s file storage. Database backups do not include them.
+                Table files live in the server’s file storage. Backups include them.
               </ScaffoldSectionDescription>
             </div>
             {namespaces.length > 0 && (

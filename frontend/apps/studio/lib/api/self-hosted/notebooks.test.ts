@@ -15,6 +15,7 @@ import { newSqlCell } from '@/lib/notebooks/notebook'
 
 vi.mock('./metadata', () => ({ ensureMetadataSchema: vi.fn() }))
 vi.mock('./query', () => ({ executeQuery: vi.fn() }))
+vi.mock('./project-role', async () => ({ executeProjectSql: (await import('./query')).executeQuery }))
 
 const query = vi.mocked(executeQuery)
 const ID = '11111111-1111-4111-8111-111111111111'
