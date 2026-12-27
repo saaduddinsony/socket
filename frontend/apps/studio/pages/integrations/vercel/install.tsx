@@ -215,10 +215,10 @@ const VercelIntegration: NextPageWithLayout = () => {
               <Alert_Shadcn_ variant="warning">
                 <AlertTriangle className="h-4 w-4" strokeWidth={2} />
                 <AlertTitle_Shadcn_>
-                  No Powabase Organizations to install Integration.
+                  No Socket Organizations to install Integration.
                 </AlertTitle_Shadcn_>
                 <AlertDescription_Shadcn_ className="prose">
-                  You will need to create a Powabase Organization before you can install the Vercel
+                  You will need to create a Socket Organization before you can install the Vercel
                   Integration. You can create a new organization{' '}
                   <Link href="/new">here</Link>
                   .

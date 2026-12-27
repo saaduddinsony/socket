@@ -23,7 +23,8 @@ import { useContentQuery } from '@/data/content/content-query'
 import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
-import { Metric, METRIC_CATEGORIES, METRICS } from '@/lib/constants/metrics'
+import { IS_PLATFORM } from '@/lib/constants'
+import { Metric, METRIC_CATEGORIES, METRICS, SELF_HOSTED_METRICS } from '@/lib/constants/metrics'
 import { editorPanelState } from '@/state/editor-panel-state'
 import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
 import type { Dashboards } from '@/types'
@@ -50,7 +51,13 @@ export const MetricOptions = ({ config, handleChartSelection }: MetricOptionsPro
     'project_storage:all',
   ])
 
+  // On a server of your own only what Socket measures can be charted
+  const metrics = METRICS.filter((metric) =>
+    IS_PLATFORM ? !DEPRECATED_REPORTS.includes(metric.key) : SELF_HOSTED_METRICS.has(metric.key)
+  )
+
   const metricCategories = Object.values(METRIC_CATEGORIES).filter(({ key }) => {
+    if (!metrics.some((metric) => metric.category?.key === key)) return false
     if (key === 'api_auth') return authEnabled
     if (key === 'api_storage') return storageEnabled
     return true
@@ -81,23 +88,22 @@ export const MetricOptions = ({ config, handleChartSelection }: MetricOptionsPro
             </DropdownMenuSubTrigger>
             <DropdownMenuPortal>
               <DropdownMenuSubContent>
-                {METRICS.filter(
-                  (metric) =>
-                    !DEPRECATED_REPORTS.includes(metric.key) && metric?.category?.key === cat.key
-                ).map((metric) => {
-                  return (
-                    <DropdownMenuCheckboxItem
-                      key={metric.key}
-                      className="cursor-pointer"
-                      checked={config?.layout?.some((x: any) => x.attribute === metric.key)}
-                      onCheckedChange={(e) => handleChartSelection({ metric, isAddingChart: e })}
-                    >
-                      <div className="flex flex-col space-y-0">
-                        <span>{metric.label}</span>
-                      </div>
-                    </DropdownMenuCheckboxItem>
-                  )
-                })}
+                {metrics
+                  .filter((metric) => metric?.category?.key === cat.key)
+                  .map((metric) => {
+                    return (
+                      <DropdownMenuCheckboxItem
+                        key={metric.key}
+                        className="cursor-pointer"
+                        checked={config?.layout?.some((x: any) => x.attribute === metric.key)}
+                        onCheckedChange={(e) => handleChartSelection({ metric, isAddingChart: e })}
+                      >
+                        <div className="flex flex-col space-y-0">
+                          <span>{metric.label}</span>
+                        </div>
+                      </DropdownMenuCheckboxItem>
+                    )
+                  })}
               </DropdownMenuSubContent>
             </DropdownMenuPortal>
           </DropdownMenuSub>

@@ -1,27 +1,17 @@
 import { useParams } from 'common'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { Check, ChevronDown, Layers, Pause, Play, RefreshCw, Sparkles } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { toast } from 'sonner'
 import {
-  AlertCircle,
-  Check,
-  ChevronDown,
-  Filter,
-  Layers,
-  Pause,
-  Play,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react'
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import {
-  Badge,
   Button,
-  Checkbox,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   cn,
 } from 'ui'
+import ConfirmationModal from 'ui-patterns/Dialogs/ConfirmationModal'
 
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import ObservabilityLayout from '@/components/layouts/ObservabilityLayout/ObservabilityLayout'
@@ -36,7 +26,12 @@ interface SessionItem {
   username: string
   duration: string
   blockedBy: number | null
+  startedAt: string
+  queryStartedAt: string | null
+  stoppable: boolean
 }
+
+type StopRequest = { how: 'query' | 'session'; session: SessionItem }
 
 interface ConnectionsData {
   connections: {
@@ -61,6 +56,8 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   const [selectedRole, setSelectedRole] = useState<string>('All')
   const [onlyRootBlockers, setOnlyRootBlockers] = useState(false)
   const [showSummary, setShowSummary] = useState(false)
+  const [openPid, setOpenPid] = useState<number>()
+  const [asking, setAsking] = useState<StopRequest>()
 
   const { data, error, isError, isLoading, refetch, isFetching } = useQuery<ConnectionsData>({
     queryKey: ['database-connections-stats', projectRef],
@@ -72,6 +69,32 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
       return res.json()
     },
     refetchInterval: isPaused ? false : 5000,
+  })
+
+  const { mutate: stop, isPending: isStopping } = useMutation<unknown, Error, StopRequest>({
+    mutationFn: async ({ how, session }) => {
+      const { pid, startedAt, queryStartedAt } = session
+      const res = await fetch(`/api/platform/database/${projectRef}/stop-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ how, pid, startedAt, queryStartedAt }),
+      })
+      const answer = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(answer.message ?? 'The session could not be stopped')
+      return answer
+    },
+    onSuccess: (_, { how, session }) => {
+      toast.success(
+        how === 'query'
+          ? `Stopped the query of session ${session.pid}`
+          : `Closed session ${session.pid}`
+      )
+    },
+    onError: (error) => toast.error(error.message),
+    onSettled: () => {
+      setAsking(undefined)
+      refetch()
+    },
   })
 
   const stats = data?.connections || {
@@ -86,6 +109,8 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
   }
 
   const rawSessions = data?.sessions || []
+  const blockers = new Set(rawSessions.map((s) => s.blockedBy))
+  const roles = [...new Set(rawSessions.map((s) => s.username).filter(Boolean))].sort()
   const filteredSessions = rawSessions.filter((s) => {
     if (selectedState !== 'All' && s.state.toLowerCase() !== selectedState.toLowerCase()) {
       return false
@@ -93,7 +118,8 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
     if (selectedRole !== 'All' && s.username.toLowerCase() !== selectedRole.toLowerCase()) {
       return false
     }
-    if (onlyRootBlockers && !s.blockedBy) {
+    // They hold up others and wait for nobody themselves
+    if (onlyRootBlockers && (s.blockedBy || !blockers.has(s.pid))) {
       return false
     }
     return true
@@ -284,14 +310,14 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border border-default rounded-md bg-surface-100 hover:bg-surface-200 text-foreground"
                 >
                   <span className="text-foreground-lighter">Roles:</span>
-                  <span>{selectedRole === 'All' ? 'All (3)' : selectedRole}</span>
+                  <span>{selectedRole === 'All' ? `All (${roles.length})` : selectedRole}</span>
                   <ChevronDown size={12} className="text-foreground-lighter" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                {['All', 'postgres', 'authenticated', 'anon'].map((role) => (
+              <DropdownMenuContent align="end" className="min-w-40">
+                {['All', ...roles].map((role) => (
                   <DropdownMenuItem key={role} onClick={() => setSelectedRole(role)}>
-                    {role === 'All' ? 'All (3)' : role}
+                    {role === 'All' ? `All (${roles.length})` : role}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -321,59 +347,126 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
         </div>
 
         {/* Sessions Table Container */}
-        <div className="bg-surface-100 rounded-md border border-default shadow-xs overflow-hidden">
-          <table className="w-full text-left text-xs">
+        <div className="bg-surface-100 rounded-md border border-default shadow-xs overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-xs">
             <thead className="bg-surface-200/60 border-b border-default text-foreground-lighter font-medium">
               <tr>
                 <th className="py-2.5 px-4 font-normal w-28">STATE</th>
                 <th className="py-2.5 px-4 font-normal">QUERY · SESSION</th>
-                <th className="py-2.5 px-4 font-normal w-32">DURATION</th>
-                <th className="py-2.5 px-4 font-normal w-32">BLOCKED BY</th>
+                <th className="py-2.5 px-4 font-normal w-28">DURATION</th>
+                <th className="py-2.5 px-4 font-normal w-28">BLOCKED BY</th>
+                <th className="py-2.5 px-4 font-normal w-48">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-default font-mono">
               {filteredSessions.length > 0 ? (
                 filteredSessions.map((session) => (
-                  <tr key={session.pid} className="hover:bg-surface-200/40 transition-colors">
-                    <td className="py-2.5 px-4">
-                      <span
-                        className={cn(
-                          'inline-flex px-1.5 py-0.5 rounded text-[10px] font-sans font-medium uppercase',
-                          session.state === 'active'
-                            ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
-                            : 'bg-surface-300 text-foreground-lighter'
+                  <Fragment key={session.pid}>
+                    <tr className="hover:bg-surface-200/40 transition-colors">
+                      <td className="py-2.5 px-4">
+                        <span
+                          className={cn(
+                            'inline-flex px-1.5 py-0.5 rounded text-[10px] font-sans font-medium uppercase',
+                            session.state === 'active'
+                              ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                              : 'bg-surface-300 text-foreground-lighter'
+                          )}
+                        >
+                          {session.state}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-foreground max-w-md">
+                        <button
+                          type="button"
+                          className="block w-full text-left"
+                          aria-expanded={openPid === session.pid}
+                          onClick={() =>
+                            setOpenPid(openPid === session.pid ? undefined : session.pid)
+                          }
+                        >
+                          <span className="block font-mono text-xs truncate">
+                            {session.query || 'No query yet'}
+                          </span>
+                          <span className="block text-[11px] text-foreground-lighter font-sans">
+                            PID: {session.pid} · User: {session.username || 'unknown'}
+                            {session.applicationName && ` · App: ${session.applicationName}`}
+                          </span>
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-4 text-foreground-light">{session.duration}</td>
+                      <td className="py-2.5 px-4 text-foreground-lighter">
+                        {session.blockedBy ? (
+                          <button
+                            type="button"
+                            className="text-warning underline underline-offset-2"
+                            onClick={() => {
+                              setSelectedState('All')
+                              setSelectedRole('All')
+                              setOnlyRootBlockers(false)
+                              setOpenPid(session.blockedBy ?? undefined)
+                            }}
+                          >
+                            PID {session.blockedBy}
+                          </button>
+                        ) : (
+                          '-'
                         )}
-                      >
-                        {session.state}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-foreground truncate max-w-md">
-                      <div className="font-mono text-xs truncate">
-                        {session.query || '<idle connection>'}
-                      </div>
-                      <div className="text-[11px] text-foreground-lighter font-sans">
-                        PID: {session.pid} · User: {session.username || 'postgres'} · App:{' '}
-                        {session.applicationName || 'socket'}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-foreground-light">{session.duration}</td>
-                    <td className="py-2.5 px-4 text-foreground-lighter">
-                      {session.blockedBy ? `PID ${session.blockedBy}` : '-'}
-                    </td>
-                  </tr>
+                      </td>
+                      <td className="py-2.5 px-4 font-sans">
+                        {session.stoppable ? (
+                          <div className="flex justify-end gap-1.5">
+                            {session.state === 'active' && (
+                              <Button
+                                type="default"
+                                size="tiny"
+                                onClick={() => setAsking({ how: 'query', session })}
+                              >
+                                Stop query
+                              </Button>
+                            )}
+                            <Button
+                              type="default"
+                              size="tiny"
+                              onClick={() => setAsking({ how: 'session', session })}
+                            >
+                              Close
+                            </Button>
+                          </div>
+                        ) : (
+                          <p className="m-0 text-right text-foreground-lighter">Used by Socket</p>
+                        )}
+                      </td>
+                    </tr>
+                    {openPid === session.pid && (
+                      <tr>
+                        <td colSpan={5} className="px-4 pb-3">
+                          <pre className="m-0 max-h-72 overflow-auto whitespace-pre-wrap rounded border border-default bg-surface-200 p-3 text-xs text-foreground">
+                            {session.query || 'No query yet'}
+                          </pre>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={4} className="py-16 text-center">
+                  <td colSpan={5} className="py-16 text-center">
                     <div className="flex flex-col items-center justify-center text-foreground-lighter">
                       <div className="w-10 h-10 rounded-full bg-surface-200 flex items-center justify-center mb-3">
                         <Layers size={18} className="text-foreground-lighter" />
                       </div>
-                      <p className="text-sm font-medium text-foreground m-0">No active sessions</p>
-                      <p className="text-xs text-foreground-lighter mt-1 max-w-sm m-0">
-                        There are currently no active database connections for the anon,
-                        authenticated, and postgres roles.
+                      <p className="text-sm font-medium text-foreground m-0">
+                        {isLoading ? 'Asking the database' : 'No sessions match'}
                       </p>
+                      {!isLoading && (
+                        <p className="text-xs text-foreground-lighter mt-1 max-w-sm m-0">
+                          {rawSessions.length > 0
+                            ? 'Choose another state or role to see the other sessions.'
+                            : 'Nothing is connected to this database right now.'}
+                        </p>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -382,6 +475,26 @@ const DatabaseConnectionsPage: NextPageWithLayout = () => {
           </table>
         </div>
       </div>
+
+      <ConfirmationModal
+        visible={asking !== undefined}
+        loading={isStopping}
+        variant="warning"
+        title={asking?.how === 'query' ? 'Stop this query?' : 'Close this session?'}
+        confirmLabel={asking?.how === 'query' ? 'Stop query' : 'Close session'}
+        confirmLabelLoading="Stopping"
+        onCancel={() => setAsking(undefined)}
+        onConfirm={() => asking && stop(asking)}
+      >
+        <p className="text-sm text-foreground-light">
+          {asking?.how === 'query'
+            ? 'The query ends with an error in the app that sent it. The session stays open.'
+            : 'The connection is cut, and the changes of a transaction that was not finished are undone. Most apps connect again by themselves.'}
+        </p>
+        <p className="mt-2 truncate font-mono text-xs text-foreground-lighter">
+          PID {asking?.session.pid} · {asking?.session.username} · {asking?.session.query}
+        </p>
+      </ConfirmationModal>
     </div>
   )
 }

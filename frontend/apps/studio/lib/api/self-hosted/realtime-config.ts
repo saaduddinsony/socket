@@ -1,16 +1,21 @@
 // Realtime's limits, saved in Studio.
 //
-// Realtime keeps its settings in its own table and takes a change through its management
-// API at once, without a restart. On every start it writes that table again from the values
-// in docker-compose.yml, so the saved values are kept in _socket_metadata.project_settings
-// and put back by Studio's scheduler within a minute of a restart.
+// One Realtime service serves every project of this server, with a "tenant" for each. It
+// keeps their settings in its own table and takes a change through its management API at
+// once, without a restart. On every start it writes the default project's again from the
+// values in docker-compose.yml, and an update of a project's services writes that project's.
+// So the saved values are kept in _socket_metadata.project_settings and put back by Studio's
+// scheduler within a minute.
 
 import { currentStack, defaultStack, runWithDefaultStack } from './project-stack'
 import { getProjectSetting, setProjectSetting, SettingsError } from './project-settings'
 import { executeQuery } from './query'
 
-/** The name Realtime gives its one tenant on a self-hosted server. */
-const TENANT = 'realtime-dev'
+/** The tenant of the current project. Realtime itself names the default project's. */
+const tenantName = () => {
+  const { kind, ref } = currentStack()
+  return kind === 'default' ? 'realtime-dev' : ref
+}
 
 const LIMITS = {
   max_concurrent_users: 50000,
@@ -29,19 +34,29 @@ export type RealtimeSettings = Record<LimitName, number> & Record<SwitchName, bo
 
 const COLUMNS = [...Object.keys(LIMITS), ...SWITCHES].join(', ')
 
-const OWN_STACK =
-  'Realtime runs for the default project only, so a project with a stack of its own has no Realtime settings.'
-
-function assertDefaultProject() {
-  if (currentStack().kind !== 'default') throw new SettingsError(OWN_STACK)
+function assertHasRealtime() {
+  const stack = currentStack()
+  if (stack.serverId) {
+    throw new SettingsError(
+      'Realtime does not run for projects on a joined server yet, so there are no Realtime settings.',
+      409
+    )
+  }
+  if (stack.kind === 'stack' && !stack.services.realtime) {
+    throw new SettingsError(
+      'Realtime is switched off for this project. Switch it on under Project Settings, General, Services.',
+      409
+    )
+  }
 }
 
 /** What Realtime runs with now, read from its own table. */
 async function readTenant(): Promise<RealtimeSettings | undefined> {
+  const tenant = tenantName()
   const { data, error } = await runWithDefaultStack(() =>
     executeQuery<RealtimeSettings>({
       query: `SELECT ${COLUMNS} FROM _realtime.tenants WHERE external_id = $1`,
-      parameters: [TENANT],
+      parameters: [tenant],
     })
   )
   if (error) throw error
@@ -57,7 +72,7 @@ async function readTenant(): Promise<RealtimeSettings | undefined> {
 }
 
 export async function getRealtimeSettings(): Promise<RealtimeSettings> {
-  assertDefaultProject()
+  assertHasRealtime()
   const tenant = await readTenant()
   if (!tenant) {
     throw new SettingsError(
@@ -65,7 +80,7 @@ export async function getRealtimeSettings(): Promise<RealtimeSettings> {
       503
     )
   }
-  const saved = await getProjectSetting<Partial<RealtimeSettings>>('default', 'realtime')
+  const saved = await getProjectSetting<Partial<RealtimeSettings>>(currentStack().ref, 'realtime')
   // What is saved is what Realtime runs with, except in the minute after it started
   return { ...tenant, ...pickValid(saved ?? {}) }
 }
@@ -119,7 +134,7 @@ async function sendToRealtime(settings: Partial<RealtimeSettings>) {
   const stack = defaultStack()
   let response: Response
   try {
-    response = await fetch(`${stack.apiUrl}/realtime/v1/api/tenants/${TENANT}`, {
+    response = await fetch(`${stack.apiUrl}/realtime/v1/api/tenants/${tenantName()}`, {
       method: 'PUT',
       headers: {
         apikey: stack.serviceKey,
@@ -141,14 +156,14 @@ async function sendToRealtime(settings: Partial<RealtimeSettings>) {
 }
 
 export async function updateRealtimeSettings(input: Record<string, unknown>) {
-  assertDefaultProject()
+  assertHasRealtime()
   const change = validateRealtimeSettings(input)
   const saved = pickValid(
-    (await getProjectSetting<Record<string, unknown>>('default', 'realtime')) ?? {}
+    (await getProjectSetting<Record<string, unknown>>(currentStack().ref, 'realtime')) ?? {}
   )
   const next = { ...saved, ...change }
   await sendToRealtime(next)
-  await setProjectSetting('default', 'realtime', next)
+  await setProjectSetting(currentStack().ref, 'realtime', next)
   return getRealtimeSettings()
 }
 
@@ -158,10 +173,12 @@ export async function updateRealtimeSettings(input: Record<string, unknown>) {
  */
 export async function restoreRealtimeSettings(): Promise<boolean> {
   const saved = pickValid(
-    (await getProjectSetting<Record<string, unknown>>('default', 'realtime')) ?? {}
+    (await getProjectSetting<Record<string, unknown>>(currentStack().ref, 'realtime')) ?? {}
   )
   const names = Object.keys(saved) as (keyof RealtimeSettings)[]
   if (names.length === 0) return false
+  const stack = currentStack()
+  if (stack.kind === 'stack' && (stack.serverId || !stack.services.realtime)) return false
   const tenant = await readTenant()
   if (!tenant) return false
   if (names.every((name) => tenant[name] === saved[name])) return false

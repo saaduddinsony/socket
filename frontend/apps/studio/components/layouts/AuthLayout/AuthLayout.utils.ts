@@ -40,6 +40,7 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
           : []),
         { name: 'Users', key: 'users', url: `${baseUrl}/users`, items: [] },
         { name: 'OAuth Apps', key: 'oauth-apps', url: `${baseUrl}/oauth-apps`, items: [] },
+        { name: 'Audit Log', key: 'audit-logs', url: `${baseUrl}/audit-logs`, items: [] },
       ],
     },
     ...(features.emails

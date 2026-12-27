@@ -13,39 +13,39 @@
     {
       "language": "JavaScript",
       "officialSupport": true,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/javascript",
       "gitUrl": "https://github.com/supabase/supabase-js"
     },
     {
       "language": "Flutter",
       "officialSupport": true,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/dart",
       "gitUrl": "https://github.com/supabase/supabase-flutter"
     },
     {
       "language": "Python",
       "officialSupport": true,
       "releaseState": "Alpha",
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/python",
       "gitUrl": "https://github.com/supabase/supabase-py"
     },
     {
       "language": "C#",
       "officialSupport": false,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/csharp",
       "gitUrl": "https://github.com/supabase-community/supabase-csharp",
       "altIconName": "c-sharp"
     },
     {
       "language": "Swift",
       "officialSupport": true,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/swift",
       "gitUrl": "https://github.com/supabase/supabase-swift"
     },
     {
       "language": "Kotlin",
       "officialSupport": false,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/kotlin",
       "gitUrl": "https://github.com/supabase-community/supabase-kt"
     }
   ],

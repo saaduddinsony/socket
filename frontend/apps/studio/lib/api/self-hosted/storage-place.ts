@@ -1,14 +1,16 @@
 // Where Storage keeps its files: on this server, or in a bucket of an S3 service.
 //
-// The place in use is written in storage-place.env of the service-config volume, because
-// that is what Storage reads when it starts. A move writes storage-place.next.env and the
+// The place in use is written in storage-place.env beside Storage's other settings
+// (storage-settings-files.ts), because that is what Storage reads when it starts. A move writes storage-place.next.env and the
 // project helper does the rest (provisioner/storage-move.mjs): copy, check, switch.
 // The database holds a copy of the place in use, for when the volume is lost: Storage then
 // starts with this server's files, and `syncStoragePlace` moves it back to S3, together with
 // anything that was stored here in between.
 
 import crypto from 'node:crypto'
+import { isIP } from 'node:net'
 
+import { AddressError, resolveAllowed } from './pipelines/addresses'
 import {
   getProjectSetting,
   openSecret,
@@ -16,20 +18,14 @@ import {
   setProjectSetting,
   SettingsError,
 } from './project-settings'
+import { callProvisioner, currentStack, ProvisionerError } from './project-stack'
+import { SERVICE_CONFIG_UNAVAILABLE, serviceConfigAvailable } from './service-config'
 import {
-  callProvisioner,
-  currentStack,
-  ProvisionerError,
-  runWithDefaultStack,
-} from './project-stack'
-import {
-  readServiceFile,
-  removeServiceFile,
-  restartService,
-  SERVICE_CONFIG_UNAVAILABLE,
-  serviceConfigAvailable,
-  writeServiceFile,
-} from './service-config'
+  readPlaceFile,
+  removePlaceFile,
+  restartStorage,
+  writePlaceFile,
+} from './storage-settings-files'
 
 export type S3Place = {
   endpoint: string
@@ -68,10 +64,17 @@ type SavedPlace =
 type FileValues = Record<string, string>
 
 /** What the secret key is sealed for, see sealSecret */
-const PLACE_PURPOSE = 'storage-place:default'
+const placePurpose = () => `storage-place:${currentStack().ref}`
 
-const OWN_STACK =
-  'The files of a project with a stack of its own stay on this server for now. Only the default project can keep its files in S3.'
+const JOINED_SERVER =
+  'This project runs on a joined server, and its files stay on that server for now. A project on the main server can keep its files in S3.'
+
+/** Why the current project's files cannot be moved at all, if so. */
+function unavailable(): string | undefined {
+  const stack = currentStack()
+  if (stack.serverId) return JOINED_SERVER
+  if (stack.kind === 'default' && !serviceConfigAvailable()) return SERVICE_CONFIG_UNAVAILABLE
+}
 
 const text = (value: unknown, name: string, max: number) => {
   const trimmed = typeof value === 'string' ? value.trim() : ''
@@ -133,7 +136,7 @@ export function placeValues(place: S3Place & { secretKey: string }, server: stri
     ...(amazon ? {} : { STORAGE_S3_RESPONSE_CHECKSUM_VALIDATION: 'WHEN_REQUIRED' }),
     AWS_ACCESS_KEY_ID: place.accessKey,
     AWS_SECRET_ACCESS_KEY: place.secretKey,
-    // Marks the bucket as this server's, so that two servers never share one
+    // Marks the bucket as this project's, so that two projects or servers never share one
     SOCKET_STORAGE_SERVER_ID: server,
   }
 }
@@ -156,13 +159,17 @@ export function placeOf(values: FileValues | undefined): S3Place | null {
   }
 }
 
-const readJob = () => callProvisioner<StorageJob>('GET', '/storage-files')
+const jobPath = () => {
+  const { kind, ref } = currentStack()
+  return kind === 'default' ? '/storage-files' : `/projects/${ref}/storage-files`
+}
+const readJob = () => callProvisioner<StorageJob>('GET', jobPath())
 const start = (kind: 'check' | 'move' | 'clear') =>
-  callProvisioner<StorageJob>('POST', '/storage-files', { start: kind })
+  callProvisioner<StorageJob>('POST', jobPath(), { start: kind })
 
 export async function getStorageLocation(): Promise<StorageLocation> {
-  if (currentStack().kind !== 'default') return { available: false, reason: OWN_STACK }
-  if (!serviceConfigAvailable()) return { available: false, reason: SERVICE_CONFIG_UNAVAILABLE }
+  const reason = unavailable()
+  if (reason) return { available: false, reason }
   let job: StorageJob
   try {
     job = await readJob()
@@ -170,42 +177,77 @@ export async function getStorageLocation(): Promise<StorageLocation> {
     if (!(error instanceof ProvisionerError)) throw error
     return { available: false, reason: error.message }
   }
+  const inUse = await readPlaceFile('storage-place')
+  // Whoever moves the files watches this page. So the new place is written down as soon as
+  // the move is over, and not with the scheduler's next round.
+  if (inUse && job.state === 'done' && job.kind === 'move') {
+    await syncStoragePlace().catch((error) =>
+      console.error('The new place of the stored files was not written down yet:', error)
+    )
+  }
   return {
     available: true,
-    s3: placeOf(readServiceFile('storage-place')),
-    next: placeOf(readServiceFile('storage-place.next')),
+    s3: placeOf(inUse),
+    next: placeOf(await readPlaceFile('storage-place.next')),
     job,
   }
 }
 
 async function assertReady() {
-  if (currentStack().kind !== 'default') throw new SettingsError(OWN_STACK)
-  if (!serviceConfigAvailable()) throw new SettingsError(SERVICE_CONFIG_UNAVAILABLE, 503)
+  const reason = unavailable()
+  if (reason) throw new SettingsError(reason, 503)
   if ((await readJob()).state === 'running') {
     throw new SettingsError('Files are being moved or checked already', 409)
   }
 }
 
-/** The same for every bucket this server ever uses, so that it recognises its own. */
+/**
+ * Storage calls the address from inside this server, where services stand that ask for no key.
+ * The default project belongs to whoever runs the server, so only the others are checked.
+ * They need https, which none of those services speaks: a name that points somewhere else a
+ * moment later gets them nothing. An IP address cannot do that, so it may do without.
+ */
+async function assertOutsideAddress(endpoint: string) {
+  if (currentStack().kind === 'default') return
+  const { protocol, hostname } = new URL(endpoint)
+  if (protocol !== 'https:' && !isIP(hostname.replace(/^\[|\]$/g, ''))) {
+    throw new SettingsError('The address must start with https://')
+  }
+  try {
+    await resolveAllowed(hostname, { refuseOwnNetworks: true })
+  } catch (error) {
+    if (error instanceof AddressError) throw new SettingsError(error.message)
+    throw error
+  }
+}
+
+/** The same for every bucket this project ever uses, so that it recognises its own. */
 async function serverId(): Promise<string> {
-  const inUse = readServiceFile('storage-place') ?? readServiceFile('storage-place.next')
+  const inUse = (await readPlaceFile('storage-place')) ?? (await readPlaceFile('storage-place.next'))
   if (inUse?.SOCKET_STORAGE_SERVER_ID) return inUse.SOCKET_STORAGE_SERVER_ID
-  const saved = await getProjectSetting<{ server?: string }>('default', 'storage_place')
-  return saved?.server ?? crypto.randomUUID()
+  const { ref } = currentStack()
+  const saved = await getProjectSetting<{ server?: string }>(ref, 'storage_place')
+  if (saved?.server) return saved.server
+  const server = crypto.randomUUID()
+  // The scheduler looks after the place of every project that has this setting
+  await setProjectSetting(ref, 'storage_place', { kind: 'file', server } satisfies SavedPlace)
+  return server
 }
 
 /** Writes down where the files should go and tries the connection. Nothing moves yet. */
 export async function checkS3(input: Record<string, unknown>) {
   await assertReady()
-  if (placeOf(readServiceFile('storage-place'))) {
+  if (placeOf(await readPlaceFile('storage-place'))) {
     throw new SettingsError(
       'The files are in an S3 bucket already. Move them back to this server before you choose another one.',
       409
     )
   }
+  const place = parseS3Input(input)
+  await assertOutsideAddress(place.endpoint)
   const server = await serverId()
-  writeServiceFile('storage-place.next', {
-    ...placeValues(parseS3Input(input), server),
+  await writePlaceFile('storage-place.next', {
+    ...placeValues(place, server),
     // For the check and the copy only (storage-move.mjs)
     ...(input.takeOver === true ? { SOCKET_STORAGE_TAKE_OVER: 'yes' } : {}),
   })
@@ -214,13 +256,13 @@ export async function checkS3(input: Record<string, unknown>) {
 
 export async function startMove(to: 's3' | 'here') {
   await assertReady()
-  const outside = placeOf(readServiceFile('storage-place'))
+  const outside = placeOf(await readPlaceFile('storage-place'))
   if (to === 'here') {
     if (!outside) throw new SettingsError('The files are on this server already', 409)
-    writeServiceFile('storage-place.next', here(await serverId()))
+    await writePlaceFile('storage-place.next', here(await serverId()))
   } else {
     if (outside) throw new SettingsError('The files are in an S3 bucket already', 409)
-    if (!placeOf(readServiceFile('storage-place.next'))) {
+    if (!placeOf(await readPlaceFile('storage-place.next'))) {
       throw new SettingsError('Check the connection to an S3 bucket first', 409)
     }
   }
@@ -230,32 +272,31 @@ export async function startMove(to: 's3' | 'here') {
 /** Removes the copy on this server that a move to S3 left behind. */
 export async function clearLocalCopy() {
   await assertReady()
-  if (!placeOf(readServiceFile('storage-place'))) {
+  if (!placeOf(await readPlaceFile('storage-place'))) {
     throw new SettingsError('The files are only on this server, so there is no copy to remove', 409)
   }
   return start('clear')
 }
 
 export async function stopMove() {
-  if (currentStack().kind !== 'default') throw new SettingsError(OWN_STACK)
-  return callProvisioner('DELETE', '/storage-files')
+  return callProvisioner('DELETE', jobPath())
 }
 
 /** Forgets what the form was filled in with, the secret key included. */
 export async function forgetNext() {
   await assertReady()
-  removeServiceFile('storage-place.next')
+  await removePlaceFile('storage-place.next')
 }
 
 /** Another access key for the bucket in use. It is tried before Storage gets it. */
 export async function changeAccessKey(input: Record<string, unknown>, waitMs = 1000) {
   await assertReady()
-  const current = readServiceFile('storage-place')
+  const current = await readPlaceFile('storage-place')
   const place = placeOf(current)
   if (!current || !place) throw new SettingsError('The files are on this server', 409)
   const { accessKey, secretKey } = parseS3Input({ ...place, ...input, endpoint: place.endpoint })
   const values = { ...current, AWS_ACCESS_KEY_ID: accessKey, AWS_SECRET_ACCESS_KEY: secretKey }
-  writeServiceFile('storage-place.next', values)
+  await writePlaceFile('storage-place.next', values)
   try {
     await start('check')
     let job = await readJob()
@@ -266,12 +307,12 @@ export async function changeAccessKey(input: Record<string, unknown>, waitMs = 1
     if (job.state !== 'done') {
       throw new SettingsError(job.error ?? 'The S3 service did not answer in time')
     }
-    writeServiceFile('storage-place', values)
+    await writePlaceFile('storage-place', values)
   } finally {
-    removeServiceFile('storage-place.next')
+    await removePlaceFile('storage-place.next')
   }
   await savePlace(values)
-  await restartService('storage')
+  await restartStorage(values)
 }
 
 async function savePlace(values: FileValues) {
@@ -281,10 +322,10 @@ async function savePlace(values: FileValues) {
         kind: 's3',
         ...place,
         server: values.SOCKET_STORAGE_SERVER_ID,
-        secret: sealSecret(values.AWS_SECRET_ACCESS_KEY, PLACE_PURPOSE),
+        secret: sealSecret(values.AWS_SECRET_ACCESS_KEY, placePurpose()),
       }
     : { kind: 'file', server: values.SOCKET_STORAGE_SERVER_ID }
-  await setProjectSetting('default', 'storage_place', saved)
+  await setProjectSetting(currentStack().ref, 'storage_place', saved)
 }
 
 function sameAsSaved(values: FileValues, saved: SavedPlace | undefined) {
@@ -294,47 +335,47 @@ function sameAsSaved(values: FileValues, saved: SavedPlace | undefined) {
     saved?.kind === 's3' &&
     saved.server === values.SOCKET_STORAGE_SERVER_ID &&
     (Object.keys(place) as (keyof S3Place)[]).every((key) => saved[key] === place[key]) &&
-    openSecret(saved.secret, PLACE_PURPOSE) === values.AWS_SECRET_ACCESS_KEY
+    openSecret(saved.secret, placePurpose()) === values.AWS_SECRET_ACCESS_KEY
   )
 }
 
 const RETRY_AFTER_MS = 5 * 60 * 1000
-let failedAt = 0
+const failedAt = new Map<string, number>()
 
 /**
- * Keeps the file and the database in step. Run by the scheduler every minute.
+ * Keeps the file and the database in step for the current project. Run by the scheduler
+ * every minute.
  * @returns whether something was put back
  */
 export async function syncStoragePlace(now = Date.now()): Promise<boolean> {
-  return runWithDefaultStack(async () => {
-    if (!serviceConfigAvailable()) return false
-    const saved = await getProjectSetting<SavedPlace>('default', 'storage_place')
-    const values = readServiceFile('storage-place')
-    // Nobody has ever moved the files: the helper need not be asked
-    if (!values && saved?.kind !== 's3') return false
+  if (unavailable()) return false
+  const { ref } = currentStack()
+  const saved = await getProjectSetting<SavedPlace>(ref, 'storage_place')
+  const values = await readPlaceFile('storage-place')
+  // Nobody has ever moved the files: the helper need not be asked
+  if (!values && saved?.kind !== 's3') return false
 
-    // What Storage really works with wins, also over a restored older database: the files
-    // of that time were copied to the place in use, or never left it.
-    if (values) {
-      if (sameAsSaved(values, saved)) return false
-      await savePlace(values)
-      return true
-    }
-
-    if (saved?.kind !== 's3' || now - failedAt < RETRY_AFTER_MS) return false
-    const job = await readJob()
-    if (job.state === 'running') return false
-    // Set before the attempt: a move that keeps failing must not stop Storage every minute
-    failedAt = now
-    const secretKey = openSecret(saved.secret, PLACE_PURPOSE)
-    if (!secretKey) {
-      throw new SettingsError(
-        'The files are in an S3 bucket, but its secret key cannot be read any more. Enter it again under Storage, Settings.',
-        500
-      )
-    }
-    writeServiceFile('storage-place.next', placeValues({ ...saved, secretKey }, saved.server))
-    await start('move')
+  // What Storage really works with wins, also over a restored older database: the files
+  // of that time were copied to the place in use, or never left it.
+  if (values) {
+    if (sameAsSaved(values, saved)) return false
+    await savePlace(values)
     return true
-  })
+  }
+
+  if (saved?.kind !== 's3' || now - (failedAt.get(ref) ?? 0) < RETRY_AFTER_MS) return false
+  const job = await readJob()
+  if (job.state === 'running') return false
+  // Set before the attempt: a move that keeps failing must not stop Storage every minute
+  failedAt.set(ref, now)
+  const secretKey = openSecret(saved.secret, placePurpose())
+  if (!secretKey) {
+    throw new SettingsError(
+      'The files are in an S3 bucket, but its secret key cannot be read any more. Enter it again under Storage, Settings.',
+      500
+    )
+  }
+  await writePlaceFile('storage-place.next', placeValues({ ...saved, secretKey }, saved.server))
+  await start('move')
+  return true
 }

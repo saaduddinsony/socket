@@ -21,7 +21,7 @@ export const FEATURE_GROUPS_PLATFORM: McpFeatureGroup[] = [
   {
     id: 'docs',
     name: 'Documentation',
-    description: 'Access Powabase documentation and guides',
+    description: 'Access Socket documentation and guides',
   },
   {
     id: 'account',
@@ -90,11 +90,11 @@ export const MCP_CLIENTS: McpClient[] = [
     configFile: '.cursor/mcp.json',
     externalDocsUrl: 'https://docs.cursor.com/context/mcp',
     generateDeepLink: (config) => {
-      const name = 'powabase'
+      const name = 'socket'
       const mcpUrl = getMcpUrl(config)
       const serverConfig = {
         url: mcpUrl,
-        ...getHeaders((config as McpClientBaseConfig).mcpServers.powabase),
+        ...getHeaders((config as McpClientBaseConfig).mcpServers.socket),
       }
       const base64Config = Buffer.from(JSON.stringify(serverConfig)).toString('base64')
       return `cursor://anysphere.cursor-deeplink/mcp/install?name=${name}&config=${encodeURIComponent(base64Config)}`
@@ -110,17 +110,17 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): ClaudeCodeMcpConfig => {
       return {
         mcpServers: {
-          powabase: {
+          socket: {
             type: 'http',
-            url: config.mcpServers.powabase.url,
-            ...getHeaders(config.mcpServers.powabase),
+            url: config.mcpServers.socket.url,
+            ...getHeaders(config.mcpServers.socket),
           },
         },
       }
     },
     primaryInstructions: (_config, onCopy, options) => {
       const config = _config as ClaudeCodeMcpConfig
-      const command = `claude mcp add --scope project --transport http powabase "${config.mcpServers.powabase.url}"${getHeaderFlags('--header', options?.isPlatform)}`
+      const command = `claude mcp add --scope project --transport http socket "${config.mcpServers.socket.url}"${getHeaderFlags('--header', options?.isPlatform)}`
       return (
         <div className="space-y-2">
           <p className="text-xs text-foreground-light">
@@ -152,7 +152,7 @@ export const MCP_CLIENTS: McpClient[] = [
           onCopyCallback={() => onCopy('command')}
         />
         <p className="text-xs text-foreground-light">
-          Select the "powabase" server, then "Authenticate" to begin the authentication flow.
+          Select the "socket" server, then "Authenticate" to begin the authentication flow.
         </p>
       </div>
     ),
@@ -166,17 +166,17 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): VSCodeMcpConfig => {
       return {
         servers: {
-          powabase: {
+          socket: {
             type: 'http',
-            url: config.mcpServers.powabase.url,
-            ...getHeaders(config.mcpServers.powabase),
+            url: config.mcpServers.socket.url,
+            ...getHeaders(config.mcpServers.socket),
           },
         },
       }
     },
     generateDeepLink: (_config) => {
       const config = _config as VSCodeMcpConfig
-      const mcpConfig = { name: 'powabase', ...config.servers.powabase }
+      const mcpConfig = { name: 'socket', ...config.servers.socket }
 
       return `vscode:mcp/install?${encodeURIComponent(JSON.stringify(mcpConfig))}`
     },
@@ -192,9 +192,9 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): CodexMcpConfig => {
       return {
         mcp_servers: {
-          powabase: {
-            url: config.mcpServers.powabase.url,
-            ...(config.mcpServers.powabase.headers && {
+          socket: {
+            url: config.mcpServers.socket.url,
+            ...(config.mcpServers.socket.headers && {
               bearer_token_env_var: CODEX_KEY_ENV_VAR,
             }),
           },
@@ -204,11 +204,11 @@ export const MCP_CLIENTS: McpClient[] = [
     primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
       const command = options?.isPlatform
-        ? `codex mcp add powabase --url ${mcpUrl}`
-        : `export ${CODEX_KEY_ENV_VAR}="${MCP_KEY_PLACEHOLDER}"\ncodex mcp add powabase --url "${mcpUrl}" --bearer-token-env-var ${CODEX_KEY_ENV_VAR}`
+        ? `codex mcp add socket --url ${mcpUrl}`
+        : `export ${CODEX_KEY_ENV_VAR}="${MCP_KEY_PLACEHOLDER}"\ncodex mcp add socket --url "${mcpUrl}" --bearer-token-env-var ${CODEX_KEY_ENV_VAR}`
       return (
         <div className="space-y-2">
-          <p className="text-xs text-foreground-light">Add the Powabase MCP server to Codex:</p>
+          <p className="text-xs text-foreground-light">Add the Socket MCP server to Codex:</p>
           <CodeBlock
             value={command}
             language="bash"
@@ -233,7 +233,7 @@ export const MCP_CLIENTS: McpClient[] = [
         />
         <p className="text-xs text-foreground-light">Then authenticate:</p>
         <CodeBlock
-          value="codex mcp login powabase"
+          value="codex mcp login socket"
           language="bash"
           focusable={false}
           className="block"
@@ -255,16 +255,16 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): GeminiMcpConfig => {
       return {
         mcpServers: {
-          powabase: {
-            httpUrl: config.mcpServers.powabase.url,
-            ...getHeaders(config.mcpServers.powabase),
+          socket: {
+            httpUrl: config.mcpServers.socket.url,
+            ...getHeaders(config.mcpServers.socket),
           },
         },
       }
     },
     primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
-      const mcpCommand = `gemini mcp add -t http${getHeaderFlags('-H', options?.isPlatform)} powabase "${mcpUrl}"`
+      const mcpCommand = `gemini mcp add -t http${getHeaderFlags('-H', options?.isPlatform)} socket "${mcpUrl}"`
       return (
         <div className="space-y-2">
           <p className="text-xs text-warning">
@@ -272,12 +272,12 @@ export const MCP_CLIENTS: McpClient[] = [
           </p>
           {!options?.isPlatform && (
             <p className="text-xs text-foreground-light">
-              Add the Powabase MCP server to Gemini CLI:
+              Add the Socket MCP server to Gemini CLI:
             </p>
           )}
           {options?.isPlatform && (
             <p className="text-xs text-foreground-light">
-              Add the Powabase MCP server to Gemini CLI:
+              Add the Socket MCP server to Gemini CLI:
             </p>
           )}
           <CodeBlock
@@ -298,7 +298,7 @@ export const MCP_CLIENTS: McpClient[] = [
             the server:
           </p>
           <CodeBlock
-            value="/mcp auth powabase"
+            value="/mcp auth socket"
             language="bash"
             focusable={false}
             className="block"
@@ -318,9 +318,9 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): AntigravityMcpConfig => {
       return {
         mcpServers: {
-          powabase: {
-            serverUrl: config.mcpServers.powabase.url,
-            ...getHeaders(config.mcpServers.powabase),
+          socket: {
+            serverUrl: config.mcpServers.socket.url,
+            ...getHeaders(config.mcpServers.socket),
           },
         },
       }
@@ -329,7 +329,7 @@ export const MCP_CLIENTS: McpClient[] = [
       <div className="space-y-2">
         <p className="text-xs text-foreground-light">
           After saving the config, restart Antigravity. It will prompt you to complete the OAuth
-          flow to authenticate with Powabase.
+          flow to authenticate with Socket.
         </p>
         <p className="text-xs text-foreground-light">
           To edit the config from within Antigravity, click the <strong>···</strong> menu at the top
@@ -356,13 +356,13 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): WindsurfMcpConfig => {
       return {
         mcpServers: {
-          powabase: {
+          socket: {
             command: 'npx',
             args: [
               '-y',
               'mcp-remote',
-              config.mcpServers.powabase.url,
-              ...Object.entries(config.mcpServers.powabase.headers ?? {}).flatMap(
+              config.mcpServers.socket.url,
+              ...Object.entries(config.mcpServers.socket.headers ?? {}).flatMap(
                 ([name, value]) => ['--header', `${name}: ${value}`]
               ),
             ],
@@ -392,27 +392,27 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): GooseMcpConfig => {
       return {
         extensions: {
-          powabase: {
+          socket: {
             available_tools: [],
             bundled: null,
             description:
-              'Connect your Powabase projects to AI assistants. Manage tables, query data, deploy Edge Functions, and interact with your Powabase backend directly from your MCP client.',
+              'Connect your Socket projects to AI assistants. Manage tables, query data, deploy Edge Functions, and interact with your Socket backend directly from your MCP client.',
             enabled: true,
             env_keys: [],
             envs: {},
-            headers: config.mcpServers.powabase.headers ?? {},
-            name: 'Powabase',
+            headers: config.mcpServers.socket.headers ?? {},
+            name: 'Socket',
             timeout: 300,
             type: 'streamable_http',
-            uri: config.mcpServers.powabase.url,
+            uri: config.mcpServers.socket.url,
           },
         },
       }
     },
     generateDeepLink: (config) => {
-      const name = 'powabase'
+      const name = 'socket'
       const mcpUrl = getMcpUrl(config)
-      return `goose://extension?type=streamable_http&url=${encodeURIComponent(mcpUrl)}&id=powabase&name=${name}&description=${encodeURIComponent('Connect your Powabase projects to AI assistants. Manage tables, query data, deploy Edge Functions, and interact with your Powabase backend directly from your MCP client.')}`
+      return `goose://extension?type=streamable_http&url=${encodeURIComponent(mcpUrl)}&id=socket&name=${name}&description=${encodeURIComponent('Connect your Socket projects to AI assistants. Manage tables, query data, deploy Edge Functions, and interact with your Socket backend directly from your MCP client.')}`
     },
     primaryInstructions: (config, onCopy) => {
       const mcpUrl = getMcpUrl(config)
@@ -420,7 +420,7 @@ export const MCP_CLIENTS: McpClient[] = [
       return (
         <div className="space-y-2">
           <p className="text-xs text-foreground-light">
-            Start a Goose session with the Powabase extension:
+            Start a Goose session with the Socket extension:
           </p>
           <CodeBlock
             value={command}
@@ -460,20 +460,20 @@ export const MCP_CLIENTS: McpClient[] = [
     transformConfig: (config): FactoryMcpConfig => {
       return {
         mcpServers: {
-          powabase: {
+          socket: {
             type: 'http',
-            url: config.mcpServers.powabase.url,
-            ...getHeaders(config.mcpServers.powabase),
+            url: config.mcpServers.socket.url,
+            ...getHeaders(config.mcpServers.socket),
           },
         },
       }
     },
     primaryInstructions: (config, onCopy, options) => {
       const mcpUrl = getMcpUrl(config)
-      const command = `droid mcp add powabase "${mcpUrl}" --type http${getHeaderFlags('--header', options?.isPlatform)}`
+      const command = `droid mcp add socket "${mcpUrl}" --type http${getHeaderFlags('--header', options?.isPlatform)}`
       return (
         <div className="space-y-2">
-          <p className="text-xs text-foreground-light">Add Powabase MCP server to Factory:</p>
+          <p className="text-xs text-foreground-light">Add Socket MCP server to Factory:</p>
           <CodeBlock
             value={command}
             language="bash"
@@ -506,10 +506,10 @@ export const MCP_CLIENTS: McpClient[] = [
       return {
         $schema: 'https://opencode.ai/config.json',
         mcp: {
-          powabase: {
+          socket: {
             type: 'remote',
             url: mcpUrl,
-            ...getHeaders(config.mcpServers.powabase),
+            ...getHeaders(config.mcpServers.socket),
             enabled: true,
           },
         },
@@ -521,7 +521,7 @@ export const MCP_CLIENTS: McpClient[] = [
           After adding the configuration, run the following command to authenticate:
         </p>
         <CodeBlock
-          value="opencode mcp auth powabase"
+          value="opencode mcp auth socket"
           language="bash"
           focusable={false}
           className="block"
@@ -548,7 +548,7 @@ export const MCP_CLIENTS: McpClient[] = [
     },
     deepLinkDescription: (
       <>
-        Install the Powabase{' '}
+        Install the Socket{' '}
         <a
           href="https://kiro.dev/docs/powers/"
           target="_blank"
@@ -557,7 +557,7 @@ export const MCP_CLIENTS: McpClient[] = [
         >
           power
         </a>{' '}
-        for Kiro. This bundles the Powabase MCP server and steering files for best practices.
+        for Kiro. This bundles the Socket MCP server and steering files for best practices.
       </>
     ),
   },

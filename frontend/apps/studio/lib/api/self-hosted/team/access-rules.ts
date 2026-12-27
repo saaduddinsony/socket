@@ -148,6 +148,7 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/api/rest', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/run-lints', 'R', 'D'],
   ['project', '/api/platform/projects/[ref]/infra-monitoring', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/daily-stats', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics/[...]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/content', 'R', 'D'],
@@ -175,6 +176,8 @@ export const RULES: readonly Rule[] = [
 
   // --- A project's database -------------------------------------------------------------
   ['project', '/api/platform/database/[ref]/observability-stats', 'R', 'A'],
+  // Whoever runs SQL can stop queries with it too
+  ['project', '/api/platform/database/[ref]/stop-session', 'D', 'D'],
   ['project', '/api/platform/database/[ref]/pooling', 'R', 'A'],
   ['project', '/api/platform/database/[ref]/pooling/certificate', 'D', 'A'],
   ['project', '/api/platform/database/[ref]/export', 'D', 'A'],
@@ -196,6 +199,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/auth/[ref]/sso-providers/[x]', 'D', 'A'],
   ['project', '/api/platform/auth/[ref]/templates/[x]', 'R', 'A'],
   ['project', '/api/platform/auth/[ref]/version', 'R', 'A'],
+  // Holds email addresses and IP addresses, as the list of users does
+  ['project', '/api/platform/auth/[ref]/audit-log', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/users', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/users/[...]', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/invite', 'D', 'D'],

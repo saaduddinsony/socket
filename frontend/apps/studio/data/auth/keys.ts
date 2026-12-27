@@ -27,6 +27,10 @@ export const authKeys = {
 
   usersIndexStatuses: (projectRef: string | undefined) =>
     ['projects', projectRef, 'users-index-statuses'] as const,
+  auditLog: (
+    projectRef: string | undefined,
+    filter: { action: string; hideRefreshes: boolean; search: string }
+  ) => ['projects', projectRef, 'auth-audit-log', filter] as const,
   indexWorkerStatus: (projectRef: string | undefined) =>
     ['projects', projectRef, 'index-worker-status'] as const,
   authConfig: (projectRef: string | undefined) => ['projects', projectRef, 'auth-config'] as const,
