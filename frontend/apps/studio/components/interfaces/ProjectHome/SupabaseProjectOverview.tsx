@@ -36,10 +36,15 @@ import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
 import { EMPTY_ARR } from '@/lib/void'
 
-const RegionalWorldMap = dynamic(
-  () => import('./RegionalWorldMap').then((m) => m.RegionalWorldMap),
-  { ssr: false }
-)
+// The globe and the world map it draws are only fetched when the globe view is opened.
+const ServerGlobe = dynamic(() => import('./ServerGlobe').then((m) => m.ServerGlobe), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full w-full items-center justify-center">
+      <Skeleton className="h-44 w-44 rounded-full" />
+    </div>
+  ),
+})
 
 const InfrastructureDiagramCanvas = dynamic(
   () => import('./InfrastructureDiagramCanvas').then((m) => m.InfrastructureDiagramCanvas),
@@ -74,6 +79,12 @@ interface ServerResourcesResponse {
     hostname: string
     platform: string
     arch: string
+    /** The operator's own name for where the server is, or "This server" when unset. */
+    region?: string
+    regionCode?: string
+    /** [longitude, latitude], or null until the operator sets it. */
+    coordinates?: [number, number] | null
+    locationConfigured?: boolean
   }
 }
 
@@ -84,6 +95,7 @@ export function SupabaseProjectOverview() {
   const { data: organization } = useSelectedOrganizationQuery()
 
   const [canvasMode, setCanvasMode] = useState<'node' | 'map'>('node')
+  const [globeOpened, setGlobeOpened] = useState(false)
   const { activeSidebar } = useSidebarManagerSnapshot()
   const isSidebarOpen = Boolean(activeSidebar)
 
@@ -337,33 +349,39 @@ export function SupabaseProjectOverview() {
               >
                 {/* Top Right Canvas Mode Toggle Controls */}
                 <div className="absolute top-3.5 right-3.5 z-20">
-                  <div className="inline-flex items-center bg-surface-100/90 backdrop-blur-md rounded-lg border border-default p-1 shadow-sm gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setCanvasMode('node')}
-                      title="Show infrastructure as a diagram"
-                      aria-label="Show infrastructure as a diagram"
-                      className={`h-7.5 min-w-[34px] px-2.5 rounded-md flex items-center justify-center transition-all duration-150 ${
-                        canvasMode === 'node'
-                          ? 'bg-surface-200 text-foreground shadow-xs'
-                          : 'text-foreground-lighter hover:text-foreground hover:bg-surface-200/50'
-                      }`}
-                    >
-                      <Network size={15} className={canvasMode === 'node' ? 'text-foreground' : 'text-foreground-lighter'} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCanvasMode('map')}
-                      title="Show infrastructure on the map"
-                      aria-label="Show infrastructure on the map"
-                      className={`h-7.5 min-w-[34px] px-2.5 rounded-md flex items-center justify-center transition-all duration-150 ${
-                        canvasMode === 'map'
-                          ? 'bg-surface-200 text-foreground shadow-xs'
-                          : 'text-foreground-lighter hover:text-foreground hover:bg-surface-200/50'
-                      }`}
-                    >
-                      <Globe2 size={15} className={canvasMode === 'map' ? 'text-foreground' : 'text-foreground-lighter'} />
-                    </button>
+                  <div
+                    role="group"
+                    aria-label="How to show the servers"
+                    className="inline-flex items-center gap-1 rounded-full border border-default bg-surface-100/90 p-1 shadow-sm backdrop-blur-md"
+                  >
+                    {(
+                      [
+                        { mode: 'node', label: 'Show servers as a diagram', Icon: Network },
+                        { mode: 'map', label: 'Show servers on the globe', Icon: Globe2 },
+                      ] as const
+                    ).map(({ mode, label, Icon }) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          setCanvasMode(mode)
+                          if (mode === 'map') setGlobeOpened(true)
+                        }}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={canvasMode === mode}
+                        // The selected button is the inverse of the page in both themes, and its
+                        // icon takes the colour of the text, so it can never match its own background.
+                        className={cn(
+                          'flex h-7.5 min-w-[34px] items-center justify-center rounded-full px-2.5 transition-colors duration-150',
+                          canvasMode === mode
+                            ? 'bg-foreground text-background shadow-xs'
+                            : 'text-foreground-light hover:bg-surface-200 hover:text-foreground'
+                        )}
+                      >
+                        <Icon size={15} />
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -377,6 +395,8 @@ export function SupabaseProjectOverview() {
                         ? 'opacity-100 pointer-events-auto z-10'
                         : 'opacity-0 pointer-events-none z-0'
                     )}
+                    aria-hidden={canvasMode !== 'node'}
+                    inert={canvasMode !== 'node'}
                   >
                     <InfrastructureDiagramCanvas
                       projectRef={projectRef ?? 'default'}
@@ -385,7 +405,7 @@ export function SupabaseProjectOverview() {
                     />
                   </div>
 
-                  {/* Globe / Map View */}
+                  {/* Globe View: only the servers that exist, placed where their operator says they are */}
                   <div
                     className={cn(
                       'absolute inset-0 w-full h-full transition-opacity duration-200',
@@ -393,16 +413,25 @@ export function SupabaseProjectOverview() {
                         ? 'opacity-100 pointer-events-auto z-10'
                         : 'opacity-0 pointer-events-none z-0'
                     )}
+                    aria-hidden={canvasMode !== 'map'}
+                    inert={canvasMode !== 'map'}
                   >
-                    <RegionalWorldMap
-                      coordinates={serverResources?.host?.coordinates ?? undefined}
-                      label={
-                        serverResources?.host?.region
-                          ? `${serverResources.host.region} · Dedicated Host`
-                          : 'This server'
-                      }
-                      regionCode={serverResources?.host?.regionCode || 'self-hosted'}
-                    />
+                    {globeOpened && (
+                      <ServerGlobe
+                        active={canvasMode === 'map'}
+                        servers={[
+                          {
+                            id: 'primary',
+                            name: serverResources?.host?.locationConfigured
+                              ? serverResources.host.region ?? ''
+                              : serverResources?.host?.coordinates
+                                ? 'This server'
+                                : '',
+                            coordinates: serverResources?.host?.coordinates ?? null,
+                          },
+                        ]}
+                      />
+                    )}
                   </div>
                 </div>
 
