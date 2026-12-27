@@ -12,6 +12,7 @@ import crypto from 'node:crypto'
 import { ensureMetadataSchema } from './metadata'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { recordIsGenuine, signRecord, timeField } from './server-keys'
 
 // Socket's own tables live in the default database, whatever project a request is about
 function executeQuery<T = unknown>(options: QueryOptions) {
@@ -100,6 +101,24 @@ export class InvalidAccessTokenRequestError extends Error {}
 
 const PROJECT_REF = /^[a-z0-9][a-z0-9_-]{0,62}$/
 
+type SignedToken = {
+  token_hash: string
+  scope?: string | null
+  project_refs?: string[] | null
+  permissions?: string[] | null
+  expires_at?: string | null
+}
+
+/** Everything that decides what a token may do. A row that says something else is no token. */
+const signedFields = (row: SignedToken) => [
+  row.token_hash,
+  row.scope ?? null,
+  row.project_refs ?? null,
+  row.permissions ?? null,
+  timeField(row.expires_at),
+]
+export const signAccessToken = (row: SignedToken) => signRecord('access-token', signedFields(row))
+
 /** Checks what the create form sent and returns what is stored. */
 export function normalizeAccessTokenRequest(input: {
   name?: unknown
@@ -183,8 +202,8 @@ export async function createAccessToken(
   const { data, error } = await executeQuery<AccessTokenRow>({
     query: `
       INSERT INTO _socket_metadata.personal_access_tokens
-        (name, token_alias, token_hash, scope, expires_at, project_refs, permissions)
-      VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[])
+        (name, token_alias, token_hash, scope, expires_at, project_refs, permissions, signature)
+      VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8)
       RETURNING id, name, token_alias, created_at, expires_at, scope, project_refs, permissions
     `,
     parameters: [
@@ -197,6 +216,13 @@ export async function createAccessToken(
       expiresAt,
       projectRefs,
       permissions,
+      signAccessToken({
+        token_hash: hash,
+        scope: 'limited',
+        project_refs: projectRefs,
+        permissions,
+        expires_at: expiresAt,
+      }),
     ],
   })
 
@@ -230,18 +256,21 @@ export async function verifyAccessToken(
   if (!token || !looksLikeAccessToken(token)) return null
   await ensureMetadataSchema()
 
-  const { data, error } = await executeQuery<AccessTokenRow>({
+  const { data, error } = await executeQuery<
+    AccessTokenRow & { token_hash: string; signature: string | null }
+  >({
     query: `
       UPDATE _socket_metadata.personal_access_tokens
       SET last_used_at = NOW()
       WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > NOW())
-      RETURNING id, name, scope, project_refs, permissions
+      RETURNING id, name, scope, project_refs, permissions, expires_at, token_hash, signature
     `,
     parameters: [hashAccessToken(token)],
   })
   if (error || !data || data.length === 0) return null
 
   const row = data[0]
+  if (!recordIsGenuine(row.signature, 'access-token', signedFields(row))) return null
   if (!row.permissions) {
     // From before permissions existed. Those tokens were only ever accepted with scope 'all'.
     if ((row.scope ?? 'all') !== 'all') return null

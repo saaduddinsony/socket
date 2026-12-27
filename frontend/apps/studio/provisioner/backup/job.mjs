@@ -514,6 +514,9 @@ async function readSecrets(ref) {
     serviceKey: env.SOCKET_SECRET_SERVICE || null,
     vaultKey: await readFile(path.join(DB_CONFIG, VAULT_KEY), 'utf8').catch(() => null),
     authConfig: {},
+    // What Socket's own records in the default database are sealed with
+    serverKeys:
+      ref === 'default' ? ((await readJson(path.join(BACKUPS, 'server-keys.json')))?.keys ?? null) : null,
   }
   // Auth settings saved in the dashboard: sign-in providers, mail texts and the like
   const folder = ref === 'default' ? AUTH_CONFIG : path.join(AUTH_CONFIG, 'projects', ref)
@@ -1340,6 +1343,7 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
         jwtSecret: differs ? secrets.jwtSecret : null,
         anonKey: differs ? secrets.anonKey : null,
         serviceKey: differs ? secrets.serviceKey : null,
+        serverKeys: secrets.serverKeys ?? null,
       }
     }
     await writeJson(path.join(dir, 'restore.json'), record)
