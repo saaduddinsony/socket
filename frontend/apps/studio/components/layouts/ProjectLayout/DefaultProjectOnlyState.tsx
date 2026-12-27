@@ -9,7 +9,6 @@ import { Button } from 'ui'
  */
 const DEFAULT_PROJECT_ONLY: [prefix: string, feature: string, service?: string][] = [
   ['/project/[ref]/database/mysql-connectors', 'Foreign tables from MySQL'],
-  ['/project/[ref]/observability', 'Observability'],
   ['/project/[ref]/branches', 'Branches'],
   ['/project/[ref]/merge', 'Branches'],
   ['/project/[ref]/realtime', 'Realtime', 'realtime'],

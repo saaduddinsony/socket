@@ -4,7 +4,7 @@ import { defaultProjectOnlyFeature, heldBackPage, pageService } from './DefaultP
 
 describe('defaultProjectOnlyFeature', () => {
   it('names the feature of a page that only covers the default project', () => {
-    expect(defaultProjectOnlyFeature('/project/[ref]/observability/database')).toBe('Observability')
+    expect(defaultProjectOnlyFeature('/project/[ref]/compute')).toBe('Compute')
     expect(defaultProjectOnlyFeature('/project/[ref]/settings/knowledge-retrieval')).toBe(
       'Knowledge base settings'
     )
@@ -52,9 +52,10 @@ describe('heldBackPage', () => {
 
   it('keeps the pages that no switch covers on the default project', () => {
     const all = { realtime: true, images: true, ai: true }
-    expect(heldBackPage('/project/[ref]/observability/database', all)).toEqual({
-      feature: 'Observability',
-    })
+    expect(heldBackPage('/project/[ref]/compute', all)).toEqual({ feature: 'Compute' })
+    // Reports are measured for every project
+    expect(heldBackPage('/project/[ref]/observability/database', all)).toBeUndefined()
+    expect(heldBackPage('/project/[ref]/observability/database', {})).toBeUndefined()
     expect(heldBackPage('/project/[ref]/branches', all)).toEqual({ feature: 'Branches' })
     expect(pageService('/project/[ref]/branches')).toBeUndefined()
   })

@@ -1014,6 +1014,14 @@ export function statusFromHelper(current: string, helper: HelperStatus): string 
   return current === 'COMING_UP' || current === 'RESTORING' ? current : 'UNKNOWN'
 }
 
+/** The stacks of the projects that run right now, for whatever measures each of them. */
+export async function listRunningStacks(): Promise<ProjectStack[]> {
+  const projects = await listStackProjects()
+  return projects
+    .filter((project) => !project.removed_at && project.status === 'ACTIVE_HEALTHY')
+    .map((project) => stackOfProject(project))
+}
+
 async function listStackProjects(): Promise<SocketProject[]> {
   const { data } = await executeQuery<SocketProject>({
     query: `SELECT ${PROJECT_COLUMNS} FROM _socket_metadata.projects WHERE stack_kind = 'stack'`,

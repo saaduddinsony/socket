@@ -1,5 +1,5 @@
 import { runBackupIfDue } from './backups'
-import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
+import { listRunningStacks, runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
 
@@ -24,7 +24,10 @@ export function startScheduler() {
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
     )
-    recordSample().catch((error) => console.error('Could not record metrics:', error))
+    listRunningStacks()
+      .catch(() => [])
+      .then((stacks) => recordSample(stacks))
+      .catch((error) => console.error('Could not record metrics:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )

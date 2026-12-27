@@ -105,6 +105,12 @@ export function currentStack(): ProjectStack {
   return storage.getStore() ?? defaultStack()
 }
 
+/** The ref of the project this request is about when it has its own stack, otherwise nothing. */
+export function ownStackRef(): string | undefined {
+  const stack = currentStack()
+  return stack.kind === 'stack' ? stack.ref : undefined
+}
+
 export function runWithProjectStack<T>(stack: ProjectStack, fn: () => T): T {
   return storage.run(stack, fn)
 }

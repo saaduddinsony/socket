@@ -9,7 +9,7 @@ import {
   type MetricRange,
   type Metrics,
 } from './metrics.types'
-import { runWithDefaultStack } from './project-stack'
+import { runWithDefaultStack, runWithProjectStack, type ProjectStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 
 // These numbers and files are about the default database, also on another project's pages
@@ -61,6 +61,11 @@ export type MetricSample = {
     maxConnections: number
   }
   api?: Partial<Record<ApiService, ApiCounters>>
+  /**
+   * The same two parts for every running project with its own stack, by project ref.
+   * The parts above it are about the server and the default project.
+   */
+  projects?: Record<string, Pick<MetricSample, 'database' | 'api'>>
 }
 
 export type StoredSample = { at: number; sample: MetricSample }
@@ -130,9 +135,23 @@ function toApiService(kongService: string): ApiService | undefined {
   return undefined
 }
 
-/** Reads the text that Kong's prometheus plugin serves. */
-export function parseKongMetrics(text: string): NonNullable<MetricSample['api']> {
-  const services: NonNullable<MetricSample['api']> = {}
+type ApiSample = NonNullable<MetricSample['api']>
+
+/** The routes of a project with its own stack are named `p-<ref>-<route>`, such as `p-<ref>-rest`. */
+const PROJECT_SERVICE = /^p-([a-z0-9]+)-(.+)$/
+
+/** Reads the text that Kong's prometheus plugin serves: the default project's requests. */
+export function parseKongMetrics(text: string): ApiSample {
+  return parseAllKongMetrics(text).api
+}
+
+/** The same text, split into the default project's requests and those of every other project. */
+export function parseAllKongMetrics(text: string): {
+  api: ApiSample
+  projects: Record<string, ApiSample>
+} {
+  const api: ApiSample = {}
+  const projects: Record<string, ApiSample> = {}
 
   for (const line of text.split('\n')) {
     const match = /^kong_(http_status|latency_sum|latency_count|bandwidth)\{(.*)\} (\S+)$/.exec(
@@ -143,9 +162,14 @@ export function parseKongMetrics(text: string): NonNullable<MetricSample['api']>
     const labels = Object.fromEntries(
       [...labelText.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, value])
     )
-    const service = toApiService(labels.service ?? '')
+    const ofProject = PROJECT_SERVICE.exec(labels.service ?? '')
+    const route = ofProject ? ofProject[2] : (labels.service ?? '')
+    const service = toApiService(
+      ofProject ? (route === 'ai' || route.startsWith('ai-') ? 'project-api-' : `${route}-`) : route
+    )
     const value = Number(rawValue)
     if (!service || !Number.isFinite(value)) continue
+    const services = ofProject ? (projects[ofProject[1]] ??= {}) : api
 
     const counters = (services[service] ??= {
       requests: 0,
@@ -164,14 +188,14 @@ export function parseKongMetrics(text: string): NonNullable<MetricSample['api']>
     } else if (metric === 'bandwidth') {
       if (labels.type === 'ingress') counters.bytesIn += value
       if (labels.type === 'egress') counters.bytesOut += value
-    } else if (labels.type === 'request' && labels.service !== 'realtime-v1-ws') {
+    } else if (labels.type === 'request' && route !== 'realtime-v1-ws' && route !== 'realtime-ws') {
       // A WebSocket "request" lasts as long as somebody is connected, that is no response time
       if (metric === 'latency_sum') counters.latencyMsSum += value
       if (metric === 'latency_count') counters.latencyCount += value
     }
   }
 
-  return services
+  return { api, projects }
 }
 
 async function measureDiskIo() {
@@ -191,8 +215,12 @@ async function measureDisk() {
   }
 }
 
-async function measureDatabase() {
-  const { data, error } = await executeQuery<{
+async function measureDatabase(stack?: ProjectStack) {
+  const run = <T>(options: QueryOptions) =>
+    stack
+      ? runWithProjectStack(stack, () => executeProjectQuery<T>(options))
+      : executeQuery<T>(options)
+  const { data, error } = await run<{
     size: string
     wal: string
     connections: number
@@ -219,28 +247,49 @@ async function measureApi() {
   if (!url) return undefined
   const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
   if (!response.ok) throw new Error(`Kong answered ${response.status}`)
-  return parseKongMetrics(await response.text())
+  return parseAllKongMetrics(await response.text())
 }
 
-export async function takeSample(): Promise<MetricSample> {
+/**
+ * `stacks` are the running projects with their own stack. Each gets its own database numbers
+ * and its own request counts in the sample.
+ */
+export async function takeSample(stacks: ProjectStack[] = []): Promise<MetricSample> {
   const optional = <T>(promise: Promise<T>) => promise.catch(() => undefined)
 
-  const [cpu, memory, disk, diskIo, database, api] = await Promise.all([
+  const [cpu, memory, disk, diskIo, database, kong, ...databases] = await Promise.all([
     optional(readFile('/proc/stat', 'utf8').then(parseCpu)),
     optional(readFile('/proc/meminfo', 'utf8').then(parseMemory)),
     optional(measureDisk()),
     optional(measureDiskIo()),
     optional(measureDatabase()),
     optional(measureApi()),
+    ...stacks.map((stack) => optional(measureDatabase(stack))),
   ])
-  return { cpu, memory, disk, diskIo, database, api }
+  const sample: MetricSample = { cpu, memory, disk, diskIo, database, api: kong?.api }
+  if (stacks.length) {
+    sample.projects = Object.fromEntries(
+      stacks.map((stack, i) => [
+        stack.ref,
+        // A project nobody has called yet has no counters in Kong: that is 0 requests, not unknown
+        { database: databases[i], api: kong ? (kong.projects[stack.ref] ?? {}) : undefined },
+      ])
+    )
+  }
+  return sample
+}
+
+/** A sample as one project sees it: the server's numbers with its own database and requests. */
+export function sampleOfProject(sample: MetricSample, ref: string): MetricSample {
+  const { projects, ...server } = sample
+  return { ...server, database: projects?.[ref]?.database, api: projects?.[ref]?.api }
 }
 
 let isTableReady = false
 
 /** Called every minute by the scheduler. */
-export async function recordSample() {
-  const sample = await takeSample()
+export async function recordSample(stacks: ProjectStack[] = []) {
+  const sample = await takeSample(stacks)
 
   if (!isTableReady) {
     const { error } = await executeQuery({
@@ -361,7 +410,8 @@ export function toMetrics(samples: StoredSample[], from: number, to: number): Me
   }
 }
 
-export async function getMetrics(range: MetricRange): Promise<Metrics> {
+/** `projectRef` is given for a project with its own stack, and left out for the default project. */
+export async function getMetrics(range: MetricRange, projectRef?: string): Promise<Metrics> {
   const { hours, bucketSeconds } = METRIC_RANGES[range]
   const to = Date.now()
   const from = to - hours * 60 * 60 * 1000
@@ -396,7 +446,10 @@ export async function getMetrics(range: MetricRange): Promise<Metrics> {
   })
   if (error) throw error
   return toMetrics(
-    data!.map((row) => ({ at: Number(row.at), sample: row.sample })),
+    data!.map((row) => ({
+      at: Number(row.at),
+      sample: projectRef ? sampleOfProject(row.sample, projectRef) : row.sample,
+    })),
     from,
     to
   )

@@ -131,7 +131,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Automatic backups**: Studio runs `pg_dump -Fc` every `SOCKET_BACKUP_INTERVAL_HOURS` (default 24), keeps backups for `SOCKET_BACKUP_RETENTION_DAYS` (default 7) in the `default_db-backups` volume, and skips a backup that would leave less than 1 GB free. `restore-backup.sh` restores one. Page: `database/backups/scheduled.tsx`.
 - **Export, import and migration** (`lib/api/self-hosted/pg-tools.ts`, `mysql-migration.ts`): complete `pg_dump` exports; imports of `.sql`, `.sql.gz` and `pg_dump -Fc` files of any size in one transaction through `psql` in restricted mode; Supabase/Powabase migration of the whole `public` schema; MySQL/MariaDB migration with type conversion, keys, indexes and row level security turned on.
 - **Auth settings** (`lib/api/self-hosted/auth-config.ts`): Studio writes them to the `default_auth-config` volume, which GoTrue reloads within seconds. Email templates are served to GoTrue by Studio. Pages for SMTP, email templates and sessions.
-- **Real telemetry** (`lib/api/self-hosted/metrics.ts`, `scheduler.ts`): CPU, memory, disk, connections and Kong's request counters are sampled once a minute into `_socket_metadata.metric_samples`. The Observability pages for Overview, Database, Data API, Auth, Storage, Realtime, API Gateway and Database Connections read from it. The charts are `components/interfaces/Observability/ServerMetrics/`. The Edge Functions page states that Socket does not run Edge Functions yet.
+- **Real telemetry** (`lib/api/self-hosted/metrics.ts`, `scheduler.ts`): CPU, memory, disk, connections and Kong's request counters are sampled once a minute into `_socket_metadata.metric_samples`. The Observability pages for Overview, Database, Data API, Auth, Storage, Realtime, API Gateway and Database Connections read from it. The charts are `components/interfaces/Observability/ServerMetrics/`. The Edge Functions page states that Socket does not run Edge Functions yet. Each sample also holds, under `projects.<ref>`, the database numbers and the request counters (Kong services named `p-<ref>-*`) of every running project with its own stack, so the same pages show a project its own database and requests next to the server's CPU, memory and disk.
 - **Security**: Studio checks the dashboard login itself (`proxy.ts`), compute workers need a token issued by Studio, the PHP storage gateway verifies signatures, and the MCP server accepts the service role key or a personal access token.
 - **Installation**: works without Dokploy (`SOCKET_PROXY_NETWORK`) and without an `OPENAI_API_KEY`.
 
@@ -147,7 +147,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
   - **Image resizing** is `socket-<ref>-imgproxy` (about 20 MB, capped at 256 MB) with the project's files mounted read-only. The project's storage container is created again from its own settings with the resizer's address; its image and volume stay.
   - **AI** is `socket-<ref>-ai-redis`, `-ai-api` and `-ai-worker` (about 1 GB together) on the project's database, with a queue and an encryption key of its own (`_socket_metadata.projects.service_secrets`, made once and kept). Routes: `/projects/<ref>/api/...`, service key only, except webhooks and health. Model provider keys set in `.env` are the server's and reach every project's AI service.
   - Pages of a service that is switched off say so and link to the switches (`ServiceOffState` in `DefaultProjectOnlyState.tsx`). The capabilities document follows the switches.
-- **Not per project yet**: observability, branches and MySQL foreign tables. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
+- **Not per project yet**: branches and MySQL foreign tables. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 
 ### The Socket Contract (December 2026)
@@ -304,7 +304,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Done: scheduled `pg_dump` backups on a local persistent volume. Still open: uploading each backup to a remote S3 Gateway, so that losing the server does not lose the backups too.
 
 ### Phase 3 — Multi-Tenancy & Branching Automation
-- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, backups, Realtime and observability per project, a domain per project, and a limit on the number of projects per server.
+- Done in December 2026: every new project has its own stack (database, Auth, Data API, storage, keys). Still to do: a "Move to its own stack" action for projects of the old kind, a domain per project, and a limit on the number of projects per server.
 - Automate dynamic Kong/Traefik routing for branch custom domains (`updateSocketBranchDomain`) and per-project isolated PostgREST endpoints without manual restarts.
 - Add schema diff and dry-run SQL merge/promote workflows from sandbox branches into `public` (`main`).
 
