@@ -288,10 +288,30 @@ graphql_answers() {
 graphql_answers "in a new project"
 echo "GraphQL answers an app"
 
+step "SQL runs as the owner of the project, not as a superuser"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh "$ref" "socket-$internal-db"
+SOCKET_JAR=$jar tests/stack/owner-sql.sh default default-db
+
 step "A scheduled job in the project's database, to be in the backup"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 3 * * *', 'select 1');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
+
+step "Socket's own key comes back when its row in the database is lost"
+records() { docker exec default-db psql -X -U supabase_admin -d postgres -qtAc "$1"; }
+keys=$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")
+[ -n "$keys" ] || fail "there is no key in the database"
+records "delete from _socket_metadata.server_keys"
+docker restart default-studio >/dev/null
+for attempt in $(seq 60); do
+  [ "$(records "select string_agg(id, ',' order by id) from _socket_metadata.server_keys")" = "$keys" ] && break
+  [ "$attempt" -lt 60 ] || fail "the key was not written again"
+  sleep 2
+done
+# The project's keys are sealed with it
+opened=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+[ "$opened" = "$key" ] || fail "the project's key could not be opened with it"
+echo "the key is back, and the project's own keys open with it"
 
 step "Back up the project"
 # A project runs one backup job at a time, and its first scheduled backup may be under way
@@ -336,6 +356,8 @@ body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" 
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 graphql_answers "after the restore"
+tests_kept() { SOCKET_JAR=$jar tests/stack/owner-sql.sh "$@" kept; }
+tests_kept "$ref" "socket-$internal-db"
 echo "row, table list and user are as they were at the backup; the stored file is still there"
 
 step "Restore the same backup from the dashboard, then undo it"
@@ -379,6 +401,7 @@ wait_for_job restore
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
 graphql_answers "after the restore from the dashboard"
+tests_kept "$ref" "socket-$internal-db"
 answer=$(studio GET "/api/platform/database/$ref/backups")
 [ "$(body_of "$answer" | json "d['socket']['restore']['canUndo']")" = True ] || fail "no way back after the restore: $(body_of "$answer")"
 answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
@@ -438,6 +461,7 @@ for attempt in $(seq 12); do
   sleep 5
 done
 echo "default project restored; the new project is still listed"
+tests_kept default default-db
 
 step "Restore the default project from the dashboard, then undo it"
 default_sql() { docker exec default-db psql -U supabase_admin -d postgres -qtAc "$1"; }

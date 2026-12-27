@@ -159,8 +159,8 @@ export function stackConnectionString(user: string, stack: ProjectStack = curren
 }
 
 /**
- * Headers for a request to the shared database tools service. For a project with its own
- * stack they name that project's database; without them the service uses the default one.
+ * Headers for a request to the shared database tools service. They name the project's database
+ * and the role to work as.
  */
 export function constructPgMetaHeaders(
   headers: { [prop: string]: any },
@@ -168,7 +168,6 @@ export function constructPgMetaHeaders(
   user: string
 ) {
   const stack = currentStack()
-  if (stack.kind === 'default') return constructHeaders(headers)
   return constructHeaders({
     ...headers,
     'x-connection-encrypted': encrypt(stackConnectionString(user, stack)),
