@@ -40,6 +40,9 @@ export type CapabilityFacts = {
   storageUp: boolean
   /** The project's functions service answers through the gateway */
   functionsUp: boolean
+  /** False for a project whose Storage was started by an older release */
+  vectorBuckets: boolean
+  analyticsBuckets: boolean
 }
 
 const yes = (note?: string): Feature => ({ status: 'native', ...(note ? { note } : {}) })
@@ -60,6 +63,8 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
   const on = (service: string) => facts.services?.[service] === true
   const switchedOff = (label: string) => `${label} is switched off for this project`
   const realtime = facts.ownStack && !on('realtime') ? no(switchedOff('Realtime')) : yes()
+  const storageOlder =
+    'The storage service of this project is from an older release, or did not answer'
 
   return {
     contract: CONTRACT_VERSION,
@@ -100,6 +105,8 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
           ? no(switchedOff('Image resizing'))
           : when(facts.storageUp, 'The storage service did not answer'),
       'storage.resumable_uploads': when(facts.storageUp, 'The storage service did not answer'),
+      'storage.vector_buckets': when(facts.vectorBuckets, storageOlder),
+      'storage.analytics_buckets': when(facts.analyticsBuckets, storageOlder),
       'realtime.broadcast': realtime,
       'realtime.presence': realtime,
       'realtime.postgres_changes': realtime,

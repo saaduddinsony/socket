@@ -343,3 +343,103 @@ describe('storage: images', () => {
     expect(data.size).toBeGreaterThan(0)
   })
 })
+
+describe('storage: vector buckets', () => {
+  const bucket = 'conf-vectors'
+  const cleanUp = async () => {
+    await admin.storage.vectors.from(bucket).deleteIndex('docs')
+    await admin.storage.vectors.deleteBucket(bucket)
+  }
+  beforeAll(cleanUp)
+  afterAll(cleanUp)
+
+  test('vectors go in, and the closest ones come back first', async (context) => {
+    await requires(context, 'storage.vector_buckets')
+    expect((await admin.storage.vectors.createBucket(bucket)).error).toBeNull()
+    const created = await admin.storage.vectors.from(bucket).createIndex({
+      indexName: 'docs',
+      dataType: 'float32',
+      dimension: 3,
+      distanceMetric: 'cosine',
+    })
+    expect(created.error).toBeNull()
+
+    const index = admin.storage.vectors.from(bucket).index('docs')
+    const put = await index.putVectors({
+      vectors: [
+        { key: 'far', data: { float32: [0, 1, 0] }, metadata: { kind: 'b' } },
+        { key: 'near', data: { float32: [1, 0, 0] }, metadata: { kind: 'a' } },
+      ],
+    })
+    expect(put.error).toBeNull()
+
+    const search = { queryVector: { float32: [0.9, 0.1, 0] }, topK: 2 }
+    const all = await index.queryVectors({ ...search, returnDistance: true, returnMetadata: true })
+    expect(all.error).toBeNull()
+    expect(all.data.vectors.map((vector) => vector.key)).toEqual(['near', 'far'])
+    expect(all.data.vectors[0].metadata).toEqual({ kind: 'a' })
+    expect(all.data.vectors[0].distance).toBeLessThan(all.data.vectors[1].distance)
+
+    const some = await index.queryVectors({ ...search, filter: { kind: 'b' } })
+    expect(some.data.vectors.map((vector) => vector.key)).toEqual(['far'])
+  })
+
+  test('the public key cannot see them', async (context) => {
+    await requires(context, 'storage.vector_buckets')
+    const { data, error } = await anon.storage.vectors.listBuckets()
+    expect(data).toBeNull()
+    expect(error).not.toBeNull()
+  })
+})
+
+describe('storage: analytics buckets', () => {
+  const bucket = 'conf-lake'
+  const catalog = () => admin.storage.analytics.from(bucket)
+  const table = { namespace: ['app'], name: 'events' }
+  const cleanUp = async () => {
+    await catalog().dropTable(table, { purge: true })
+    await catalog().dropNamespace({ namespace: ['app'] })
+    await admin.storage.analytics.deleteBucket(bucket)
+  }
+  beforeAll(cleanUp)
+  afterAll(cleanUp)
+
+  test('a table keeps its columns', async (context) => {
+    await requires(context, 'storage.analytics_buckets')
+    expect((await admin.storage.analytics.createBucket(bucket)).error).toBeNull()
+    expect((await catalog().createNamespace({ namespace: ['app'] })).error).toBeNull()
+    const created = await catalog().createTable(
+      { namespace: ['app'] },
+      {
+        name: 'events',
+        schema: {
+          'type': 'struct',
+          'schema-id': 0,
+          'fields': [
+            { id: 1, name: 'id', type: 'long', required: true },
+            { id: 2, name: 'name', type: 'string', required: false },
+          ],
+        },
+      }
+    )
+    expect(created.error).toBeNull()
+
+    const loaded = await catalog().loadTable(table)
+    expect(loaded.error).toBeNull()
+    const metadata = loaded.data.metadata ?? loaded.data
+    const fields = metadata.schemas[0].fields
+    expect(fields.map((field) => [field.name, field.type])).toEqual([
+      ['id', 'long'],
+      ['name', 'string'],
+    ])
+    const list = await catalog().listTables({ namespace: ['app'] })
+    expect(list.data).toEqual([table])
+  })
+
+  test('the public key cannot see them', async (context) => {
+    await requires(context, 'storage.analytics_buckets')
+    const { data, error } = await anon.storage.analytics.listBuckets()
+    expect(data).toBeNull()
+    expect(error).not.toBeNull()
+  })
+})

@@ -223,6 +223,17 @@ for _ in $(seq 60); do
   if docker exec "$DB" pg_isready -q -h localhost; then break; fi
   sleep 1
 done
+# A backup from before vector and analytics buckets lacks what Storage needs for them.
+# The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs).
+for statement in \
+  'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' \
+  'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' \
+  'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin'; do
+  docker exec "$DB" psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d "$database" \
+    -c "set client_min_messages = warning; $statement" </dev/null ||
+    echo "Storage may miss a kind of bucket: $statement failed." >&2
+done
 start_services
 # Socket seals its own records in this database again. It does that when it sees this file.
 if [ -z "$project" ]; then

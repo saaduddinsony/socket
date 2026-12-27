@@ -55,6 +55,7 @@ import {
   projectNames,
   projectVolumes,
   PROJECT_ROLES,
+  STORAGE_PREPARE_SQL,
 } from './spec.mjs'
 
 const PORT = Number(process.env.PROVISIONER_PORT || 3002)
@@ -179,6 +180,15 @@ async function removeContainers(ref) {
   }
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
+  }
+}
+
+/** Storage starts without these too, so a statement that fails is logged and passed over. */
+async function prepareForStorage(container) {
+  const psql = ['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-c']
+  for (const sql of STORAGE_PREPARE_SQL) {
+    const { exitCode, output } = await execIn(container, [...psql, sql])
+    if (exitCode !== 0) console.error(`${container}: ${sql}: ${output.trim().slice(-300)}`)
   }
 }
 
@@ -355,6 +365,8 @@ async function updateStack(input) {
       for (const step of plan) {
         job.step = `Updating ${step.role}`
         changed.push(step)
+        // A project from an older release lacks what this Storage needs in its database
+        if (step.role === 'storage') await prepareForStorage(projectNames(ref).db)
         await replaceContainer(step.name, step.body, step.role === 'db' ? 240 : 120)
       }
     } catch (error) {
@@ -407,6 +419,7 @@ async function createProject(input) {
       await docker('POST', `/containers/create?name=${name}`, body)
       await docker('POST', `/containers/${name}/start`)
       await waitHealthy(name, role === 'db' ? 240 : 120)
+      if (role === 'db') await prepareForStorage(name)
     }
     // The services the project was created with
     if (Object.values(normalizeServices(input.services)).some(Boolean)) {

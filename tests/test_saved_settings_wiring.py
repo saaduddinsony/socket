@@ -41,9 +41,10 @@ def test_storage_reads_its_saved_settings_on_every_start():
     assert mount["volume"]["nocopy"] is True
     script = _script("storage")
     assert ". /etc/socket-config/storage.env" in script
-    # The image's own start, with the image's own command
+    # The image's own start, with the image's own command, after the catalog of analytics buckets
     assert script.rstrip().endswith('exec docker-entrypoint.sh "$@"')
-    assert storage["command"] == ["node", "dist/start/server.js"]
+    assert storage["command"][0] == "node"
+    assert storage["command"][-1] == "dist/start/server.js"
 
 
 def test_the_start_script_runs_with_and_without_a_saved_file(tmp_path):

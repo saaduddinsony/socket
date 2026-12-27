@@ -30,6 +30,8 @@ export const INTERNAL_SCHEMAS = [
   'pgmq',
   'realtime',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'supabase_functions',
   'supabase_migrations',
   'vault',

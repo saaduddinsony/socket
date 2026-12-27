@@ -71,7 +71,8 @@
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
 | `auth` | `supabase/gotrue:v2.200.0` | GoTrue authentication, JWT, OAuth, MFA, passkeys, company SSO, OAuth server |
 | `rest` | `postgrest/postgrest:v14.1` | Auto-generated REST API directly over PostgreSQL |
-| `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs |
+| `storage` | `supabase/storage-api:v1.112.8` | File, vector and analytics buckets, with the Iceberg catalog loaded into its process |
+| `storage-prepare`, `storage-catalog` | the `db` and Studio images | Two one-shot services: they make the schemas for vector and analytics buckets, and copy the catalog file into a volume |
 | `imgproxy` | `darthsim/imgproxy:v3.30.1` | Dynamic image resizing and WebP conversion |
 | `meta` | `supabase/postgres-meta:v0.95.1` | Schema introspection and Table Editor backplane |
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
@@ -80,6 +81,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing).
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_logs-data` (log lines; deleted by age, not part of a backup).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_storage-catalog` (a copy of one program file, written again at each start).
 
 ### The 20 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 | `functions` | `supabase/edge-runtime:v1.84.1` | Server functions: runs the TypeScript people write in the dashboard. Holds no data. `functions-init` (Studio image, runs once and exits) copies the runtime scripts to it |
@@ -345,6 +347,16 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - **Update and going back**: v2.200.0 adds 13 database changes to the `auth` schema (new tables, one new enum value), all additive. v2.184.0 runs on the changed schema, so going back is the image switch the updater already does, with no restore of the `auth` schema and no lost sign-ups. Tested both ways on a database with users, sessions, refresh tokens, two-step factors, passkeys, custom providers and SSO providers.
 - **Third-party auth** (Clerk, Firebase, Auth0, Amazon Cognito, WorkOS, any OpenID Connect issuer): a project accepts another provider's sign-in tokens on its data API. The provider is added by its issuer address under Sign In / Providers; Studio reads its public keys and keeps them in the project's own database (`_socket_auth.third_party_issuers`, created on first use, not part of `_socket_metadata`). `_socket_auth.apply()` hands PostgREST the project's secret plus those keys through `pgrst.jwt_secret` on the `authenticator` role, and `_socket_auth.check_request()` runs before every request: a token signed with the project's own secret passes untouched, any other token must name a listed issuer and is then always treated as `authenticated`, whatever role it asks for. Keys are read again every hour by the Studio scheduler, which also repairs the role setting after a restore (it is not in a `pg_dump`). Code: `lib/api/self-hosted/third-party-auth.ts` and `.sql.ts`. Storage and Realtime do not accept these tokens yet. A change of the project's JWT secret must be followed by `select _socket_auth.apply()`.
 - **Limits**: a project with its own stack keeps the Auth version it was created with, so the new options only work there for projects created after this update. The dashboard asks each project's Auth for its version (`/api/platform/auth/[ref]/version`, `NewerAuthGate`) and shows a notice instead of passkeys, company SSO, custom providers and the OAuth server on an older one. A project's Auth gets its own issuer and outside addresses in `provisioner/spec.mjs`. Moving existing project stacks to newer service versions is a separate step in the provisioner. SSO was tested up to the redirect to the identity provider and with a mock provider for OIDC, not with Okta or Entra.
+
+### Vector Buckets and Analytics Buckets
+- **Vector buckets** are Storage's own (pgvector). They are kept in the project's own Postgres, schema `storage_vectors`, so database backups and restores include them. At most 4000 dimensions a vector, 100 buckets, 100 tables a bucket.
+- **Analytics buckets** are Apache Iceberg tables. Storage has the public routes and the S3 address, but no catalog, so Socket brings one: `frontend/apps/studio/provisioner/iceberg-catalog.mjs`, plain Node, loaded into the Storage process with `node --import`. It listens on `127.0.0.1` inside the Storage container only, on a random port, and asks for a token made at each start, so neither other containers nor a project's SQL can reach it. Pointers to the tables are in schema `storage_catalog`; the files are in the Storage volume under `warehouse--table-s3/`, outside database backups.
+- **How the file gets there**: the updater of installed servers accepts a fixed list of files, so the catalog ships in the Studio image and the one-shot service `storage-catalog` copies it into the volume `default_storage-catalog`. A release therefore bumps the version on that service too, and in `SOCKET_CATALOG_RELEASE` on `storage`, which makes Compose start Storage again (`tests/test_storage_buckets_wiring.py`).
+- **If the catalog cannot load** (no file, no schema, `STORAGE_BACKEND` is not `file`), Storage starts as usual with analytics buckets off.
+- **Three lists that must match**: `STORAGE_PREPARE_SQL` in `spec.mjs` (projects with their own stack), the command of `storage-prepare` (default project), and `restore-backup.sh` (a backup from before this).
+- **Deleting**: the dashboard deletes the tables of a bucket before the bucket. A client that deletes a bucket with tables in it leaves their files; the catalog clears those an hour later at the earliest.
+- **Projects created before this release** keep the Storage container they have. Their pages say that this kind of bucket is missing. They need `STORAGE_PREPARE_SQL`, the volume and a new Storage container.
+- Dashboard: `components/interfaces/Storage/{VectorBuckets,AnalyticsBuckets}`, server side `lib/api/self-hosted/special-buckets.ts`.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.

@@ -4,8 +4,6 @@ import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { ConfirmationModal } from 'ui-patterns/Dialogs/ConfirmationModal'
 
-import { useS3VectorsWrapperInstance } from './useS3VectorsWrapperInstance'
-import { useFDWDropForeignTableMutation } from '@/data/fdw/fdw-drop-foreign-table-mutation'
 import { useVectorBucketIndexDeleteMutation } from '@/data/storage/vector-bucket-index-delete-mutation'
 import { useVectorBucketsIndexesQuery } from '@/data/storage/vector-buckets-indexes-query'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
@@ -26,35 +24,14 @@ export const DeleteVectorTableModal = () => {
   const allIndexes = data?.indexes ?? []
   const table = allIndexes.find((index) => index.indexName === selectedTableIdToDelete)
 
-  const { data: wrapperInstance } = useS3VectorsWrapperInstance({ bucketId })
-  const foreignTable = wrapperInstance?.tables?.find((x) => x.name === table?.indexName)
-
-  const { mutateAsync: deleteForeignTable } = useFDWDropForeignTableMutation({
-    onError: () => {},
-  })
-
   const {
     mutate: deleteIndex,
     isPending: isDeleting,
     isSuccess: isSuccessDelete,
   } = useVectorBucketIndexDeleteMutation({
     onSuccess: (_, vars) => {
-      try {
-        if (!!foreignTable) {
-          deleteForeignTable({
-            projectRef: project?.ref,
-            connectionString: project?.connectionString,
-            schemaName: foreignTable.schema,
-            tableName: foreignTable.name,
-          })
-        }
-        toast.success(`Table "${vars.indexName}" deleted successfully`)
-        setSelectedTableIdToDelete(null)
-      } catch (error: any) {
-        toast.success(
-          `Table "${vars.indexName}" deleted successfully, but its corresponding foreign table failed to clean up: ${error.message}`
-        )
-      }
+      toast.success(`Deleted table “${vars.indexName}”`)
+      setSelectedTableIdToDelete(null)
     },
   })
 
@@ -87,12 +64,15 @@ export const DeleteVectorTableModal = () => {
       visible={!!table}
       loading={isDeleting}
       variant="destructive"
-      title={`Confirm to delete table "${table?.indexName}"`}
+      title={`Delete table “${table?.indexName}”`}
+      confirmLabel="Delete table"
+      confirmLabelLoading="Deleting table"
       onConfirm={onConfirmDelete}
       onCancel={() => setSelectedTableIdToDelete(null)}
     >
-      {/* [Joshen] Can probably beef up more details here - what are potential side effects of deleting a table */}
-      <p className="text-sm">This action cannot be undone.</p>
+      <p className="text-sm">
+        The table and every vector in it will be deleted. This action cannot be undone.
+      </p>
     </ConfirmationModal>
   )
 }

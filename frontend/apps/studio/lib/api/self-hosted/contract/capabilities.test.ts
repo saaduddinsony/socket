@@ -11,6 +11,8 @@ const facts: CapabilityFacts = {
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
   functionsUp: true,
+  vectorBuckets: true,
+  analyticsBuckets: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>

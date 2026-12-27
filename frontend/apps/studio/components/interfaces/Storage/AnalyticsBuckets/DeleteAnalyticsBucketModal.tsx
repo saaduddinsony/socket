@@ -1,10 +1,8 @@
 import { useParams } from 'common'
 import { toast } from 'sonner'
 
-import { useAnalyticsBucketDeleteCleanUp } from './AnalyticsBucketDetails/useAnalyticsBucketAssociatedEntities'
 import { TextConfirmModal } from '@/components/ui/TextConfirmModalWrapper'
 import { useAnalyticsBucketDeleteMutation } from '@/data/storage/analytics-bucket-delete-mutation'
-import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 
 export interface DeleteAnalyticsBucketModalProps {
   visible: boolean
@@ -20,28 +18,23 @@ export const DeleteAnalyticsBucketModal = ({
   onSuccess,
 }: DeleteAnalyticsBucketModalProps) => {
   const { ref: projectRef } = useParams()
-  const { data: project } = useSelectedProjectQuery()
 
-  const { mutateAsync: deleteAnalyticsBucketCleanUp, isPending: isCleaningUpAnalyticsBucket } =
-    useAnalyticsBucketDeleteCleanUp({ projectRef, bucketId })
-
-  const { mutate: deleteAnalyticsBucket, isPending: isDeletingAnalyticsBucket } =
-    useAnalyticsBucketDeleteMutation({
-      onSuccess: async () => {
-        if (project?.connectionString) await deleteAnalyticsBucketCleanUp()
-        toast.success(`Successfully deleted analytics bucket ${bucketId}`)
+  // The server deletes the tables in the bucket first
+  const { mutate: deleteAnalyticsBucket, isPending: isDeleting } = useAnalyticsBucketDeleteMutation(
+    {
+      onSuccess: () => {
+        toast.success(`Deleted bucket “${bucketId}”`)
         onClose()
         onSuccess?.()
       },
-    })
+    }
+  )
 
-  const onConfirmDelete = async () => {
+  const onConfirmDelete = () => {
     if (!projectRef) return console.error('Project ref is required')
     if (!bucketId) return console.error('No bucket is selected')
     deleteAnalyticsBucket({ projectRef, id: bucketId })
   }
-
-  const isDeleting = isDeletingAnalyticsBucket || isCleaningUpAnalyticsBucket
 
   return (
     <TextConfirmModal
@@ -57,12 +50,12 @@ export const DeleteAnalyticsBucketModal = ({
       onConfirm={onConfirmDelete}
       alert={{
         title: 'You cannot recover this bucket once deleted',
-        description: 'This action cannot be undone',
+        description: 'Database backups do not include the files of analytics tables',
       }}
     >
       <p className="text-sm">
         Your bucket <span className="font-bold text-foreground">{bucketId}</span> and all of its
-        contents will be permanently deleted.
+        tables will be permanently deleted.
       </p>
     </TextConfirmModal>
   )
