@@ -73,6 +73,16 @@ describe('a web server that ignores .htaccess', () => {
   })
   after(() => host.stop())
 
+  test('first visitors who come at once share one data folder', async () => {
+    for (let round = 0; round < 15; round++) {
+      for (const folder of host.data()) rmSync(folder, { recursive: true })
+      rmSync(join(host.top, 'system', 'data-folder.php'), { force: true })
+      const answers = await Promise.all(Array.from({ length: 8 }, (_, n) => (n % 2 ? open : careful)('/install')))
+      assert.deepEqual(answers.map(({ status }) => status), Array(8).fill(200))
+      assert.equal(host.data().length, 1)
+    }
+  })
+
   test('the set-up refuses there, and says what to do', async () => {
     const page = await open('/install')
     assert.equal(page.status, 200, page.text)
