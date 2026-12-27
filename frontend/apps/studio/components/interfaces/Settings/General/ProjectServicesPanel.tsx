@@ -124,6 +124,12 @@ export const ProjectServicesPanel = () => {
                         ? `${memoryText(service.memoryMb)} for this project while it is on`
                         : `Not available: this server's compose file has no ${service.missing.join(', ')} service`}
                     </p>
+                    {service.heldBack === 'low_memory' && !service.enabled && (
+                      <p className="text-xs text-warning">
+                        Left off when Socket was updated, because this server was short of free
+                        memory. Switch it on here when there is room.
+                      </p>
+                    )}
                   </div>
                   {ownStack && (
                     <div className="flex shrink-0 items-center gap-2">

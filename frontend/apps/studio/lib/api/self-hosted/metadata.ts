@@ -1,5 +1,7 @@
 import crypto from 'crypto'
+import { readFileSync } from 'fs'
 import fs from 'fs/promises'
+import os from 'os'
 import path from 'path'
 
 import {
@@ -180,6 +182,7 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services JSONB;
     ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS service_secrets JSONB;
+    ALTER TABLE _socket_metadata.projects ADD COLUMN IF NOT EXISTS services_note JSONB;
 
     INSERT INTO _socket_metadata.organizations (id, name, slug, billing_email, plan_id)
     VALUES (1, 'Socket Organization', 'default-org-slug', 'admin@socket.dev', 'enterprise')
@@ -1105,6 +1108,8 @@ export type OfferedService = {
 
 export type ProjectServiceState = OfferedService & {
   enabled: boolean
+  /** Why Socket left this service off by itself, when it did. Gone once a person sets the switch. */
+  heldBack?: 'low_memory'
   /** 'running', 'starting', 'stopped', 'unhealthy' or 'off', as the helper sees it */
   state: string
 }
@@ -1177,13 +1182,61 @@ function helperInput(project: SocketProject, services: Record<string, boolean>) 
   }
 }
 
-async function saveServiceSwitches(ref: string, services: Record<string, boolean>) {
+async function saveServiceSwitches(
+  ref: string,
+  services: Record<string, boolean>,
+  notes: Record<string, string> = {}
+) {
   const { error } = await executeQuery({
-    query: `UPDATE _socket_metadata.projects SET services = $2::jsonb WHERE ref = $1`,
-    parameters: [ref, JSON.stringify(services)],
+    query: `UPDATE _socket_metadata.projects SET services = $2::jsonb, services_note = $3::jsonb WHERE ref = $1`,
+    parameters: [ref, JSON.stringify(services), JSON.stringify(notes)],
   })
   if (error) throw new Error(error.message || 'The switches could not be saved')
   stackCache.delete(ref)
+}
+
+async function readServiceNotes(ref: string): Promise<Record<string, string>> {
+  const { data } = await executeQuery<{ services_note: Record<string, string> | null }>({
+    query: `SELECT services_note FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  return data?.[0]?.services_note ?? {}
+}
+
+/** Memory the server must keep free after Socket switches a service on by itself. */
+export const ADOPT_ROOM_MB = 512
+
+/** Memory the server can still hand out, in MB. */
+export function serverFreeMemoryMb(): number {
+  try {
+    const line = readFileSync('/proc/meminfo', 'utf8')
+      .split('\n')
+      .find((item) => item.startsWith('MemAvailable:'))
+    const kb = line ? parseInt(line.split(':')[1], 10) : NaN
+    if (Number.isFinite(kb)) return Math.floor(kb / 1024)
+  } catch {
+    // not Linux, or /proc is hidden
+  }
+  return Math.floor(os.freemem() / (1024 * 1024))
+}
+
+/**
+ * Which services a project from before the switches gets by itself. One that takes no memory
+ * (Realtime) always; one that starts a container only while the server keeps clear room.
+ * `freeMb` is what the server has left; the answer says how much this project took of it.
+ */
+export function adoptionPlan(offered: OfferedService[], freeMb: number) {
+  const services: Record<string, boolean> = {}
+  const notes: Record<string, string> = {}
+  let takenMb = 0
+  for (const service of offered) {
+    const light = service.available && service.memoryMb <= LIGHT_SERVICE_MB
+    const fits = service.memoryMb === 0 || freeMb - takenMb - service.memoryMb >= ADOPT_ROOM_MB
+    services[service.name] = light && fits
+    if (light && fits) takenMb += service.memoryMb
+    if (light && !fits) notes[service.name] = 'low_memory'
+  }
+  return { services, notes, takenMb }
 }
 
 const adoptAttempts = new Map<string, number>()
@@ -1191,7 +1244,8 @@ const adoptAttempts = new Map<string, number>()
 /**
  * A project made before the switches existed has none set. It gets the light services, once,
  * while it runs: nothing it has is removed, and its storage restarts once to learn where
- * its image resizer is. After three failed tries it is left alone until Studio restarts.
+ * its image resizer is. A service that starts a container is left off when the server is
+ * short of memory, and the settings page says so. After three failed tries it is left alone until Studio restarts.
  */
 async function adoptServiceSwitches(projects: SocketProject[]) {
   const pending = projects.filter(
@@ -1204,18 +1258,15 @@ async function adoptServiceSwitches(projects: SocketProject[]) {
   if (!pending.length) return
   const offered = await listOfferedServices().catch(() => [])
   if (!offered.length) return
+  let freeMb = serverFreeMemoryMb()
   for (const project of pending) {
     adoptAttempts.set(project.ref, (adoptAttempts.get(project.ref) ?? 0) + 1)
-    const services = Object.fromEntries(
-      offered.map((service) => [
-        service.name,
-        service.available && service.memoryMb <= LIGHT_SERVICE_MB,
-      ])
-    )
+    const { services, notes, takenMb } = adoptionPlan(offered, freeMb)
     try {
       await callProvisioner('POST', `/projects/${project.ref}/services`, helperInput(project, services))
-      await saveServiceSwitches(project.ref, services)
+      await saveServiceSwitches(project.ref, services, notes)
       project.services = services
+      freeMb -= takenMb
     } catch (error) {
       console.error(`Could not switch on the services of project ${project.ref}:`, error)
     }
@@ -1241,12 +1292,16 @@ export async function getSocketProjectServices(ref: string): Promise<ProjectServ
     }
   }
   const helper = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+  const notes = await readServiceNotes(ref)
   return {
     ref,
     ownStack: true,
     services: offered.map((service) => ({
       ...service,
       enabled: project.services?.[service.name] === true,
+      ...(project.services?.[service.name] !== true && notes[service.name] === 'low_memory'
+        ? { heldBack: 'low_memory' as const }
+        : {}),
       state: helper.services?.[service.name]?.state ?? 'off',
     })),
     job: helper.serviceJob ?? null,
@@ -1297,7 +1352,10 @@ export async function setSocketProjectServices(
     ...helperInput(project, services),
     serviceSecrets: await serviceSecretsFor(ref, services),
   })
-  await saveServiceSwitches(ref, services)
+  // A switch a person has set no longer carries Socket's own reason for leaving it off
+  const notes = await readServiceNotes(ref)
+  for (const name of Object.keys(changes)) delete notes[name]
+  await saveServiceSwitches(ref, services, notes)
   // The routes of a service are added now. Until it answers, they answer "not ready".
   await syncGateway(await listStackProjects()).catch(() => {})
   return getSocketProjectServices(ref)

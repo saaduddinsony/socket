@@ -226,3 +226,36 @@ describe('the services of a project', () => {
     expect(rows.project!.services).toBeNull()
   })
 })
+
+describe('what a project from before the switches gets by itself', () => {
+  const offered = [
+    { name: 'realtime', label: 'Realtime', description: '', memoryMb: 0, available: true, missing: [] },
+    { name: 'images', label: 'Image resizing', description: '', memoryMb: 20, available: true, missing: [] },
+    { name: 'ai', label: 'AI', description: '', memoryMb: 1000, available: true, missing: [] },
+  ]
+
+  it('switches the light services on while the server has clear room', async () => {
+    const { adoptionPlan } = await import('./metadata')
+    expect(adoptionPlan(offered, 4000)).toEqual({
+      services: { realtime: true, images: true, ai: false },
+      notes: {},
+      takenMb: 20,
+    })
+  })
+
+  it('leaves a service that needs a container off on a server short of memory, and says why', async () => {
+    const { adoptionPlan, ADOPT_ROOM_MB } = await import('./metadata')
+    expect(adoptionPlan(offered, ADOPT_ROOM_MB + 19)).toEqual({
+      services: { realtime: true, images: false, ai: false },
+      notes: { images: 'low_memory' },
+      takenMb: 0,
+    })
+  })
+
+  it('never switches on a service the server does not have', async () => {
+    const { adoptionPlan } = await import('./metadata')
+    const plan = adoptionPlan([{ ...offered[1], available: false, missing: ['imgproxy'] }], 4000)
+    expect(plan.services).toEqual({ images: false })
+    expect(plan.notes).toEqual({})
+  })
+})
