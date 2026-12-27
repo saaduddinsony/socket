@@ -122,7 +122,7 @@ describe('adding a provider', () => {
         keys: [{ kty: 'RSA', n: 'abc', e: 'AQAB', kid: 'k1', alg: 'RS256', use: 'sig' }],
       }),
     ])
-    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply()')
+    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply($1)')
   })
 
   it('saves the issuer the way the provider writes it', async () => {
@@ -195,7 +195,7 @@ describe('adding a provider', () => {
   it('takes the provider out again when its keys cannot be handed to the data API', async () => {
     const before = executeQuery.getMockImplementation()!
     executeQuery.mockImplementation(async (options: { query: string }) => {
-      if (options.query === 'select _socket_auth.apply()') {
+      if (options.query === 'select _socket_auth.apply($1)') {
         statements.push(options)
         return { error: new Error('no secret') }
       }
@@ -224,7 +224,7 @@ describe('listing and removing providers', () => {
   it('removes a provider and takes its keys away from the data API', async () => {
     rows = [{ id: '0b0e7a4e-5d0c-4f5e-9d67-0a6a1d7c9f10' }]
     await deleteThirdPartyIssuer('0b0e7a4e-5d0c-4f5e-9d67-0a6a1d7c9f10')
-    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply()')
+    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply($1)')
   })
 
   it('refuses an id that is not one, and a provider that is not there', async () => {
@@ -251,14 +251,14 @@ describe('keeping keys current', () => {
     await refreshThirdPartyKeys(NOW)
     const update = statements.find((s) => s.query.startsWith('update'))!
     expect(update.parameters?.[0]).toBe('i1')
-    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply()')
+    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply($1)')
   })
 
   it('leaves fresh keys alone and still checks the data API has them', async () => {
     rows = [issuer(NOW - 5 * 60 * 1000)]
     await refreshThirdPartyKeys(NOW)
     expect(globalThis.fetch).not.toHaveBeenCalled()
-    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply()')
+    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply($1)')
   })
 
   it('keeps the keys from last time when the provider cannot be reached', async () => {
@@ -267,6 +267,6 @@ describe('keeping keys current', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await refreshThirdPartyKeys(NOW)
     expect(statements.some((s) => s.query.startsWith('update'))).toBe(false)
-    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply()')
+    expect(statements.at(-1)!.query).toBe('select _socket_auth.apply($1)')
   })
 })
