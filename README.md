@@ -247,9 +247,9 @@ The [conformance suite](conformance/README.md) checks an install against all of 
 Every project has an MCP server: `https://your-domain/mcp` for the first project and `https://your-domain/projects/<project-id>/mcp` for the others. The dashboard's **Connect** dialog shows the address and the setup for each tool. It needs a key: an access token created under **Account > Access Tokens** (it can be read only and limited to chosen projects), or the project's `SERVICE_ROLE_KEY`.
 
 - **Claude (web or desktop)**: add a custom connector with that URL, choose **API key** as the sign-in method, and send it as `Authorization: Bearer`.
-- **Claude Code**: install the plugin with `/plugin install trysocket --marketplace saaduddinsony/socket`. It asks for the address and an access token and brings skills for working on a Socket project. Without the plugin: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
+- **Claude Code**: install the plugin with `/plugin install trysocket --marketplace saaduddinsony/socket-claude-plugin`. It asks for the address and an access token and brings skills for working on a Socket project. Without the plugin: `claude mcp add --transport http socket "https://your-domain/mcp" --header "Authorization: Bearer <key>"`
 
-The server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write either way. The Claude plugin, with its skills for AI coding tools, is in [`claude-plugin/`](claude-plugin/README.md).
+The server only reads unless the address ends in `?read_only=false`. A read-only access token cannot write either way. The Claude plugin, with its skills for AI coding tools, is in its own repository, [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin).
 
 ## Using the Supabase CLI
 

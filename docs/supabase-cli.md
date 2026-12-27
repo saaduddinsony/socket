@@ -146,7 +146,8 @@ what actually limits the damage.
 
 ## Agent skill
 
-`claude-plugin/skills/socket/SKILL.md` in this repository teaches a coding agent how to
+The `socket` skill in the [socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin) repository
+(`plugin/skills/socket/SKILL.md`) teaches a coding agent how to
 work on a Socket project: connect read only, change the schema through migrations, write
 row level security policies, and keep the service role key out of client code. Two more
 skills sit next to it: a row level security review and connection setup.
@@ -154,10 +155,10 @@ skills sit next to it: a row level security review and connection setup.
 In Claude Code, install them together with the connection as a plugin:
 
 ```text
-/plugin install trysocket --marketplace saaduddinsony/socket
+/plugin install trysocket --marketplace saaduddinsony/socket-claude-plugin
 ```
 
-For another agent, copy the folders under `claude-plugin/skills/` into its skills folder.
+For another agent, copy the folders under `plugin/skills/` of that repository into its skills folder.
 
 
 

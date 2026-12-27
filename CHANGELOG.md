@@ -52,10 +52,11 @@ untested; the pins are validated together.
   `/mcp` unless the address had `?read_only=true`. Now it can only read unless the
   address has `?read_only=false`, and a read-only access token cannot write either way.
   **If an AI tool of yours writes through `/mcp`, add `?read_only=false` to its address.**
-- **Added: a Claude plugin** in `claude-plugin/`: a connection to your own project and
+- **Added: a Claude plugin**, in its own repository
+  ([socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin)): a connection to your own project and
   three skills that tell AI coding tools how to work with a Socket project, review row
   level security and set up the connection. In Claude Code:
-  `/plugin install trysocket --marketplace saaduddinsony/socket`.
+  `/plugin install trysocket --marketplace saaduddinsony/socket-claude-plugin`.
 - **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
   through the gateway landed on a connection Studio was closing.
 
