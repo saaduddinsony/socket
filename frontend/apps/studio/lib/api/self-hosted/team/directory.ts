@@ -227,13 +227,13 @@ async function load(): Promise<Directory> {
   if (error || !data?.[0]) throw error ?? new Error('The list of dashboard members is empty')
   const directory = buildDirectory(data[0].directory)
   const serverLogin = [...directory.users.values()].find((user) => user.isServerLogin)
-  shared.__socketServerLoginTwoStep = serverLogin?.hasTwoStep ?? false
+  shared.__socketServerLoginTwoStep = serverLogin?.hasTwoStep
   return (shared.__socketDirectory = directory)
 }
 
 /**
  * Whether the server's own login had two-step sign-in on when the database was last read by
- * this process, however long ago. Undefined when it was never read. Signing in with that login
+ * this process, however long ago. Undefined when it was never read, or not believed. Signing in with that login
  * while the database is away goes by this.
  */
 export const lastKnownServerLoginTwoStep = (): boolean | undefined =>

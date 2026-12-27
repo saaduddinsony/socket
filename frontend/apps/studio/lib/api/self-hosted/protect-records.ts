@@ -26,6 +26,7 @@ import { executeQuery } from './query'
 import {
   currentDatabaseMark,
   hasServerKey,
+  isRestoredDatabase,
   isSealedRecord,
   markRecordsProtected,
   RECORDS_LEVEL,
@@ -37,6 +38,7 @@ import { S3_KEY_PURPOSE } from './storage-config'
 import { invalidateDirectory } from './team/directory-cache'
 import {
   type AccountRecord,
+  isRestoredServerLogin,
   type MemberRecord,
   type ProjectPlace,
   projectPlaceIsGenuine,
@@ -44,6 +46,7 @@ import {
   signMember,
   signProjectPlace,
 } from './team/records'
+import { SERVER_LOGIN_ID } from './team/roles'
 
 async function run<T = any>(query: string, parameters?: unknown[]): Promise<T[]> {
   const { data, error } = await runWithDefaultStack(() => executeQuery<T>({ query, parameters }))
@@ -154,9 +157,7 @@ async function sealAll() {
     )
   }
 
-  const keys = await run(
-    `SELECT id, project_ref, type, key_sealed FROM _socket_metadata.api_keys`
-  )
+  const keys = await run(`SELECT id, project_ref, type, key_sealed FROM _socket_metadata.api_keys`)
   await change(
     'api_keys',
     'id',
@@ -269,6 +270,29 @@ async function signTeam() {
   invalidateDirectory()
 }
 
+/** Everybody who was signed in with it has to do so again, as after any change of a login. */
+async function bringBackServerLogin() {
+  const rows = await run<AccountRecord & { signature: string }>(
+    `SELECT gotrue_id AS id, email, username, password_hash, totp_secret, totp_enabled_at, signature,
+            (extract(epoch from sessions_valid_from) * 1000)::bigint::text AS sessions_valid_from_ms
+     FROM _socket_metadata.dashboard_users WHERE gotrue_id = $1`,
+    [SERVER_LOGIN_ID]
+  )
+  for (const row of rows.filter(isRestoredServerLogin)) {
+    // Its password is the one in the server's settings, never one in the table
+    const next = { ...row, password_hash: null, sessions_valid_from_ms: Date.now() }
+    await run(
+      `UPDATE _socket_metadata.dashboard_users
+       SET password_hash = NULL, sessions_valid_from = to_timestamp($3::double precision / 1000),
+           signature = $4
+       WHERE gotrue_id = $1 AND signature = $2`,
+      [row.id, row.signature, next.sessions_valid_from_ms, signAccount(next)]
+    )
+    console.log("The server's own login is back as it was on the day of the backup")
+  }
+  invalidateDirectory()
+}
+
 let authSettingsRenamed = false
 
 /** Once per start of Studio, as soon as no update is under way */
@@ -293,13 +317,15 @@ export async function protectRecordsIfDue(): Promise<void> {
     const mark = currentDatabaseMark()
     if (recordsAreProtected()) {
       // Everything older is done. Doing it again would sign what somebody put there since.
-      await signTeam()
+      if (!recordsAreProtected(2)) await signTeam()
+      if (isRestoredDatabase(mark)) await bringBackServerLogin()
       markRecordsProtected(mark)
       return
     }
     await sealAll()
     await signAll()
     await signTeam()
+    await bringBackServerLogin()
     // The old values are still in the table's file until it is written anew
     for (const table of [
       'projects',

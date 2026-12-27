@@ -1042,12 +1042,22 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "no backup after two minutes"
   sleep 2
 done
+# A server login that was changed since the backup must open the dashboard after it all the same
+answer=$(studio PATCH /api/platform/profile '{"first_name":"Stack","last_name":"Check"}')
+[ "$(status_of "$answer")" = 200 ] || fail "the profile answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
+done
+for attempt in $(seq 40); do # up to a minute until Socket has looked through its records
+  studio POST /api/self-hosted/sign-in "$login" >/dev/null || true
+  answer=$(studio GET /api/platform/profile || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 40 ] || fail "the server login does not open the dashboard after the restore: $(body_of "$answer")"
+  sleep 3
 done
 for attempt in $(seq 12); do # the schema service starts a little after the Data API
   answer=$(studio GET "/api/platform/projects/$ref/status" || true)

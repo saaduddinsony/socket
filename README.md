@@ -234,7 +234,8 @@ The server checks the role on every request. Things to know before you hand out 
 
 ```bash
 ./reset-dashboard-login.sh                          # list the logins
-./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login
+./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login, or
+                                                    # the dashboard does not know that login any more
 ./reset-dashboard-login.sh --two-step-off <email>   # ...or of someone else
 ./reset-dashboard-login.sh --sign-out everyone      # end every session
 ```
