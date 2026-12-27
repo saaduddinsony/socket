@@ -69,10 +69,10 @@ const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(200).json(org)
   } catch (error: any) {
     if (error instanceof InvalidOrganizationSlugError) {
-      return res.status(400).json({ error: { message: error.message } })
+      return res.status(400).json({ message: error.message, error: { message: error.message } })
     }
     if (error instanceof OrganizationSlugTakenError) {
-      return res.status(409).json({ error: { message: error.message } })
+      return res.status(409).json({ message: error.message, error: { message: error.message } })
     }
     return res.status(500).json({
       error: { message: error.message || 'Failed to update organization' },
