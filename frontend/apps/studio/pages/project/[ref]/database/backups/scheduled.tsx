@@ -26,10 +26,12 @@ import { ConfirmationModal } from 'ui-patterns/Dialogs/ConfirmationModal'
 
 import { BackupProgress } from '@/components/interfaces/Database/Backups/SelfHosted/BackupProgress'
 import {
+  kindLabel,
   showJob,
   whatIsInside,
 } from '@/components/interfaces/Database/Backups/SelfHosted/Backups.utils'
 import { OffsiteStorage } from '@/components/interfaces/Database/Backups/SelfHosted/OffsiteStorage'
+import { PointInTime } from '@/components/interfaces/Database/Backups/SelfHosted/PointInTime'
 import {
   RestoreHereDialog,
   RestoreToNewProjectDialog,
@@ -76,6 +78,8 @@ const BackupsPage: NextPageWithLayout = () => {
 
   const [restoreHere, setRestoreHere] = useState<BackupFile | null>(null)
   const [restoreNew, setRestoreNew] = useState<BackupFile | null>(null)
+  const [momentHere, setMomentHere] = useState<string | null>(null)
+  const [momentNew, setMomentNew] = useState<string | null>(null)
   const [toDelete, setToDelete] = useState<BackupFile | null>(null)
   const [confirmUndo, setConfirmUndo] = useState(false)
   const [confirmDrop, setConfirmDrop] = useState(false)
@@ -299,14 +303,13 @@ const BackupsPage: NextPageWithLayout = () => {
                         {/* On a phone the other columns move under the date */}
                         <div className="mt-1 flex flex-col gap-1 text-xs text-foreground-light md:hidden">
                           <span>
-                            {backup.kind === 'scheduled' ? 'Scheduled' : 'Manual'} ·{' '}
-                            {whatIsInside(backup)}
+                            {kindLabel(backup.kind)} · {whatIsInside(backup)}
                           </span>
                           <KeptBadges backup={backup} />
                         </div>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
-                        <Badge>{backup.kind === 'scheduled' ? 'Scheduled' : 'Manual'}</Badge>
+                        <Badge>{kindLabel(backup.kind)}</Badge>
                       </TableCell>
                       <TableCell className="hidden whitespace-nowrap md:table-cell">
                         {whatIsInside(backup)}
@@ -366,6 +369,14 @@ const BackupsPage: NextPageWithLayout = () => {
               </Table>
             </Card>
 
+            <PointInTime
+              projectRef={ref!}
+              pitr={data.pitr}
+              isBusy={isRunning}
+              onRestoreHere={setMomentHere}
+              onRestoreNew={setMomentNew}
+            />
+
             <OffsiteStorage projectRef={ref!} offsite={data.offsite} />
 
             <div className="text-sm text-foreground-light">
@@ -387,17 +398,25 @@ const BackupsPage: NextPageWithLayout = () => {
         projectRef={ref!}
         projectName={projectName}
         backup={restoreHere}
+        moment={momentHere}
         undoDays={data?.undoDays ?? 3}
         isDefaultProject={!hasOwnStack}
         hasSafetyCopy={!!restore?.canUndo}
-        onClose={() => setRestoreHere(null)}
+        onClose={() => {
+          setRestoreHere(null)
+          setMomentHere(null)
+        }}
       />
       <RestoreToNewProjectDialog
         projectRef={ref!}
         projectName={projectName}
         backup={restoreNew}
+        moment={momentNew}
         organizationSlug={organization?.slug}
-        onClose={() => setRestoreNew(null)}
+        onClose={() => {
+          setRestoreNew(null)
+          setMomentNew(null)
+        }}
       />
       <ConfirmationModal
         visible={!!toDelete}

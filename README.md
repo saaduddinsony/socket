@@ -151,6 +151,8 @@ Under **Database > Backups** you can:
 
 **Copies off the server.** Backups on the server are lost with the server. On the same page, enter any S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): every backup is then encrypted on the server and copied there. Socket shows the backup key once. Keep it somewhere else, because nobody can read the copies without it. Scheduled copies stay 30 days (`SOCKET_BACKUP_OFFSITE_RETENTION_DAYS`).
 
+**Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G, which is part of the database image), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
+
 **Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
 
 When the dashboard is not reachable, a backup on the server can also be restored from the command line. Without a name it lists the backups:

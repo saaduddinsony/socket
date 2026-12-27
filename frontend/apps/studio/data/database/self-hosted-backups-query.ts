@@ -68,16 +68,25 @@ export const useCreateBackupMutation = (projectRef?: string) =>
 export const useDeleteBackupMutation = (projectRef?: string) =>
   useBackupAction<{ name: string }>(projectRef, (url, { name }) => send(`${url}/${name}`, 'DELETE'))
 
+/** A backup by its name, or the state of a chosen moment (an ISO time). */
+export type RestoreSource = { name: string } | { moment: string }
+
 export const useRestoreBackupMutation = (projectRef?: string) =>
-  useBackupAction<{ name: string }>(projectRef, (url, { name }) =>
-    send(`${url}/restore`, 'POST', { name, target: 'in-place', confirm: projectRef })
+  useBackupAction<RestoreSource>(projectRef, (url, source) =>
+    send(`${url}/restore`, 'POST', { ...source, target: 'in-place', confirm: projectRef })
   )
 
 export const useRestoreToNewProjectMutation = (projectRef?: string) =>
-  useBackupAction<{ name: string; projectName: string; organizationSlug?: string }>(
+  useBackupAction<RestoreSource & { projectName: string; organizationSlug?: string }>(
     projectRef,
     (url, variables) => send(`${url}/restore`, 'POST', { ...variables, target: 'new-project' })
   )
+
+export const useEnablePitrMutation = (projectRef?: string) =>
+  useBackupAction(projectRef, (url) => send(`${url}/pitr`, 'PUT'))
+
+export const useDisablePitrMutation = (projectRef?: string) =>
+  useBackupAction(projectRef, (url) => send(`${url}/pitr`, 'DELETE', { confirm: projectRef }))
 
 export const useUndoRestoreMutation = (projectRef?: string) =>
   useBackupAction(projectRef, (url) => send(`${url}/restore`, 'PUT'))

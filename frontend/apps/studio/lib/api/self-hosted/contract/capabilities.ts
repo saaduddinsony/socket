@@ -107,7 +107,7 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'backups': yes('Database and uploaded files'),
       'backups.restore': yes('In place with undo, or into a new project'),
       'backups.offsite': yes('Encrypted copies on S3-compatible storage'),
-      'backups.point_in_time': no('Going back to any minute is not part of this release'),
+      'backups.point_in_time': yes('Turned on per project'),
     },
   }
 }

@@ -4,9 +4,12 @@ import type { BackupFile, BackupJob } from '@/lib/api/self-hosted/backups'
 import {
   formatSize,
   jobTitle,
+  kindLabel,
+  momentFromInput,
   showJob,
   stepDetail,
   stepPercent,
+  toInputValue,
   whatIsInside,
 } from './Backups.utils'
 
@@ -77,5 +80,27 @@ describe('what the Backups page shows', () => {
     expect(whatIsInside(backup as BackupFile)).toBe('Database, 2.0 KB · 1 file, 15 B')
     expect(whatIsInside({ ...backup, files: null } as BackupFile)).toBe('Database, 2.0 KB')
     expect(whatIsInside({ ...backup, local: false } as BackupFile)).toBe('Database and files')
+  })
+})
+
+describe('choosing a moment', () => {
+  it('reads the field as the person\u2019s own time and gives it its zone', () => {
+    const typed = '2026-03-04T05:06:07'
+    expect(momentFromInput(typed)).toBe(new Date(2026, 2, 4, 5, 6, 7).toISOString())
+    expect(momentFromInput('2026-03-04T05:06')).toBe(new Date(2026, 2, 4, 5, 6).toISOString())
+    // and back, so the field can be filled with the earliest moment
+    expect(toInputValue(momentFromInput(typed)!)).toBe(typed)
+  })
+
+  it('has no moment while the field is empty or half typed', () => {
+    for (const value of ['', '2026-03-04', '2026-03-04T', '2026-13-40T05:06', 'now']) {
+      expect(momentFromInput(value), value).toBeNull()
+    }
+  })
+
+  it('names the copy of a chosen moment in the list', () => {
+    expect(kindLabel('moment')).toBe('Chosen moment')
+    expect(kindLabel('scheduled')).toBe('Scheduled')
+    expect(kindLabel('manual')).toBe('Manual')
   })
 })

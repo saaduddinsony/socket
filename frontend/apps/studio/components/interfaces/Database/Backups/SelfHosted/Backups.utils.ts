@@ -41,6 +41,11 @@ const TITLES: Record<BackupJob['type'], [running: string, done: string, failed: 
   backup: ['Backing up', 'Backup finished', 'The backup failed'],
   restore: ['Restoring', 'Restore finished', 'The restore failed'],
   undo: ['Undoing the restore', 'The restore was undone', 'Undoing the restore failed'],
+  'pitr-on': [
+    'Turning on going back to any minute',
+    'The project can now go back to any minute',
+    'Going back to any minute could not be turned on',
+  ],
 }
 
 export function jobTitle(job: BackupJob) {
@@ -61,4 +66,25 @@ export function whatIsInside(backup: BackupFile) {
   if (!backup.files) return `Database, ${formatSize(backup.sizeBytes)}`
   const files = backup.files.count === 1 ? '1 file' : `${backup.files.count.toLocaleString()} files`
   return `Database, ${formatSize(backup.sizeBytes)} · ${files}, ${formatSize(backup.files.bytes)}`
+}
+
+/** What a `datetime-local` field holds, as a full time with its zone. Null while it is empty or half typed. */
+export function momentFromInput(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+/** A time for a `datetime-local` field: the person's own clock, to the second. */
+export function toInputValue(time: string) {
+  const date = new Date(time)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  )
+}
+
+export function kindLabel(kind: BackupFile['kind']) {
+  return kind === 'scheduled' ? 'Scheduled' : kind === 'moment' ? 'Chosen moment' : 'Manual'
 }

@@ -7,8 +7,10 @@ import {
   BackupUnavailableError,
   createBackup,
   deleteBackup,
+  disablePitr,
   dropSafetyCopy,
   dropSafetyCopyIfDue,
+  enablePitr,
   getBackupPath,
   getBackupStatus,
   getOffsiteStatus,
@@ -19,9 +21,11 @@ import {
   removeProjectBackups,
   resetBackupsForTests,
   restoreBackup,
+  restoreToMoment,
   restoreToNewProject,
   revealBackupKey,
   runBackupIfDue,
+  runPitrTickIfDue,
   saveOffsite,
   toBackupName,
   undoRestore,
@@ -498,5 +502,101 @@ describe('backups of a project with a stack of its own', () => {
 
     await removeProjectBackups('../..')
     expect((await stat(base)).isDirectory()).toBe(true)
+  })
+})
+
+describe('going back to any minute', () => {
+  const on = (over: Record<string, unknown> = {}) =>
+    put('pitr.json', {
+      enabled: true,
+      from: '2026-12-25T00:00:00.000Z',
+      archiveBytes: 5,
+      maxBytes: 100,
+      days: 7,
+      gapAt: null,
+      error: null,
+      checkedAt: now.toISOString(),
+      ...over,
+    })
+
+  it('is off until it was turned on', async () => {
+    const { pitr } = await getBackupStatus()
+    expect(pitr).toMatchObject({ enabled: false, from: null, days: 7 })
+    await expect(restoreToMoment('2026-12-25T10:00:00Z')).rejects.toThrow(
+      /does not save its changes/
+    )
+    expect(jobsStarted()).toEqual([])
+  })
+
+  it('is turned on and off through the worker', async () => {
+    await enablePitr()
+    resetBackupsForTests()
+    await disablePitr()
+    expect(jobsStarted()).toEqual([
+      { type: 'pitr-on', ref: 'default' },
+      { type: 'pitr-off', ref: 'default' },
+    ])
+  })
+
+  it('goes back only to a moment that is covered and has passed', async () => {
+    vi.useFakeTimers({ now, toFake: ['Date'] })
+    await on()
+    await expect(restoreToMoment('2026-12-24T23:59:59Z')).rejects.toThrow(/before the earliest/)
+    await expect(restoreToMoment('2026-12-26T12:00:01Z')).rejects.toThrow(/has not come yet/)
+    await expect(restoreToMoment('yesterday')).rejects.toThrow(/not a point in time/)
+    await expect(restoreToMoment(undefined)).rejects.toThrow(/not a point in time/)
+    expect(jobsStarted()).toEqual([])
+    await restoreToMoment('2026-12-26T11:30:15.700Z')
+    expect(jobsStarted()).toEqual([
+      { type: 'restore', moment: '2026-12-26T11:30:15.000Z', ref: 'default' },
+    ])
+  })
+
+  it('offers no moment while changes were dropped', async () => {
+    vi.useFakeTimers({ now, toFake: ['Date'] })
+    await on({ gapAt: '2026-12-26T10:00:00Z', error: 'The space for saved changes was used up.' })
+    expect((await getBackupStatus()).pitr.from).toBeNull()
+    await expect(restoreToMoment('2026-12-26T11:00:00Z')).rejects.toThrow(/used up/)
+  })
+
+  it('opens a moment in a new project without touching this one', async () => {
+    vi.useFakeTimers({ now, toFake: ['Date'] })
+    await on()
+    await restoreToNewProject({ moment: '2026-12-26T09:00:00Z' }, 'Copy', async () => ({
+      ref: 'abcdefghijklmnopqrst',
+    }))
+    await vi.waitFor(() => expect(jobsStarted()).toHaveLength(1))
+    expect(jobsStarted()[0]).toEqual({
+      type: 'restore',
+      ref: 'abcdefghijklmnopqrst',
+      fromRef: 'default',
+      moment: '2026-12-26T09:00:00.000Z',
+    })
+  })
+
+  it('is looked after every ten minutes, and not while another job runs', async () => {
+    await on({ checkedAt: new Date(now.getTime() - 9 * 60 * 1000).toISOString() })
+    await runPitrTickIfDue(now)
+    expect(jobsStarted()).toEqual([])
+    await on({ checkedAt: new Date(now.getTime() - 11 * 60 * 1000).toISOString() })
+    await put('job.json', {
+      id: 'a',
+      type: 'backup',
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      steps: [],
+    })
+    await runPitrTickIfDue(now)
+    expect(jobsStarted()).toEqual([])
+    await rm(path.join(base, 'job.json'))
+    await runPitrTickIfDue(now)
+    expect(jobsStarted()).toEqual([{ type: 'pitr-tick', ref: 'default' }])
+  })
+
+  it('does not count the copy of a chosen moment as today\u2019s backup', async () => {
+    await put(toBackupName(new Date(now.getTime() - 60 * 1000), 'moment' as never), 'x')
+    await runBackupIfDue(now)
+    expect(jobsStarted()).toEqual([{ type: 'backup', kind: 'scheduled', ref: 'default' }])
   })
 })

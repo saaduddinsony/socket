@@ -12,7 +12,12 @@ import {
   runWithProjectStack,
   stackOfProject,
 } from './project-stack'
-import { dropSafetyCopyIfDue, removeProjectBackups, runBackupIfDue } from './backups'
+import {
+  dropSafetyCopyIfDue,
+  removeProjectBackups,
+  runBackupIfDue,
+  runPitrTickIfDue,
+} from './backups'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'

@@ -58,7 +58,7 @@ describe('the capabilities document', () => {
       expect(status(these, 'backups')).toBe('native')
       expect(status(these, 'backups.restore')).toBe('native')
       expect(status(these, 'backups.offsite')).toBe('native')
-      expect(status(these, 'backups.point_in_time')).toBe('unavailable')
+      expect(status(these, 'backups.point_in_time')).toBe('native')
     }
   })
 

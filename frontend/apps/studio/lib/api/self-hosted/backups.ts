@@ -18,13 +18,15 @@ import { executeQuery } from './query'
 /** The refs Socket gives to projects with a stack of their own. Nothing else names a folder. */
 const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 const HOUR = 60 * 60 * 1000
-const BACKUP_NAME = /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual)\.dump$/
+const BACKUP_NAME =
+  /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual|moment)\.dump$/
 const LAST_ERROR_FILE = 'last-error.json'
 /** A worker that wrote nothing for this long has died. The same rule as provisioner/backup/lib.mjs. */
 const JOB_STALE_AFTER = 90_000
 const KEY_PREFIX = 'sbk1_'
 
-export type BackupKind = 'scheduled' | 'manual'
+/** `moment` is the copy that going back to a minute made of that minute. */
+export type BackupKind = 'scheduled' | 'manual' | 'moment'
 export type BackupFile = {
   name: string
   kind: BackupKind
@@ -54,9 +56,11 @@ export type BackupJobStep = {
 }
 export type BackupJob = {
   id: string
-  type: 'backup' | 'restore' | 'undo'
+  type: 'backup' | 'restore' | 'undo' | 'pitr-on'
   state: 'running' | 'done' | 'failed'
   backup: string | null
+  /** Set on a restore to a chosen minute */
+  moment?: string
   startedAt: string
   finishedAt: string | null
   error: string | null
@@ -83,6 +87,19 @@ export type OffsiteStatus = {
   keyId: string | null
   retentionDays: number
 }
+/** Going back to any minute: every change is saved, within a size limit. */
+export type PitrStatus = {
+  enabled: boolean
+  /** The earliest moment the project can go back to. Null while there is none. */
+  from: string | null
+  archiveBytes: number
+  maxBytes: number
+  days: number
+  /** When the space for saved changes ran out, if it did */
+  gapAt: string | null
+  error: string | null
+  checkedAt: string | null
+}
 export type BackupStatus = {
   enabled: boolean
   running: boolean
@@ -101,6 +118,7 @@ export type BackupStatus = {
     error?: string
   } | null
   offsite: OffsiteStatus
+  pitr: PitrStatus
 }
 
 export class BackupUnavailableError extends Error {}
@@ -132,6 +150,8 @@ const getRetentionDays = () => Math.max(1, getNumber(process.env.SOCKET_BACKUP_R
 const getOffsiteRetentionDays = () =>
   Math.max(1, getNumber(process.env.SOCKET_BACKUP_OFFSITE_RETENTION_DAYS, 30))
 const getUndoDays = () => Math.max(1, getNumber(process.env.SOCKET_RESTORE_UNDO_DAYS, 3))
+const getPitrDays = () => Math.max(1, getNumber(process.env.SOCKET_PITR_DAYS, 7))
+const getPitrMaxGb = () => Math.max(0.1, getNumber(process.env.SOCKET_PITR_MAX_GB, 10))
 
 /** The route handlers and the scheduler are separate bundles, so share through globalThis. */
 const shared = globalThis as unknown as {
@@ -350,6 +370,19 @@ export async function getBackupStatus(): Promise<BackupStatus> {
     }
   }
 
+  const saved =
+    dir && enabled ? await readJson<Partial<PitrStatus>>(path.join(dir, 'pitr.json')) : null
+  const pitr: PitrStatus = {
+    enabled: !!saved?.enabled,
+    from: (saved?.enabled && !saved.gapAt && saved.from) || null,
+    archiveBytes: saved?.archiveBytes ?? 0,
+    maxBytes: saved?.maxBytes ?? getPitrMaxGb() * 1024 ** 3,
+    days: saved?.days ?? getPitrDays(),
+    gapAt: saved?.gapAt ?? null,
+    error: saved?.error ?? null,
+    checkedAt: saved?.checkedAt ?? null,
+  }
+
   return {
     enabled,
     running: running || starting().has(currentRef()),
@@ -362,6 +395,7 @@ export async function getBackupStatus(): Promise<BackupStatus> {
     restore,
     newProject: newProjectRestores().get(currentRef()) ?? null,
     offsite: await getOffsiteStatus(),
+    pitr,
   }
 }
 
@@ -392,6 +426,10 @@ type JobRequest =
   | { type: 'delete'; backup: string }
   | { type: 'restore'; backup: string; source: 'local' | 'offsite'; fromRef?: string; ref?: string }
   | { type: 'undo' }
+  | { type: 'restore'; moment: string }
+  | { type: 'pitr-on' }
+  | { type: 'pitr-off' }
+  | { type: 'pitr-tick' }
   | { type: 'offsite-test' }
   | { type: 'offsite-list' }
 
@@ -450,7 +488,8 @@ export async function runBackupIfDue(now = new Date(), { wait = false } = {}) {
   const { enabled, running, intervalHours, backups } = await getBackupStatus()
   if (!enabled || running || intervalHours === 0) return
 
-  const newest = backups.find((backup) => backup.local)
+  // The copy of a chosen minute is not a backup of today
+  const newest = backups.find((backup) => backup.local && backup.kind !== 'moment')
   if (newest && now.getTime() - new Date(newest.createdAt).getTime() < intervalHours * HOUR) return
 
   await startBackup('scheduled')
@@ -488,6 +527,68 @@ export async function undoRestore() {
     throw new Error('There is no restore to undo: the data from before it is no longer kept.')
   }
   await startJob({ type: 'undo' })
+}
+
+// ---------------------------------------------------------------------------
+// Going back to any minute
+// ---------------------------------------------------------------------------
+
+const PITR_TICK = 10 * 60 * 1000
+
+/** A moment a person chose, checked against what the project can go back to. */
+function assertMoment(value: unknown, status: BackupStatus) {
+  const date = new Date(String(value ?? ''))
+  if (typeof value !== 'string' || Number.isNaN(date.getTime())) {
+    throw new Error('This is not a point in time')
+  }
+  date.setUTCMilliseconds(0)
+  if (!status.pitr.enabled) {
+    throw new Error('This project does not save its changes, so it cannot go back to a minute.')
+  }
+  if (!status.pitr.from) {
+    throw new Error(status.pitr.error || 'There is no minute to go back to yet.')
+  }
+  if (date.getTime() < new Date(status.pitr.from).getTime()) {
+    throw new Error('That minute is before the earliest one this project can go back to.')
+  }
+  if (date.getTime() > Date.now()) throw new Error('This point in time has not come yet')
+  return date.toISOString()
+}
+
+/**
+ * Starts saving every change of this project. The database restarts once, which takes its
+ * API offline for some seconds, and a first full copy is made.
+ */
+export async function enablePitr() {
+  assertAvailable(await getBackupStatus())
+  await startJob({ type: 'pitr-on' })
+}
+
+/** Stops saving changes and removes what was saved. Backups are not touched. */
+export async function disablePitr() {
+  assertAvailable(await getBackupStatus())
+  await startJob({ type: 'pitr-off' })
+  const end = await waitForWorker(currentRef(), 300)
+  if (end.exitCode !== 0) throw new Error(end.error || 'Saving changes could not be turned off')
+}
+
+/**
+ * Puts this project back to how it was at a chosen moment. The moment is rebuilt as a
+ * backup first, then restored like one: the current data is kept and the step can be undone.
+ */
+export async function restoreToMoment(moment: unknown) {
+  const status = await getBackupStatus()
+  assertAvailable(status)
+  await startJob({ type: 'restore', moment: assertMoment(moment, status) })
+}
+
+/** Called by the scheduler: looks after the saved changes of this project every ten minutes. */
+export async function runPitrTickIfDue(now = new Date(), { wait = false } = {}) {
+  const { enabled, running, pitr } = await getBackupStatus()
+  if (!enabled || running || !pitr.enabled) return
+  if (pitr.checkedAt && now.getTime() - new Date(pitr.checkedAt).getTime() < PITR_TICK) return
+  await startJob({ type: 'pitr-tick' })
+  if (wait) await waitForWorker(currentRef(), 6 * 60 * 60)
 }
 
 /** Removes the data kept from before the last restore. After this the restore cannot be undone. */
@@ -532,14 +633,16 @@ export async function getOtherServerKeys() {
  * how far it is. `createProject` makes the project and resolves when its services answer.
  */
 export async function restoreToNewProject(
-  name: string,
+  what: string | { moment: unknown },
   projectName: string,
   createProject: (name: string) => Promise<{ ref: string }>
 ) {
   const status = await getBackupStatus()
   if (!status.enabled) assertAvailable(status)
-  const backup = status.backups.find((item) => item.name === name)
-  if (!backup) throw new Error('Backup not found')
+  const moment = typeof what === 'string' ? null : assertMoment(what.moment, status)
+  const backup =
+    typeof what === 'string' ? status.backups.find((item) => item.name === what) : undefined
+  if (!moment && !backup) throw new Error('Backup not found')
   const fromRef = currentRef()
   const current = newProjectRestores().get(fromRef)
   if (current && current.state !== 'failed') {
@@ -566,8 +669,9 @@ export async function restoreToNewProject(
         type: 'restore',
         ref: project.ref,
         fromRef,
-        backup: name,
-        source: backup.local ? 'local' : 'offsite',
+        ...(moment
+          ? { moment }
+          : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
       })
       const end = await waitForWorker(project.ref, 6 * 60 * 60)
       if (end.exitCode !== 0)

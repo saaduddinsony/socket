@@ -135,7 +135,20 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from t
 echo "300 KB uploaded and read back unchanged"
 
 step "Back up the project"
-answer=$(studio POST "/api/platform/database/$ref/backups")
+# A project runs one backup job at a time, and its first scheduled backup may be under way
+wait_until_idle() {
+  local attempt
+  for attempt in $(seq 60); do
+    [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "d['socket']['running']")" = False ] && return 0
+    sleep 3
+  done
+  fail "a backup job of the project did not finish in 3 minutes"
+}
+for attempt in $(seq 5); do
+  wait_until_idle
+  answer=$(studio POST "/api/platform/database/$ref/backups")
+  [ "$(status_of "$answer")" = 409 ] || break
+done
 [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
 for attempt in $(seq 30); do
   backup=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
@@ -166,7 +179,7 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during th
 echo "row, table list and user are as they were at the backup; the stored file is still there"
 
 step "Restore the same backup from the dashboard, then undo it"
-wait_for_job() { # restore or undo
+wait_for_job() { # restore, undo or pitr-on
   local attempt state
   for attempt in $(seq 100); do
     state=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" |
@@ -188,8 +201,14 @@ notes_body() {
 }
 answer=$(sql "update public.notes set body = 'after the backup'")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
-answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
+# Storage was restarted by the restore above and may need a moment
+for attempt in $(seq 20); do
+  answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
+  case "$(status_of "$answer")" in 502 | 503) sleep 3 ;; *) break ;; esac
+done
 [ "$(status_of "$answer")" = 200 ] || fail "deleting the file answered $(status_of "$answer"): $(body_of "$answer")"
+# The backup above may still be copying off the server
+wait_until_idle
 answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"wrong\"}")
 [ "$(status_of "$answer")" = 400 ] || fail "a restore without the right confirmation answered $(status_of "$answer")"
 answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"$backup\",\"confirm\":\"$ref\"}")
@@ -205,6 +224,31 @@ answer=$(studio PUT "/api/platform/database/$ref/backups/restore" '{}')
 wait_for_job undo
 [ "$(notes_body)" = "after the backup" ] || fail "the undo did not bring back the data from before the restore"
 echo "restored with the deleted file back, then undone"
+
+step "Go back to a chosen second"
+answer=$(studio PUT "/api/platform/database/$ref/backups/pitr")
+[ "$(status_of "$answer")" = 202 ] || fail "turning on going back to a minute answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job pitr-on
+from=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "d['socket']['pitr']['from'] or ''")
+[ -n "$from" ] || fail "no moment to go back to after turning it on"
+[ "$(notes_body)" = "after the backup" ] || fail "the project did not come back after its database restarted"
+answer=$(sql "update public.notes set body = 'the moment to return to'")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+sleep 2
+moment=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+sleep 2
+answer=$(sql "update public.notes set body = 'a mistake'; create table public.made_by_mistake (id int);")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"moment\":\"$moment\",\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "going back answered $(status_of "$answer"): $(body_of "$answer")"
+wait_for_job restore
+[ "$(notes_body)" = "the moment to return to" ] || fail "going back to $moment gave: $(body_of "$answer")"
+answer=$(sql "select to_regclass('public.made_by_mistake') is null as gone, (select count(*) from auth.users) as users")
+body_of "$answer" | json "(d[0]['gone'], d[0]['users'])" | grep -qx "(True, 1)" || fail "after going back: $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter "name=socket-$ref-db-moment")" ] || fail "the copy that rebuilt the moment was left behind"
+answer=$(studio DELETE "/api/platform/database/$ref/backups/pitr" "{\"confirm\":\"$ref\"}")
+[ "$(status_of "$answer")" = 200 ] || fail "turning it off answered $(status_of "$answer"): $(body_of "$answer")"
+echo "the project went back to $moment: the row of that second is there, the later table is gone"
 
 step "Back up and restore the default project"
 known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")

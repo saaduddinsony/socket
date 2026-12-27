@@ -12,19 +12,27 @@ import {
 } from './crypto.mjs'
 import {
   advance,
+  archiveScript,
+  assertMoment,
   backupDirOf,
   backupParts,
   expiredBackups,
   filterToc,
+  fullCopyIsDue,
   ident,
   jobIsAlive,
   literal,
   offsiteFileKey,
   offsiteScope,
   parseBackupName,
+  parseFullCopies,
+  pickFullCopy,
+  quietLibraries,
+  settingsTime,
   sideDatabaseName,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
+  walSettings,
 } from './lib.mjs'
 import { assertS3Settings, createS3, encodePath, signRequest } from './s3.mjs'
 import { backupJobName, buildBackupJob, checkBackupJobRequest } from './spec.mjs'
@@ -493,6 +501,52 @@ describe('the backup worker container', () => {
     expect(body.Env.join('\n')).not.toContain('pw-source')
   })
 
+  it('lets the jobs that save changes reach the database container and its settings', () => {
+    for (const type of ['pitr-on', 'pitr-off', 'pitr-tick']) {
+      const body = build({ type, ref: 'default' })
+      expect(body.HostConfig.Binds).toContain('/run/user/1000/docker.sock:/var/run/docker.sock')
+      expect(body.HostConfig.Binds).toContain('default-db-config:/db-config')
+      expect(body.Env).toContain(`SOCKET_JOB_TYPE=${type}`)
+    }
+  })
+
+  it('takes a moment in place of a backup name, and only a real one', () => {
+    const job = checkBackupJobRequest({
+      type: 'restore',
+      ref: 'default',
+      moment: '2020-05-01T10:20:30+02:00',
+    })
+    expect(job.moment).toBe('2020-05-01T08:20:30.000Z')
+    expect(job.backup).toBeUndefined()
+    expect(job.usesDocker).toBe(true)
+    for (const moment of [
+      'yesterday',
+      '2020-05-01',
+      "2020-05-01T10:20:30Z'; drop",
+      '2999-01-01T00:00:00Z',
+      5,
+    ]) {
+      expect(() => checkBackupJobRequest({ type: 'restore', moment })).toThrow()
+    }
+    const body = build({ type: 'restore', ref: 'default', moment: '2020-05-01T08:20:30Z' })
+    expect(body.Env).toContain('SOCKET_JOB_MOMENT=2020-05-01T08:20:30.000Z')
+    expect(body.Env.join('\n')).not.toContain('SOCKET_JOB_BACKUP=')
+  })
+
+  it('gives a moment of another project that project\u2019s database password', () => {
+    const body = build(
+      {
+        type: 'restore',
+        ref: 'abcdefghijklmnopqrst',
+        fromRef: 'default',
+        moment: '2020-05-01T08:20:30Z',
+      },
+      stack('default', 'pw-source')
+    )
+    expect(body.Env).toContain('PGPASSWORD=pw-target')
+    expect(body.Env).toContain('SOCKET_JOB_SOURCE_PGPASSWORD=pw-source')
+  })
+
   it('says what is missing on a server without the backups volume', () => {
     expect(() =>
       buildBackupJob({
@@ -505,5 +559,128 @@ describe('the backup worker container', () => {
         network: 'n',
       })
     ).toThrow(/backups volume/)
+  })
+})
+
+describe('going back to a minute', () => {
+  const copy = (name, finishedAt) => ({ name, startedAt: finishedAt, finishedAt, bytes: 1 })
+
+  it('adds its lines to the database settings and leaves the rest', () => {
+    const original = '# a comment\nhot_standby = off\n'
+    const on = walSettings(original, true)
+    expect(on).toContain('# a comment\nhot_standby = off\n')
+    expect(on).toContain('archive_mode = on')
+    expect(on).toContain("archive_command = '/etc/postgresql-custom/socket-wal/archive.sh %p'")
+    // Written twice, it is there once
+    expect(walSettings(on, true)).toBe(on)
+    const off = walSettings(on, false)
+    expect(off).toContain('# a comment\nhot_standby = off\n')
+    expect(off).not.toContain('archive.sh')
+    expect(off).toContain("archive_command = '/bin/true'")
+    expect(off.match(/socket-pitr begin/g)).toHaveLength(1)
+  })
+
+  it('has a command that drops a piece when the space is used up, and never fails for that', () => {
+    const script = archiveScript()
+    const full = script.slice(script.indexOf('if [ "${used'), script.indexOf('fi\n'))
+    expect(full).toContain('"$MAX_KB"')
+    expect(full).toContain('"$MIN_FREE_KB"')
+    expect(full).toContain('> "$D/gap"')
+    expect(full).toContain('exit 0')
+    // After a gap nothing is saved until the worker starts over
+    expect(script).toContain('[ -f "$D/gap" ] && exit 0')
+    expect(script.indexOf('[ -f "$D/gap" ] && exit 0')).toBeLessThan(script.indexOf('wal-push'))
+  })
+
+  it('reads the list of full copies whatever is printed around it', () => {
+    const output = [
+      'INFO: 2026/12/27 01:14:16.927187 List backups from storages: [default]',
+      JSON.stringify([
+        {
+          backup_name: 'base_00000001000000000000001B',
+          start_time: '2026-12-27T01:14:14.4Z',
+          finish_time: '2026-12-27T01:14:16.8Z',
+          compressed_size: 7,
+        },
+        {
+          backup_name: 'base_000000010000000000000003',
+          start_time: '2026-12-26T01:00:00Z',
+          finish_time: '2026-12-26T01:00:09Z',
+          compressed_size: 5,
+        },
+        { backup_name: '../../etc', finish_time: '2026-12-26T01:00:09Z' },
+      ]),
+    ].join('\n')
+    const copies = parseFullCopies(output)
+    expect(copies.map((item) => item.name)).toEqual([
+      'base_000000010000000000000003',
+      'base_00000001000000000000001B',
+    ])
+    expect(parseFullCopies('ERROR: no backups found')).toEqual([])
+    expect(parseFullCopies('[{ broken')).toEqual([])
+  })
+
+  it('rebuilds a moment from the last full copy that was finished by then', () => {
+    const copies = [copy('a', '2026-01-01T00:00:00.000Z'), copy('b', '2026-01-02T00:00:00.000Z')]
+    expect(pickFullCopy(copies, new Date('2026-01-01T12:00:00Z')).name).toBe('a')
+    expect(pickFullCopy(copies, new Date('2026-01-02T00:00:00Z')).name).toBe('b')
+    expect(pickFullCopy(copies, new Date('2025-12-31T23:59:59Z'))).toBeNull()
+  })
+
+  it('accepts a full time with its zone and nothing else', () => {
+    const now = new Date('2026-06-01T00:00:00Z')
+    expect(assertMoment('2026-05-31T23:59:59.900Z', now).toISOString()).toBe(
+      '2026-05-31T23:59:59.000Z'
+    )
+    expect(assertMoment('2026-05-31T10:00+06:00', now).toISOString()).toBe(
+      '2026-05-31T04:00:00.000Z'
+    )
+    for (const bad of [
+      '',
+      'now',
+      '2026-05-31 10:00:00',
+      '2026-05-31T10:00:00',
+      '2026-06-01T00:00:01Z',
+      null,
+    ]) {
+      expect(() => assertMoment(bad, now), String(bad)).toThrow()
+    }
+    expect(settingsTime(new Date('2026-05-31T04:00:07Z'))).toBe('2026-05-31 04:00:07+00')
+  })
+
+  it('starts the copy of a moment without the libraries that act on the outside', () => {
+    expect(quietLibraries('pg_stat_statements, pg_cron, pgsodium,pg_net')).toBe(
+      'pg_stat_statements,pgsodium'
+    )
+    expect(quietLibraries('')).toBe('')
+  })
+
+  it('makes a full copy when there is none, after a gap, and once a day', () => {
+    const now = new Date('2026-01-03T00:00:00Z')
+    expect(fullCopyIsDue({ copies: [], gapAt: null, now })).toBe(true)
+    expect(
+      fullCopyIsDue({ copies: [copy('a', '2026-01-02T23:00:00.000Z')], gapAt: null, now })
+    ).toBe(false)
+    expect(
+      fullCopyIsDue({
+        copies: [copy('a', '2026-01-02T23:00:00.000Z')],
+        gapAt: '2026-01-02T23:30:00Z',
+        now,
+      })
+    ).toBe(true)
+    expect(
+      fullCopyIsDue({ copies: [copy('a', '2026-01-01T23:00:00.000Z')], gapAt: null, now })
+    ).toBe(true)
+  })
+
+  it('lets the copy of a chosen moment expire like a scheduled backup', () => {
+    const now = new Date('2026-01-20T00:00:00Z')
+    const backups = [
+      { name: 'new', kind: 'manual', createdAt: '2026-01-19T00:00:00.000Z' },
+      { name: 'moment', kind: 'moment', createdAt: '2026-01-01T00:00:00.000Z' },
+      { name: 'manual', kind: 'manual', createdAt: '2026-01-01T00:00:00.000Z' },
+    ]
+    expect(expiredBackups(backups, 7, now).map((item) => item.name)).toEqual(['moment'])
+    expect(parseBackupName(toBackupName(now, 'moment')).kind).toBe('moment')
   })
 })

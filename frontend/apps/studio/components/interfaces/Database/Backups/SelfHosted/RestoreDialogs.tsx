@@ -22,11 +22,14 @@ import {
 import type { BackupFile } from '@/lib/api/self-hosted/backups'
 
 const when = (backup: BackupFile) => dayjs(backup.createdAt).format('D MMM YYYY, HH:mm')
+const whenMoment = (moment: string) => dayjs(moment).format('D MMM YYYY, HH:mm:ss')
 
 type Props = {
   projectRef: string
   projectName: string
   backup: BackupFile | null
+  /** In place of a backup: a moment the project goes back to */
+  moment?: string | null
   onClose: () => void
 }
 
@@ -35,6 +38,7 @@ export const RestoreHereDialog = ({
   projectRef,
   projectName,
   backup,
+  moment = null,
   undoDays,
   isDefaultProject,
   hasSafetyCopy,
@@ -48,10 +52,14 @@ export const RestoreHereDialog = ({
   }
 
   return (
-    <Dialog open={!!backup} onOpenChange={(open) => !open && close()}>
+    <Dialog open={!!backup || !!moment} onOpenChange={(open) => !open && close()}>
       <DialogContent size="medium">
         <DialogHeader>
-          <DialogTitle>Restore the backup of {backup ? when(backup) : ''}</DialogTitle>
+          <DialogTitle>
+            {moment
+              ? `Go back to ${whenMoment(moment)}`
+              : `Restore the backup of ${backup ? when(backup) : ''}`}
+          </DialogTitle>
           <DialogDescription>
             This puts the project back to how it was then. Everything that changed since is
             replaced.
@@ -87,6 +95,12 @@ export const RestoreHereDialog = ({
             {backup && !backup.local && (
               <li>The backup is fetched from the off-server storage first.</li>
             )}
+            {moment && (
+              <li>
+                That moment is rebuilt first, beside the running project. For a large database this
+                takes a while and needs free disk space of about its size.
+              </li>
+            )}
           </ul>
           <div className="mt-2 flex flex-col gap-2">
             <Label_Shadcn_ htmlFor="restore-confirm">
@@ -109,17 +123,14 @@ export const RestoreHereDialog = ({
             loading={isPending}
             disabled={typed.trim() !== projectName.trim()}
             onClick={() =>
-              backup &&
-              restore(
-                { name: backup.name },
-                {
-                  onSuccess: close,
-                  onError: (error) => toast.error(`Could not start the restore: ${error.message}`),
-                }
-              )
+              (backup || moment) &&
+              restore(moment ? { moment } : { name: backup!.name }, {
+                onSuccess: close,
+                onError: (error) => toast.error(`Could not start the restore: ${error.message}`),
+              })
             }
           >
-            Restore this backup
+            {moment ? 'Go back to this moment' : 'Restore this backup'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -132,6 +143,7 @@ export const RestoreToNewProjectDialog = ({
   projectRef,
   projectName,
   backup,
+  moment = null,
   organizationSlug,
   onClose,
 }: Props & { organizationSlug?: string }) => {
@@ -141,16 +153,22 @@ export const RestoreToNewProjectDialog = ({
     setName('')
     onClose()
   }
-  const suggestion = backup ? `${projectName} (${dayjs(backup.createdAt).format('D MMM')})` : ''
+  const at = moment ?? backup?.createdAt
+  const suggestion = at
+    ? `${projectName} (${dayjs(at).format(moment ? 'D MMM HH:mm' : 'D MMM')})`
+    : ''
 
   return (
-    <Dialog open={!!backup} onOpenChange={(open) => !open && close()}>
+    <Dialog open={!!backup || !!moment} onOpenChange={(open) => !open && close()}>
       <DialogContent size="medium">
         <DialogHeader>
           <DialogTitle>Restore into a new project</DialogTitle>
           <DialogDescription>
-            A new project gets the data of the backup of {backup ? when(backup) : ''}. This project
-            stays as it is.
+            A new project gets the data{' '}
+            {moment
+              ? `this project had at ${whenMoment(moment)}`
+              : `of the backup of ${backup ? when(backup) : ''}`}
+            . This project stays as it is.
           </DialogDescription>
         </DialogHeader>
         <DialogSectionSeparator />
@@ -179,9 +197,13 @@ export const RestoreToNewProjectDialog = ({
             type="primary"
             loading={isPending}
             onClick={() =>
-              backup &&
+              (backup || moment) &&
               restore(
-                { name: backup.name, projectName: name.trim() || suggestion, organizationSlug },
+                {
+                  ...(moment ? { moment } : { name: backup!.name }),
+                  projectName: name.trim() || suggestion,
+                  organizationSlug,
+                },
                 {
                   onSuccess: close,
                   onError: (error) => toast.error(`Could not start the restore: ${error.message}`),

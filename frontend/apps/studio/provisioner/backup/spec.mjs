@@ -1,10 +1,23 @@
 // What a backup worker container is made of. Pure functions: no Docker, no network.
 
-import { assertBackupName, assertRef } from './lib.mjs'
+import { assertBackupName, assertMoment, assertRef } from './lib.mjs'
 
-const TYPES = ['backup', 'delete', 'offsite-test', 'offsite-list', 'restore', 'undo']
+const TYPES = [
+  'backup',
+  'delete',
+  'offsite-test',
+  'offsite-list',
+  'restore',
+  'undo',
+  'pitr-on',
+  'pitr-off',
+  'pitr-tick',
+]
+/** Jobs that reach into the database container or restart it, which takes the Docker socket. */
+const WITH_DOCKER = ['restore', 'undo', 'pitr-on', 'pitr-off', 'pitr-tick']
 /** Settings of Studio that the worker follows too. */
-const PASSED_ON = /^(SOCKET_BACKUP_[A-Z_]+|SOCKET_RESTORE_[A-Z_]+|SOCKET_VERSION)$/
+const PASSED_ON =
+  /^(SOCKET_BACKUP_[A-Z_]+|SOCKET_RESTORE_[A-Z_]+|SOCKET_PITR_[A-Z_]+|SOCKET_VERSION)$/
 
 export const backupJobName = (prefix, ref) => `${prefix}backup-job-${assertRef(ref)}`
 
@@ -16,13 +29,17 @@ export function checkBackupJobRequest(input) {
   const job = {
     type,
     ref,
-    // Only these replace a database, which takes restarting containers
-    usesDocker: type === 'restore' || type === 'undo',
-    // Jobs that end within a second and report through a file of their own
-    quiet: type === 'offsite-test' || type === 'offsite-list' || type === 'delete',
+    usesDocker: WITH_DOCKER.includes(type),
+    // Jobs that report through a file of their own and not as steps on the page
+    quiet: ['offsite-test', 'offsite-list', 'delete', 'pitr-off', 'pitr-tick'].includes(type),
   }
   if (type === 'backup') job.kind = input?.kind === 'scheduled' ? 'scheduled' : 'manual'
-  if (type === 'delete' || type === 'restore') job.backup = assertBackupName(input?.backup)
+  // A restore names a backup, or a moment that is rebuilt into one first
+  if (type === 'restore' && input?.moment !== undefined) {
+    job.moment = assertMoment(input.moment).toISOString()
+  } else if (type === 'delete' || type === 'restore') {
+    job.backup = assertBackupName(input?.backup)
+  }
   if (type === 'restore') {
     job.source = input?.source === 'offsite' ? 'offsite' : 'local'
     job.fromRef = assertRef(input?.fromRef ?? ref)
@@ -75,7 +92,7 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
         envToMap(source.storage?.Config?.Env).get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
       )
     : null
-  const writes = job.type === 'restore' || job.type === 'undo'
+  const writes = WITH_DOCKER.includes(job.type)
 
   const binds = [`${backups}:/backups`]
   // A backup adds second names for files inside the storage volume, so it writes there too
@@ -113,6 +130,12 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   if (job.backup) env.push(`SOCKET_JOB_BACKUP=${job.backup}`)
   if (job.source) env.push(`SOCKET_JOB_SOURCE=${job.source}`)
   if (job.fromRef) env.push(`SOCKET_JOB_FROM_REF=${job.fromRef}`)
+  if (job.moment) {
+    env.push(`SOCKET_JOB_MOMENT=${job.moment}`)
+    // The rebuilt copy of another project's database asks for that project's password
+    const sourcePassword = envToMap(source?.db?.Config?.Env).get('POSTGRES_PASSWORD')
+    if (sourcePassword) env.push(`SOCKET_JOB_SOURCE_PGPASSWORD=${sourcePassword}`)
+  }
 
   return {
     Image: self.Image,

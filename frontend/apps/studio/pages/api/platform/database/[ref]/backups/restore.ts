@@ -5,6 +5,7 @@ import {
   dropSafetyCopy,
   getOtherServerKeys,
   restoreBackup,
+  restoreToMoment,
   restoreToNewProject,
   undoRestore,
 } from '@/lib/api/self-hosted/backups'
@@ -14,7 +15,8 @@ import { createSocketProject, waitForProjectStack } from '@/lib/api/self-hosted/
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 /**
- * POST    restores a backup: over this project's data, or into a new project
+ * POST    restores a backup, or the state of a chosen moment: over this project's data, or
+ *         into a new project
  * PUT     undoes the last restore
  * DELETE  removes the data kept from before the last restore
  * GET     the keys of the server a restored backup came from
@@ -23,6 +25,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const ref = String(req.query.ref)
   const body = (req.body ?? {}) as {
     name?: string
+    /** In place of a name: a point in time, such as 2026-01-31T14:05:00Z */
+    moment?: string
     target?: string
     confirm?: string
     projectName?: string
@@ -36,10 +40,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
       case 'POST': {
         const name = String(body.name ?? '')
+        const what = body.moment !== undefined ? { moment: body.moment } : name
         if (body.target === 'new-project') {
           const projectName = String(body.projectName ?? '').trim()
           if (!projectName) throw new Error('The new project needs a name')
-          await restoreToNewProject(name, projectName, async (wanted) => {
+          await restoreToNewProject(what, projectName, async (wanted) => {
             const created = await createSocketProject({
               name: wanted,
               organizationSlug: body.organizationSlug,
@@ -55,7 +60,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             error: { message: 'Confirm the restore with the ID of the project it replaces' },
           })
         }
-        await restoreBackup(name)
+        if (typeof what === 'string') await restoreBackup(what)
+        else await restoreToMoment(what.moment)
         return res.status(202).json({ started: true })
       }
 

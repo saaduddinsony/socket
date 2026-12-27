@@ -8,6 +8,9 @@
 //   offsite-list  reads which backups the off-server storage holds
 //   restore       puts a backup in place of the current data, keeping the current data
 //   undo          puts the data from before the last restore back
+//   pitr-on       starts saving every change, so the project can go back to any minute
+//   pitr-off      stops that and removes what was saved
+//   pitr-tick     looks after the saved changes: full copies, their age and their size
 //
 // What it does is written to job.json in the project's backup folder as it goes. Studio
 // shares that folder and shows it; nothing has to ask this container.
@@ -33,7 +36,7 @@ import readline from 'node:readline'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-import { docker, execIn, inspectContainer } from '../docker.mjs'
+import { demux, docker, dockerRaw, execIn, inspectContainer } from '../docker.mjs'
 import {
   backupKeyId,
   decryptBuffer,
@@ -43,21 +46,31 @@ import {
   parseBackupKey,
 } from './crypto.mjs'
 import {
+  archiveScript,
   assertBackupName,
+  assertMoment,
   assertRef,
   backupDirOf,
   backupParts,
   expiredBackups,
   filterToc,
+  fullCopyIsDue,
   ident,
   literal,
   numberSetting,
   offsiteFileKey,
   offsiteScope,
   parseBackupName,
+  parseFullCopies,
+  pickFullCopy,
+  quietLibraries,
+  settingsTime,
   sideDatabaseName,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
+  WAL_FOLDER,
+  WAL_FOLDER_IN_DB,
+  walSettings,
 } from './lib.mjs'
 import { createS3 } from './s3.mjs'
 
@@ -71,6 +84,9 @@ const KEPT = '.socket-backups'
 const GB = 1024 ** 3
 const MIN_FREE_BYTES = GB
 const VAULT_KEY = 'pgsodium_root.key'
+const DAY_MS = 24 * 60 * 60 * 1000
+const pitrDays = () => Math.max(1, numberSetting(env.SOCKET_PITR_DAYS, 7))
+const pitrMaxBytes = () => Math.floor(Math.max(0.1, numberSetting(env.SOCKET_PITR_MAX_GB, 10)) * GB)
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const exists = (file) =>
@@ -158,20 +174,20 @@ function createStatus({ dir, type, ref, steps, extra = {} }) {
 // Small tools
 // ---------------------------------------------------------------------------
 
-const pgEnv = (database) => ({
+const pgEnv = (database, server = {}) => ({
   PATH: env.PATH,
   HOME: '/tmp',
   PGCONNECT_TIMEOUT: '15',
-  PGHOST: env.PGHOST,
+  PGHOST: server.host || env.PGHOST,
   PGPORT: env.PGPORT || '5432',
   PGUSER: env.PGUSER || 'supabase_admin',
-  PGPASSWORD: env.PGPASSWORD,
+  PGPASSWORD: server.password || env.PGPASSWORD,
   PGDATABASE: database || env.PGDATABASE || 'postgres',
 })
 
 /** Starts a PostgreSQL tool. `done` rejects with the end of what it printed. */
-function pgTool(tool, args, { database, onStderrLine } = {}) {
-  const child = spawn(tool, args, { env: pgEnv(database), stdio: ['pipe', 'pipe', 'pipe'] })
+function pgTool(tool, args, { database, onStderrLine, server } = {}) {
+  const child = spawn(tool, args, { env: pgEnv(database, server), stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
   let partial = ''
   child.stderr.on('data', (data) => {
@@ -203,11 +219,11 @@ function pgTool(tool, args, { database, onStderrLine } = {}) {
 }
 
 /** Runs SQL and returns the rows as lists of text. */
-async function sql(query, { database } = {}) {
+async function sql(query, { database, server } = {}) {
   const tool = pgTool(
     'psql',
     ['-X', '-q', '-At', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', query],
-    { database }
+    { database, server }
   )
   tool.child.stdin.end()
   let out = ''
@@ -421,9 +437,17 @@ async function pruneKeptFiles(dir) {
     for (const { p } of await readFileList(dir, file)) wanted.add(p)
   }
   const kept = keptRoot()
+  // While the project can go back to any minute, a file may be wanted by a minute that no
+  // backup lists. A file is kept for as long as that goes back, counted from its last change.
+  const pitr = await readJson(path.join(dir, 'pitr.json'))
+  const keepAfter = pitr?.enabled ? Date.now() - pitrDays() * DAY_MS : Infinity
   let removed = 0
   for await (const relative of walk(kept)) {
     if (wanted.has(relative)) continue
+    if (keepAfter !== Infinity) {
+      const info = await stat(path.join(kept, relative)).catch(() => null)
+      if (info && info.ctimeMs > keepAfter) continue
+    }
     await rm(path.join(kept, relative), { force: true })
     removed++
   }
@@ -1024,7 +1048,7 @@ for line in open(os.path.join(root, ${JSON.stringify(KEPT)}, "attributes.jsonl")
   }
 }
 
-async function runRestore({ ref, name, source, fromRef }) {
+async function runRestore({ ref, name, source, fromRef, moment = null }) {
   const dir = path.join(BACKUPS, backupDirOf(ref))
   const sourceDir = path.join(BACKUPS, backupDirOf(fromRef))
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -1040,8 +1064,9 @@ async function runRestore({ ref, name, source, fromRef }) {
     dir,
     type: 'restore',
     ref,
-    extra: { backup: name, source, fromRef },
+    extra: { backup: name, source, fromRef, ...(moment ? { moment: moment.toISOString() } : {}) },
     steps: [
+      ...(moment ? [['rebuild', 'Rebuild the database as it was at that minute']] : []),
       ...(source === 'offsite' ? [['fetch', 'Bring the backup from the off-server storage']] : []),
       ['read', 'Read the backup'],
       ['database', 'Restore the database next to the current one'],
@@ -1056,6 +1081,21 @@ async function runRestore({ ref, name, source, fromRef }) {
   try {
     const offsite = source === 'offsite' ? await readOffsite({ required: true }) : null
     const scope = offsiteScope(fromRef)
+
+    // ---- A chosen minute becomes a backup first
+    if (moment) {
+      await status.start('rebuild', { bytes: 0 })
+      await mkdir(sourceDir, { recursive: true, mode: 0o700 })
+      await buildMoment({
+        fromRef,
+        moment,
+        sourceDir,
+        name,
+        status,
+        storageRoot: inPlace ? STORAGE : SOURCE_STORAGE,
+      })
+      await status.done('rebuild')
+    }
 
     // ---- Fetch
     let secrets = null
@@ -1387,6 +1427,443 @@ async function runUndo({ ref }) {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Going back to a minute
+//
+// PostgreSQL hands every finished piece of its change log (WAL) to archive.sh, which stores
+// it with WAL-G in a folder of the database's settings volume. WAL-G is part of the database
+// image. A full copy of the data folder is made there once a day. A chosen minute is rebuilt
+// in a second, short-lived database container from the full copy before it plus the changes
+// up to it, read out as an ordinary backup, and restored the way every backup is: beside the
+// current data, with a switch and a way back.
+// ---------------------------------------------------------------------------
+
+const walDir = () => path.join(DB_CONFIG, WAL_FOLDER)
+const WALG_ENV = [
+  `WALG_FILE_PREFIX=${WAL_FOLDER_IN_DB}/archive`,
+  'PGHOST=127.0.0.1',
+  'PGUSER=supabase_admin',
+  'PGDATABASE=postgres',
+]
+
+/** Runs WAL-G inside a project's database container, as the user that owns the data. */
+async function walg(ref, args) {
+  const result = await execIn(containerOf(ref, 'db'), ['wal-g', ...args], WALG_ENV, {
+    user: 'postgres',
+  })
+  if (result.exitCode !== 0) {
+    const lines = result.output.trim().split('\n')
+    throw new Error(lines.at(-1)?.replace(/^ERROR: \S+ \S+ /, '') || `wal-g ${args[0]} failed`)
+  }
+  return result.output
+}
+
+/** One statement in a project's database, asked from inside its container. */
+async function sqlIn(ref, query) {
+  const result = await execIn(
+    containerOf(ref, 'db'),
+    ['psql', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-c', query],
+    ['PGHOST=127.0.0.1', 'PGUSER=supabase_admin', 'PGDATABASE=postgres']
+  )
+  if (result.exitCode !== 0) throw new Error(result.output.trim().split('\n').at(-1))
+  return result.output.trim()
+}
+
+async function folderBytes(dir) {
+  let total = 0
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) total += await folderBytes(full)
+    else total += (await stat(full).catch(() => ({ size: 0 }))).size
+  }
+  return total
+}
+
+async function ownTree(reference, dir) {
+  const { uid, gid } = await stat(reference)
+  const visit = async (item) => {
+    await chown(item, uid, gid)
+    for (const entry of await readdir(item, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory()) await visit(path.join(item, entry.name))
+      else await chown(path.join(item, entry.name), uid, gid)
+    }
+  }
+  await visit(dir)
+}
+
+const readGap = async () =>
+  (await readFile(path.join(walDir(), 'gap'), 'utf8').catch(() => '')).trim() || null
+
+async function writeWalFiles() {
+  const dir = walDir()
+  await mkdir(path.join(dir, 'archive'), { recursive: true })
+  await writeFile(path.join(dir, 'archive.sh'), archiveScript(), { mode: 0o755 })
+  await writeFile(
+    path.join(dir, 'settings'),
+    `MAX_KB=${Math.floor(pitrMaxBytes() / 1024)}\nMIN_FREE_KB=${Math.floor((2 * GB) / 1024)}\n`,
+    { mode: 0o644 }
+  )
+  await ownTree(DB_CONFIG, dir)
+}
+
+async function writeWalSettings(enabled) {
+  const file = path.join(DB_CONFIG, 'wal-g.conf')
+  const text = await readFile(file, 'utf8').catch(() => '')
+  await writeFile(`${file}.socket-tmp`, walSettings(text, enabled), { mode: 0o644 })
+  await ownAs(DB_CONFIG, `${file}.socket-tmp`)
+  await rename(`${file}.socket-tmp`, file)
+}
+
+/** A full copy of the data folder, taken while the database runs. */
+async function makeFullCopy(ref) {
+  const [[size]] = await sql('select sum(pg_database_size(datname)) from pg_database')
+  const free = await freeBytes(DB_CONFIG)
+  if (free < Number(size) + 2 * GB) {
+    throw new Error(
+      `Not enough disk space for a full copy: ${toGb(free)} GB free, ${toGb(Number(size) + 2 * GB)} GB needed.`
+    )
+  }
+  await walg(ref, ['backup-push', '/var/lib/postgresql/data'])
+}
+
+/** Writes what the dashboard shows about going back to a minute. */
+async function writePitrState(ref, dir, change = {}) {
+  const previous = (await readJson(path.join(dir, 'pitr.json'))) ?? {}
+  const state = { ...previous, ...change }
+  if (state.enabled) {
+    const copies = parseFullCopies(
+      await walg(ref, ['backup-list', '--detail', '--json']).catch(() => '')
+    )
+    Object.assign(state, {
+      from: copies[0]?.finishedAt ?? null,
+      fullCopies: copies.length,
+      lastFullCopyAt: copies.at(-1)?.finishedAt ?? null,
+      archiveBytes: await folderBytes(path.join(walDir(), 'archive')),
+      maxBytes: pitrMaxBytes(),
+      days: pitrDays(),
+      gapAt: await readGap(),
+    })
+  }
+  state.checkedAt = new Date().toISOString()
+  await writeJson(path.join(dir, 'pitr.json'), state)
+  await ownAs(BACKUPS, path.join(dir, 'pitr.json'))
+  return state
+}
+
+async function runPitrOn({ ref }) {
+  const dir = path.join(BACKUPS, backupDirOf(ref))
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await ownAs(BACKUPS, dir, path.dirname(dir))
+  const status = createStatus({
+    dir,
+    type: 'pitr-on',
+    ref,
+    steps: [
+      ['settings', 'Tell the database to save every change'],
+      ['restart', 'Restart the database once'],
+      ['copy', 'Make the first full copy'],
+    ],
+  })
+  try {
+    if (!(await exists(DB_CONFIG))) {
+      throw new Error('This database has no settings volume, so its changes cannot be saved.')
+    }
+    await status.start('settings')
+    const version = await execIn(containerOf(ref, 'db'), ['wal-g', '--version'])
+    if (version.exitCode !== 0) {
+      throw new Error('The database image of this project has no WAL-G, which saves the changes.')
+    }
+    // Starting again leaves nothing of an earlier time behind: a change log with a hole is of no use
+    await rm(path.join(walDir(), 'archive'), { recursive: true, force: true })
+    await rm(path.join(walDir(), 'gap'), { force: true })
+    await writeWalFiles()
+    await writeWalSettings(true)
+    await status.done('settings')
+
+    await status.start('restart')
+    const [[mode]] = await sql('show archive_mode')
+    if (mode === 'on') {
+      await sql('select pg_reload_conf()')
+      await status.skip('restart', 'The database already saves changes')
+    } else {
+      await restartServices(ref)
+      const [[now]] = await sql('show archive_mode')
+      if (now !== 'on') throw new Error('The database did not take the new setting.')
+      await status.done('restart')
+    }
+
+    await status.start('copy')
+    await makeFullCopy(ref)
+    await status.done('copy')
+    await writePitrState(ref, dir, {
+      enabled: true,
+      enabledAt: new Date().toISOString(),
+      error: null,
+    })
+    await status.finish()
+  } catch (error) {
+    // Half on is worse than off: PostgreSQL would call a command that saves nothing usable
+    await writeWalSettings(false).catch(() => {})
+    await sql('select pg_reload_conf()').catch(() => {})
+    await rm(path.join(walDir(), 'archive'), { recursive: true, force: true }).catch(() => {})
+    await writePitrState(ref, dir, { enabled: false, error: error.message }).catch(() => {})
+    await status.finish(error)
+    throw error
+  }
+}
+
+async function runPitrOff({ ref }) {
+  const dir = path.join(BACKUPS, backupDirOf(ref))
+  if (await exists(DB_CONFIG)) {
+    await writeWalSettings(false)
+    await sql('select pg_reload_conf()')
+    await rm(walDir(), { recursive: true, force: true })
+  }
+  await writeJson(path.join(dir, 'pitr.json'), {
+    enabled: false,
+    disabledAt: new Date().toISOString(),
+    checkedAt: new Date().toISOString(),
+  })
+  await ownAs(BACKUPS, path.join(dir, 'pitr.json'))
+}
+
+/**
+ * Keeps the saved changes usable and inside their limits. Runs every few minutes and ends
+ * within seconds, except on the day's full copy.
+ */
+async function runPitrTick({ ref }) {
+  const dir = path.join(BACKUPS, backupDirOf(ref))
+  const state = await readJson(path.join(dir, 'pitr.json'))
+  if (!state?.enabled) return
+  // A database too large for the limit is not copied in full again every few minutes
+  if (
+    state.paused?.maxBytes === pitrMaxBytes() &&
+    Date.now() - new Date(state.paused.at).getTime() < DAY_MS
+  ) {
+    return
+  }
+  let error = null
+  let paused = null
+  try {
+    // An update of Socket or a new limit: the script and its numbers follow
+    await writeWalFiles()
+    const now = new Date()
+    let copies = parseFullCopies(
+      await walg(ref, ['backup-list', '--detail', '--json']).catch(() => '')
+    )
+    const gapAt = await readGap()
+    const used = await folderBytes(path.join(walDir(), 'archive'))
+    const nearlyFull = used > pitrMaxBytes() * 0.8
+
+    if (gapAt) {
+      // Changes were dropped, so nothing saved before now leads anywhere. Start over.
+      await rm(path.join(walDir(), 'archive'), { recursive: true, force: true })
+      await mkdir(path.join(walDir(), 'archive'), { recursive: true })
+      await ownTree(DB_CONFIG, walDir())
+      await rm(path.join(walDir(), 'gap'), { force: true })
+      copies = []
+    }
+    if (fullCopyIsDue({ copies, gapAt: null, now }) || nearlyFull) {
+      await makeFullCopy(ref)
+      copies = parseFullCopies(await walg(ref, ['backup-list', '--detail', '--json']))
+    }
+    if (copies.length > 1) {
+      if (nearlyFull) {
+        await walg(ref, ['delete', 'retain', 'FULL', '1', '--confirm'])
+      } else {
+        const oldest = new Date(now.getTime() - pitrDays() * DAY_MS).toISOString()
+        // Keeps the full copy that the oldest wanted minute is rebuilt from
+        await walg(ref, ['delete', 'before', 'FIND_FULL', oldest, '--confirm']).catch(() => {})
+      }
+    }
+    if ((await folderBytes(path.join(walDir(), 'archive'))) > pitrMaxBytes()) {
+      error = `One full copy of this database is larger than the space allowed for saved changes (SOCKET_PITR_MAX_GB, now ${toGb(pitrMaxBytes())} GB). Until that is raised, this project cannot go back to a minute.`
+      // Nothing is saved while it does not fit: the marker makes archive.sh drop every piece
+      paused = { maxBytes: pitrMaxBytes(), at: now.toISOString() }
+      await writeFile(path.join(walDir(), 'gap'), `${now.toISOString()}\n`)
+      await rm(path.join(walDir(), 'archive'), { recursive: true, force: true })
+      await mkdir(path.join(walDir(), 'archive'), { recursive: true })
+      await ownTree(DB_CONFIG, walDir())
+    } else if (gapAt) {
+      error = `The space for saved changes was used up at ${gapAt}. Going back is possible from the new full copy on.`
+    }
+    // Files that were uploaded since the last look get their second name now
+    if (await exists(STORAGE)) await keepFiles(new Map(), () => {})
+  } catch (failure) {
+    error = failure.message
+  }
+  await writePitrState(ref, dir, { error, paused })
+}
+
+/**
+ * Rebuilds the database of project `fromRef` as it was at `moment` and writes it as a backup
+ * named `name` into `sourceDir`. The project itself keeps running and is only read.
+ */
+async function buildMoment({ fromRef, moment, sourceDir, name, status, storageRoot }) {
+  const db = containerOf(fromRef, 'db')
+  const temp = `${db}-moment`
+  const password = env.SOCKET_JOB_SOURCE_PGPASSWORD || env.PGPASSWORD
+  const parts = backupParts(name)
+  const state = await readJson(path.join(sourceDir, 'pitr.json'))
+  if (!state?.enabled)
+    throw new Error('This project does not save its changes, so it cannot go back to a minute.')
+  const gap = await execIn(db, ['cat', `${WAL_FOLDER_IN_DB}/gap`])
+  if (gap.exitCode === 0 && gap.output.trim()) {
+    throw new Error(
+      'The space for saved changes is used up, so recent minutes cannot be rebuilt right now.'
+    )
+  }
+  const copy = pickFullCopy(
+    parseFullCopies(await walg(fromRef, ['backup-list', '--detail', '--json'])),
+    moment
+  )
+  if (!copy) {
+    throw new Error(
+      `That minute is before the earliest one this project can go back to${state.from ? ` (${state.from})` : ''}.`
+    )
+  }
+
+  // The change log is handed over in pieces. One change after the wanted moment, and a
+  // finished piece, make sure that everything up to the moment is among what was saved.
+  await sqlIn(fromRef, 'select txid_current()')
+  const piece = await sqlIn(fromRef, 'select pg_walfile_name(pg_switch_wal())')
+  for (let attempt = 0; ; attempt++) {
+    const saved = await sqlIn(
+      fromRef,
+      "select coalesce(last_archived_wal, '') from pg_stat_archiver"
+    )
+    if (saved.slice(0, 24) >= piece) break
+    if (attempt > 60) throw new Error('The latest changes were not saved within two minutes.')
+    await sleep(2000)
+  }
+
+  const info = await inspectContainer(db)
+  const settingsVolume = (info.Mounts || []).find(
+    (mount) => mount.Type === 'volume' && mount.Destination === '/etc/postgresql-custom'
+  )?.Name
+  const network = Object.keys(info.NetworkSettings?.Networks ?? {})[0]
+  if (!settingsVolume || !network)
+    throw new Error('The database container is not set up as expected.')
+
+  const script = `set -e
+C=/etc/postgresql-custom
+D=/var/lib/postgresql/data
+cp /live-config/pgsodium_root.key /live-config/supautils.conf /live-config/read-replica.conf $C/ 2>/dev/null || true
+cp -r /live-config/extension-custom-scripts $C/ 2>/dev/null || true
+cat > $C/wal-g.conf <<EOF
+archive_mode = off
+restore_command = 'WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive /usr/local/bin/wal-g wal-fetch %f %p'
+recovery_target_time = '$SOCKET_MOMENT'
+recovery_target_action = 'promote'
+EOF
+mkdir -p $D
+chown -R postgres:postgres $C $D
+chmod 700 $D
+find $D -mindepth 1 -delete
+gosu postgres env WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive wal-g backup-fetch $D "$SOCKET_FULL_COPY"
+gosu postgres touch $D/recovery.signal
+libraries=$(gosu postgres postgres -C shared_preload_libraries -c config_file=/etc/postgresql/postgresql.conf | tr -d ' ' | sed -E 's/(^|,)pg_cron//; s/(^|,)pg_net//; s/^,//')
+exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=warning -c "shared_preload_libraries=$libraries"
+`
+  await docker('DELETE', `/containers/${temp}?force=true&v=true`, undefined, { allow: [404] })
+  try {
+    await docker('POST', `/containers/create?name=${temp}`, {
+      Image: info.Config.Image,
+      Entrypoint: ['bash', '-c', script],
+      Env: [`SOCKET_MOMENT=${settingsTime(moment)}`, `SOCKET_FULL_COPY=${copy.name}`],
+      Labels: { 'socket.backup-job': 'moment', 'socket.project': fromRef },
+      HostConfig: {
+        Binds: [`${settingsVolume}:/live-config:ro`],
+        Tmpfs: { '/etc/postgresql-custom': 'rw,size=16m' },
+        NetworkMode: network,
+        RestartPolicy: { Name: 'no' },
+        SecurityOpt: ['no-new-privileges:true'],
+      },
+    })
+    await docker('POST', `/containers/${temp}/start`)
+
+    const server = { host: temp, password }
+    for (let attempt = 0; ; attempt++) {
+      const running = await inspectContainer(temp)
+      if (!running?.State?.Running) {
+        const { body } = await dockerRaw(
+          'GET',
+          `/containers/${temp}/logs?stdout=true&stderr=true&tail=30`
+        )
+        const log = demux(body)
+        if (/recovery ended before configured recovery target/.test(log)) {
+          throw new Error(
+            'The saved changes do not reach that minute yet. Try a minute a little earlier.'
+          )
+        }
+        throw new Error(
+          `The copy for that minute did not start: ${log.trim().split('\n').at(-1) ?? ''}`
+        )
+      }
+      const answer = await sql('select pg_is_in_recovery()', { server }).catch(() => null)
+      if (answer?.[0]?.[0] === 'f') break
+      if (attempt > 1800) throw new Error('Rebuilding that minute took longer than an hour.')
+      status.progress('rebuild', {})
+      await sleep(2000)
+    }
+
+    const [[databaseSize]] = await sql('select pg_database_size(current_database())', { server })
+    const partial = path.join(sourceDir, `${parts.dump}.partial`)
+    const dump = pgTool('pg_dump', ['--format=custom'], { server })
+    dump.child.stdin.end()
+    let written = 0
+    dump.child.stdout.on('data', (chunk) => {
+      written += chunk.length
+      status.progress('rebuild', { bytes: written })
+    })
+    const results = await Promise.allSettled([
+      pipeline(dump.child.stdout, createWriteStream(partial, { mode: 0o600 })),
+      dump.done,
+    ])
+    const failure = results.reverse().find((result) => result.status === 'rejected')
+    if (failure) {
+      await rm(partial, { force: true })
+      throw failure.reason
+    }
+    // The files the rows of that minute point at
+    const objects = await sql(
+      `select bucket_id || '/' || name || '/' || version from storage.objects where version is not null`,
+      { server }
+    ).catch(() => [])
+    const list = []
+    for (const [relative] of objects) {
+      const info = await stat(path.join(liveRoot(storageRoot), relative)).catch(() => null)
+      list.push(JSON.stringify({ p: relative, s: info?.size ?? 0 }))
+    }
+    await writeFile(path.join(sourceDir, parts.files), list.length ? list.join('\n') + '\n' : '', {
+      mode: 0o600,
+    })
+    await writeJson(path.join(sourceDir, parts.manifest), {
+      format: 2,
+      name,
+      kind: 'moment',
+      createdAt: moment.toISOString(),
+      ref: fromRef,
+      serverId: await serverId(),
+      socketVersion: env.SOCKET_VERSION || null,
+      database: {
+        name: env.PGDATABASE || 'postgres',
+        bytes: written,
+        sizeBytes: Number(databaseSize),
+        sha256: await sha256File(partial),
+      },
+      files: { included: true, count: list.length, bytes: 0 },
+      offsite: null,
+    })
+    await rename(partial, path.join(sourceDir, parts.dump))
+    await ownAs(BACKUPS, path.join(sourceDir, parts.dump), path.join(sourceDir, parts.files))
+  } finally {
+    await docker('DELETE', `/containers/${temp}?force=true&v=true`, undefined, {
+      allow: [404],
+    }).catch(() => {})
+  }
+}
+
 async function main() {
   const type = env.SOCKET_JOB_TYPE
   const ref = assertRef(env.SOCKET_JOB_REF || 'default')
@@ -1400,6 +1877,15 @@ async function main() {
     await runOffsiteTest()
   } else if (type === 'offsite-list') {
     await writeOffsiteIndex({ ref, offsite: await readOffsite() })
+  } else if (type === 'restore' && env.SOCKET_JOB_MOMENT) {
+    const moment = assertMoment(env.SOCKET_JOB_MOMENT)
+    await runRestore({
+      ref,
+      name: toBackupName(moment, 'moment'),
+      source: 'local',
+      fromRef: assertRef(env.SOCKET_JOB_FROM_REF || ref),
+      moment,
+    })
   } else if (type === 'restore') {
     await runRestore({
       ref,
@@ -1407,6 +1893,12 @@ async function main() {
       source: env.SOCKET_JOB_SOURCE === 'offsite' ? 'offsite' : 'local',
       fromRef: assertRef(env.SOCKET_JOB_FROM_REF || ref),
     })
+  } else if (type === 'pitr-on') {
+    await runPitrOn({ ref })
+  } else if (type === 'pitr-off') {
+    await runPitrOff({ ref })
+  } else if (type === 'pitr-tick') {
+    await runPitrTick({ ref })
   } else if (type === 'undo') {
     await runUndo({ ref })
   } else {
