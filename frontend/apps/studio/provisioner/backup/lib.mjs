@@ -246,6 +246,13 @@ export function rolesSql({ roles, known, members, settings = [], database }) {
     if (![role, member].every((name) => has.has(name) || made.has(name))) continue
     lines.push(`grant ${ident(role)} to ${ident(member)}${admin ? ' with admin option' : ''};`)
   }
+  // Since Postgres 16 `postgres` may change only the roles it was given the right to
+  for (const name of made) {
+    const grant = `grant ${ident(name)} to postgres with admin true, inherit false, set false`
+    lines.push(
+      `do $socket$ begin if current_setting('server_version_num')::int >= 160000 then execute ${literal(grant)}; end if; end $socket$;`
+    )
+  }
   for (const { role, inDatabase, setting } of settings) {
     if (OWN_SETTINGS.test(setting.slice(0, setting.indexOf('=')))) continue
     if (role !== null && !has.has(role) && !made.has(role)) continue

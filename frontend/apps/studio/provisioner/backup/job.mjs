@@ -1941,6 +1941,25 @@ async function runPitrTick({ ref }) {
 }
 
 /**
+ * Counters of unlogged tables that a rebuild left without a value. Postgres empties unlogged
+ * tables when it recovers, and their counters may come back unreadable, which stops pg_dump.
+ * Left out of the data, they start from the beginning, like the empty tables they count for.
+ */
+async function lostSequences(server) {
+  const names = await sql(
+    `select format('%I.%I', n.nspname, c.relname) from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'S' and c.relpersistence = 'u'`,
+    { server }
+  )
+  const lost = []
+  for (const [name] of names) {
+    const rows = await sql(`select last_value from ${name}`, { server }).catch(() => [])
+    if (!rows.length) lost.push(name)
+  }
+  return lost
+}
+
+/**
  * Rebuilds the database of project `fromRef` as it was at `moment` and writes it as a backup
  * named `name` into `sourceDir`. The project itself keeps running and is only read.
  */
@@ -1998,7 +2017,7 @@ cp /live-config/pgsodium_root.key /live-config/supautils.conf /live-config/read-
 cp -r /live-config/extension-custom-scripts /live-config/conf.d $C/ 2>/dev/null || true
 cat > $C/wal-g.conf <<EOF
 archive_mode = off
-restore_command = 'WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive ${walgCommand(liveWal)} wal-fetch %f %p'
+restore_command = 'WALG_DOWNLOAD_CONCURRENCY=1 WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive ${walgCommand(liveWal)} wal-fetch %f %p'
 recovery_target_time = '$SOCKET_MOMENT'
 recovery_target_action = 'promote'
 EOF
@@ -2009,7 +2028,7 @@ find $D -mindepth 1 -delete
 gosu postgres env WALG_FILE_PREFIX=/live-config/${WAL_FOLDER}/archive sh -c '${walgCommand(liveWal)} backup-fetch "$0" "$1"' $D "$SOCKET_FULL_COPY"
 gosu postgres touch $D/recovery.signal
 libraries=$(gosu postgres postgres -C shared_preload_libraries -c config_file=/etc/postgresql/postgresql.conf | tr -d ' ' | sed -E 's/(^|,)pg_cron//; s/(^|,)pg_net//; s/^,//')
-exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=warning -c "shared_preload_libraries=$libraries"
+exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=warning -c restart_after_crash=off -c "shared_preload_libraries=$libraries"
 `
   await docker('DELETE', `/containers/${temp}?force=true&v=true`, undefined, { allow: [404] })
   try {
@@ -2021,6 +2040,10 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
       HostConfig: {
         Binds: [`${settingsVolume}:/live-config:ro`],
         Tmpfs: { '/etc/postgresql-custom': 'rw,size=16m' },
+        // Postgres takes the end of any child process for a crash, and starts over without the
+        // wanted moment. What WAL-G leaves running belongs to this first process instead. Should
+        // it ever crash for real, it stops (restart_after_crash) and the job says so.
+        Init: true,
         NetworkMode: network,
         RestartPolicy: { Name: 'no' },
         SecurityOpt: ['no-new-privileges:true'],
@@ -2056,7 +2079,12 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
 
     const [[databaseSize]] = await sql('select pg_database_size(current_database())', { server })
     const partial = path.join(sourceDir, `${parts.dump}.partial`)
-    const dump = pgTool('pg_dump', ['--format=custom'], { server })
+    const lost = await lostSequences(server)
+    const dump = pgTool(
+      'pg_dump',
+      ['--format=custom', ...lost.map((name) => `--exclude-table-data=${name}`)],
+      { server }
+    )
     dump.child.stdin.end()
     let written = 0
     dump.child.stdout.on('data', (chunk) => {
