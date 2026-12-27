@@ -4,6 +4,7 @@
 import { runSqlScript } from '../pg-tools'
 import { currentStack } from '../project-stack'
 import { executeQuery } from '../query'
+import { listAnalyticsBuckets, listVectorBuckets } from '../special-buckets'
 import {
   importSql,
   insertRowsSql,
@@ -56,10 +57,13 @@ async function readDatabase() {
 
 export async function readCapabilities() {
   const stack = currentStack()
-  const [database, auth, buckets] = await Promise.all([
+  const answers = (list: Promise<unknown>) => list.then(() => true).catch(() => false)
+  const [database, auth, buckets, vectorBuckets, analyticsBuckets] = await Promise.all([
     readDatabase(),
     readAuthSettings(),
     fetchJson(`${stack.apiUrl}/storage/v1/bucket`, stack.serviceKey),
+    answers(listVectorBuckets()),
+    answers(listAnalyticsBuckets()),
   ])
   const facts: CapabilityFacts = {
     ref: stack.ref,
@@ -68,6 +72,8 @@ export async function readCapabilities() {
     extensions: database.extensions,
     auth,
     storageUp: Array.isArray(buckets),
+    vectorBuckets,
+    analyticsBuckets,
   }
   return buildCapabilities(facts)
 }

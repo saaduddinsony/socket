@@ -100,7 +100,7 @@ Notes:
   new install with the password they have. This is the most sensitive answer the admin API
   gives: treat an export of users like the database itself.
 - **Files** are copied bucket by bucket with the Storage API. The bundle carries the bucket
-  definitions and the policies on files.
+  definitions and the policies on files. Vector buckets and analytics buckets are not in it.
 
 ## The project bundle
 

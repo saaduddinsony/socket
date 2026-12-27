@@ -70,13 +70,14 @@
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
 | `auth` | `supabase/gotrue:v2.184.0` | GoTrue authentication, JWT, OAuth, MFA |
 | `rest` | `postgrest/postgrest:v14.1` | Auto-generated REST API directly over PostgreSQL |
-| `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs |
+| `storage` | `supabase/storage-api:v1.112.8` | File, vector and analytics buckets, with the Iceberg catalog loaded into its process |
+| `storage-prepare`, `storage-catalog` | the `db` and Studio images | Two one-shot services: they make the schemas for vector and analytics buckets, and copy the catalog file into a volume |
 | `imgproxy` | `darthsim/imgproxy:v3.30.1` | Dynamic image resizing and WebP conversion |
 | `meta` | `supabase/postgres-meta:v0.95.1` | Schema introspection and Table Editor backplane |
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
 | `db` | `supabase/postgres:15.8.1.085` | PostgreSQL 15 with `pgvector` and `_socket_metadata` |
 
-**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
+**Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_storage-catalog` (a copy of one program file, written again at each start).
 
 ### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
@@ -195,6 +196,16 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Redeploy**: the launcher starts again and finds the install. It applies changed non-secret settings from the platform's variables, never a secret and never the version. If its image has a newer version number than the install, it makes a backup in Studio's container and asks the provisioner for the same update the Updates page runs. An older launcher never moves the install back.
 - **Safety**: the launcher never removes a container, volume or file. Deleting the OpenShip project removes only the launcher. A database volume without the `.env` that holds its keys stops the launcher with a message instead of new keys. If Socket already runs on the server from another folder, it is used as it is.
 - **Tested** (December 2026, OpenShip 2.1.2 in Compose mode): first install, redeploy, restart, update by redeploy, update from the dashboard, project delete and re-create, a project with its own stack, lost install folder, taken gateway port. Not tested: a real domain through OpenShip's edge (needs public DNS), and OpenShip's Git import, which asked for a GitHub connection.
+
+### Vector Buckets and Analytics Buckets
+- **Vector buckets** are Storage's own (pgvector). They are kept in the project's own Postgres, schema `storage_vectors`, so database backups and restores include them. At most 4000 dimensions a vector, 100 buckets, 100 tables a bucket.
+- **Analytics buckets** are Apache Iceberg tables. Storage has the public routes and the S3 address, but no catalog, so Socket brings one: `frontend/apps/studio/provisioner/iceberg-catalog.mjs`, plain Node, loaded into the Storage process with `node --import`. It listens on `127.0.0.1` inside the Storage container only, on a random port, and asks for a token made at each start, so neither other containers nor a project's SQL can reach it. Pointers to the tables are in schema `storage_catalog`; the files are in the Storage volume under `warehouse--table-s3/`, outside database backups.
+- **How the file gets there**: the updater of installed servers accepts a fixed list of files, so the catalog ships in the Studio image and the one-shot service `storage-catalog` copies it into the volume `default_storage-catalog`. A release therefore bumps the version on that service too, and in `SOCKET_CATALOG_RELEASE` on `storage`, which makes Compose start Storage again (`tests/test_storage_buckets_wiring.py`).
+- **If the catalog cannot load** (no file, no schema, `STORAGE_BACKEND` is not `file`), Storage starts as usual with analytics buckets off.
+- **Three lists that must match**: `STORAGE_PREPARE_SQL` in `spec.mjs` (projects with their own stack), the command of `storage-prepare` (default project), and `restore-backup.sh` (a backup from before this).
+- **Deleting**: the dashboard deletes the tables of a bucket before the bucket. A client that deletes a bucket with tables in it leaves their files; the catalog clears those an hour later at the earliest.
+- **Projects created before this release** keep the Storage container they have. Their pages say that this kind of bucket is missing. They need `STORAGE_PREPARE_SQL`, the volume and a new Storage container.
+- Dashboard: `components/interfaces/Storage/{VectorBuckets,AnalyticsBuckets}`, server side `lib/api/self-hosted/special-buckets.ts`.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.

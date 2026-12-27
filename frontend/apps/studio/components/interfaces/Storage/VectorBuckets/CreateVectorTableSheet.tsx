@@ -25,15 +25,10 @@ import {
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import z from 'zod'
 
-import { inverseValidBucketNameRegex } from '../CreateBucketModal.utils'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
-import { DocsButton } from '@/components/ui/DocsButton'
 import { useVectorBucketIndexCreateMutation } from '@/data/storage/vector-bucket-index-create-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
-import { DOCS_URL } from '@/lib/constants'
-
-const BUCKET_INDEX_NAME_REGEX = /^[a-z0-9](?:[a-z0-9.-]{1,61})?[a-z0-9]$/
 
 /** The largest vector the index in Postgres takes */
 const MAX_DIMENSION = 4000
@@ -57,23 +52,9 @@ const FormSchema = z.object({
     .string()
     .trim()
     .min(3, 'Name must be at least 3 characters')
-    .max(63, 'Name must be below 63 characters')
-    .refine(
-      (value) => value !== 'public',
-      '"public" is a reserved name. Please choose another name'
-    )
-    .superRefine((name, ctx) => {
-      if (!BUCKET_INDEX_NAME_REGEX.test(name)) {
-        const [match] = name.match(inverseValidBucketNameRegex) ?? []
-        ctx.addIssue({
-          path: [],
-          code: z.ZodIssueCode.custom,
-          message: !!match
-            ? `The name cannot contain the "${match}" character`
-            : 'The name contains an invalid special character',
-        })
-      }
-    }),
+    .max(45, 'Name must be at most 45 characters')
+    .regex(/^[a-z0-9.-]*$/, 'Name may only contain lowercase letters, numbers, hyphens and dots')
+    .regex(/^[a-z0-9].*[a-z0-9]$/, 'Name must begin and end with a lowercase letter or number'),
   dimension: z
     .number()
     .int('Dimension must be an integer')
@@ -85,8 +66,16 @@ const FormSchema = z.object({
   metadataKeys: z
     .array(
       z.object({
-        value: z.string().min(1, 'The metadata key needs to be at least 1 character long'),
+        value: z
+          .string()
+          .min(1, 'The metadata key needs to be at least 1 character long')
+          .max(63, 'The metadata key must be at most 63 characters'),
       })
+    )
+    .max(10, 'At most 10 keys')
+    .refine(
+      (keys) => new Set(keys.map(({ value }) => value)).size === keys.length,
+      'Name each key once'
     )
     .default([]),
 })
@@ -203,7 +192,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                   <FormItemLayout
                     name="name"
                     label="Name"
-                    description="Must be between 3–63 characters. Valid characters are a-z, 0-9, hyphens, and periods."
+                    description="3 to 45 characters: lowercase letters, numbers, hyphens and dots."
                     layout="horizontal"
                   >
                     <FormControl_Shadcn_>
@@ -296,9 +285,6 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                     filters. This cannot be changed later.
                   </p>
                 </div>
-                <DocsButton
-                  href={`${DOCS_URL}/guides/storage/vector/storing-vectors#metadata-best-practices`}
-                />
               </div>
               <div className="space-y-2">
                 {fields.map((field, index) => (
@@ -311,9 +297,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                           <FormItemLayout
                             name={`metadataKeys.${index}.value`}
                             description={
-                              index === fields.length - 1
-                                ? 'Must be between 1–63 characters and unique within this table.'
-                                : undefined
+                              index === fields.length - 1 ? '1 to 63 characters' : undefined
                             }
                             layout="vertical"
                           >
@@ -339,6 +323,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                       className="w-[34px] h-[34px]" // Match the height of the input
                       size="tiny"
                       icon={<Trash2 size={12} />}
+                      aria-label="Remove key"
                       onClick={() => remove(index)}
                     />
                   </div>

@@ -94,6 +94,7 @@ function networking(network, name) {
  */
 export const STORAGE_PREPARE_SQL = [
   'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions',
+  'GRANT USAGE ON SCHEMA extensions TO supabase_storage_admin',
   'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin',
   'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin',
 ]

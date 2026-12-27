@@ -198,6 +198,8 @@ const SYSTEM_SCHEMAS = new Set([
   'ai',
   'auth',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'extensions',
   'graphql',
   'graphql_public',

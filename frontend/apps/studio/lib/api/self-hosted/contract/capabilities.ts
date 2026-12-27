@@ -35,6 +35,9 @@ export type CapabilityFacts = {
     external?: Record<string, boolean>
   } | null
   storageUp: boolean
+  /** False for a project whose Storage was started by an older release */
+  vectorBuckets: boolean
+  analyticsBuckets: boolean
 }
 
 const yes = (note?: string): Feature => ({ status: 'native', ...(note ? { note } : {}) })
@@ -48,6 +51,8 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
   const oauth = Object.entries(external).some(
     ([provider, enabled]) => enabled && !['email', 'phone', 'anonymous_users'].includes(provider)
   )
+  const storageOlder =
+    'The storage service of this project is from an older release, or did not answer'
   const perProject = 'Not yet available for a project created after the first one'
 
   return {
@@ -86,6 +91,8 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
         ? no(perProject)
         : when(facts.storageUp, 'The storage service did not answer'),
       'storage.resumable_uploads': when(facts.storageUp, 'The storage service did not answer'),
+      'storage.vector_buckets': when(facts.vectorBuckets, storageOlder),
+      'storage.analytics_buckets': when(facts.analyticsBuckets, storageOlder),
       'realtime.broadcast': facts.ownStack ? no(perProject) : yes(),
       'realtime.presence': facts.ownStack ? no(perProject) : yes(),
       'realtime.postgres_changes': facts.ownStack ? no(perProject) : yes(),

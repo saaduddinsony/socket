@@ -698,6 +698,8 @@ export function parseBundle(envelope: unknown): ParsedBundle {
 export const RESERVED_SCHEMAS = new Set([
   'auth',
   'storage',
+  'storage_catalog',
+  'storage_vectors',
   'realtime',
   '_realtime',
   'extensions',

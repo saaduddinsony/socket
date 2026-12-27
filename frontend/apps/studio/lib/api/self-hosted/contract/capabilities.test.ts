@@ -10,6 +10,8 @@ const facts: CapabilityFacts = {
   extensions: ['vector', 'pgcrypto'],
   auth: { disable_signup: true, external: { email: true, anonymous_users: false, github: false } },
   storageUp: true,
+  vectorBuckets: true,
+  analyticsBuckets: true,
 }
 
 const status = (input: CapabilityFacts, feature: string) =>

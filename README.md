@@ -79,7 +79,7 @@ flowchart TD
 | `kong` | **Gateway** | Central API gateway routing traffic to all services |
 | `auth` | **GoTrue** | User management, passwordless login, social OAuth & JWT issuance |
 | `rest` | **PostgREST** | High-speed RESTful interface directly mapping to PostgreSQL tables |
-| `storage` | **Storage API** | Bucket-based file storage with presigned URLs |
+| `storage` | **Storage API** | File buckets with presigned URLs, vector buckets and analytics buckets |
 | `imgproxy` | **Image Proxy** | Dynamic image resizing and WebP conversion |
 | `meta` | **Postgres Meta** | Database schema introspection and table editor backplane |
 | `realtime` | **Realtime** | Change-data-capture broadcasts via WebSockets |
@@ -170,7 +170,7 @@ Deleting the project in OpenShip leaves Socket running. To stop it, run `docker 
 
 Studio backs up the whole database every 24 hours and keeps each backup for 7 days. Change that with `SOCKET_BACKUP_INTERVAL_HOURS` and `SOCKET_BACKUP_RETENTION_DAYS` in `.env`. Under **Database > Backups** you can download a backup or make one now.
 
-Backups are on the same disk as the database, so keep a copy somewhere else as well. Uploaded files are not included. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
+Backups are on the same disk as the database, so keep a copy somewhere else as well. Vector buckets are in the database, so they are included. Uploaded files and the tables of analytics buckets are not. They are in the Docker volume `socket-storage`: back that up yourself, for example with Dokploy's Volume Backups.
 
 To restore, run this on the server. Without a name it lists the backups:
 
@@ -245,6 +245,25 @@ const { data, error } = await socket
   .from('users')
   .select('*')
 ```
+
+---
+
+## Vector Buckets and Analytics Buckets
+
+Two more kinds of bucket live next to file buckets, under **Storage** in the dashboard. Both answer to the service role key only, so use them from your own server.
+
+- **Vector buckets** keep embeddings in your project's own Postgres and find the closest ones: `socket.storage.vectors.from('bucket').index('table').queryVectors(...)` in `@supabase/supabase-js`.
+- **Analytics buckets** keep large tables as [Apache Iceberg](https://iceberg.apache.org) files. Any tool that knows Iceberg can write and read them. The page of a bucket shows working code for Python:
+
+| Setting | Value |
+|---|---|
+| Catalog address (REST) | `<your address>/storage/v1/iceberg` |
+| Warehouse | the name of the bucket |
+| Token | the service role key |
+| S3 address | `<your address>/storage/v1/s3`, path style, region `stub` |
+| S3 access key, secret, session token | `stub`, the anon key, the service role key |
+
+For a project with its own stack, `<your address>` ends in `/projects/<project ID>`. Analytics buckets need the built-in file storage (`STORAGE_BACKEND=file`); with outside S3 storage they turn themselves off.
 
 ---
 

@@ -23,6 +23,13 @@ def test_default_project_and_own_stacks_prepare_the_same():
     assert statements and statements == _helper_statements()
 
 
+def test_restoring_an_older_backup_prepares_too():
+    """A backup from before these buckets brings back a database without their schemas."""
+    script = (OSS / "restore-backup.sh").read_text()
+    loop = script[script.index("for statement in") : script.index("start_services\necho")]
+    assert re.findall(r"^  '([^']+)'(?: \\|; do)$", loop, re.M) == _helper_statements()
+
+
 def test_preparing_can_never_keep_storage_from_starting():
     service = SERVICES["storage-prepare"]
     script = service["command"][0].strip().splitlines()
