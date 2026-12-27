@@ -117,7 +117,7 @@ It is PostgreSQL's own streaming replication. Nothing runs until you make one.
 
 Open the project's **Database → Read copies** and choose a server. A copy is two containers,
 a database and its Data API (about 90 MB of memory together for a small project), and needs
-as much disk as the database itself.
+as much disk as the database itself. A project can have two copies.
 
 | | On the main server | On a joined server |
 | --- | --- | --- |
@@ -132,10 +132,12 @@ server, not even as a copy.
 
 The page shows the copy's address, `https://<your Socket>/projects/<copy ID>/rest/v1`. It
 takes the project's own keys, and the same row level security rules apply. It only reads:
-writing is refused. Auth, files, Realtime, GraphQL and direct database connections stay with
-the project's own address. Requests to a copy enter at the main server, as all requests do.
+writing is refused. Auth, files, Realtime and GraphQL stay with the project's own address, and
+secrets in Vault cannot be read from a copy. Requests to a copy enter at the main server, as
+all requests do. The page also shows a database address, for containers on the copy's server.
 
 A copy is a little behind. Read what a person has just saved from the project's own address.
+A new table or column can be asked for at the copy about a minute after it was made.
 
 ### How far behind it is
 
