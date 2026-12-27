@@ -114,6 +114,7 @@ describe('infrastructure drawing', () => {
 
     expect(screen.queryByText('Add Location')).toBeNull()
     expect(screen.queryByText(/Read Replica/)).toBeNull()
-    expect(screen.getByText('Reset View')).toBeTruthy()
+    // The reset control only shows once a card has been moved
+    expect(screen.queryByText('Reset view')).toBeNull()
   })
 })
