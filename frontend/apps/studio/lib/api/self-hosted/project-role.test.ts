@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ executeQuery: vi.fn(), kind: "default" }));
@@ -133,5 +136,20 @@ describe("the list of rights that nobody can give away", () => {
     );
     expect(isReserved(RESERVED)).toBe(false);
     expect(isReserved(ready.reserved)).toBe(true);
+  });
+});
+
+describe("Socket's own tables", () => {
+  it("are given to nobody by any part of Studio", () => {
+    const files = (readdirSync(__dirname, { recursive: true }) as string[]).filter(
+      (file) => /\.ts$/.test(file) && !/\.test\.ts$/.test(file),
+    );
+    expect(files.length).toBeGreaterThan(50);
+    const grants = files.filter((file) =>
+      /\bGRANT\b[^;`]*\bON\b[^;`]*_socket_metadata/i.test(
+        readFileSync(path.join(__dirname, file), "utf8"),
+      ),
+    );
+    expect(grants).toEqual([]);
   });
 });

@@ -255,11 +255,13 @@ services:
       - |
         set -eu
         tries=0
-        until version=$$(psql -X -Atc "select case when to_regclass('ai.alembic_version') is null then '' else coalesce((select version_num from ai.alembic_version limit 1), '') end"); do
+        until made=$$(psql -X -Atc "select to_regclass('ai.alembic_version') is not null"); do
           tries=$$((tries + 1))
           if [ "$$tries" -ge 60 ]; then echo "ai-backup: the database did not answer"; exit 1; fi
           sleep 3
         done
+        version=
+        if [ "$$made" = t ]; then version=$$(psql -X -Atc "select version_num from ai.alembic_version limit 1"); fi
         if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
         # The AI service signs in as postgres. Older releases of Socket let it make tables as a superuser.
         psql -X -q -v ON_ERROR_STOP=1 -c "do \$$\$$ declare item record; begin
@@ -384,7 +386,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -504,7 +506,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -740,7 +742,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -1121,7 +1123,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1238,7 +1240,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.21.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.22.0}
     networks:
       - default
       - internal

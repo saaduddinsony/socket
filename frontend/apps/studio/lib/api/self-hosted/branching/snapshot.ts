@@ -70,6 +70,10 @@ export const SERVICE_SCHEMAS = [
   '_socket_auth',
   // What keeps the tables of the services to themselves. Every database is given its own.
   '_socket_guard',
+  // The tables behind vector and analytics buckets, which Storage makes
+  'storage_vectors',
+  'storage_catalog',
+  'pgboss_v12',
   'pgbouncer',
   'cron',
   '_analytics',
@@ -277,7 +281,9 @@ publication_tables as (
   select jsonb_build_object('kind', 'publication_table', 'schema', t.nspname, 'table', t.relname, 'name', p.pubname,
     'def', '{}'::jsonb) as o
   from pg_publication_rel pr
-  join pg_publication p on p.oid = pr.prpubid
+  -- Every database has this one, for live updates. Others feed a tool outside, and a branch
+  -- must not do that a second time.
+  join pg_publication p on p.oid = pr.prpubid and p.pubname = 'supabase_realtime'
   join tbl t on t.oid = pr.prrelid
 ),
 everything as (

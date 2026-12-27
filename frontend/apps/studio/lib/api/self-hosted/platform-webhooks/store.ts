@@ -132,10 +132,9 @@ function ensureWebhookTables(): Promise<void> {
       CREATE INDEX IF NOT EXISTS platform_webhook_deliveries_due_idx
         ON _socket_metadata.platform_webhook_deliveries (next_attempt_at) WHERE status = 'pending';
 
-      GRANT ALL ON _socket_metadata.platform_webhook_endpoints,
-        _socket_metadata.platform_webhook_deliveries TO postgres, service_role;
+      -- Only Studio reads and writes these
       REVOKE ALL ON _socket_metadata.platform_webhook_endpoints,
-        _socket_metadata.platform_webhook_deliveries FROM anon, authenticated;
+        _socket_metadata.platform_webhook_deliveries FROM postgres, service_role, anon, authenticated;
     `,
   }).then(
     () => undefined,
