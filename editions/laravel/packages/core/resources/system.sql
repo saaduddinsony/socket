@@ -215,7 +215,7 @@ create table realtime.messages (
   payload jsonb,
   event varchar(255),
   private boolean not null default false,
-  stored boolean not null default false,
+  persisted boolean not null default false,
   sender varchar(64),
   inserted_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

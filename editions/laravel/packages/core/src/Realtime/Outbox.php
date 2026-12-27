@@ -18,7 +18,7 @@ final class Outbox
 
     public function message(string $topic, string $event, string $payload, bool $private, ?string $sender, bool $stored, ?int $ttl = null): int
     {
-        $this->project->db->run($this->project->sql('insert into {realtime.messages} (uuid, topic, extension, payload, event, private, stored, sender, inserted_at, updated_at, expires_at) values (?, ?, \'broadcast\', ?, ?, ?, ?, ?, ?, ?, ?)'), [
+        $this->project->db->run($this->project->sql('insert into {realtime.messages} (uuid, topic, extension, payload, event, private, persisted, sender, inserted_at, updated_at, expires_at) values (?, ?, \'broadcast\', ?, ?, ?, ?, ?, ?, ?, ?)'), [
             \Socket\Core\Support\Uuid::v4(), $topic, $payload, $event, $private, $stored, $sender, Time::now(), Time::now(), Time::in($stored ? ($ttl ?? self::STORED) : self::KEEP),
         ]);
 

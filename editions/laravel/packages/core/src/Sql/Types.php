@@ -38,6 +38,15 @@ final class Types
     }
 
     /** The element type of an array type, or null */
+    /** The name in Postgres's own catalog, such as "int8" */
+    public static function short(string $type): string
+    {
+        $base = self::base($type);
+
+        return ['integer' => 'int4', 'smallint' => 'int2', 'bigint' => 'int8', 'boolean' => 'bool', 'double precision' => 'float8', 'real' => 'float4', 'character varying' => 'varchar', 'character' => 'bpchar',
+            'timestamp with time zone' => 'timestamptz', 'timestamp without time zone' => 'timestamp', 'time without time zone' => 'time', 'time with time zone' => 'timetz'][$base] ?? $base;
+    }
+
     public static function element(string $type): ?string
     {
         return str_ends_with($type, '[]') ? substr($type, 0, -2) : null;
