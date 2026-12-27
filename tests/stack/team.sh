@@ -166,7 +166,8 @@ done
 grep -q "task-$mark" <<<"$(beat "$worker" "$(json "d['node_id']" <<<"$worker")")" || fail "a worker did not get the task of its own project"
 chats=project-copilot/sessions
 chat=$(body_of "$(as admin GET "/api/platform/project-api/$ref/$chats")" | json "d['session']['id']")
-as admin POST "/api/platform/project-api/$ref/$chats/$chat/chat" "{\"message\":\"private $mark\"}" >/dev/null
+# Copilot keeps no question that it cannot answer, and this project has no model
+sql "insert into _socket_metadata.copilot_messages (id, session_id, role, content) values ('message-$mark', '$chat', 'user', 'private $mark')" >/dev/null
 expect 404 other POST "/api/platform/project-api/$there/$chats/$chat/chat" '{"message":"hello"}'
 as other DELETE "/api/platform/project-api/$there/$chats/$chat" >/dev/null
 ! grep -q "private $mark" <<<"$(as other GET "/api/platform/project-api/$there/$chats/$chat/messages")" || fail "a chat can be read through another project"
