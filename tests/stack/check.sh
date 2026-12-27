@@ -636,7 +636,7 @@ step "Copy the project into a new one"
 answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 0 1 1 *', 'select 1'); create role stack_check_reader; grant select on public.notes to stack_check_reader; select vault.create_secret('a secret', 'stack-check');")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 wait_until_idle
-backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")
+backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")
 answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check copied"}')
 [ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
 for attempt in $(seq 100); do
@@ -669,7 +669,7 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the co
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $key" -H "Authorization: Bearer $key" "$base/projects/$copied/rest/v1/notes")
 [ "$code" = 401 ] || [ "$code" = 403 ] || fail "the project's key opened its copy ($code)"
 for attempt in $(seq 20); do # removed after the copy is reported ready
-  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")" = "$backups_before" ] && break
+  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "sum(b['kind'] == 'manual' for b in d['socket']['backups'])")" = "$backups_before" ] && break
   [ "$attempt" -lt 20 ] || fail "the backup the copy was made of was left behind"
   sleep 2
 done
