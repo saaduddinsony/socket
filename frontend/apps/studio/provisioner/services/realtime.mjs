@@ -48,7 +48,8 @@ const port = (ctx) => envToMap(ctx.base.realtime?.Config?.Env).get('PORT') || '4
 export function tenantBody(ctx, template = null) {
   const limits = { ...SEEDED_LIMITS }
   for (const key of COPIED_LIMITS) {
-    if (template && template[key] !== undefined && template[key] !== null) limits[key] = template[key]
+    if (template && template[key] !== undefined && template[key] !== null)
+      limits[key] = template[key]
   }
   const from = template?.extensions?.find((item) => item.type === 'postgres_cdc_rls')?.settings
   const settings = {
@@ -87,7 +88,24 @@ export function tenantBody(ctx, template = null) {
   }
 }
 
-const admin = (ctx, tools) => `http://${tools.defaultContainer('realtime')}:${port(ctx)}/api/tenants`
+/**
+ * The first project's settings can start Realtime again at any moment, and it takes a few
+ * seconds to answer. A project that is being changed just then waits for it.
+ */
+async function onceItAnswers(ask, seconds = 60) {
+  const deadline = Date.now() + seconds * 1000
+  for (;;) {
+    try {
+      return await ask()
+    } catch (error) {
+      if (Date.now() > deadline) throw error
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+  }
+}
+
+const admin = (ctx, tools) =>
+  `http://${tools.defaultContainer('realtime')}:${port(ctx)}/api/tenants`
 
 export default {
   name: 'realtime',
@@ -126,15 +144,19 @@ export default {
     async after(ctx, tools) {
       const token = await tools.defaultToken()
       const headers = { Authorization: `Bearer ${token}` }
-      const template = await tools
-        .fetchJson('GET', `${admin(ctx, tools)}/${DEFAULT_TENANT}`, undefined, headers)
-        .then((result) => (result.status === 200 ? result.body?.data : null))
-        .catch(() => null)
-      const result = await tools.fetchJson(
-        'PUT',
-        `${admin(ctx, tools)}/${ctx.ref}`,
-        tenantBody(ctx, template),
-        headers
+      const template = await onceItAnswers(() =>
+        tools.fetchJson('GET', `${admin(ctx, tools)}/${DEFAULT_TENANT}`, undefined, headers)
+      ).then(
+        (result) => (result.status === 200 ? result.body?.data : null),
+        () => null
+      )
+      const result = await onceItAnswers(() =>
+        tools.fetchJson(
+          'PUT',
+          `${admin(ctx, tools)}/${ctx.ref}`,
+          tenantBody(ctx, template),
+          headers
+        )
       )
       if (result.status >= 300) {
         throw new Error(`Realtime did not take the project (answer ${result.status})`)
