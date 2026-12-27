@@ -167,7 +167,13 @@ export const CopyProjectPanel = () => {
               </li>
               <li>Backups, branches, webhooks and a custom domain stay with this project.</li>
               {ref === 'default' && (
-                <li>AI sources, knowledge bases and agents stay with this project.</li>
+                <>
+                  <li>
+                    Server functions are saved in the copy, but for now they only run in the
+                    default project.
+                  </li>
+                  <li>AI sources, knowledge bases and agents stay with this project.</li>
+                </>
               )}
             </ul>
           </div>

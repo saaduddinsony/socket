@@ -35,8 +35,8 @@ export function assertHostname(value) {
 }
 
 /** What a project with a stack of its own answers on, and what the default project has besides. */
-const PROJECT_APIS = ['auth', 'rest', 'graphql', 'storage']
-const DEFAULT_APIS = [...PROJECT_APIS, 'realtime', 'functions']
+const PROJECT_APIS = ['auth', 'rest', 'graphql', 'storage', 'realtime']
+const DEFAULT_APIS = [...PROJECT_APIS, 'functions']
 
 const under = (prefix) => [prefix, `${prefix}/*`]
 
@@ -65,15 +65,27 @@ function domainRoute({ host, ref, aliases, token }, { gateway, keepForwardedFor 
     upstreams: [{ dial: gateway }],
     // A stream (server-sent events, a large file) goes out as it comes in
     flush_interval: -1,
-    ...(keepForwardedFor && {
-      headers: {
+    headers: {
+      ...(keepForwardedFor && {
         request: {
           // The proxy in front already wrote down who is asking. Adding its own address
           // would make every visitor look the same to the sign-in guard of the gateway.
           set: { 'X-Forwarded-For': ['{http.request.header.X-Forwarded-For}'] },
         },
+      }),
+      response: {
+        // Where to continue an upload. The services behind the gateway know its own port and
+        // not that people came over HTTPS.
+        replace: {
+          Location: [
+            {
+              search_regexp: `^https?://${host.replaceAll('.', '\\.')}(:\\d+)?/`,
+              replace: `https://${host}/`,
+            },
+          ],
+        },
       },
-    }),
+    },
   }
   return {
     match: [{ host: [host] }],

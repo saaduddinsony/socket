@@ -1394,6 +1394,29 @@ export async function refreshSocketProjectStatus(
   return { status, detail: helper.job?.error ?? helper.job?.step }
 }
 
+/** Removes a deleted project for good: its volumes, its row, its settings and its backups. */
+async function purgeRemovedProject(ref: string) {
+  await callProvisioner('DELETE', `/projects/${ref}?data=delete`)
+  await executeQuery({
+    query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
+    parameters: [ref],
+  })
+  const authDir = projectAuthConfigDir(ref)
+  if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
+  await removeProjectBackups(ref).catch(() => {})
+  await removeProjectEndpoints(ref)
+}
+
+/**
+ * Deletes a project that Socket made a moment ago and could not finish. Nobody has put
+ * anything into it, so it does not wait out the days that a deleted project is kept.
+ */
+export async function discardUnfinishedProject(ref: string): Promise<void> {
+  if (!hasOwnStack(await getSocketProjectByRef(ref))) return
+  await deleteSocketProject(ref)
+  await purgeRemovedProject(ref)
+}
+
 /**
  * Brings what Studio knows in line with what runs: project statuses, the gateway's routes
  * and keys, and the data of projects removed more than 7 days ago.
@@ -1416,15 +1439,7 @@ export async function syncProjectStacks(): Promise<void> {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
   for (const project of projects) {
     if (project.removed_at && new Date(project.removed_at).getTime() < weekAgo) {
-      await callProvisioner('DELETE', `/projects/${project.ref}?data=delete`)
-      await executeQuery({
-        query: `DELETE FROM _socket_metadata.projects WHERE ref = $1 AND removed_at IS NOT NULL`,
-        parameters: [project.ref],
-      })
-      const authDir = projectAuthConfigDir(project.ref)
-      if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
-      await removeProjectBackups(project.ref).catch(() => {})
-      await removeProjectEndpoints(project.ref)
+      await purgeRemovedProject(project.ref)
     }
   }
 }

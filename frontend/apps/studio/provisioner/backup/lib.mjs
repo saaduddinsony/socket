@@ -77,6 +77,14 @@ export function numberSetting(value, fallback, { min = 0 } = {}) {
     : fallback
 }
 
+/** Where a storage container has the uploaded files, from `docker inspect` of it. */
+export function storageRootOf(container) {
+  const setting = (container?.Config?.Env ?? []).find((line) =>
+    line.startsWith('FILE_STORAGE_BACKEND_PATH=')
+  )
+  return setting?.slice(setting.indexOf('=') + 1) || '/var/lib/storage'
+}
+
 /** A database name made of another, a word and the time. It stays inside PostgreSQL's 63 bytes. */
 export function sideDatabaseName(database, word, date) {
   const stamp = date
@@ -98,18 +106,27 @@ export function literal(value) {
 }
 
 /**
- * The lines of `pg_restore --list` that a restore into a fresh database must leave out.
- * pg_graphql makes graphql_public.graphql() itself, through an event trigger that a restore
- * adds last, and a fresh database has a public schema already.
+ * The lines of `pg_restore --list`, split for a restore into a fresh database.
+ *
+ * Left out: graphql_public.graphql(), which pg_graphql makes itself through an event trigger
+ * that a restore adds last, and the public schema, which a fresh database has already.
+ *
+ * `late` is pg_cron with its jobs. PostgreSQL has it in one database only, the one named in
+ * its settings, so it is restored after the new database has taken that name.
  */
 export function filterToc(toc) {
   const skip =
     / (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public /
-  const lines = toc.split('\n')
+  const cron =
+    / EXTENSION - pg_cron | COMMENT - EXTENSION pg_cron | (ACL|COMMENT) - SCHEMA cron | (DEFAULT ACL|ACL|COMMENT|POLICY|ROW SECURITY|TABLE DATA|SEQUENCE SET) cron /
+  const lines = toc.split('\n').filter((line) => !skip.test(line))
+  const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
+  const isLate = (line) => hasCron && !line.startsWith(';') && cron.test(line)
   return {
-    toc: lines.filter((line) => !skip.test(line)).join('\n'),
+    toc: lines.filter((line) => !isLate(line)).join('\n'),
+    late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
-    entries: lines.filter((line) => line && !line.startsWith(';')).length,
+    entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
   }
 }
 

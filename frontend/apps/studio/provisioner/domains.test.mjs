@@ -69,7 +69,8 @@ describe('custom domains', () => {
     const [proof, api, full, rest] = routesOf(config, 'api.shop.com')
     expect(proof.handle[0].body).toBe(token)
     expect(api.match[0].path).toContain('/auth/v1/*')
-    expect(api.match[0].path).not.toContain('/realtime/v1/*')
+    expect(api.match[0].path).toContain('/realtime/v1/*')
+    expect(api.match[0].path).not.toContain('/functions/v1/*')
     expect(api.handle[0]).toEqual({
       handler: 'rewrite',
       uri: '/projects/abcdefghij{http.request.uri}',
@@ -83,8 +84,16 @@ describe('custom domains', () => {
 
     const own = routesOf(config, 'api.example.com')
     expect(own).toHaveLength(3)
-    expect(own[1].match[0].path).toContain('/realtime/v1/*')
+    expect(own[1].match[0].path).toContain('/functions/v1/*')
     expect(own[1].handle).toHaveLength(1)
+    // Where to continue an upload: the gateway says its own port and http
+    const [{ search_regexp: own_address, replace }] = own[1].handle[0].headers.response.replace.Location
+    const fix = (address) => address.replace(new RegExp(own_address), replace)
+    expect(fix('http://api.example.com:8000/storage/v1/upload/resumable/x')).toBe(
+      'https://api.example.com/storage/v1/upload/resumable/x'
+    )
+    expect(fix('https://accounts.example.org/o/oauth2')).toBe('https://accounts.example.org/o/oauth2')
+    expect(fix('https://apixexample.com/')).toBe('https://apixexample.com/')
     // Names nobody set up get nothing
     expect(config.apps.http.servers.domains.routes.at(-1).handle[0].status_code).toBe(404)
   })

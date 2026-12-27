@@ -32,6 +32,7 @@ import {
   setClause,
   settingsTime,
   sideDatabaseName,
+  storageRootOf,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   walSettings,
@@ -309,6 +310,17 @@ describe('backup names and folders', () => {
 })
 
 describe('reading a backup for a restore', () => {
+  it('finds the uploaded files of a container that also has a volume with settings', () => {
+    const Mounts = [
+      { Type: 'volume', Destination: '/etc/socket-config' },
+      { Type: 'volume', Destination: '/var/lib/storage' },
+    ]
+    expect(storageRootOf({ Config: { Env: ['A=b'] }, Mounts })).toBe('/var/lib/storage')
+    expect(
+      storageRootOf({ Config: { Env: ['FILE_STORAGE_BACKEND_PATH=/data/files'] }, Mounts })
+    ).toBe('/data/files')
+  })
+
   const toc = [
     ';',
     '; Archive created at 2026-12-26',
@@ -326,6 +338,28 @@ describe('reading a backup for a restore', () => {
     expect(result.toc).not.toContain('graphql_public')
     expect(result.toc).not.toContain('SCHEMA - public')
     expect(result.hasGraphql).toBe(true)
+    expect(result.entries).toBe(2)
+    expect(result.late).toBeNull()
+  })
+
+  it('keeps scheduled jobs for when the database has its own name', () => {
+    const cron = [
+      '20; 3079 19549 EXTENSION - pg_cron ',
+      '21; 0 0 COMMENT - EXTENSION pg_cron ',
+      '22; 0 0 ACL - SCHEMA cron supabase_admin',
+      '23; 0 0 ACL cron FUNCTION schedule(schedule text, command text) supabase_admin',
+      '24; 0 19552 TABLE DATA cron job supabase_admin',
+      '25; 0 0 SEQUENCE SET cron jobid_seq supabase_admin',
+      '26; 826 19599 DEFAULT ACL cron DEFAULT PRIVILEGES FOR TABLES supabase_admin',
+    ]
+    const early = [
+      '27; 1255 16560 FUNCTION extensions grant_pg_cron_access() supabase_admin',
+      '28; 3466 18030 EVENT TRIGGER - issue_pg_cron_access supabase_admin',
+      '29; 0 0 TABLE DATA public cron postgres',
+    ]
+    const result = filterToc([toc, ...cron, ...early].join('\n'))
+    expect(result.late.trim().split('\n')).toEqual(cron)
+    for (const line of early) expect(result.toc).toContain(line)
     expect(result.entries).toBe(5)
   })
 

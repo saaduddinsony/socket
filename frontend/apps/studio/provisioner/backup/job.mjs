@@ -69,6 +69,7 @@ import {
   setClause,
   settingsTime,
   sideDatabaseName,
+  storageRootOf,
   toBackupName,
   UNKNOWN_TO_OLDER_SERVERS,
   WAL_FOLDER,
@@ -1020,8 +1021,8 @@ async function repairFileAttributes(ref) {
     path.join(folder, 'attributes.jsonl'),
     rows.map((row) => row.join('\t')).join('\n')
   )
-  const mount = (info.Mounts || []).find((item) => item.Destination && item.Type === 'volume')
-  const root = mount?.Destination || '/var/lib/storage'
+  // Not simply its first volume: the container also has one with its settings
+  const root = storageRootOf(info)
   const script = `
 import json, os
 root = ${JSON.stringify(root)}
@@ -1092,16 +1093,57 @@ async function bringRoles({ fromRef, database, withSettings }) {
   if (script) await sqlScript(script, { database: 'template1' })
 }
 
+/** Restores the listed entries of a backup into a database: all of them, or none. */
+async function restoreEntries({ dumpPath, tocPath, database, onEntry = () => {}, tail = '' }) {
+  const reader = pgTool(
+    'pg_restore',
+    ['--verbose', `--use-list=${tocPath}`, '--file=-', dumpPath],
+    {
+      onStderrLine: (line) => {
+        if (/^pg_restore: (creating|processing data for table)/.test(line)) onEntry()
+      },
+    }
+  )
+  reader.child.stdin.end()
+  const writer = pgTool(
+    'psql',
+    [
+      '-X',
+      '-q',
+      '-At',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '--single-transaction',
+      '-o',
+      '/dev/null',
+      '-f',
+      '-',
+    ],
+    { database }
+  )
+  writer.child.stdout.resume()
+  const feed = (async () => {
+    await pipeline(reader.child.stdout, dropLines(UNKNOWN_TO_OLDER_SERVERS), writer.child.stdin, {
+      end: false,
+    })
+    // psql commits when its input ends, so its input ends only after the backup was read whole
+    await reader.done
+    writer.child.stdin.end(`\n${tail}\n`)
+  })().catch((error) => {
+    writer.child.kill()
+    throw error
+  })
+  const results = await Promise.allSettled([writer.done, feed])
+  const failure = results.find((result) => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
 /**
- * What a copy must not carry over from the project it was made of: scheduled jobs would do
- * their work twice, and some schemas belong to something else in the database.
+ * What a copy must not carry over from the project it was made of: schemas that belong to
+ * something else in its database.
  */
-const settleCopy = (dropSchemas) => `
-  do $$ begin
-    if to_regclass('cron.job') is not null then update cron.job set active = false; end if;
-  end $$;
-  ${dropSchemas.map((name) => `drop schema if exists ${ident(name)} cascade;`).join('\n  ')}
-`
+const settleCopy = (dropSchemas) =>
+  dropSchemas.map((name) => `drop schema if exists ${ident(name)} cascade;`).join('\n')
 
 /** The server's own lists, which only the default project's database has. */
 const FORGET_SERVER = `
@@ -1198,7 +1240,7 @@ async function runRestore({
     await list.done.catch(() => {
       throw new Error('This backup cannot be read. Nothing was changed.')
     })
-    const { toc, hasGraphql, entries } = filterToc(rawToc)
+    const { toc, late, hasGraphql, entries } = filterToc(rawToc)
     const tocPath = `/tmp/socket-restore-${status.job.id}.toc`
     await writeFile(tocPath, toc)
     const [[currentSize]] = await sql('select pg_database_size(current_database())')
@@ -1251,61 +1293,23 @@ async function runRestore({
     if (!inPlace) await bringRoles({ fromRef, database: restoring, withSettings: copy })
 
     let restored = 0
-    const reader = pgTool(
-      'pg_restore',
-      ['--verbose', `--use-list=${tocPath}`, '--file=-', dumpPath],
-      {
-        onStderrLine: (line) => {
-          if (/^pg_restore: (creating|processing data for table)/.test(line)) {
-            status.progress('database', { done: Math.min(++restored, entries) })
-          }
-        },
-      }
-    )
-    reader.child.stdin.end()
-    const writer = pgTool(
-      'psql',
-      [
-        '-X',
-        '-q',
-        '-At',
-        '-v',
-        'ON_ERROR_STOP=1',
-        '--single-transaction',
-        '-o',
-        '/dev/null',
-        '-f',
-        '-',
-      ],
-      { database: restoring }
-    )
-    writer.child.stdout.resume()
-    const tail = hasGraphql
-      ? '\ndrop extension if exists pg_graphql; create extension pg_graphql with schema graphql;\n'
-      : '\n'
-    const feed = (async () => {
-      await pipeline(reader.child.stdout, dropLines(UNKNOWN_TO_OLDER_SERVERS), writer.child.stdin, {
-        end: false,
-      })
-      // psql commits when its input ends, so its input ends only after the backup was read whole
-      await reader.done
-      writer.child.stdin.end(tail)
-    })().catch((error) => {
-      writer.child.kill()
-      throw error
+    await restoreEntries({
+      dumpPath,
+      tocPath,
+      database: restoring,
+      onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
+      tail: hasGraphql
+        ? 'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
+        : '',
     })
-    const results = await Promise.allSettled([writer.done, feed])
-    const failure = results.find((result) => result.status === 'rejected')
-    if (failure) throw failure.reason
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {
       await sqlScript(FORGET_SERVER, { database: restoring })
     }
-    if (copy) await sqlScript(settleCopy(dropSchemas), { database: restoring })
+    if (dropSchemas.length) await sqlScript(settleCopy(dropSchemas), { database: restoring })
     // A dashboard session that was signed out after the backup stays signed out
     if (ref === 'default' && inPlace) await keepSignedOutSessions(restoring).catch(() => {})
     await sqlScript('analyze;', { database: restoring }).catch(() => {})
-    await rm(tocPath, { force: true })
     await status.done('database', { done: entries })
 
     // ---- Switch
@@ -1337,6 +1341,18 @@ async function runRestore({
       { database: 'template1' }
     )
     swapped = true
+    // Scheduled jobs need the database under its final name. In a copy they start switched
+    // off: they would do the work of the project a second time.
+    if (late) {
+      await writeFile(tocPath, late)
+      await restoreEntries({
+        dumpPath,
+        tocPath,
+        database,
+        tail: copy ? 'update cron.job set active = false;' : '',
+      })
+    }
+    await rm(tocPath, { force: true })
     const record = {
       id: status.job.id,
       at: now.toISOString(),

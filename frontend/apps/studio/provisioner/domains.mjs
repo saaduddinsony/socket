@@ -131,11 +131,18 @@ export async function detectServer() {
 }
 
 async function socketNetwork() {
-  const kong = await inspectContainer(KONG)
-  const networks = kong?.NetworkSettings?.Networks ?? {}
-  // The network where project stacks and Studio are, not the one for services without a key
-  const name = Object.keys(networks).find(
-    (network) => (networks[network].Aliases ?? []).includes('kong') && !/internal/.test(network)
+  const [kong, database] = await Promise.all([
+    inspectContainer(KONG),
+    inspectContainer(`${PREFIX}db`),
+  ])
+  const ofGateway = kong?.NetworkSettings?.Networks ?? {}
+  const ofDatabase = database?.NetworkSettings?.Networks ?? {}
+  // The gateway is on several networks. This is the one of the stack itself, which the
+  // database is on too: from there the domains leave for the certificate authority.
+  const name = Object.keys(ofGateway).find(
+    (network) =>
+      (ofGateway[network].Aliases ?? []).includes('kong') &&
+      (ofDatabase[network]?.Aliases ?? []).includes('db')
   )
   if (!name) throw new DockerError(503, 'The network of the gateway was not found')
   return name

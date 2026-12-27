@@ -201,8 +201,11 @@ restore_database() {
   db_psql template1 <<SQL | db_psql template1 || return 1
 select case setrole when 0 then format('alter database %I', '$database')
          else format('alter role %s in database %I', setrole::regrole, '$database') end
-       || format(' set %s = %L;', split_part(setting, '=', 1),
-                 substr(setting, strpos(setting, '=') + 1))
+       -- PostgreSQL keeps the values of lists such as search_path quoted already
+       || format(case when split_part(setting, '=', 1) in ('search_path', 'temp_tablespaces')
+                        or split_part(setting, '=', 1) like '%_preload_libraries'
+                      then ' set %s = %s;' else ' set %s = %L;' end,
+                 split_part(setting, '=', 1), substr(setting, strpos(setting, '=') + 1))
 from pg_db_role_setting, unnest(setconfig) setting
 where setdatabase = (select oid from pg_database where datname = '$old_database');
 select format('grant %s on database %I to %s;', privilege_type, '$database',

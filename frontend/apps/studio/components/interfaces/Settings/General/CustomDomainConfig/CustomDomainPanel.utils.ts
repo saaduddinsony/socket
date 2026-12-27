@@ -10,8 +10,10 @@ export function forwardingExample(hostname: string, path: string): string {
     'proxy_set_header Connection $http_connection;',
     'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
     'proxy_buffering off;',
+    // Where to continue an upload: Socket does not know that people came over HTTPS
+    `proxy_redirect ~^https?://${hostname.replaceAll('.', '\\.')}(:\\d+)?/(.*)$ https://${hostname}/$2;`,
   ].map((line) => `  ${line}`)
-  const apis = path ? 'auth|rest|graphql|storage' : 'auth|rest|graphql|storage|realtime|functions'
+  const apis = `auth|rest|graphql|storage|realtime${path ? '' : '|functions'}`
   return [
     'server {',
     '  listen 443 ssl;',

@@ -21,7 +21,7 @@ const metadata = vi.hoisted(() => ({
   publicProjectId: (project: { ref: string; slug?: string }) => project.slug || project.ref,
   createSocketProject: step('create', { ref: 'newproject', slug: 'shop-copy', name: 'Shop copy' }),
   waitForProjectStack: step('wait', undefined),
-  deleteSocketProject: step('delete project', true),
+  discardUnfinishedProject: step('delete project', true),
   setSocketProjectServices: step('services', undefined),
 }))
 vi.mock('./metadata', () => metadata)
@@ -137,7 +137,7 @@ describe('copying a project', () => {
     backups.copyBackupInto.mockRejectedValueOnce(new Error('Not enough disk space'))
     await startProjectCopy({ ref: shop.ref, name: 'Shop copy' })
     await ended()
-    expect(metadata.deleteSocketProject).toHaveBeenCalledWith('newproject')
+    expect(metadata.discardUnfinishedProject).toHaveBeenCalledWith('newproject')
     await vi.waitFor(() => expect(calls).toContain('delete backup'))
     expect(await getProjectCopy(shop.ref)).toMatchObject({
       state: 'failed',
@@ -149,7 +149,7 @@ describe('copying a project', () => {
     metadata.setSocketProjectServices.mockRejectedValueOnce(new Error('No memory for AI.'))
     await startProjectCopy({ ref: shop.ref, name: 'Shop copy' })
     await ended()
-    expect(metadata.deleteSocketProject).not.toHaveBeenCalled()
+    expect(metadata.discardUnfinishedProject).not.toHaveBeenCalled()
     expect(await getProjectCopy(shop.ref)).toMatchObject({
       state: 'done',
       notes: ['Not every service could be switched on in the copy. No memory for AI.'],

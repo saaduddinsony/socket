@@ -15,7 +15,7 @@ import { foreignSchemas } from './branching/branches'
 import { ensureFunctionTables } from './functions/store'
 import {
   createSocketProject,
-  deleteSocketProject,
+  discardUnfinishedProject,
   ensureMetadataSchema,
   getProjectStack,
   getSocketProjectByRef,
@@ -199,7 +199,7 @@ export async function startProjectCopy({
         VALUES ($1::uuid, $2, $3, $4)`,
       parameters: [id, ref, target.ref, wanted],
     }).catch(async (error) => {
-      await deleteSocketProject(target.ref).catch(() => {})
+      await discardUnfinishedProject(target.ref).catch(() => {})
       throw error
     })
   } catch (error) {
@@ -246,7 +246,7 @@ async function runCopy(id: string, source: SocketProject, target: SocketProject)
     const message = error instanceof Error ? error.message : 'The project could not be copied'
     // Without the data there is nothing in the new project worth keeping
     if (!filled) {
-      await deleteSocketProject(target.ref).catch((problem) =>
+      await discardUnfinishedProject(target.ref).catch((problem) =>
         console.error(`Could not remove the unfinished copy ${target.ref}:`, problem)
       )
     }
