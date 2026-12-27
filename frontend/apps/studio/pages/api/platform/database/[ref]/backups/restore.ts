@@ -9,7 +9,7 @@ import {
   restoreToNewProject,
   undoRestore,
 } from '@/lib/api/self-hosted/backups'
-import { sendBackupError } from '@/lib/api/self-hosted/backups-http'
+import { confirms, sendBackupError } from '@/lib/api/self-hosted/backups-http'
 import { createSocketProject, waitForProjectStack } from '@/lib/api/self-hosted/metadata'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -55,7 +55,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           return res.status(202).json({ started: true })
         }
         // Replacing a project's data is asked for by its ID, never by accident
-        if (body.confirm !== ref) {
+        if (!(await confirms(body.confirm, ref))) {
           return res.status(400).json({
             error: { message: 'Confirm the restore with the ID of the project it replaces' },
           })
@@ -70,7 +70,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         return res.status(202).json({ started: true })
 
       case 'DELETE':
-        if (body.confirm !== ref) {
+        if (!(await confirms(body.confirm, ref))) {
           return res.status(400).json({
             error: { message: 'Confirm with the ID of the project' },
           })
