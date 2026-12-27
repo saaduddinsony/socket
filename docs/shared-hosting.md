@@ -99,7 +99,7 @@ exported under Settings and imported on a server of your own, with either editio
 cd editions/laravel
 composer install
 ./dashboard/build.sh /tmp/dashboard      # the dashboard as plain files, needs Node 22 and pnpm
-./build.sh /tmp/package /tmp/dashboard   # writes socket-php-<version>.zip
+./build.sh /tmp/package 5 /tmp/dashboard # writes socket-php-<version>-5.zip, and never the same number twice
 ```
 
 ## Tests

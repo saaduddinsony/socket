@@ -115,6 +115,7 @@ a{color:var(--accent)}
 </section>
 <div class="row"><a href="<?= e($base) ?>/"><button type="button">Open the dashboard</button></a></div>
 </div>
+<p class="hint">Socket <?= e(\App\Socket\Package::name()) ?></p>
 </main>
 <script>
 const base = <?= json_encode($base, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, probes = <?= json_encode($probes, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, advice = <?= json_encode($advice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, $ = (id) => document.getElementById(id)
