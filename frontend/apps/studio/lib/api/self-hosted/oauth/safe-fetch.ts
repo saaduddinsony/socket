@@ -213,18 +213,26 @@ export type PublicJsonOptions = {
 }
 
 /**
- * GETs a JSON document from a public HTTPS address. No redirects are followed, the answer
- * must be a 200 with a JSON body below `maxBytes`, and the whole exchange has one deadline.
+ * Makes one guarded HTTPS request to a public address and returns a JSON answer. No redirects
+ * are followed, the answer must be a 200 with a JSON body below `maxBytes`, and the whole
+ * exchange has one deadline. The address is checked and pinned the same way for every method.
  */
-export async function fetchPublicJson(
+async function requestPublicJson(
   value: string,
   {
+    method = 'GET',
+    headers = {},
+    body,
     timeoutMs = 5000,
     maxBytes = 64 * 1024,
     resolver,
     transport = https.request,
     allowHost,
-  }: PublicJsonOptions = {}
+  }: PublicJsonOptions & {
+    method?: 'GET' | 'POST'
+    headers?: Record<string, string>
+    body?: string
+  } = {}
 ): Promise<unknown> {
   const url = checkPublicHttpsUrl(value, allowHost)
   const allowed = allowHost !== undefined && url.hostname.toLowerCase() === allowHost.toLowerCase()
@@ -249,8 +257,13 @@ export async function fetchPublicJson(
         servername: url.hostname,
         port: 443,
         path: `${url.pathname}${url.search}`,
-        method: 'GET',
-        headers: { accept: 'application/json', 'user-agent': 'socket-client-metadata' },
+        method,
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'socket-client-metadata',
+          ...(body !== undefined ? { 'content-length': Buffer.byteLength(body).toString() } : {}),
+          ...headers,
+        },
         // A new connection each time, to the address that was checked above. The name is
         // never resolved a second time, so it cannot change between the check and the use.
         agent: false,
@@ -293,6 +306,30 @@ export async function fetchPublicJson(
       timeoutMs
     )
     request.on('error', () => finish(new FetchFailedError('It could not be reached')))
-    request.end()
+    request.end(body)
+  })
+}
+
+/** GETs a JSON document from a public HTTPS address, through the guard above. */
+export function fetchPublicJson(value: string, options: PublicJsonOptions = {}): Promise<unknown> {
+  return requestPublicJson(value, options)
+}
+
+/**
+ * POSTs a form to a public HTTPS address and returns its JSON answer, through the same guard.
+ * For the OAuth token exchange: the body is application/x-www-form-urlencoded, and `headers`
+ * carries the client authentication (HTTP Basic). Nothing read here is ever logged.
+ */
+export function fetchPublicJsonPost(
+  value: string,
+  form: Record<string, string>,
+  options: PublicJsonOptions & { headers?: Record<string, string> } = {}
+): Promise<unknown> {
+  const body = new URLSearchParams(form).toString()
+  return requestPublicJson(value, {
+    ...options,
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...options.headers },
   })
 }
