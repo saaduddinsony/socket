@@ -301,10 +301,10 @@ step "An extension that 17 does not have: refused, and nothing changes"
 use project
 fingerprint >"$work/$internal.before"
 psql_as supabase_admin -c 'create extension plv8' >/dev/null
-answer=$(postgres POST '{"action":"check"}')
+ask '{"action":"check"}'
 [ "$(body_of "$answer" | json "d['ok']")" = False ] || fail "the check did not see plv8"
 body_of "$answer" | json "d['problems'][0]" | grep plv8 || fail "the check does not name plv8"
-postgres POST "{\"action\":\"move\",\"confirm\":\"$ref\"}" >/dev/null
+ask "{\"action\":\"move\",\"confirm\":\"$ref\"}"
 wait_done 15 failed
 psql_as supabase_admin -c 'drop extension plv8' >/dev/null
 same_as_before
