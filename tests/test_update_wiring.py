@@ -95,7 +95,7 @@ def test_release_bundle_holds_only_what_the_updater_accepts(tmp_path):
     import hashlib
 
     assert written["bundle"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
-    assert written["requires"] == {"updater": 1}
+    assert written["requires"] == {"updater": 2}
 
 
 def test_release_bundle_is_the_same_for_the_same_files(tmp_path):
