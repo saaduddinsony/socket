@@ -158,6 +158,7 @@ export type PullRequestSettingsInput = {
   enabled?: boolean
   report_status?: boolean
   max_branches?: number
+  auto_run_own?: boolean
 }
 
 export function usePullRequestSettingsMutation() {

@@ -304,6 +304,7 @@ export async function ensureMetadataSchema(): Promise<void> {
     -- Pull request number to the one commit a person said yes to (pull requests from forks)
     ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS approvals JSONB;
     ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS waiting JSONB;
+    ALTER TABLE _socket_metadata.branch_github ADD COLUMN IF NOT EXISTS auto_run_own BOOLEAN NOT NULL DEFAULT FALSE;
 
     CREATE TABLE IF NOT EXISTS _socket_metadata.branch_merges (
       id BIGSERIAL PRIMARY KEY,

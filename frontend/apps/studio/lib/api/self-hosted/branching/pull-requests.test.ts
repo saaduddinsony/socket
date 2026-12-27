@@ -46,7 +46,7 @@ const pr = (number: number, sha: string, from = 'acme/shop') => ({
   number,
   head: { ref: `b${number}`, sha, repo: { full_name: from } },
 })
-const rules = { repo: 'acme/shop', approvals: {}, maxBranches: 3 }
+const rules = { repo: 'acme/shop', approvals: {}, maxBranches: 3, autoRunOwn: true }
 
 describe('planSync', () => {
   it('makes a branch for a pull request from the repository that has none', () => {
@@ -124,9 +124,20 @@ describe('planSync', () => {
 })
 
 describe('mayRun', () => {
+  it('asks for every pull request unless the project chose otherwise', () => {
+    expect(mayRun(pr(1, 'a'), { repo: 'acme/shop' })).toBe(false)
+    expect(mayRun(pr(1, 'a'), { repo: 'acme/shop', approvals: { '1': 'a' } })).toBe(true)
+    expect(planSync([pr(1, 'a')], [], { repo: 'acme/shop', maxBranches: 3 })).toMatchObject({
+      create: [],
+      waiting: [{ number: 1, reason: 'approval' }],
+    })
+  })
+
   it('compares the repository without regard to letter case', () => {
-    expect(mayRun(pr(1, 'a', 'Acme/Shop'), 'acme/shop', {})).toBe(true)
-    expect(mayRun(pr(1, 'a', 'acme/shop-fork'), 'acme/shop', {})).toBe(false)
+    expect(mayRun(pr(1, 'a', 'Acme/Shop'), { repo: 'acme/shop', autoRunOwn: true })).toBe(true)
+    expect(mayRun(pr(1, 'a', 'acme/shop-fork'), { repo: 'acme/shop', autoRunOwn: true })).toBe(
+      false
+    )
   })
 })
 
@@ -253,6 +264,7 @@ describe('with GitHub', () => {
     enabled: true,
     report_status: false,
     max_branches: 3,
+    auto_run_own: true,
     waiting: [],
     approvals: {},
     last_checked_at: null,
@@ -324,7 +336,18 @@ describe('with GitHub', () => {
     expect(createStackBranch).not.toHaveBeenCalled()
   })
   it('takes a yes only for the newest commit of an open pull request', async () => {
-    tables([])
+    vi.mocked(branchQuery).mockImplementation(async (sql: string) =>
+      /FROM _socket_metadata.branch_github/.test(sql)
+        ? ([
+            {
+              ...settings,
+              token_enc: encryptToken('tok'),
+              waiting: [{ number: 5, reason: 'approval', sha: 'new' }],
+            },
+          ] as any)
+        : []
+    )
+    await expect(approvePullRequest('default', 6, 'new')).rejects.toThrow('not waiting')
     fetchMock.mockResolvedValue(answer(200, { state: 'open', head: { sha: 'new' } }))
     await expect(approvePullRequest('default', 5, 'old')).rejects.toThrow('newer commit')
     const writes = () =>

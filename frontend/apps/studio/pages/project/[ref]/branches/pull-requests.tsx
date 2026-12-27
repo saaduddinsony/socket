@@ -131,11 +131,11 @@ function WaitingRow({ entry, projectRef }: { entry: WaitingPullRequest; projectR
       </div>
       {entry.reason === 'approval' ? (
         <p className="break-words text-sm text-foreground-light">
-          {entry.author ? `Opened by ${entry.author} from` : 'From'} a copy of the repository, which
-          anyone can do. None of its SQL has run. Read the files on GitHub first: once you say yes,
-          the SQL files of commit {entry.sha.slice(0, 7)} run on a branch of this server. They
-          cannot touch production, read files or start programs, but they can use extensions that
-          call other servers. A newer commit will ask again.
+          {entry.author ? `Opened by ${entry.author}. ` : ''}None of its SQL has run. Read the files
+          on GitHub first: once you say yes, the SQL files of commit {entry.sha.slice(0, 7)} run on
+          a branch of this server. They cannot touch production&apos;s data, read files or start
+          programs, but they can use extensions that call other servers. A newer commit will ask
+          again.
         </p>
       ) : (
         <p className="break-words text-sm text-foreground-light">
@@ -191,6 +191,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
   const [enabled, setEnabled] = useState(true)
   const [reportStatus, setReportStatus] = useState(true)
   const [maxBranches, setMaxBranches] = useState('3')
+  const [autoRunOwn, setAutoRunOwn] = useState(false)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
 
   // Fill the form once per project with what is saved
@@ -201,6 +202,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
     setEnabled(data.settings?.enabled ?? true)
     setReportStatus(data.settings?.report_status ?? true)
     setMaxBranches(String(data.settings?.max_branches ?? 3))
+    setAutoRunOwn(data.settings?.auto_run_own ?? false)
     setToken('')
     setLoadedFor(projectRef)
   }, [data, loadedFor, projectRef])
@@ -250,6 +252,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                     enabled,
                     report_status: reportStatus,
                     max_branches: Number(maxBranches),
+                    auto_run_own: autoRunOwn,
                   },
                   {
                     onSuccess: () => {
@@ -318,10 +321,28 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                 <span>
                   <span className="text-foreground">Make a branch for each open pull request</span>
                   <span className="block text-foreground-light">
-                    Checked once a minute. A pull request from a branch of this repository runs by
-                    itself, because only people who may push to it can open one. A pull request from
-                    someone&apos;s copy of the repository waits here for your yes. A branch is
-                    deleted when its pull request is closed or merged.
+                    Checked once a minute. Nothing of a pull request runs until you say yes to it on
+                    this page, and a newer commit asks again. A branch never gets production&apos;s
+                    rows, users or files, and it is deleted when its pull request is closed or
+                    merged.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-3 text-sm">
+                <Checkbox_Shadcn_
+                  className="mt-0.5"
+                  checked={autoRunOwn}
+                  onCheckedChange={(checked) => setAutoRunOwn(checked === true)}
+                />
+                <span>
+                  <span className="text-foreground">
+                    Run pull requests from this repository&apos;s own branches without asking
+                  </span>
+                  <span className="block text-foreground-light">
+                    {autoRunOwn
+                      ? 'On: everyone who may push to the repository can have SQL run on a branch of this server without your yes. Pull requests from copies of the repository still ask.'
+                      : 'Off: every pull request asks. Turn this on only if everyone who may push to the repository may also run SQL on this server.'}
                   </span>
                 </span>
               </label>
