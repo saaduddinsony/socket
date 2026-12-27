@@ -73,6 +73,7 @@ untested; the pins are validated together.
 - **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
   made in. A worker takes the tasks of its own project. One that did the tasks of several
   projects has to be connected in each of them.
+
 **Signing in to the dashboard after a restore** · **[image]**
 
 - **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
