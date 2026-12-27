@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..')
-const db = new URL(process.env.SOCKET_TEST_DB ?? 'mysql://root:root@127.0.0.1:3306/socket_test')
+export const db = new URL(process.env.SOCKET_TEST_DB ?? 'mysql://root:root@127.0.0.1:3306/socket_test')
 export const mysql = db.protocol === 'mysql:'
 export const owner = { username: 'owner', password: 'correct horse battery' }
 

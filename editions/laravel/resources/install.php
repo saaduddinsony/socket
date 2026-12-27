@@ -1,3 +1,4 @@
+<?php isset($checks) || exit; ?>
 <!doctype html>
 <html lang="en">
 <head>
@@ -50,16 +51,16 @@ a{color:var(--accent)}
 <section aria-labelledby="h-host">
 <h2 id="h-host">This host</h2>
 <ul id="checks">
-@foreach ($checks as $check)
-<li class="{{ $check['ok'] ? '' : ($check['must'] ? 'bad' : 'warn') }}">{{ $check['name'] }}@if ($check['note'] !== '')<small>{{ $check['note'] }}</small>@endif</li>
-@endforeach
+<?php foreach ($checks as $check) { ?>
+<li class="<?= e($check['ok'] ? '' : ($check['must'] ? 'bad' : 'warn')) ?>"><?= e($check['name']) ?><?php if ($check['note'] !== '') { ?><small><?= e($check['note']) ?></small><?php } ?></li>
+<?php } ?>
 </ul>
 </section>
 
 <form id="setup" autocomplete="off">
 <section aria-labelledby="h-code">
 <h2 id="h-code">Setup code</h2>
-<p>It shows that this website is yours. In your host's File Manager, open the file <code>{{ $file }}</code> and copy the code here.</p>
+<p>It shows that this website is yours. In your host's File Manager, open the file <code><?= e($file) ?></code> and copy the code here.</p>
 <label for="code">Code</label>
 <input id="code" name="code" required placeholder="ABCD-2345" autocapitalize="characters" spellcheck="false">
 </section>
@@ -67,12 +68,12 @@ a{color:var(--accent)}
 <section aria-labelledby="h-db">
 <h2 id="h-db">Database</h2>
 <p>On cPanel: open MySQL Databases, make a database and a user, and add the user to the database with all privileges.</p>
-@if (count(array_intersect($drivers, ['mysql', 'pgsql'])) > 1)
+<?php if (count(array_intersect($drivers, ['mysql', 'pgsql'])) > 1) { ?>
 <label for="driver">Kind</label>
 <select id="driver" name="driver"><option value="mysql">MySQL or MariaDB</option><option value="pgsql">PostgreSQL</option></select>
-@else
-<input type="hidden" name="driver" value="{{ in_array('mysql', $drivers) ? 'mysql' : 'pgsql' }}">
-@endif
+<?php } else { ?>
+<input type="hidden" name="driver" value="<?= e(in_array('mysql', $drivers) ? 'mysql' : 'pgsql') ?>">
+<?php } ?>
 <label for="database">Database name</label>
 <input id="database" name="database" required spellcheck="false" autocapitalize="off">
 <label for="user">Database user</label>
@@ -112,11 +113,11 @@ a{color:var(--accent)}
 <p>If your host's cron only opens web addresses, use this one:</p>
 <div class="copy"><input id="cron" readonly aria-label="Cron address"><button type="button" class="quiet" data-copy="cron">Copy</button></div>
 </section>
-<div class="row"><a href="{{ $base }}/"><button type="button">Open the dashboard</button></a></div>
+<div class="row"><a href="<?= e($base) ?>/"><button type="button">Open the dashboard</button></a></div>
 </div>
 </main>
 <script>
-const base = @json($base), probes = @json($probes), $ = (id) => document.getElementById(id)
+const base = <?= json_encode($base, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, probes = <?= json_encode($probes, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, advice = <?= json_encode($advice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>, $ = (id) => document.getElementById(id)
 const say = (id, text, kind = '') => { $(id).textContent = text; $(id).className = 'say ' + kind }
 const send = async (step) => {
   const response = await fetch(base + '/install/' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData($('setup')))) })
@@ -130,7 +131,7 @@ $('try').onclick = async (event) => {
   try { const found = await send('database'); say('say-db', `Connected to ${found.name} ${found.version}.`, 'good') } catch (error) { say('say-db', error.message, 'bad') }
   event.target.disabled = false
 }
-let blocked = @json(count(array_filter($checks, fn ($check) => ! $check['ok'] && $check['must'])) > 0)
+let blocked = <?= json_encode(count(array_filter($checks, fn ($check) => ! $check['ok'] && $check['must'])) > 0, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>
 $('go').disabled = blocked
 $('setup').onsubmit = async (event) => {
   event.preventDefault()
@@ -160,7 +161,7 @@ Promise.all(probes.map((path) => fetch(base + '/' + path, { cache: 'no-store' })
   const item = document.createElement('li')
   item.className = 'bad'
   item.innerHTML = 'Files that must stay closed can be opened<small></small>'
-  item.querySelector('small').textContent = 'This web server does not read .htaccess files. Ask your host to switch to Apache or LiteSpeed for this website, or to close the folders ' + probes.map((path) => path.split('/')[0]).join(' and ') + '.'
+  item.querySelector('small').textContent = advice
   $('checks').append(item)
 })
 </script>

@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Socket\Address;
+use App\Socket\Exposure;
 use App\Socket\Install;
 use App\Socket\Installer;
+use App\Socket\NotWritable;
 use App\Socket\Sessions;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -19,17 +21,13 @@ final class InstallController
             return $_SERVER['REQUEST_METHOD'] === 'GET' ? new RedirectResponse(Address::base().'/') : new JsonResponse(['message' => 'Socket is installed already'], 409);
         }
         if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-            [$file] = $installer->code();
-            $probes = [];
-            if ($install->dataIsBelowWeb()) {
-                file_put_contents($install->path('probe.txt'), 'socket-probe');
-                $probes[] = substr($install->path('probe.txt'), strlen($install->web) + 1);
-            }
-            if (str_starts_with($install->root, $install->web.'/')) {
-                $probes[] = substr($install->root, strlen($install->web) + 1).'/composer.json';
+            try {
+                [$file] = $installer->code();
+            } catch (NotWritable $error) {
+                $error->show();
             }
 
-            return new Response(view('install', ['file' => $file, 'checks' => $installer->checks(), 'probes' => $probes, 'base' => Address::base(), 'drivers' => Installer::drivers()])->render(), 200, ['Cache-Control' => 'no-store', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'no-referrer']);
+            return new Response(self::page(['file' => $file, 'checks' => $installer->checks(), 'probes' => Exposure::probes($install), 'advice' => Exposure::advice($install), 'base' => Address::base(), 'drivers' => Installer::drivers()]), 200, ['Cache-Control' => 'no-store', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'no-referrer']);
         }
         $body = json_decode((string) file_get_contents('php://input'), true);
         $text = fn (string $name) => is_string($body[$name] ?? null) ? trim($body[$name]) : '';
@@ -58,5 +56,14 @@ final class InstallController
         } catch (\Throwable $error) {
             return new JsonResponse(['message' => $error->getMessage()], 422);
         }
+    }
+
+    private static function page(array $values): string
+    {
+        extract($values);
+        ob_start();
+        require resource_path('install.php');
+
+        return (string) ob_get_clean();
     }
 }

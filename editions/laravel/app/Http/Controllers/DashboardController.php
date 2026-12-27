@@ -33,7 +33,7 @@ final class DashboardController
             $reply = ProjectApi::failed($fail->getMessage(), $fail->status, $fail->errorCode);
         } catch (\Throwable $error) {
             Log::error($error);
-            $reply = ProjectApi::failed('Something went wrong in Socket. The log says what: '.basename($install->data).'/laravel/logs', 500, 'internal');
+            $reply = ProjectApi::failed('Something went wrong in Socket. The log says what: '.Install::shown($install->data).'/laravel/logs', 500, 'internal');
         }
         $response = Answer::of($reply);
         foreach ($account->cookies as $cookie) {

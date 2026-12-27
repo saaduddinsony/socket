@@ -23,7 +23,7 @@ final class Installer
     /** @return array{0:string,1:string} the file with the code, as the owner sees it in a file manager, and the code */
     public function code(): array
     {
-        foreach ([$this->install->web => self::FILE, $this->install->root => 'system/'.self::FILE, $this->install->data => basename($this->install->data).'/'.self::FILE] as $folder => $shown) {
+        foreach ([$this->install->web => self::FILE, $this->install->root => 'system/'.self::FILE, $this->install->data => Install::shown($this->install->data).'/'.self::FILE] as $folder => $shown) {
             $path = "{$folder}/".self::FILE;
             if (is_file($path) && preg_match('/Setup code: ([A-Z2-9]{4}-[A-Z2-9]{4})/', (string) @file_get_contents($path), $m)) {
                 return [$shown, $m[1]];
@@ -34,12 +34,12 @@ final class Installer
         for ($n = 0; $n < 8; $n++) {
             $code .= ($n === 4 ? '-' : '').$letters[random_int(0, strlen($letters) - 1)];
         }
-        foreach ([$this->install->web => self::FILE, $this->install->root => 'system/'.self::FILE, $this->install->data => basename($this->install->data).'/'.self::FILE] as $folder => $shown) {
+        foreach ([$this->install->web => self::FILE, $this->install->root => 'system/'.self::FILE, $this->install->data => Install::shown($this->install->data).'/'.self::FILE] as $folder => $shown) {
             if (@file_put_contents("{$folder}/".self::FILE, "<?php exit; ?>\nSetup code: {$code}\n\nType it into Socket's set-up page. The file goes away by itself afterwards.\n") !== false) {
                 return [$shown, $code];
             }
         }
-        throw new \RuntimeException('Socket cannot write into its own folder.');
+        throw new NotWritable(rtrim($this->install->trouble() ?? 'Socket cannot write into its own folder', '.'));
     }
 
     public function isRight(string $code): bool
@@ -65,10 +65,12 @@ final class Installer
                 $add("PHP extension {$extension}", false, 'Switch it on under Select PHP Version, Extensions.', $must);
             }
         }
+        $trouble = $this->install->trouble();
+        $add('Room for settings and files', $trouble === null, (string) $trouble);
         $drivers = self::drivers();
         $add('Database driver', $drivers !== [], 'Switch on pdo_mysql (nd_pdo_mysql on some hosts) under Select PHP Version, Extensions.');
         $add('Pictures can be resized', extension_loaded('gd'), 'Without the PHP extension gd, Socket stores pictures but does not resize them.', false);
-        $add('A folder for files, outside the website', ! $this->install->dataIsBelowWeb(), 'This host has no such folder, so files go into a closed folder inside the website.', false);
+        $add('A folder for files, outside the website', ! $this->install->dataIsBelowWeb(), 'This host has no such folder, so files go into a folder inside the website whose name nobody can guess.', false);
         $add('Secure address (https)', Address::secure(), 'Open this page with https:// first. Passwords and keys would travel in the open otherwise.', false);
         $add('Large uploads', ! filter_var(ini_get('enable_post_data_reading'), FILTER_VALIDATE_BOOLEAN), 'PHP here limits uploads to '.ini_get('upload_max_filesize').'. It can take five minutes until Socket\'s own setting counts.', false);
 
@@ -119,12 +121,18 @@ final class Installer
 
     public function run(array $db, string $username, string $password): void
     {
-        $lock = fopen($this->install->path('install.lock'), 'c');
+        $lock = @fopen($this->install->path('install.lock'), 'c');
+        if (! $lock) {
+            throw new \RuntimeException((string) $this->install->trouble());
+        }
         if (! flock($lock, LOCK_EX | LOCK_NB)) {
             throw new \RuntimeException('The set-up is running already');
         }
         if ($this->install->done()) {
             throw new \RuntimeException('Socket is installed already');
+        }
+        if (($trouble = $this->install->trouble() ?? Exposure::found($this->install)) !== null) {
+            throw new \RuntimeException($trouble);
         }
         $this->tryDatabase($db);
         @set_time_limit(300);
@@ -139,8 +147,11 @@ final class Installer
         } catch (\Throwable $error) {
             // Not half installed: the owner can correct the form and try again
             @unlink($this->install->path('config.php'));
+            $this->install->remember();
             throw $error;
         }
+        $this->install->remember();
+        Exposure::clean($this->install);
         foreach ([$this->install->web, $this->install->root, $this->install->data] as $folder) {
             @unlink("{$folder}/".self::FILE);
         }

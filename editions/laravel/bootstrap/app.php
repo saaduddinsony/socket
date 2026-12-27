@@ -1,7 +1,7 @@
 <?php
 
+use App\Socket\Application;
 use App\Socket\Install;
-use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Foundation\Http\Middleware\InvokeDeferredCallbacks;
@@ -18,6 +18,11 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(fn () => true);
     })
     ->create();
+
+// Laravel sees every error and Socket's own log keeps it. PHP's copy would lie in the website on many hosts.
+if (function_exists('ini_set')) {
+    ini_set('log_errors', '0');
+}
 
 $app->useStoragePath(Install::here()->path('laravel'));
 $app->usePublicPath(Install::here()->web);
