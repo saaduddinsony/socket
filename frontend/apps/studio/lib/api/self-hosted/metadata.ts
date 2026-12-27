@@ -1307,8 +1307,14 @@ const pushedAuthConfig = new Map<string, string>()
 export async function pushRemoteAuthConfig(ref: string, serverId: string): Promise<void> {
   const dir = projectAuthConfigDir(ref)
   if (!dir) return
-  const content = await fs.readFile(path.join(dir, '50-studio.env'), 'utf8').catch(() => null)
-  if (content === null) return
+  // One file there, in the order that the Auth service reads the two files here
+  const parts = await Promise.all(
+    ['40-address.env', '50-studio.env'].map((name) =>
+      fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
+    )
+  )
+  const content = parts.filter(Boolean).join('\n')
+  if (!content) return
   const mark = `${serverId}:${crypto.createHash('sha256').update(content).digest('hex')}`
   if (pushedAuthConfig.get(ref) === mark) return
   await callCluster('POST', `/servers/${serverId}/projects/${ref}/auth-config`, { content })

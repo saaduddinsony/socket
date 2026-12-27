@@ -1241,6 +1241,9 @@ answer=$(project POST /storage/v1/iceberg/bucket -H 'Content-Type: application/j
 versions=/api/platform/storage/$ref/buckets/files
 answer=$(studio PATCH "$versions/versions" '{"on":true}')
 [ "$(status_of "$answer")" = 200 ] || fail "keeping old versions answered $(status_of "$answer"): $(body_of "$answer")"
+# What locks a secret is on the joined server, and has to come along
+answer=$(sql "select vault.create_secret('kept far away', 'stack-check')")
+case $(status_of "$answer") in 200 | 201) ;; *) fail "a Vault secret answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
 wait_until_idle
 answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check brought here"}')
 [ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
@@ -1264,6 +1267,12 @@ for attempt in $(seq 20); do
 done
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the copy"
 [ "$(docker exec "socket-$copied_internal-db" psql -U postgres -Atc 'select body from notes where id = 1')" = "far away" ] || fail "the row is not in the copy"
+secret=$(docker exec "socket-$copied_internal-db" psql -U supabase_admin -d postgres -Atc "select decrypted_secret from vault.decrypted_secrets where name = 'stack-check'" 2>&1 || true)
+[ "$secret" = "kept far away" ] || fail "the Vault secret in the copy reads: $secret"
+# Emails and sign-ins of the project give out its own address, on whichever server it runs
+given=$(docker exec "socket-$internal-auth" sh -c 'cat /etc/auth-config/projects/*/*.env')
+grep -q "^API_EXTERNAL_URL=.*/projects/$internal\"$" <<<"$given" ||
+  fail "the Auth service of the joined server did not get the project's address"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
 
