@@ -136,6 +136,7 @@ describe('what cannot move yet', () => {
     mocks.serverId = 'srv_0123456789ab'
     expect((await getPostgresVersion('default')).unavailable).toContain('joined server')
     await expect(startPostgresMove()).rejects.toThrow('joined server')
+    await expect(checkPostgresMove()).rejects.toThrow('joined server')
     expect(mocks.startJob).not.toHaveBeenCalled()
   })
 })

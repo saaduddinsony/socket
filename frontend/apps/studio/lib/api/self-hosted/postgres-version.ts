@@ -207,6 +207,7 @@ export async function getPostgresVersion(ref: string): Promise<PostgresVersionSt
 
 /** Looks whether the project can move, and changes nothing. Answers when it is known. */
 export async function checkPostgresMove(): Promise<PostgresCheck> {
+  assertOnThisServer()
   assertAvailable(await getBackupStatus())
   const file = inFolder('postgres-check.json')!
   const before = (await readJson<PostgresCheck>(file))?.at
