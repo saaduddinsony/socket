@@ -982,9 +982,10 @@ async function fetchBackup({ offsite, scope, dir, name, status }) {
 
 /**
  * Puts back every file the backup lists and the storage volume lacks. Nothing
- * that is there now is removed, so this needs no undo.
+ * that is there now is removed, so this needs no undo. `needsOffsite` says that the backup
+ * came from the off-server storage, so its files must be readable there.
  */
-async function restoreFiles({ files, sourceRoot, offsite, scope, status }) {
+async function restoreFiles({ files, sourceRoot, offsite, needsOffsite, scope, status }) {
   let done = 0
   let copied = 0
   let lost = 0
@@ -1013,10 +1014,15 @@ async function restoreFiles({ files, sourceRoot, offsite, scope, status }) {
             createWriteStream(partial)
           )
           await rename(partial, target)
+          // The backup is on this server from now on, and so are the files it lists
+          if (sourceRoot === STORAGE) {
+            await mkdir(path.dirname(kept), { recursive: true })
+            await link(target, kept)
+          }
           copied++
         } catch (error) {
           await rm(partial, { force: true })
-          if (error.status !== 404) throw error
+          if (needsOffsite && error.status !== 404) throw error
           lost++
         }
       } else {
@@ -1347,7 +1353,9 @@ async function runRestore({ ref, name, source, fromRef, moment = null }) {
       filesResult = await restoreFiles({
         files: await readFileList(sourceDir, name),
         sourceRoot: inPlace ? STORAGE : SOURCE_STORAGE,
-        offsite,
+        // Also for a backup on this server, when a file it lists is no longer here
+        offsite: offsite ?? (await readOffsite().catch(() => null)),
+        needsOffsite: !!offsite,
         scope,
         status,
       })
