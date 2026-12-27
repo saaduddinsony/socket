@@ -102,7 +102,12 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           url: `/project/${ref}/auth/policies`,
           rightIcon: ExternalLinkIcon,
         },
-        // Settings — gated: needs Supabase cloud infra (pooling, SSL, network, disk)
+        {
+          name: 'Connection pooler',
+          key: 'pooler',
+          url: getDatabaseURL('pooler'),
+        },
+        // Settings — gated: needs Supabase cloud infra (disk)
       ].filter(Boolean) as ProductMenuGroupItem[],
     },
     // Platform section — gated: Replication, Migrations, Wrappers, Webhooks

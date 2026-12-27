@@ -166,6 +166,16 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Release file**: `requires.updater` (raise `UPDATER_CONTRACT` when a release needs an updater that knows more), `requires.manual`, and `moved_mounts` for mounts a release moves on purpose.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Connection Pooler and Outside Access
+- **What it is**: PgBouncer in one small container per project (`socket-<ref>-pooler`, `socket-default-pooler` for the default project), about 15 MB of memory, started only when someone turns it on at Database, Connection pooler. Two ports inside the stack's network: `6543` transaction mode and `5432` session mode. Every user signs in with their own database password (`pgbouncer.get_auth`), so no user list is kept.
+- **Where it runs from**: the Studio image carries `pgbouncer` and `openssl`; the provisioner starts the container from its own image with `provisioner/pooler.sh` (`provisioner/pooler.mjs` builds it, routes `GET|POST|DELETE /pooler/<ref>` and `/pooler/<ref>/certificate`). No new image, and it runs on ARM and Intel/AMD like Studio.
+- **Not in `docker-compose.yml`, on purpose**: a redeploy or an update runs the compose file, so nothing there may start a pooler or publish a database port. The settings live on the container as a label and the dashboard reports the ports Docker really publishes. A missing container means off. No table holds this, so a restored backup cannot open a port either. After an update the provisioner replaces poolers that run from the old image, with the same settings and never more published than before.
+- **Outside access**: off by default. When on, the two ports are published for IPv4 and PgBouncer's own address list decides who gets in: callers arriving from Docker's gateway address (their real address is lost: IPv6, rootless Docker, the server itself) are refused, listed addresses must use SSL, containers on the stack's network are let in, everyone else is refused. The list is enforced in PgBouncer because Docker's published ports go around ufw and firewalld. An empty list is refused; everyone is `0.0.0.0/0`, written out.
+- **SSL**: each project gets its own certificate authority in the volume `socket-<ref>-pooler-certs`, kept when the pooler is turned off. The dashboard offers it for download; the server's public name is in the certificate.
+- **Projects with their own stack** get their own pooler; pausing a project stops it, deleting removes it. Old-style projects (a schema in the default database) share the default pooler.
+- **Limits**: IPv6 callers and servers where Docker hides caller addresses cannot use outside access; changing a setting restarts the pooler; no live pool statistics in the dashboard yet.
+- Tests: `provisioner/pooler.test.mjs`, `lib/api/self-hosted/pooler.test.ts`, `lib/pooler-form.test.ts`, `tests/test_pooler_wiring.py`.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
@@ -300,6 +310,6 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - Done in December 2026: the conformance suite in `conformance/` checks Auth, the Data API with row security, Realtime, Storage signed addresses and RPC with `@supabase/supabase-js`, and the Socket contract on top. Still to do: run it in a GitHub workflow against a fresh stack, and publish the pass list with each release.
 - Continuously validate one-click deployment templates (`install.sh`, `templates/dokploy.json`, `templates/coolify.yaml`) on clean Linux hosts.
 - Upgrade the pinned services (Auth, PostgREST, Storage, Realtime, Postgres) to current releases, with a tested upgrade path for existing data.
-- Add Edge Functions and a connection pooler.
+- Add Edge Functions. (The connection pooler is done, see "Connection Pooler and Outside Access".)
 - Bring `pnpm typecheck` and the Studio unit tests to zero failures on `main`, and run them in a GitHub workflow.
 - Expand contributor documentation, API reference guides, and versioned release packaging for the open-source community.
