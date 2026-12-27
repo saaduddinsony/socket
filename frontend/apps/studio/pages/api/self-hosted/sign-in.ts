@@ -96,6 +96,7 @@ async function accountOfLogin(username: unknown, password: unknown): Promise<Acc
     try {
       return (await getServerLoginAccount()) ?? SERVER_LOGIN_WITHOUT_DATABASE
     } catch (error) {
+      if (error instanceof DamagedServerLoginError) throw error
       // The way back in must not depend on the database. Without it, the password is enough
       // only when this login is known to have no second step.
       if (lastKnownServerLoginTwoStep() === false) return SERVER_LOGIN_WITHOUT_DATABASE
@@ -161,12 +162,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const userId = readTwoStepTicket(ticket)
       const account = userId ? await getAccount(userId) : null
       if (!account || !hasTwoStep(account)) {
-        return res
-          .status(401)
-          .json({
-            error: { message: 'That took too long. Enter your password again.' },
-            restart: true,
-          })
+        return res.status(401).json({
+          error: { message: 'That took too long. Enter your password again.' },
+          restart: true,
+        })
       }
       // Ten wrong codes for one login, from anywhere, and the code step is shut for a while:
       // a code has only six digits
