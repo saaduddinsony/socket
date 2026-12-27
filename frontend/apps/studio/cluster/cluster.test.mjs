@@ -315,6 +315,11 @@ describe('a project plan on a joined server', () => {
     expect(db.HostConfig.NetworkMode).toBe(PROJECT_NETWORK)
     expect(db.HostConfig.RestartPolicy).toEqual({ Name: 'unless-stopped' })
     expect(db.HostConfig.SecurityOpt).toEqual(['no-new-privileges:true'])
+    expect(db.HostConfig.CapDrop).toEqual(['ALL'])
+    expect(db.HostConfig.CapAdd).toEqual(['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'])
+    expect(db.HostConfig.PidsLimit).toBe(2048)
+    // The service whose plan names no memory limit still gets one
+    expect(containers[1].body.HostConfig.Memory).toBeGreaterThan(0)
     expect(db.Labels).toEqual({ 'socket.project': 'abcd', 'socket.role': 'db' })
     expect(Object.keys(db.NetworkingConfig.EndpointsConfig)).toEqual([PROJECT_NETWORK])
     expect(containers[0].volumes).toEqual(['socket-abcd-db-data'])

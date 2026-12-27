@@ -26,6 +26,10 @@ export const DEFAULT_IMAGES = [
   'supabase/storage-api',
 ]
 
+/** Memory limit for a service whose plan names none. */
+const GB = 1024 * 1024 * 1024
+const DEFAULT_MEMORY = { db: 2 * GB, auth: GB / 2, rest: GB / 2, storage: GB }
+
 export class PlanError extends Error {
   constructor(message, status = 400) {
     super(message)
@@ -137,7 +141,14 @@ export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
           RestartPolicy: { Name: 'unless-stopped' },
           NetworkMode: PROJECT_NETWORK,
           Binds: binds,
-          ...(memory ? { Memory: memory } : {}),
+          // A plan that names no limit still gets one: without it a container may use
+          // all the memory of this server
+          Memory: memory || DEFAULT_MEMORY[role],
+          PidsLimit: 2048,
+          // Only what these services need to start: change owners of their files and
+          // step down to their own user. No raw sockets, no mounts, no device access.
+          CapDrop: ['ALL'],
+          CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'],
           SecurityOpt: ['no-new-privileges:true'],
         },
         NetworkingConfig: { EndpointsConfig: { [PROJECT_NETWORK]: { Aliases: [name] } } },
@@ -292,9 +303,18 @@ export function createProjects({
   async function pull(image) {
     const present = await docker('GET', `/images/${encodeURIComponent(image)}/json`, undefined, { allow: [404] })
     if (present.status === 200) return
-    const at = image.lastIndexOf(':')
-    const tagged = at > image.lastIndexOf('/')
-    const query = `fromImage=${encodeURIComponent(tagged ? image.slice(0, at) : image)}&tag=${encodeURIComponent(tagged ? image.slice(at + 1) : 'latest')}`
+    // "repo@sha256:..." (with or without a tag in front) is pulled by its digest,
+    // "repo:tag" by its tag
+    const digestAt = image.indexOf('@')
+    let query
+    if (digestAt > 0) {
+      const repo = image.slice(0, digestAt).replace(/:[^/:]+$/, '')
+      query = `fromImage=${encodeURIComponent(repo)}&tag=${encodeURIComponent(image.slice(digestAt + 1))}`
+    } else {
+      const at = image.lastIndexOf(':')
+      const tagged = at > image.lastIndexOf('/')
+      query = `fromImage=${encodeURIComponent(tagged ? image.slice(0, at) : image)}&tag=${encodeURIComponent(tagged ? image.slice(at + 1) : 'latest')}`
+    }
     const { status, body } = await dockerRaw('POST', `/images/create?${query}`)
     const text = body.toString('utf8')
     const failed = /"error(?:Detail)?":/.test(text)

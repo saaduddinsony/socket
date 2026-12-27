@@ -363,11 +363,22 @@ export function createHub({
    * then on the connection is that project's service. The token is made for one project
    * on one server, so a relay cannot reach another project.
    */
+  let waitingTunnels = 0
+
   function onTunnel(client, token) {
     let head = Buffer.alloc(0)
     const refuse = (message) => client.end(`ERR ${message}\n`)
-    const timer = setTimeout(() => client.destroy(), 10000)
     client.on('error', () => {})
+    // Callers that have not shown a token yet are few and short-lived
+    if (waitingTunnels >= 64) return client.destroy()
+    waitingTunnels += 1
+    let waiting = true
+    const proven = () => {
+      if (waiting) waitingTunnels -= 1
+      waiting = false
+    }
+    client.once('close', proven)
+    const timer = setTimeout(() => client.destroy(), 10000)
     const onData = async (chunk) => {
       head = Buffer.concat([head, chunk])
       const end = head.indexOf(10)
@@ -381,7 +392,9 @@ export function createHub({
       const [id, ref, role, given] = head.subarray(0, end).toString('utf8').trim().split(' ')
       const rest = head.subarray(end + 1)
       try {
-        if (!sameToken(String(given), relayToken(token, String(id), String(ref)))) return refuse('Unauthorized')
+        // Nothing is said to a caller without the token
+        if (!sameToken(String(given), relayToken(token, String(id), String(ref)))) return client.destroy()
+        proven()
         tunnelTarget(`${ref}/${role}`)
         const entry = live.get(id)
         if (!entry) return refuse('That server is not connected right now')

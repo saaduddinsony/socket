@@ -357,9 +357,10 @@ describe('a project on a joined server', () => {
         socket.on('close', () => resolve(answer.trim()))
         socket.on('error', () => resolve('closed'))
       })
-    expect(await knock(`${id} abcd rest wrong\n`)).toBe('ERR Unauthorized')
+    // Without the token the door closes and says nothing
+    expect(await knock(`${id} abcd rest wrong\n`)).toBe('')
     // A token for one project does not open another
-    expect(await knock(`${id} efgh rest ${relayToken(main.token, id, 'abcd')}\n`)).toBe('ERR Unauthorized')
+    expect(await knock(`${id} efgh rest ${relayToken(main.token, id, 'abcd')}\n`)).toBe('')
     expect(await knock(`${id} abcd shell ${relayToken(main.token, id, 'abcd')}\n`)).toBe('ERR Not a project service')
     expect(await knock(`${id} abcd rest ${relayToken(main.token, id, 'abcd')}\nping`)).toBe('OK\nPING')
   })

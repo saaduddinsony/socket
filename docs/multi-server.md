@@ -86,6 +86,19 @@ folder of the machine, Docker's socket, extra privileges, a published port or an
 not on the list is refused whole. Connections to a project reach only the four services
 of a project that exists on that server.
 
+The containers it starts get a memory limit, a limit on processes, and only the few
+privileges these services need to start. They are not a full barrier: someone who took
+over the main server could still run a container from the allowed images with settings of
+their choice on the joined server, and that container can reach what the joined server's
+network lets it reach, including a hosting company's metadata address (`169.254.169.254`).
+If that matters to you, block that address for containers with a firewall rule on the
+joined server. All projects on one joined server share one Docker network, as they do on
+the main server.
+
+A deleted project's containers are removed at once. Its volumes stay on the joined server
+for 7 days, then the main server tells the joined server to delete them. If the joined
+server is out of contact at that time, they are deleted when it is back.
+
 On the main server, a small stand-in container (`socket-<project ID>-relay`) answers
 under the project's service names and passes each connection to the cluster service,
 which sends it through the protected link. It proves itself with a token that is valid
