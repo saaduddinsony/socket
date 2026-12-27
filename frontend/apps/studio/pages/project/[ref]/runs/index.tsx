@@ -2193,7 +2193,7 @@ const RunsPage: NextPageWithLayout = () => {
                           <div
                             className={`max-w-[90%] px-4 py-2.5 ${
                               msg.role === "user"
-                                ? "rounded-2xl rounded-br-md bg-brand-400 text-white shadow-sm"
+                                ? "rounded-2xl rounded-br-md bg-[#17181A] text-white shadow-sm dark:bg-white dark:text-black"
                                 : "rounded-2xl rounded-bl-md bg-surface-200 text-foreground shadow-sm"
                             }`}
                           >
@@ -2214,7 +2214,7 @@ const RunsPage: NextPageWithLayout = () => {
                               </TypewriterStream>
                             ) : (
                               <MarkdownText
-                                className="text-sm"
+                                className="text-sm !text-inherit"
                                 forceRaw={false}
                               >
                                 {msg.content || ""}

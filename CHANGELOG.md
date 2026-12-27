@@ -35,7 +35,7 @@ untested; the pins are validated together.
 - **New image name.** The AI service is now built from `ai/` in this repository, for Intel/AMD
   and ARM, instead of being Powabase's image. It is the same 0.15.0 with Socket's changes, on
   the same tables: nothing is migrated, and going back works. `docker compose pull` fetches it
-  once (about 0.8 GB). Nothing in `.env` changes. If your firewall lists images by name, add
+  once (about 0.4 GB). Nothing in `.env` changes. If your firewall lists images by name, add
   this one.
 - **New: an answer names the page.** Citations of a PDF carry the exact page, and the
   dashboard shows it and opens the source there. Documents do not have to be indexed again.
