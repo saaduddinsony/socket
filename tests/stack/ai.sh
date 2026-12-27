@@ -149,7 +149,7 @@ login=$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], 
   "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")
 curl -sSf -o /dev/null -c "$work/cookies" -H 'Content-Type: application/json' -d "$login" "$base/api/self-hosted/sign-in" || fail "sign-in"
 curl -sS -N -m 20 -o /dev/null -D "$work/headers" -b "$work/cookies" -H "Origin: $base" -H 'Accept-Encoding: gzip, br' \
-  -H 'Content-Type: application/json' -d '{"message":"hello","provider_keys":{"openai":"made-up"}}' \
+  -H 'Content-Type: application/json' -d '{"message":"hello","provider_keys":{"openai":"stack-check-made-up-key"}}' \
   "$base/api/platform/project-api/default/agents/$agent/run/stream" || true
 grep -qi '^content-type: text/event-stream' "$work/headers" || fail "it does not stream a run: $(cat "$work/headers")"
 ! grep -qi '^content-encoding' "$work/headers" || fail "it compresses a run, so a question would not show"
