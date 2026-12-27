@@ -67,16 +67,17 @@ export const BUCKET_TYPES = {
     displayName: 'Analytics',
     singularName: 'analytics',
     article: 'an',
-    description: 'Purpose-built storage for analytical workloads',
-    valueProp: 'Store large datasets for analytics and reporting.',
+    description: 'Large tables for analytics, in the open Apache Iceberg format',
+    valueProp:
+      'Keep events, logs and history here, and read them with any tool that knows Iceberg.',
     docsUrl: `${DOCS_URL}/guides/storage/analytics/introduction`,
   },
   vectors: {
     displayName: 'Vectors',
     singularName: 'vector',
     article: 'a',
-    description: 'Purpose-built storage for vector data',
-    valueProp: 'Store, index, and query your vector embeddings at scale.',
+    description: 'Embeddings for AI search, kept in your project’s own Postgres',
+    valueProp: 'Store embeddings and find the closest ones, without writing SQL.',
     docsUrl: `${DOCS_URL}/guides/storage/vector/introduction`,
   },
 }

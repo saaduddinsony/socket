@@ -56,4 +56,15 @@ export const storageKeys = {
     warehouse?: string
     namespace?: string
   }) => [projectRef, 'warehouse', warehouse, 'namespaces', namespace, 'tables'] as const,
+  icebergNamespaceTable: ({
+    projectRef,
+    warehouse,
+    namespace,
+    table,
+  }: {
+    projectRef?: string
+    warehouse?: string
+    namespace: string
+    table: string
+  }) => [projectRef, 'warehouse', warehouse, 'namespaces', namespace, 'table', table] as const,
 }

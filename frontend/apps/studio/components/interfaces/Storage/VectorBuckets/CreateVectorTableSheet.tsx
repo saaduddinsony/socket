@@ -22,23 +22,21 @@ import {
   SheetTitle,
   SheetTrigger,
 } from 'ui'
-import { Admonition } from 'ui-patterns'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import z from 'zod'
 
 import { inverseValidBucketNameRegex } from '../CreateBucketModal.utils'
-import { useS3VectorsWrapperInstance } from './useS3VectorsWrapperInstance'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import { DocsButton } from '@/components/ui/DocsButton'
-import { useFDWImportForeignSchemaMutation } from '@/data/fdw/fdw-import-foreign-schema-mutation'
 import { useVectorBucketIndexCreateMutation } from '@/data/storage/vector-bucket-index-create-mutation'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { DOCS_URL } from '@/lib/constants'
 
-const isStagingLocal = process.env.NEXT_PUBLIC_ENVIRONMENT !== 'prod'
-
 const BUCKET_INDEX_NAME_REGEX = /^[a-z0-9](?:[a-z0-9.-]{1,61})?[a-z0-9]$/
+
+/** The largest vector the index in Postgres takes */
+const MAX_DIMENSION = 4000
 
 const DISTANCE_METRICS = [
   {
@@ -71,8 +69,8 @@ const FormSchema = z.object({
           path: [],
           code: z.ZodIssueCode.custom,
           message: !!match
-            ? `Bucket name cannot contain the "${match}" character`
-            : 'Bucket name contains an invalid special character',
+            ? `The name cannot contain the "${match}" character`
+            : 'The name contains an invalid special character',
         })
       }
     }),
@@ -80,7 +78,7 @@ const FormSchema = z.object({
     .number()
     .int('Dimension must be an integer')
     .min(1, 'Dimension must be at least 1')
-    .max(4096, 'Dimension must be at most 4096'),
+    .max(MAX_DIMENSION, `Dimension must be at most ${MAX_DIMENSION}`),
   distanceMetric: z.enum(['cosine', 'euclidean'], {
     required_error: 'Please select a distance metric',
   }),
@@ -110,14 +108,6 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
   )
   const { can: canCreateBuckets } = useAsyncCheckPermissions(PermissionAction.STORAGE_WRITE, '*')
 
-  const { data: wrapperInstance } = useS3VectorsWrapperInstance({ bucketId: bucketName })
-  const schema = (wrapperInstance?.server_options ?? [])
-    .find((x) => x.startsWith('supabase_target_schema'))
-    ?.split('supabase_target_schema=')[1]
-
-  // [Joshen] Can remove this once this restriction is removed
-  const showIndexCreationNotice = isStagingLocal && !!project && project?.region !== 'us-east-1'
-
   const defaultValues = {
     name: '',
     dimension: undefined,
@@ -135,14 +125,8 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
     name: 'metadataKeys',
   })
 
-  const { mutateAsync: createVectorBucketTable, isPending: isCreatingVectorBucketTable } =
-    useVectorBucketIndexCreateMutation()
-
-  const { mutateAsync: importForeignSchema, isPending: isImportingForeignSchema } =
-    useFDWImportForeignSchemaMutation({
-      onError: () => {},
-    })
-  const isCreating = isCreatingVectorBucketTable || isImportingForeignSchema
+  const { mutateAsync: createVectorBucketTable, isPending: isCreating } =
+    useVectorBucketIndexCreateMutation({ onError: () => {} })
 
   const onSubmit: SubmitHandler<CreateVectorTableForm> = async (values) => {
     if (!project?.ref) return console.error('Project ref is required')
@@ -163,22 +147,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
       return
     }
 
-    try {
-      if (wrapperInstance && !!schema) {
-        await importForeignSchema({
-          projectRef: project.ref,
-          connectionString: project?.connectionString,
-          serverName: wrapperInstance.server_name,
-          sourceSchema: schema,
-          targetSchema: schema,
-          schemaOptions: [`bucket_name '${bucketName}'`],
-        })
-      }
-    } catch (error: any) {
-      toast.warning(`Failed to connect vector table to the database: ${error.message}`)
-    }
-
-    toast.success(`Successfully created vector table “${values.name}”`)
+    toast.success(`Created table “${values.name}”`)
     form.reset()
 
     setVisible(false)
@@ -218,15 +187,6 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
         <SheetHeader>
           <SheetTitle>Create vector table</SheetTitle>
         </SheetHeader>
-
-        {showIndexCreationNotice && (
-          <Admonition
-            type="warning"
-            className="border-x-0 border-t-0 rounded-none"
-            title="Vector table creation is currently only supported for projects in us-east-1"
-            description={`This is only applicable to projects on local/staging (Project is currently in ${project.region})`}
-          />
-        )}
 
         <Form_Shadcn_ {...form}>
           <form
@@ -271,7 +231,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
                   <FormItemLayout
                     name="dimension"
                     label="Dimension"
-                    description="Must be an integer between 1–4096."
+                    description={`A whole number from 1 to ${MAX_DIMENSION}. It must match the model that makes your embeddings.`}
                     layout="horizontal"
                   >
                     <FormControl_Shadcn_>
@@ -329,7 +289,13 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             <Separator />
             <SheetSection className="space-y-4">
               <div className="flex items-center justify-between">
-                <label className="text-sm text-foreground">Metadata keys</label>
+                <div>
+                  <p className="text-sm text-foreground">Metadata you will not filter by</p>
+                  <p className="text-sm text-foreground-lighter">
+                    Name keys that hold long text. They are kept and returned, and left out of
+                    filters. This cannot be changed later.
+                  </p>
+                </div>
                 <DocsButton
                   href={`${DOCS_URL}/guides/storage/vector/storing-vectors#metadata-best-practices`}
                 />

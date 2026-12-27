@@ -45,7 +45,7 @@ export const createFormSchema = () =>
           length: z.number().int().optional(),
         })
         .array()
-        .default([]),
+        .min(1, 'Add at least one column'),
     })
     .superRefine((data, ctx) => {
       if (data.namespace === NEW_NAMESPACE_MARKER) {

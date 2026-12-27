@@ -4,10 +4,6 @@ import { Badge, Menu } from 'ui'
 
 import { BUCKET_TYPES } from './Storage.constants'
 import { useStorageV2Page } from './Storage.utils'
-import {
-  useIsAnalyticsBucketsEnabled,
-  useIsVectorBucketsEnabled,
-} from '@/data/config/project-storage-config-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 
 export const StorageMenuV2 = () => {
@@ -19,13 +15,9 @@ export const StorageMenuV2 = () => {
     'storage:vectors',
   ])
 
-  const isAnalyticsBucketsEnabled = useIsAnalyticsBucketsEnabled({ projectRef: ref })
-  const isVectorBucketsEnabled = useIsVectorBucketsEnabled({ projectRef: ref })
-
   const bucketTypes = Object.entries(BUCKET_TYPES).filter(([key]) => {
-    // Analytics and Vectors — gated: needs Supabase cloud features
-    if (key === 'analytics') return false
-    if (key === 'vectors') return false
+    if (key === 'analytics') return storageAnalytics
+    if (key === 'vectors') return storageVectors
     return true
   })
 
@@ -37,17 +29,10 @@ export const StorageMenuV2 = () => {
 
           {bucketTypes.map(([type, config]) => {
             const isSelected = page === type
-            const isAlphaEnabled =
-              (type === 'analytics' && isAnalyticsBucketsEnabled) ||
-              (type === 'vectors' && isVectorBucketsEnabled)
-
             return (
               <Link key={type} href={`/project/${ref}/storage/${type}`}>
                 <Menu.Item rounded active={isSelected}>
-                  <div className="flex items-center justify-between">
-                    <p className="truncate">{config.displayName}</p>
-                    {isAlphaEnabled && <Badge variant="success">New</Badge>}
-                  </div>
+                  <p className="truncate">{config.displayName}</p>
                 </Menu.Item>
               </Link>
             )

@@ -30,7 +30,11 @@ import {
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { z } from 'zod'
 
-import { COLUMN_TYPE_FIELDS, COLUMN_TYPES } from './CreateTableSheet.constants'
+import {
+  COLUMN_TYPE_FIELDS,
+  COLUMN_TYPES,
+  NEW_NAMESPACE_MARKER,
+} from './CreateTableSheet.constants'
 import { createFormSchema } from './CreateTableSheet.schema'
 import { useIcebergNamespaceCreateMutation } from '@/data/storage/iceberg-namespace-create-mutation'
 import {
@@ -41,7 +45,6 @@ import { useIcebergNamespaceTablesQuery } from '@/data/storage/iceberg-namespace
 import { useIcebergNamespacesQuery } from '@/data/storage/iceberg-namespaces-query'
 
 const formId = 'create-namespace-table'
-const NEW_NAMESPACE_MARKER = 'new-namespace'
 
 interface CreateTableSheetProps {
   open: boolean
@@ -128,7 +131,7 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
         fields,
       })
 
-      toast.success(`Successfully created table in ${values.newNamespace ?? values.namespace}!`)
+      toast.success(`Created table “${values.name}”`)
       onOpenChange(false)
       form.reset(defaultValues)
     } catch (error) {
@@ -143,7 +146,7 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
         <form id={formId} className="flex flex-col gap-4" onSubmit={form.handleSubmit(onSubmit)}>
           <SheetContent aria-describedby={undefined} className="flex flex-col gap-0">
             <SheetHeader className="shrink-0 flex items-center gap-4">
-              <SheetTitle>Create a new table</SheetTitle>
+              <SheetTitle>New table</SheetTitle>
             </SheetHeader>
 
             <SheetSection className="overflow-auto flex-grow p-0">
@@ -154,7 +157,8 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
                   render={({ field }) => (
                     <FormItemLayout
                       name="namespace"
-                      label="Select a namespace to create your table in"
+                      label="Namespace"
+                      description="A namespace groups tables, as a schema does in Postgres."
                     >
                       <FormControl_Shadcn_>
                         <Select_Shadcn_
@@ -191,12 +195,9 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
                     name="newNamespace"
                     control={form.control}
                     render={({ field }) => (
-                      <FormItemLayout name="newNamespace" label="Name of new namespace">
+                      <FormItemLayout name="newNamespace" label="Name of the new namespace">
                         <FormControl_Shadcn_>
-                          <Input_Shadcn_
-                            {...field}
-                            placeholder="Provide a name for your new namespace"
-                          />
+                          <Input_Shadcn_ {...field} placeholder="For example, app" />
                         </FormControl_Shadcn_>
                       </FormItemLayout>
                     )}
@@ -212,12 +213,9 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
                     name="name"
                     control={form.control}
                     render={({ field }) => (
-                      <FormItemLayout name="name" label="Name of table">
+                      <FormItemLayout name="name" label="Name of the table">
                         <FormControl_Shadcn_>
-                          <Input_Shadcn_
-                            {...field}
-                            placeholder="Provide a name for your new table"
-                          />
+                          <Input_Shadcn_ {...field} placeholder="For example, page_views" />
                         </FormControl_Shadcn_>
                       </FormItemLayout>
                     )}
@@ -260,7 +258,7 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
                                       <FormControl_Shadcn_>
                                         <Input_Shadcn_
                                           {...field}
-                                          placeholder="Provide a column name"
+                                          placeholder="Column name"
                                           disabled={isCreating}
                                           className="h-auto"
                                         />
@@ -296,6 +294,7 @@ export const CreateTableSheet = ({ open, onOpenChange }: CreateTableSheetProps) 
                                     type="text"
                                     size="tiny"
                                     icon={<X strokeWidth={1.5} size={14} />}
+                                    aria-label="Remove column"
                                     className="w-6 h-6"
                                     onClick={() => removeColumn(idx)}
                                   />
