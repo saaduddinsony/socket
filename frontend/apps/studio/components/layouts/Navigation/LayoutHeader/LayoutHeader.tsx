@@ -101,7 +101,7 @@ export const LayoutHeader = ({
         )}
         <div
           className={cn(
-            'flex items-center justify-between h-full pr-3 flex-1 overflow-x-auto gap-x-8 pl-4'
+            'flex items-center justify-between h-full min-w-0 pr-3 flex-1 overflow-x-auto gap-x-3 md:gap-x-8 pl-4'
           )}
         >
           <div className="flex md:hidden items-center text-sm not-sr-only">
@@ -191,8 +191,12 @@ export const LayoutHeader = ({
           </div>
           <div className="flex items-center gap-x-2">
             {customHeaderComponents && customHeaderComponents}
-            <FeedbackDropdown />
-            {commandMenuEnabled && <CommandMenuTriggerInput />}
+            {/* On a phone feedback and the search box are left out, so the bar fits the
+                screen and never scrolls sideways. Search stays in the menu bar above. */}
+            <div className="hidden md:flex items-center gap-x-2">
+              <FeedbackDropdown />
+              {commandMenuEnabled && <CommandMenuTriggerInput />}
+            </div>
             <HelpButton />
             {projectRef && <AdvisorButton projectRef={projectRef} />}
             {projectRef && <InlineEditorButton />}

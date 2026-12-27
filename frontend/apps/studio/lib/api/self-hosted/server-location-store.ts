@@ -1,6 +1,7 @@
 import { ensureMetadataSchema } from './metadata'
 import { executeQuery } from './query'
 import { readServerLocation, UNKNOWN_REGION_CODE, type ServerLocation } from './server-location'
+import { detectServerLocation, type DetectedLocation } from './server-location-detect'
 
 /**
  * A server location set in the dashboard. It is kept in _socket_metadata.server_locations
@@ -17,8 +18,20 @@ export interface LocationInput {
 }
 
 export type ResolvedServerLocation = ServerLocation & {
-  /** Where the answer came from, so the dashboard can say what "remove" would fall back to. */
-  source: 'dashboard' | 'environment' | 'none'
+  /**
+   * Where the answer came from. 'detected' is the hosting company's own region,
+   * 'approximate' is the country worked out from the server's address. Both are found
+   * without being told, and a place set by hand ('dashboard', 'environment') wins.
+   */
+  source: 'dashboard' | 'environment' | 'detected' | 'approximate' | 'none'
+  /** For a found place, what it was found from, e.g. "Oracle Cloud ap-singapore-1". */
+  detectedVia?: string
+}
+
+export interface ResolveOptions {
+  /** The server's own public host name, for the address lookup. Leave out to skip detection. */
+  hostname?: string
+  detect?: (hostname: string) => Promise<DetectedLocation | null>
 }
 
 /** Checks what the dashboard sent. Returns the cleaned value, or a sentence saying what is wrong. */
@@ -104,7 +117,8 @@ export async function clearServerLocation(serverId: string = MAIN_SERVER_ID): Pr
  * the environment answer is used then.
  */
 export async function resolveServerLocation(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  { hostname, detect = detectServerLocation }: ResolveOptions = {}
 ): Promise<ResolvedServerLocation> {
   try {
     const stored = await getStoredServerLocation()
@@ -113,8 +127,27 @@ export async function resolveServerLocation(
     // fall through to the environment
   }
   const fromEnvironment = readServerLocation(env)
-  return {
-    ...fromEnvironment,
-    source: fromEnvironment.configured || fromEnvironment.coordinates ? 'environment' : 'none',
+  if (fromEnvironment.configured || fromEnvironment.coordinates) {
+    return { ...fromEnvironment, source: 'environment' }
   }
+  if (hostname !== undefined && !/^(off|false|0|no)$/i.test((env.SOCKET_SERVER_LOCATION_DETECT ?? '').trim())) {
+    const found = await detect(hostname).catch(() => null)
+    if (found) {
+      const [first, ...rest] = found.name.split(',').map((part) => part.trim())
+      return {
+        configured: true,
+        region: found.name,
+        regionCode: UNKNOWN_REGION_CODE,
+        city: found.accuracy === 'region' ? first || null : null,
+        country: found.accuracy === 'country' ? found.name : rest[rest.length - 1] || null,
+        coordinates:
+          found.latitude !== null && found.longitude !== null
+            ? [found.longitude, found.latitude]
+            : null,
+        source: found.accuracy === 'region' ? 'detected' : 'approximate',
+        detectedVia: found.via,
+      }
+    }
+  }
+  return { ...fromEnvironment, source: 'none' }
 }

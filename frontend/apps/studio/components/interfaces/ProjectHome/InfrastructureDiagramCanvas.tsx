@@ -48,13 +48,33 @@ const CARD_WIDTH = 330
 const CARD_HEIGHT = 156
 const CANVAS_MARGIN = 10
 const KEY_MOVE_STEP = 16
+// Below this canvas width (a phone) the card is drawn smaller, so there is room to move it.
+const COMPACT_BELOW = 440
+const COMPACT_CARD_WIDTH = 236
+const COMPACT_CARD_HEIGHT = 164
 
 type Position = { x: number; y: number }
+type Size = { width: number; height: number }
+
+/** The size the server card is drawn at on a canvas of the given width. */
+export function cardSizeFor(canvasWidth: number): Size & { compact: boolean } {
+  if (canvasWidth >= COMPACT_BELOW) return { width: CARD_WIDTH, height: CARD_HEIGHT, compact: false }
+  return {
+    // Never wider than the canvas leaves room for, with space on both sides to drag into
+    width: Math.max(180, Math.min(COMPACT_CARD_WIDTH, canvasWidth - 72)),
+    height: COMPACT_CARD_HEIGHT,
+    compact: true,
+  }
+}
 
 /** Pulls a card position back inside a canvas of the given size. Positions are offsets from its centre. */
-export function clampToCanvas(position: Position, canvas: { width: number; height: number }): Position {
-  const maxX = Math.max(0, (canvas.width - CARD_WIDTH) / 2 - CANVAS_MARGIN)
-  const maxY = Math.max(0, (canvas.height - CARD_HEIGHT) / 2 - CANVAS_MARGIN)
+export function clampToCanvas(
+  position: Position,
+  canvas: Size,
+  card: Size = { width: CARD_WIDTH, height: CARD_HEIGHT }
+): Position {
+  const maxX = Math.max(0, (canvas.width - card.width) / 2 - CANVAS_MARGIN)
+  const maxY = Math.max(0, (canvas.height - card.height) / 2 - CANVAS_MARGIN)
   return {
     x: Math.max(-maxX, Math.min(maxX, position.x)),
     y: Math.max(-maxY, Math.min(maxY, position.y)),
@@ -179,6 +199,7 @@ export function InfrastructureDiagramCanvas({
     [canvasSize.width]
   )
 
+  const cardSize = cardSizeFor(canvasSize.width)
   const [primaryPos, setPrimaryPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const [replicaPositions, setReplicaPositions] = useState<Record<string, { x: number; y: number }>>({})
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
@@ -235,7 +256,8 @@ export function InfrastructureDiagramCanvas({
     // A card never leaves the canvas, so it cannot be lost under the edge of the panel.
     const { x: newX, y: newY } = clampToCanvas(
       { x: dragRef.current.initialX + dx, y: dragRef.current.initialY + dy },
-      canvasSize
+      canvasSize,
+      draggedNodeId === 'primary' ? cardSize : undefined
     )
 
     if (draggedNodeId === 'primary') {
@@ -278,7 +300,9 @@ export function InfrastructureDiagramCanvas({
     const move = moves[e.key]
     if (move) {
       e.preventDefault()
-      setPrimaryPos((prev) => clampToCanvas({ x: prev.x + move.x, y: prev.y + move.y }, canvasSize))
+      setPrimaryPos((prev) =>
+        clampToCanvas({ x: prev.x + move.x, y: prev.y + move.y }, canvasSize, cardSize)
+      )
     } else if (e.key === 'Enter') {
       e.preventDefault()
       openDatabase()
@@ -286,7 +310,7 @@ export function InfrastructureDiagramCanvas({
   }
 
   // What is drawn: the stored position, pulled inside the canvas if the panel has shrunk since.
-  const primaryShown = clampToCanvas(primaryPos, canvasSize)
+  const primaryShown = clampToCanvas(primaryPos, canvasSize, cardSize)
   const defaultPrimary = getDefaultPositions(replicas).primary
   const hasMoved =
     primaryShown.x !== defaultPrimary.x ||
@@ -458,7 +482,13 @@ export function InfrastructureDiagramCanvas({
         )}
       >
         {isLoading ? (
-          <div className="w-[330px] rounded-xl border border-default bg-surface-100/95 backdrop-blur-md p-4 shadow-xs animate-pulse">
+          <div
+            style={{ width: cardSize.width }}
+            className={cn(
+              'rounded-xl border border-default bg-surface-100/95 backdrop-blur-md shadow-xs animate-pulse',
+              cardSize.compact ? 'p-3' : 'p-4'
+            )}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0 flex-1">
                 <Skeleton className="h-9 w-9 rounded-lg shrink-0" />
@@ -471,7 +501,11 @@ export function InfrastructureDiagramCanvas({
               <Skeleton className="h-4 w-6 rounded-xs shrink-0" />
             </div>
             <div className="my-3 border-t border-default/60" />
-            <div className="flex items-center justify-between gap-2">
+            <div
+              className={cn(
+                cardSize.compact ? 'grid grid-cols-2 gap-x-4 gap-y-1.5' : 'flex items-center justify-between gap-2'
+              )}
+            >
               <Skeleton className="h-3 w-16" />
               <Skeleton className="h-3 w-16" />
               <Skeleton className="h-3 w-16" />
@@ -480,8 +514,10 @@ export function InfrastructureDiagramCanvas({
           </div>
         ) : (
           <div
+            style={{ width: cardSize.width }}
             className={cn(
-              'group relative w-[330px] rounded-xl border border-default bg-surface-100/95 dark:bg-surface-100/85 backdrop-blur-md p-4 shadow-xs transition-all duration-150',
+              'group relative rounded-xl border border-default bg-surface-100/95 dark:bg-surface-100/85 backdrop-blur-md shadow-xs transition-[border-color,box-shadow,background-color] duration-150',
+              cardSize.compact ? 'p-3' : 'p-4',
               'hover:border-foreground-muted hover:shadow-md hover:bg-surface-100',
               activeDragId === 'primary' && 'shadow-lg border-brand-500/60 ring-1 ring-brand-500/20'
             )}
@@ -502,7 +538,7 @@ export function InfrastructureDiagramCanvas({
                     {primaryRegionName}
                   </div>
 
-                  <div className="text-[11px] text-foreground-lighter font-mono mt-1 whitespace-nowrap">
+                  <div className="text-[11px] text-foreground-lighter font-mono mt-1 truncate">
                     {primaryRegion} · {primaryCompute}
                   </div>
                 </div>
@@ -522,26 +558,43 @@ export function InfrastructureDiagramCanvas({
             </div>
 
             {/* Separator */}
-            <div className="my-3 border-t border-default/60" />
+            <div className={cn('border-t border-default/60', cardSize.compact ? 'my-2.5' : 'my-3')} />
 
-            {/* Resource Metrics Strip: Fits with comfortable spacing */}
-            <div className="flex items-center justify-between text-[11px] font-mono text-foreground-lighter tracking-tight">
-              <span className="whitespace-nowrap">
-                CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
-              </span>
-              <span className="text-foreground-lighter/60">·</span>
-              <span className="whitespace-nowrap">
-                Disk <strong className="text-foreground font-semibold">{diskText}</strong>
-              </span>
-              <span className="text-foreground-lighter/60">·</span>
-              <span className="whitespace-nowrap">
-                RAM <strong className="text-foreground font-semibold">{ramText}</strong>
-              </span>
-              <span className="text-foreground-lighter/60">·</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-foreground font-semibold">{connsText}</strong> conns
-              </span>
-            </div>
+            {/* Resource figures: one row on a wide canvas, two by two on a phone */}
+            {cardSize.compact ? (
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono text-foreground-lighter tracking-tight">
+                <span className="flex justify-between gap-2 whitespace-nowrap">
+                  CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
+                </span>
+                <span className="flex justify-between gap-2 whitespace-nowrap">
+                  RAM <strong className="text-foreground font-semibold">{ramText}</strong>
+                </span>
+                <span className="flex justify-between gap-2 whitespace-nowrap">
+                  Disk <strong className="text-foreground font-semibold">{diskText}</strong>
+                </span>
+                <span className="flex justify-between gap-2 whitespace-nowrap">
+                  Conns <strong className="text-foreground font-semibold">{connsText}</strong>
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[11px] font-mono text-foreground-lighter tracking-tight">
+                <span className="whitespace-nowrap">
+                  CPU <strong className="text-foreground font-semibold">{cpuText}</strong>
+                </span>
+                <span className="text-foreground-lighter/60">·</span>
+                <span className="whitespace-nowrap">
+                  Disk <strong className="text-foreground font-semibold">{diskText}</strong>
+                </span>
+                <span className="text-foreground-lighter/60">·</span>
+                <span className="whitespace-nowrap">
+                  RAM <strong className="text-foreground font-semibold">{ramText}</strong>
+                </span>
+                <span className="text-foreground-lighter/60">·</span>
+                <span className="whitespace-nowrap">
+                  <strong className="text-foreground font-semibold">{connsText}</strong> conns
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>

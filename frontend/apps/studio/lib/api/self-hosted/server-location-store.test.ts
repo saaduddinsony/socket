@@ -74,6 +74,64 @@ describe('resolveServerLocation', () => {
   })
 })
 
+describe('resolveServerLocation with detection', () => {
+  beforeEach(() => {
+    executeQuery.mockReset()
+    executeQuery.mockResolvedValue({ data: [] })
+  })
+  const singapore = {
+    name: 'Singapore',
+    latitude: 1.35,
+    longitude: 103.82,
+    accuracy: 'region' as const,
+    via: 'Oracle Cloud ap-singapore-1',
+  }
+
+  it('uses the hosting company region when nothing was set by hand', async () => {
+    const location = await resolveServerLocation({}, { hostname: 'example.org', detect: async () => singapore })
+    expect(location).toMatchObject({
+      source: 'detected',
+      configured: true,
+      region: 'Singapore',
+      coordinates: [103.82, 1.35],
+      detectedVia: 'Oracle Cloud ap-singapore-1',
+    })
+  })
+
+  it('marks a country worked out from the address as approximate', async () => {
+    const detect = async () => ({ ...singapore, name: 'Bangladesh', accuracy: 'country' as const, via: 'address' })
+    expect(await resolveServerLocation({}, { hostname: 'example.org', detect })).toMatchObject({
+      source: 'approximate',
+      country: 'Bangladesh',
+      city: null,
+    })
+  })
+
+  it('never detects when a place was set by hand, in the dashboard or the environment', async () => {
+    const detect = vi.fn(async () => singapore)
+    const env = { SOCKET_SERVER_LOCATION: 'Paris, France' }
+    expect(await resolveServerLocation(env, { hostname: 'example.org', detect })).toMatchObject({ source: 'environment' })
+    executeQuery.mockResolvedValue({ data: [{ name: 'Dhaka', latitude: 23.81, longitude: 90.41 }] })
+    expect(await resolveServerLocation({}, { hostname: 'example.org', detect })).toMatchObject({ source: 'dashboard' })
+    expect(detect).not.toHaveBeenCalled()
+  })
+
+  it('does not look when detection is switched off', async () => {
+    const detect = vi.fn(async () => singapore)
+    const env = { SOCKET_SERVER_LOCATION_DETECT: 'off' }
+    expect(await resolveServerLocation(env, { hostname: 'example.org', detect })).toMatchObject({ source: 'none' })
+    expect(detect).not.toHaveBeenCalled()
+  })
+
+  it('says nothing is set when detection finds nothing or fails', async () => {
+    expect(await resolveServerLocation({}, { hostname: 'example.org', detect: async () => null })).toMatchObject({ source: 'none' })
+    const failing = async () => {
+      throw new Error('no network')
+    }
+    expect(await resolveServerLocation({}, { hostname: 'example.org', detect: failing })).toMatchObject({ source: 'none' })
+  })
+})
+
 describe('saveServerLocation', () => {
   it('writes the row for the main server with values as parameters', async () => {
     executeQuery.mockReset()
