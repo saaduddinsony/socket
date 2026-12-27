@@ -7,6 +7,7 @@ import {
   isInstalled as checkIsInstalled,
   findStripeSchema,
 } from '@/components/interfaces/Integrations/templates/StripeSyncEngine/stripe-sync-status'
+import { useVercelStateQuery } from '@/data/database-integrations/vercel/vercel-connection'
 import { useDatabaseExtensionsQuery } from '@/data/database-extensions/database-extensions-query'
 import { useSchemasQuery } from '@/data/database/schemas-query'
 import { useFDWsQuery } from '@/data/fdw/fdws-query'
@@ -62,6 +63,9 @@ export const useInstalledIntegrations = () => {
     connectionString: project?.connectionString,
   })
 
+  // The page still lists the others when this one cannot be read
+  const { data: vercel } = useVercelStateQuery(project?.ref)
+
   const isHooksEnabled = schemas?.some((schema) => schema.name === 'supabase_functions')
   const wrappers = useMemo(() => data ?? EMPTY_ARR, [data])
 
@@ -74,6 +78,9 @@ export const useInstalledIntegrations = () => {
         }
         if (integration.id === 'data_api') {
           return true
+        }
+        if (integration.id === 'vercel') {
+          return !!vercel?.connected
         }
         if (integration.id === 'stripe_sync_engine') {
           const stripeSchema = findStripeSchema(schemas)
@@ -92,7 +99,7 @@ export const useInstalledIntegrations = () => {
         return false
       })
       .sort((a, b) => a.name.localeCompare(b.name))
-  }, [allIntegrations, wrappers, extensions, schemas, isHooksEnabled])
+  }, [allIntegrations, wrappers, extensions, schemas, isHooksEnabled, vercel])
 
   const error = fdwError || extensionsError || schemasError
   const isLoading = isSchemasLoading || isFDWLoading || isExtensionsLoading

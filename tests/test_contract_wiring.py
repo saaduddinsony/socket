@@ -38,10 +38,31 @@ def test_every_route_checks_a_key_and_only_capabilities_takes_the_anon_key():
     """These routes skip the dashboard login, so each must check a project key itself."""
     for route in ROUTES.rglob("*.ts"):
         source = route.read_text()
+        if route.relative_to(ROUTES).as_posix() == "stripe/webhook.ts":
+            continue  # Stripe has no project key: see the next test
         assert "export default contractRoute(" in source, route
         needs = re.search(r"contractRoute\(\{ needs: '(\w+)'", source).group(1)
         expected = "anon" if route.name == "capabilities.ts" else "service"
         assert needs == expected, route
+
+
+def test_the_address_for_stripe_checks_the_signature_before_anything_else():
+    source = (ROUTES / "stripe/webhook.ts").read_text()
+    # A parsed body is no longer what Stripe signed
+    assert "bodyParser: false" in source
+    engine = (STUDIO / "lib/api/self-hosted/integrations/stripe/index.ts").read_text()
+    receive = engine[engine.index("export async function receiveStripeEvent"):]
+    receive = receive[: receive.index("\n}\n")]
+    assert receive.index("isSignedByStripe(") < receive.index("engineOf(")
+
+
+def test_keys_of_other_services_are_never_written_to_a_table():
+    folder = STUDIO / "lib/api/self-hosted/integrations"
+    for source in folder.rglob("*.ts"):
+        if source.name.endswith(".test.ts"):
+            continue
+        text = source.read_text()
+        assert "setProjectSetting" not in text and "sealSecret" not in text, source
 
 
 def test_contract_addresses_reach_the_routes_for_both_kinds_of_project():

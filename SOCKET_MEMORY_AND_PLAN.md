@@ -432,6 +432,13 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - Sent at once, then after 1 minute, 5 minutes, 30 minutes, 2 hours and 8 hours. An endpoint that answers 410 is switched off. Redirects are not followed.
 - The address was typed by a person and the answer is shown to them, so it must be public (`oauth/safe-fetch.ts`), unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true`.
 
+### Terraform, Stripe and Vercel
+- **Terraform**: Supabase's own provider with `endpoint` set to the server. The routes are in `lib/api/self-hosted/management/` (`api.ts` for projects, `settings-routes.ts` for keys and settings, `health.ts`). Only the token level `manage` holds `projects_write`, `settings_write` and `api_keys_write`; the older levels must never gain them (`settings-routes.test.ts`). A GET that answers 404 lets the provider leave a setting out on import; a write to something Socket lacks answers 501. `region` is a label. A database password can be given at creation and not changed after.
+- **Stripe**: `lib/api/self-hosted/integrations/stripe/` runs the npm package `stripe-experiment-sync` inside Studio, once per project that has a key, loaded only then. It connects as `postgres`, so the project owns its tables. The state shown in the dashboard is the comment on the `stripe` schema, as on Supabase. Three things are done differently from the package: the description of Stripe's resources is shipped (`spec.json`, made by `scripts/shorten-stripe-spec.mjs`) instead of downloaded; the webhook is made here, so that its secret is not in a table; only webhooks marked `socket-stripe-sync` with this server's address are ever removed.
+- **Vercel**: `lib/api/self-hosted/integrations/vercel.ts`. Plain API calls with the person's token. It remembers the IDs of the variables it made and replaces or removes only those without asking.
+- **Keys of other companies' accounts** go through `integrations/secrets.ts`: one file, mode 600, in Studio's snippets volume. Never a table, never a log line, never an answer to the dashboard.
+- Tests: `integrations/*.test.ts`, `management/settings-routes.test.ts`, `tests/stack/check.sh`.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branches of the older kind** (a copy of the tables in a schema of the same database, made before branches had a database of their own): kept and listed, with their data. They can be compared (added and removed tables) and deleted, not merged, and the page says so.

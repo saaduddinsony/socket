@@ -32,15 +32,27 @@ export const ACCESS_TOKEN_PERMISSIONS = [
   'database_write',
   // Read the service role key, which passes every row level security policy
   'api_keys_read',
+  // Create, rename and delete projects
+  'projects_write',
+  // Read and change the settings of Auth, the Data API and storage
+  'settings_write',
+  // Create, rename and delete API keys, and turn a project's first keys on or off
+  'api_keys_write',
 ] as const
 
 export type AccessTokenPermission = (typeof ACCESS_TOKEN_PERMISSIONS)[number]
 
-/** What the dashboard offers when a token is created. Read only is the default. */
+/**
+ * What the dashboard offers when a token is created. Read only is the default.
+ *
+ * `manage` is for tools that set a server up, such as Terraform. It runs no SQL. The three
+ * others are what they were before it existed, so no token made earlier gained anything.
+ */
 export const ACCESS_TOKEN_LEVELS = {
   read: ['projects_read', 'database_read'],
   write: ['projects_read', 'database_read', 'database_write'],
   full: ['projects_read', 'database_read', 'database_write', 'api_keys_read'],
+  manage: ['projects_read', 'api_keys_read', 'projects_write', 'settings_write', 'api_keys_write'],
 } as const satisfies Record<string, readonly AccessTokenPermission[]>
 
 export type AccessTokenLevel = keyof typeof ACCESS_TOKEN_LEVELS
@@ -56,6 +68,8 @@ export function levelOfPermissions(
   permissions: readonly string[] | null | undefined
 ): AccessTokenLevel {
   if (!permissions) return 'full'
+  if (ACCESS_TOKEN_LEVELS.manage.some((name) => /_write$/.test(name) && permissions.includes(name)))
+    return 'manage'
   if (permissions.includes('api_keys_read')) return 'full'
   if (permissions.includes('database_write')) return 'write'
   return 'read'
@@ -147,7 +161,7 @@ export function normalizeAccessTokenRequest(input: {
   } else if (isAccessTokenLevel(input.access)) {
     permissions = [...ACCESS_TOKEN_LEVELS[input.access]]
   } else {
-    throw new InvalidAccessTokenRequestError('access must be one of: read, write, full')
+    throw new InvalidAccessTokenRequestError('access must be one of: read, write, full, manage')
   }
   // A token that cannot see its project can do nothing with it
   if (!permissions.includes('projects_read')) permissions.unshift('projects_read')

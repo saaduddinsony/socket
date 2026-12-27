@@ -20,6 +20,7 @@ import { failAbandonedCopies } from './project-copy'
 import { hasOwnStack, stackOfProject } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
 import { syncPipelines } from './pipelines/manager'
+import { projectsWithSecrets } from './integrations/secrets'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 import { pruneAuditLog } from './team/audit'
@@ -45,6 +46,13 @@ async function syncDomains() {
   const projects = await getSocketProjects()
   await writeAuthAddresses(projects.filter(hasOwnStack).map(stackOfProject))
   await syncCustomDomains()
+}
+
+/** The engine behind this is large, so a server that never connected Stripe never loads it. */
+async function syncStripe() {
+  if (projectsWithSecrets('stripe').length === 0) return
+  const { runStripeSyncIfDue } = await import('./integrations/stripe')
+  await runStripeSyncIfDue()
 }
 
 /** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
@@ -134,6 +142,7 @@ export function startScheduler() {
     )
     syncDomains().catch((error) => console.error('Could not check the custom domains:', error))
     runWebhooksIfDue().catch((error) => console.error('Could not send the webhooks:', error))
+    syncStripe().catch((error) => console.error('Could not check the Stripe data:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 
