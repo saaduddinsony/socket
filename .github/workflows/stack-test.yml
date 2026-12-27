@@ -60,8 +60,16 @@ jobs:
         run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
 
       # Not part of the stack: a server gets it when someone switches it on
-      - name: Build the code runner for this machine
-        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)" code-runner
+      # The published one where these are its files, so that the check is of what servers get.
+      - name: Get the code runner for this machine
+        run: |
+          image="ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)"
+          if docker pull --quiet "$image" &&
+            [ "$(docker inspect -f '{{index .Config.Labels "socket.source"}}' "$image")" = "$(git rev-parse HEAD:code-runner)" ]; then
+            echo "published"
+          else
+            docker buildx build --load -t "$image" code-runner
+          fi
 
       - name: Create .env with fresh secrets
         run: |
