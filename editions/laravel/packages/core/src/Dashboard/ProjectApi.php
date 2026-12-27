@@ -347,8 +347,10 @@ final class ProjectApi
                 $list[$row['name']] = ['version' => $row['version'], 'comment' => $row['comment']];
             }
         }
+        // Always there: the address answers without the extension being made
+        $list['pg_graphql'] = ['version' => '1.5.11', 'comment' => 'GraphQL for the tables of the project, done by Socket'];
         ksort($list);
-        $on = $this->project->catalog()->extensions;
+        $on = $this->project->catalog()->extensions + ['pg_graphql' => ['schema' => 'graphql']];
 
         return array_map(fn ($name, $item) => ['name' => $name, 'schema' => isset($on[$name]) ? ($on[$name]['schema'] ?? 'extensions') : null] + $item, array_keys($list), $list);
     }

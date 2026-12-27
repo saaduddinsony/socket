@@ -81,6 +81,12 @@ off.
 (`php artisan.php socket:work`). Elsewhere the add-on for supabase-js asks every second or two, with
 the same code in the app.
 
+**GraphQL** answers at `/graphql/v1` on every database, with the names that pg_graphql gives, and
+through the same access rules. **Message queues** have the functions of pgmq.
+
+**Backups** are made once a day by the cron entry, and on request. One holds the tables, users,
+files, functions and settings of a project. It can be restored, and a restore can be taken back.
+
 **Functions** in TypeScript run where Deno is there. Elsewhere they are kept and exported unchanged,
 and functions in PHP can be switched on. A function in PHP may do all that your hosting account may,
 in every project. So only an owner switches them on, and a version that somebody else saved, or that
@@ -103,10 +109,10 @@ came with the service key, waits until an owner opens and saves it.
 
 ### Not there yet
 
-GraphQL, message queues, passkeys, company sign-in (SAML), sign-in by phone or wallet, branches,
-backups made by Socket, an S3 address, vector search on MySQL and MariaDB, agents and the other AI
-features, alerts, and access tokens with the management API, MCP and the command line. The dashboard
-of this edition does not show them, and what belongs to sign-in cannot be switched on.
+Passkeys, company sign-in (SAML), sign-in by phone or wallet, branches, an S3 address, vector search
+on MySQL and MariaDB, agents and the other AI features, alerts, and access tokens with the
+management API, MCP and the command line. The dashboard of this edition does not show them, and what
+belongs to sign-in cannot be switched on.
 
 Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
 your own, with the full edition.
