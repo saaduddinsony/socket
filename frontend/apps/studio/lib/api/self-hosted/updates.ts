@@ -95,6 +95,9 @@ export function latestReleaseUrl(
   return `https://github.com/${repo}/releases/latest/download/${MANIFEST_NAME}`
 }
 
+/** The same number as UPDATER_CONTRACT in provisioner/update-lib.mjs: what the updater of this image can install. */
+export const UPDATER_CONTRACT = 2
+
 export const currentVersion = () =>
   VERSION.test(process.env.SOCKET_VERSION ?? '') ? (process.env.SOCKET_VERSION as string) : null
 
@@ -108,7 +111,7 @@ export function parseRelease(manifest: any): ReleaseInfo {
   }
   const url = typeof manifest.url === 'string' && /^https:\/\//.test(manifest.url) ? manifest.url : null
   let manualReason: string | null = null
-  if (manifest.requires?.manual || Number(manifest.requires?.updater ?? 1) > 1) {
+  if (manifest.requires?.manual || Number(manifest.requires?.updater ?? 1) > UPDATER_CONTRACT) {
     manualReason = `Version ${manifest.version} needs a manual update. Follow the steps in its release notes.`
   }
   return {

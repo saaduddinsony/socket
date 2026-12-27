@@ -241,6 +241,17 @@ services:
             - Upload-Metadata
           credentials: true
           max_age: 3600
+      # Files are served from the same address as the dashboard. A browser that
+      # opens one (an SVG or XML file can hold a script) must not run it or let
+      # it send a form. Images, downloads and previews are not affected.
+      # No double quotes, dollar signs or backticks here: the file goes through
+      # a shell before Kong reads it.
+      - name: pre-function
+        config:
+          header_filter:
+            - |
+              kong.response.set_header('Content-Security-Policy', [[script-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none']])
+              kong.response.set_header('X-Content-Type-Options', 'nosniff')
 
   # pg-meta service routes (for dashboard database management)
   - name: meta

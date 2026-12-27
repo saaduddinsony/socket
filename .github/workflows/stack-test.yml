@@ -29,6 +29,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Read the version
+        id: version
+        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+
       # The Studio of this commit, under the name docker-compose.yml asks for. Nothing
       # is pushed.
       - name: Build the Studio image for this machine
@@ -43,6 +47,7 @@ jobs:
             NEXT_PUBLIC_IS_PLATFORM=false
             NEXT_PUBLIC_SITE_URL=http://localhost:8000
             NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
+            SOCKET_VERSION=${{ steps.version.outputs.version }}
 
       - name: Create .env with fresh secrets
         run: |
@@ -63,6 +68,12 @@ jobs:
         env:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/check.sh
+
+      # The same steps as the Update button, with this checkout as the release
+      - name: Install an update from the dashboard
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/update.sh
 
       - name: Show what the services logged
         if: failure()
