@@ -169,6 +169,9 @@ echo "table, user and key separation work"
 step "Services that ask for no key are out of reach of the project's database"
 "$(dirname "$0")/internal-only.sh" "socket-$internal-db"
 
+step "A token for the default project gives nothing of this one"
+SOCKET_JAR=$jar "$(dirname "$0")/other-projects.sh" "$internal"
+
 step "API keys made in the dashboard open the project, and stop when deleted"
 with_key() { # key, path: the status the project's API answers
   curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$api$2" || true

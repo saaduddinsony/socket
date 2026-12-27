@@ -11,34 +11,34 @@ afterEach(() => vi.unstubAllEnvs())
 
 describe('secrets among the saved settings', () => {
   it('are stored unreadable and opened again with the server key', () => {
-    const sealed = sealSecret('s3-secret')
+    const sealed = sealSecret('s3-secret', 'a')
     expect(sealed).not.toContain('s3-secret')
-    expect(sealed).not.toBe(sealSecret('s3-secret'))
-    expect(openSecret(sealed)).toBe('s3-secret')
+    expect(sealed).not.toBe(sealSecret('s3-secret', 'a'))
+    expect(openSecret(sealed, 'a')).toBe('s3-secret')
   })
 
   it('cannot be opened with the key of another server', () => {
-    const sealed = sealSecret('s3-secret')
+    const sealed = sealSecret('s3-secret', 'a')
     vi.stubEnv('AUTH_JWT_SECRET', 'the-jwt-secret-of-some-other-server-1234')
-    expect(openSecret(sealed)).toBeUndefined()
-    expect(openSecret('plain text')).toBeUndefined()
+    expect(openSecret(sealed, 'a')).toBeUndefined()
+    expect(openSecret('plain text', 'a')).toBeUndefined()
   })
 
   it('stay readable after the JWT secret is replaced, when the old one becomes the encryption key', () => {
-    const old = sealSecret('s3-secret')
+    const old = sealSecret('s3-secret', 'a')
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'a-jwt-secret-with-at-least-32-characters')
     vi.stubEnv('AUTH_JWT_SECRET', 'a-new-jwt-secret-with-at-least-32-chars')
-    expect(openSecret(old)).toBe('s3-secret')
+    expect(openSecret(old, 'a')).toBe('s3-secret')
   })
 
   it('stay readable when SOCKET_ENCRYPTION_KEY is added later, and then use it', () => {
-    const old = sealSecret('s3-secret')
+    const old = sealSecret('s3-secret', 'a')
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'an-encryption-key-of-its-own')
-    expect(openSecret(old)).toBe('s3-secret')
+    expect(openSecret(old, 'a')).toBe('s3-secret')
 
     const fresh = sealSecret('other')
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', '')
-    expect(openSecret(fresh)).toBeUndefined()
+    expect(openSecret(fresh, 'a')).toBeUndefined()
   })
 })
 
