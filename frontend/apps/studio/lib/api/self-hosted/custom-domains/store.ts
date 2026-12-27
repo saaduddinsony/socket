@@ -79,8 +79,8 @@ function ensureTable(): Promise<void> {
         checked_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
-      GRANT ALL ON _socket_metadata.custom_domains TO postgres, service_role;
-      REVOKE ALL ON _socket_metadata.custom_domains FROM anon, authenticated;
+      -- Only Studio reads and writes these
+      REVOKE ALL ON _socket_metadata.custom_domains FROM postgres, service_role, anon, authenticated;
     `,
   }).then(
     () => undefined,
