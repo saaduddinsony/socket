@@ -79,18 +79,23 @@ const AccountLayout = ({ children, title }: PropsWithChildren<AccountLayoutProps
           },
         ],
       },
-      {
-        key: 'logs',
-        heading: 'Logs',
-        links: [
-          {
-            key: 'audit-logs',
-            label: 'Audit Logs',
-            href: '/account/audit',
-            isActive: currentPath === '/account/audit',
-          },
-        ],
-      },
+      // A self-hosted server keeps no audit log yet, so the menu does not offer one.
+      ...(IS_PLATFORM
+        ? [
+            {
+              key: 'logs',
+              heading: 'Logs',
+              links: [
+                {
+                  key: 'audit-logs',
+                  label: 'Audit Logs',
+                  href: '/account/audit',
+                  isActive: currentPath === '/account/audit',
+                },
+              ],
+            },
+          ]
+        : []),
     ],
     [currentPath]
   )

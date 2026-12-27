@@ -84,6 +84,21 @@ function keyAuth(ref) {
             - p_${ref}_anon`
 }
 
+/** What a browser may do with a file it opens from Storage. Same as the default route in kong.yml. */
+export const FILE_CONTENT_POLICY =
+  "script-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+
+// Files are served from the same address as the dashboard, so a file that holds a
+// script (an SVG or XML file can) must not run it in a browser that opens it
+function fileHeaders() {
+  return `      - name: pre-function
+        config:
+          header_filter:
+            - |
+              kong.response.set_header('Content-Security-Policy', [[${FILE_CONTENT_POLICY}]])
+              kong.response.set_header('X-Content-Type-Options', 'nosniff')`
+}
+
 function service(ref, aliases, name, url, path, plugins) {
   // The project's own ID first, then the IDs people gave it: all lead to the same service
   const paths = [ref, ...aliases].map((id) => `          - /projects/${id}${path}`).join('\n')
@@ -172,6 +187,7 @@ export function mergeKongConfig(baseYaml, projects) {
       // Storage checks the token itself, as it does for the default project
       service(ref, aliases, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
         cors(origin, STORAGE_HEADERS, STORAGE_EXPOSED),
+        fileHeaders(),
       ])
     )
   }

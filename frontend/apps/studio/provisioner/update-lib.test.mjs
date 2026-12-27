@@ -89,7 +89,7 @@ describe('the release file', () => {
   })
 
   it('refuses a release that needs a newer updater or a manual update', () => {
-    expect(() => assertManifest(manifest({ requires: { updater: 2 } }), '1.2.3')).toThrow(
+    expect(() => assertManifest(manifest({ requires: { updater: 3 } }), '1.2.3')).toThrow(
       /manual update steps/
     )
     expect(() => assertManifest(manifest({ requires: { manual: true } }), '1.2.3')).toThrow(
@@ -359,6 +359,30 @@ describe('going back after services changed the database', () => {
       'realtime',
       '_realtime',
     ])
+  })
+
+  it('restores the ai schema once when the AI service and its worker get a new version', () => {
+    const ai = [
+      { service: 'project-api', imageRef: 'ghcr.io/powabase-ai/powabase-ai:0.4.0' },
+      { service: 'project-worker', imageRef: 'ghcr.io/powabase-ai/powabase-ai:0.4.0' },
+      { service: 'storage', imageRef: 'supabase/storage-api:v1.112.8' },
+    ]
+    const image = (tag) => ({ image: `ghcr.io/powabase-ai/powabase-ai:${tag}` })
+    const config = (tag) => ({
+      services: {
+        'project-api': image(tag),
+        'project-worker': image(tag),
+        storage: { image: 'supabase/storage-api:v1.112.8' },
+      },
+    })
+    expect(schemasToRestore({ containers: ai, config: config('0.15.0') })).toEqual({
+      services: ['project-api', 'project-worker'],
+      schemas: ['ai'],
+    })
+    expect(schemasToRestore({ containers: ai, config: config('0.4.0') })).toEqual({
+      services: [],
+      schemas: [],
+    })
   })
 
   it('accepts only the names of backups Studio writes', () => {

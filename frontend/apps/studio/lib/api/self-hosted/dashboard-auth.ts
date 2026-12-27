@@ -1,4 +1,6 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+
+import { isSignedOut } from './login-guard'
 
 /**
  * Compares two secrets without leaking their contents or length through timing.
@@ -69,28 +71,40 @@ export function createDashboardSession(now = Date.now()): string | null {
   if (!key) return null
 
   const payload = Buffer.from(
-    JSON.stringify({ exp: Math.floor(now / 1000) + DASHBOARD_SESSION_MAX_AGE_SECONDS })
+    JSON.stringify({
+      exp: Math.floor(now / 1000) + DASHBOARD_SESSION_MAX_AGE_SECONDS,
+      // Makes every session different, so that signing one out leaves the others alone
+      sid: randomBytes(12).toString('base64url'),
+    })
   ).toString('base64url')
   return `v1.${payload}.${sign(key, payload)}`
+}
+
+/** When a correctly signed session ends, in milliseconds, or null when it is not one of ours. */
+export function dashboardSessionExpiry(session: string | null | undefined): number | null {
+  const key = sessionKey()
+  if (!key || !session) return null
+
+  const [version, payload, signature, ...rest] = session.split('.')
+  if (version !== 'v1' || !payload || !signature || rest.length > 0) return null
+  if (!safeEqual(signature, sign(key, payload))) return null
+
+  try {
+    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    return typeof exp === 'number' ? exp * 1000 : null
+  } catch {
+    return null
+  }
 }
 
 export function hasValidDashboardSession(
   session: string | null | undefined,
   now = Date.now()
 ): boolean {
-  const key = sessionKey()
-  if (!key || !session) return false
-
-  const [version, payload, signature, ...rest] = session.split('.')
-  if (version !== 'v1' || !payload || !signature || rest.length > 0) return false
-  if (!safeEqual(signature, sign(key, payload))) return false
-
-  try {
-    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return typeof exp === 'number' && exp * 1000 > now
-  } catch {
-    return false
-  }
+  const expiresAt = dashboardSessionExpiry(session)
+  if (expiresAt === null || expiresAt <= now) return false
+  // Signing out ends the session here, not only in the browser that asked
+  return !isSignedOut(session as string, now)
 }
 
 /**
@@ -137,3 +151,62 @@ export function isOAuthDiscoveryRoute(pathname: string): boolean {
     pathname
   )
 }
+
+/**
+ * True when a request that changes something was sent by a page of another site.
+ *
+ * The session cookie is sent along by the browser, also when another site of the same domain
+ * (an app next to the dashboard, a file opened from Storage) submits a form here. Browsers say
+ * where such a request comes from, and only the dashboard's own pages may send one. Scripts and
+ * command-line tools send neither header and are not affected.
+ */
+export function isForeignWrite(request: {
+  method: string
+  origin: string | null | undefined
+  fetchSite: string | null | undefined
+  hosts: (string | null | undefined)[]
+}): boolean {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase())) return false
+
+  const fetchSite = request.fetchSite?.toLowerCase()
+  if (fetchSite === 'cross-site' || fetchSite === 'same-site') return true
+
+  if (!request.origin) return false
+  let originHost: string
+  try {
+    originHost = new URL(request.origin).hostname.toLowerCase()
+  } catch {
+    // "null" and anything else that is not an address: a sandboxed or hidden origin
+    return true
+  }
+  // Names only: the gateway passes the name on without its port
+  const hosts = request.hosts
+    .flatMap((host) => (host ?? '').split(','))
+    .map((host) => hostnameOf(host.trim().toLowerCase()))
+    .filter(Boolean)
+  return !hosts.includes(originHost)
+}
+
+function hostnameOf(host: string): string {
+  if (!host) return ''
+  try {
+    return new URL(`http://${host}`).hostname
+  } catch {
+    return ''
+  }
+}
+
+/** The headers `isForeignWrite` reads, from a request of either kind. */
+export function writeSourceOf(
+  method: string | undefined,
+  header: (name: string) => string | null | undefined
+) {
+  return {
+    method: method ?? 'GET',
+    origin: header('origin'),
+    fetchSite: header('sec-fetch-site'),
+    hosts: [header('x-forwarded-host'), header('host')],
+  }
+}
+
+export const FOREIGN_WRITE_MESSAGE = 'This request did not come from the dashboard itself'

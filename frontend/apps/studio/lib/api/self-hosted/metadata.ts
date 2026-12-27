@@ -365,6 +365,12 @@ export async function ensureMetadataSchema(): Promise<void> {
       completed_at TIMESTAMPTZ
     );
 
+    -- Dashboard sessions that were signed out before they ran out (a fingerprint, not the session)
+    CREATE TABLE IF NOT EXISTS _socket_metadata.dashboard_signed_out (
+      fingerprint TEXT PRIMARY KEY,
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS task_id TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS title TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS command TEXT;
@@ -1815,51 +1821,13 @@ export async function deleteSocketPersonalAccessToken(id: number | string): Prom
   return true
 }
 
+/**
+ * Socket does not record dashboard actions yet, so the audit log is empty. It used to
+ * return two made-up entries, one always dated "now". Fill this from a real table when
+ * actions are recorded.
+ */
 export async function getSocketAuditLogs(): Promise<any[]> {
-  return [
-    {
-      action: {
-        name: 'user.login',
-        metadata: [{ method: 'POST', route: '/api/login', status: 200 }],
-      },
-      actor: {
-        id: '00000000-0000-0000-0000-000000000001',
-        type: 'user',
-        metadata: [{ email: 'admin@socket.dev', tokenType: 'session' }],
-      },
-      occurred_at: new Date().toISOString(),
-      target: {
-        description: 'Default Project',
-        metadata: {
-          project_ref: 'default',
-          ref: 'default',
-          org_slug: 'default-org-slug',
-          slug: 'default-org-slug',
-        },
-      },
-    },
-    {
-      action: {
-        name: 'project.access',
-        metadata: [{ method: 'GET', route: '/project/default', status: 200 }],
-      },
-      actor: {
-        id: '00000000-0000-0000-0000-000000000001',
-        type: 'user',
-        metadata: [{ email: 'admin@socket.dev', tokenType: 'session' }],
-      },
-      occurred_at: new Date(Date.now() - 3600000).toISOString(),
-      target: {
-        description: 'Default Project',
-        metadata: {
-          project_ref: 'default',
-          ref: 'default',
-          org_slug: 'default-org-slug',
-          slug: 'default-org-slug',
-        },
-      },
-    },
-  ]
+  return []
 }
 
 export async function getOrCreateCopilotSession(

@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from 'vitest'
 
 import { requires } from '../src/capabilities.mjs'
-import { anonClient, serviceClient } from '../src/clients.mjs'
+import { anonClient, createUser, deleteUser, serviceClient } from '../src/clients.mjs'
+import { anonKey, url } from '../src/env.mjs'
 
 const admin = serviceClient()
 const clients = []
@@ -130,5 +131,55 @@ describe('realtime', () => {
     expect(change.eventType).toBe('INSERT')
     expect(change.table).toBe('conf_events')
     expect(change.new.label).toBe('hello realtime')
+  })
+
+  // Realtime's own settings are for the server's owner. A visitor's key and a
+  // signed-in user's token send messages and nothing else.
+  describe('management routes', () => {
+    const origin = new URL(url).origin
+    const call = async (path, token, init = {}) => {
+      const response = await fetch(`${origin}/realtime/v1/api${path}`, {
+        ...init,
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      })
+      await response.arrayBuffer()
+      return response.status
+    }
+    const REFUSED = [401, 403, 404]
+
+    test('the settings refuse the anon key and a signed-in user', async (context) => {
+      await requires(context, 'realtime.broadcast')
+      const user = await createUser('realtime')
+      try {
+        for (const token of [anonKey, user.session.access_token]) {
+          expect(REFUSED).toContain(await call('/tenants', token))
+          expect(REFUSED).toContain(await call('/tenants/realtime-dev', token))
+          expect(REFUSED).toContain(
+            await call('/tenants/realtime-dev', token, {
+              method: 'PUT',
+              body: JSON.stringify({ tenant: { max_concurrent_users: 200 } }),
+            })
+          )
+          expect(REFUSED).toContain(
+            await call('/tenants/conformance-none', token, { method: 'DELETE' })
+          )
+        }
+      } finally {
+        await deleteUser(user.id)
+      }
+    })
+
+    test('a message can still be sent over HTTP with the anon key', async (context) => {
+      await requires(context, 'realtime.broadcast')
+      const status = await call('/broadcast', anonKey, {
+        method: 'POST',
+        body: JSON.stringify({ messages: [{ topic: 'conf-http', event: 'ping', payload: {} }] }),
+      })
+      expect(status).toBe(202)
+    })
   })
 })

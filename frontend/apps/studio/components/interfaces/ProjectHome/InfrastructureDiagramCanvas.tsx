@@ -31,6 +31,11 @@ interface ServerResources {
   host?: { region?: string; regionCode?: string; country?: string }
 }
 
+// Socket cannot deploy a read replica yet. Until it can, "Add Location" is left out and
+// boxes an earlier version drew (kept in the browser only, with made-up replication
+// figures) are not shown. The drawing code stays for the day a real replica exists.
+export const READ_REPLICAS_AVAILABLE = false
+
 interface ReplicaNode {
   id: string
   name: string
@@ -80,6 +85,7 @@ export function InfrastructureDiagramCanvas({
   const [selectedRegionCode, setSelectedRegionCode] = useState<string>('us-east-1')
 
   useEffect(() => {
+    if (!READ_REPLICAS_AVAILABLE) return
     try {
       const stored = localStorage.getItem(`socket-topology-replicas-${projectRef}`)
       if (stored) {
@@ -291,7 +297,7 @@ export function InfrastructureDiagramCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
     >
-      {/* Top Left Controls: Reset View & Add Location */}
+      {/* Top Left Controls: Reset View (and Add Location once replicas exist) */}
       <div className="absolute top-3.5 left-3.5 z-20 flex items-center gap-1.5">
         <button
           type="button"
@@ -303,15 +309,17 @@ export function InfrastructureDiagramCanvas({
           <span>Reset View</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setIsAddLocationOpen(true)}
-          className="h-7.5 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-brand hover:text-brand-600 bg-surface-100/90 hover:bg-surface-200 border border-default shadow-xs transition-all backdrop-blur-xs cursor-pointer"
-          title="Add a database replica or server location"
-        >
-          <Plus size={13} />
-          <span>Add Location</span>
-        </button>
+        {READ_REPLICAS_AVAILABLE && (
+          <button
+            type="button"
+            onClick={() => setIsAddLocationOpen(true)}
+            className="h-7.5 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-brand hover:text-brand-600 bg-surface-100/90 hover:bg-surface-200 border border-default shadow-xs transition-all backdrop-blur-xs cursor-pointer"
+            title="Add a database replica or server location"
+          >
+            <Plus size={13} />
+            <span>Add Location</span>
+          </button>
+        )}
       </div>
 
       {/* SVG Connector Lines between Primary and Replicas */}

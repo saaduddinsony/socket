@@ -1,6 +1,7 @@
 import { runBackupIfDue } from './backups'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
+import { loadSignedOutSessions } from './signed-out-sessions'
 
 const TICK = 60 * 1000
 
@@ -10,7 +11,15 @@ const shared = globalThis as unknown as { __socketScheduler?: NodeJS.Timeout }
 export function startScheduler() {
   if (shared.__socketScheduler) return
 
+  const loadSignedOut = () =>
+    loadSignedOutSessions().catch((error) =>
+      console.error('Could not read the signed-out sessions:', error)
+    )
+  // Right away too: a session that was signed out must not work again after a restart
+  loadSignedOut()
+
   shared.__socketScheduler = setInterval(() => {
+    loadSignedOut()
     runBackupIfDue().catch((error) => console.error('Scheduled backup failed:', error))
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)

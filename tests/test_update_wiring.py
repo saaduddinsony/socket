@@ -122,3 +122,16 @@ def test_release_workflow_publishes_the_image_before_the_release():
     # Servers run on x86 and on ARM: a version must never lack one of them
     assert "linux/amd64" in workflow and "linux/arm64" in workflow
     assert "build-release-bundle.py" in workflow
+
+
+def test_the_release_has_notes_written_for_people():
+    """The dashboard shows the first lines of a release's notes after an update, so they
+    are written by hand and the Release workflow starts from them."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    version = (root / "version.txt").read_text().strip()
+    notes = root / "release-notes" / f"{version}.md"
+    assert notes.is_file(), f"write release-notes/{version}.md before releasing {version}"
+    first = notes.read_text().strip().splitlines()[0]
+    assert first and not first.startswith("#"), "start with a plain sentence, not a heading"
+    workflow = (root / ".github/workflows/release.yml").read_text()
+    assert 'release-notes/${VERSION}.md' in workflow
