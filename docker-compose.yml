@@ -361,7 +361,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "13"
+      KONG_CONFIG_REVISION: "14"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -386,7 +386,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -506,7 +506,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -602,6 +602,13 @@ services:
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
       SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
+      # Joined servers: the service that holds their links, and the image a new server runs.
+      # The image is this release's, so every server of one Socket runs the same version.
+      SOCKET_CLUSTER_URL: http://default-cluster:3004
+      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.3}
+      # Read copies: how many MB of changes the database keeps for a copy that is behind
+      SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
       # server is sent). false turns the check off; the button then installs nothing.
       SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
@@ -723,6 +730,8 @@ services:
       - default_auth-config:/app/auth-config
       - default_service-config:/app/service-config
       - default_helper-secret:/run/socket-helper:ro
+      # Read-only: the token that lets Studio talk to the cluster service
+      - cluster-token:/app/cluster-token:ro
     depends_on:
       kong:
         condition: service_started
@@ -742,7 +751,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -818,6 +827,35 @@ services:
       - logs-data:/data
     networks:
       - logs
+
+  # Links to joined servers. Other servers dial in through the gateway (/socket-link/v1)
+  # and must prove a key before anything is accepted. This service has no access to Docker
+  # and none to the database; Studio is the only caller of its control port, which is not
+  # routed through the gateway. The master secret and the server list live in its volume.
+  cluster:
+    container_name: default-cluster
+    restart: unless-stopped
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    command: ["node", "apps/studio/cluster/hub.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3004/health').then((r) => {if (r.status !== 200) throw new Error(r.status)})"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
+    volumes:
+      - cluster-data:/app/cluster-data
+      # The token Studio shows this service. Made here; Studio reads it and nothing else does.
+      - cluster-token:/app/cluster-token
 
   auth:
     container_name: default-auth
@@ -1123,7 +1161,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.21.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.22.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1240,7 +1278,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.21.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.22.0}
     networks:
       - default
       - internal
@@ -1660,6 +1698,12 @@ volumes:
   # Studio image at every start, and a cache of unpacked functions and packages.
   functions-runtime:
   functions-cache:
+  # The keys and the list of joined servers. A fixed name for the same reason: a
+  # redeploy or a renamed app must find them again, or every server has to join anew.
+  cluster-data:
+    name: ${SOCKET_CLUSTER_VOLUME:-socket-cluster}
+  # Holds one random token. If it is lost, a new one is made at the next start.
+  cluster-token:
 
 networks:
   default:

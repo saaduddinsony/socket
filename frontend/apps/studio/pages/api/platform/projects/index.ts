@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { ClusterError } from '@/lib/api/self-hosted/cluster'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
 import {
   createSocketProject,
@@ -69,7 +70,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
 }
 
 const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
-  const { name, organization_slug, organizationSlug, ref } = req.body || {}
+  const { name, organization_slug, organizationSlug, ref, server_id } = req.body || {}
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
   }
@@ -80,6 +81,7 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
       organizationSlug: organization_slug || organizationSlug,
       // The project ID. Left out, one is made from the name.
       slug: typeof ref === 'string' && ref.trim() ? ref : undefined,
+      serverId: typeof server_id === 'string' && /^srv_[a-f0-9]{12}$/.test(server_id) ? server_id : null,
     })
 
     const { db_password: _dbPassword, ...publicProject } = withPublicProjectId(project)
@@ -90,7 +92,7 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
     })
   } catch (error: any) {
     const status =
-      error instanceof ProvisionerError
+      error instanceof ProvisionerError || error instanceof ClusterError
         ? error.status
         : error instanceof InvalidProjectIdError
           ? 400

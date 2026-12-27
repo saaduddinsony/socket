@@ -22,7 +22,22 @@ import {
   poolerSettingsOf,
   publishedPorts,
 } from './pooler.mjs'
-import { backupJobName, buildBackupJob, checkBackupJobRequest } from './backup/spec.mjs'
+import {
+  assertCopyId,
+  assertSource,
+  buildCopyContainers,
+  COPY_LABEL,
+  COPY_ROLES,
+  copyVolumes,
+  FEED_SOURCE,
+} from './copies.mjs'
+import {
+  assertRemoteCan,
+  backupJobName,
+  buildBackupJob,
+  checkBackupJobRequest,
+  remoteTarget,
+} from './backup/spec.mjs'
 import {
   allServiceVolumes,
   coreEnvFor,
@@ -51,6 +66,8 @@ import {
   containerWithEnv,
   envDifference,
   buildStorageMoveContainer,
+  buildRelayContainer,
+  initScriptsCommand,
   maxProjects,
   projectResource,
   projectRefsFromContainerNames,
@@ -666,6 +683,135 @@ async function removeProject(ref, withData) {
 }
 
 // ---------------------------------------------------------------------------
+// Read copies of a database
+// ---------------------------------------------------------------------------
+
+const databaseContainer = (ref) => (ref === 'default' ? `${PREFIX}db` : projectNames(ref).db)
+
+/** The containers of a copy, as this server or (`remote`) a joined server runs them. */
+async function copyContainers(body, { remote }) {
+  const id = assertCopyId(body.id)
+  const { base, network } = await baseStack()
+  // Next to its database, a copy asks it directly. A project on a joined server answers here
+  // under the same name, through its stand-in.
+  const nextToIt = !remote || body.nextToIt === true
+  const ref = assertSource(body.ref, { remote })
+  const local = await inspectContainer(databaseContainer(ref))
+  return {
+    id,
+    ref,
+    containers: buildCopyContainers({
+      id,
+      ref,
+      base,
+      network: remote ? 'unused' : network,
+      source: nextToIt ? { host: databaseContainer(ref), port: 5432 } : FEED_SOURCE,
+      // The copy runs what its database runs, which is not always what the default one runs
+      dbImage: local?.Config?.Image ?? body.dbImage,
+      secrets: body.secrets ?? {},
+      dbMemoryMb: body.dbMemoryMb,
+    }),
+  }
+}
+
+async function createCopy({ id, containers }) {
+  const existing = await existingProjectRefs()
+  if (existing.length >= MAX_PROJECTS) {
+    throw new HttpError(
+      409,
+      `This server is set to hold at most ${MAX_PROJECTS} projects and read copies besides the default project, and it has ${existing.length}. Delete one, or raise SOCKET_MAX_PROJECTS in the .env file and run docker compose up -d.`
+    )
+  }
+  const createdVolumes = []
+  try {
+    for (const volume of copyVolumes(id)) {
+      if (await volumeExists(volume)) continue
+      await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': id } })
+      createdVolumes.push(volume)
+    }
+    for (const { name, body } of containers) {
+      await docker('POST', `/containers/create?name=${name}`, body)
+      // Not waited for: the first copy of a large database takes long
+      await docker('POST', `/containers/${name}/start`)
+    }
+  } catch (error) {
+    await removeCopy(id, createdVolumes).catch(() => {})
+    throw error
+  }
+}
+
+async function removeCopy(id, volumes = copyVolumes(id)) {
+  const names = projectNames(assertCopyId(id))
+  for (const role of [...COPY_ROLES].reverse()) {
+    await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
+  }
+  for (const volume of volumes) {
+    await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
+  }
+}
+
+async function copyStatus(id) {
+  const names = projectNames(assertCopyId(id))
+  const containers = {}
+  let copyOf = null
+  for (const role of COPY_ROLES) {
+    const info = await inspectContainer(names[role])
+    copyOf ??= info?.Config?.Labels?.[COPY_LABEL] ?? null
+    containers[role] = info
+      ? {
+          state: info.State.Status,
+          health: info.State.Health?.Status ?? null,
+          image: info.Config.Image,
+          memoryLimit: info.HostConfig.Memory || 0,
+        }
+      : null
+  }
+  let lastLine = null
+  if (containers.db) {
+    const { status, body } = await dockerRaw('GET', `/containers/${names.db}/logs?stdout=true&stderr=true&tail=3`)
+    if (status < 300) lastLine = demux(body).trim().split('\n').at(-1)?.slice(0, 300) || null
+  }
+  return { ref: id, copyOf, containers, job: null, lastLine }
+}
+
+async function copyRequest(method, parts, request) {
+  if (method === 'POST' && parts.length === 2 && parts[1] === 'plan') {
+    const { id, ref, containers } = await copyContainers(await readBody(request), { remote: true })
+    return [200, { ref: id, copyOf: ref, containers }]
+  }
+  if (method === 'POST' && parts.length === 2 && parts[1] === 'images') {
+    // To see whether an update changed them. No settings and no passwords.
+    const { containers } = await copyContainers(await readBody(request), { remote: false })
+    return [200, { containers: containers.map(({ role, body }) => ({ role, body: { Image: body.Image } })) }]
+  }
+  if (method === 'POST' && parts.length === 1) {
+    const copy = await copyContainers(await readBody(request), { remote: false })
+    if (await inspectContainer(projectNames(copy.id).db)) throw new HttpError(409, 'This read copy already exists')
+    await createCopy(copy)
+    return [202, { ref: copy.id, started: true }]
+  }
+  const id = assertCopyId(parts[1])
+  if (method === 'GET' && parts.length === 2) return [200, await copyStatus(id)]
+  if (method === 'DELETE' && parts.length === 2) {
+    await removeCopy(id)
+    return [200, { ref: id, removed: true }]
+  }
+  if (method === 'POST' && parts.length === 3 && ['start', 'stop'].includes(parts[2])) {
+    const names = projectNames(id)
+    for (const role of parts[2] === 'start' ? COPY_ROLES : [...COPY_ROLES].reverse()) {
+      await docker('POST', `/containers/${names[role]}/${parts[2]}`, undefined, { allow: [304, 404] })
+    }
+    return [200, { ref: id, running: parts[2] === 'start' }]
+  }
+  if (method === 'POST' && parts.length === 3 && parts[2] === 'reload') {
+    // The Data API reads the tables of its database again. A copy's cannot be told by SQL.
+    await docker('POST', `/containers/${projectNames(id).rest}/kill?signal=SIGUSR1`)
+    return [200, { ref: id, reloaded: true }]
+  }
+  throw new HttpError(404, 'Not found')
+}
+
+// ---------------------------------------------------------------------------
 // Connection pooler
 // ---------------------------------------------------------------------------
 
@@ -688,9 +834,19 @@ async function poolerStatus(ref) {
   }
 }
 
-async function poolerParts(ref, settings) {
+/**
+ * A project on a joined server has no database container here, only the stand-in that
+ * answers under its name. The pooler uses that one, with the password Studio sent.
+ */
+async function standInDatabase(ref, password) {
+  const relay = ref === 'default' ? null : await inspectContainer(projectNames(ref).relay)
+  if (!relay || typeof password !== 'string' || !/^[A-Za-z0-9._-]{16,}$/.test(password)) return null
+  return { Config: { Env: [`POSTGRES_PASSWORD=${password}`] }, NetworkSettings: relay.NetworkSettings }
+}
+
+async function poolerParts(ref, settings, password) {
   const names = poolerNames(ref, PREFIX)
-  const db = await inspectContainer(names.db)
+  const db = (await standInDatabase(ref, password)) ?? (await inspectContainer(names.db))
   if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
   const networks = db.NetworkSettings?.Networks || {}
   const networkName =
@@ -725,7 +881,7 @@ async function startPooler({ name, volume, body }, ref) {
  * does not start (most often: a port that something else already uses), the one that
  * ran before is put back, so a failed change never leaves a project without its pooler.
  */
-async function applyPooler(ref, input) {
+async function applyPooler(ref, input, password) {
   let settings
   try {
     settings = normalizePoolerSettings(input)
@@ -738,7 +894,8 @@ async function applyPooler(ref, input) {
     throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
   }
   const previous = before ? poolerSettingsOf(before) : null
-  const next = await poolerParts(ref, settings)
+  password ??= before?.Config?.Env?.find((entry) => entry.startsWith('POOLER_AUTH_PASSWORD='))?.slice(21)
+  const next = await poolerParts(ref, settings, password)
   await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
   try {
     await startPooler(next, ref)
@@ -751,7 +908,7 @@ async function applyPooler(ref, input) {
       // Never with more open than before: the old container's real ports decide
       const ports = publishedPorts(before)
       const safe = { ...previous, outside: previous.outside && ports.transaction !== null }
-      restored = await poolerParts(ref, safe)
+      restored = await poolerParts(ref, safe, password)
         .then((parts) => startPooler(parts, ref))
         .then(() => true)
         .catch(() => false)
@@ -819,20 +976,22 @@ let appliedHash = null
 let gatewayQueue = Promise.resolve()
 
 /** One after the other: two at once write into the same file, and the gateway refuses both. */
-function syncGateway(projects, defaults) {
-  const result = gatewayQueue.then(() => applyGateway(projects, defaults))
+function syncGateway(projects, defaults, copies) {
+  const result = gatewayQueue.then(() => applyGateway(projects, defaults, copies))
   gatewayQueue = result.catch(() => {})
   return result
 }
 
-async function applyGateway(projects, defaults = {}) {
+async function applyGateway(projects, defaults = {}, copies = []) {
   tellLogCollector(projects)
-  const first = projects[0]
+  // Any route that is only there because this service put it there says whether the gateway
+  // still has them
+  const first = projects[0] ?? copies[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
   const plain = !first && !defaultKeys.length && defaults.legacy !== false
   const hash = crypto
     .createHash('sha256')
-    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false]))
+    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false, copies]))
     .digest('hex')
   if (hash === appliedHash) {
     // The gateway forgets project routes and dashboard keys when it restarts
@@ -857,7 +1016,7 @@ async function applyGateway(projects, defaults = {}) {
   if (base.exitCode !== 0 || !base.output.includes('services:')) {
     throw new HttpError(502, 'The gateway configuration could not be read')
   }
-  const encoded = Buffer.from(mergeKongConfig(base.output, projects, defaults)).toString('base64')
+  const encoded = Buffer.from(mergeKongConfig(base.output, projects, defaults, copies)).toString('base64')
   const target = '/tmp/socket-kong.yml'
   await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
   for (let at = 0; at < encoded.length; at += 60000) {
@@ -1176,6 +1335,10 @@ async function startBackupJob(input) {
     for (const role of ['db', 'storage']) {
       found[role] = await inspectContainer(roleNames(ref)[role])
     }
+    // Studio knows which projects are on a joined server, and with which passwords
+    if (!found.db && ref !== 'default' && input.remote?.[ref]) {
+      return remoteTarget({ names: projectNames(ref), secrets: input.remote[ref] })
+    }
     if (!found.db) throw new HttpError(404, `Project ${ref} has no database on this server`)
     if (!found.db.State?.Running && job.type !== 'offsite-test' && job.type !== 'offsite-list') {
       throw new HttpError(409, `The database of project ${ref} is not running. Resume the project first.`)
@@ -1183,6 +1346,7 @@ async function startBackupJob(input) {
     return found
   }
   const target = await inspectRoles(job.ref)
+  if (target.remote) assertRemoteCan(job.type)
   const source = job.fromRef && job.fromRef !== job.ref ? await inspectRoles(job.fromRef) : null
   const self = await inspectContainer(SELF)
   const studio = await inspectContainer(`${PREFIX}studio`)
@@ -1284,7 +1448,8 @@ async function route(request) {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
     const defaults = body.default && typeof body.default === 'object' ? body.default : {}
-    return [200, await syncGateway(body.projects, defaults)]
+    const copies = Array.isArray(body.copies) ? body.copies : []
+    return [200, await syncGateway(body.projects, defaults, copies)]
   }
 
   if (method === 'GET' && url.pathname === '/containers') {
@@ -1337,8 +1502,10 @@ async function route(request) {
     }
     if (parts.length === 2) {
       if (method === 'GET') return [200, await poolerStatus(ref)]
-      if (method === 'POST')
-        return [200, await applyPooler(ref, (await readBody(request)).settings)]
+      if (method === 'POST') {
+        const { settings, dbPassword } = await readBody(request)
+        return [200, await applyPooler(ref, settings, dbPassword)]
+      }
       if (method === 'DELETE') return [200, await removePooler(ref)]
     }
     if (method === 'GET' && parts.length === 3 && parts[2] === 'certificate') {
@@ -1346,6 +1513,56 @@ async function route(request) {
     }
     throw new HttpError(404, 'Not found')
   }
+
+  // A project on a joined server: this server only works out what its containers are, and
+  // runs a small relay that stands in for them on this server's network.
+  if (method === 'POST' && url.pathname === '/projects/plan') {
+    const body = await readBody(request)
+    const ref = assertProjectRef(body.ref)
+    const { base } = await baseStack()
+    const containers = buildProjectContainers({ ...body, ref, base, network: 'unused', remote: true })
+    const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
+    if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
+      throw new HttpError(502, "The database's start scripts could not be read")
+    }
+    return [200, { ref, containers, initFiles: packed.output.trim() }]
+  }
+
+  if (parts[0] === 'relays') {
+    if (method === 'POST' && parts.length === 1) {
+      const body = await readBody(request)
+      const ref = assertProjectRef(body.ref)
+      const { network } = await baseStack()
+      // A relay takes the names of the project's containers on this network
+      const local = await inspectContainer(projectNames(ref).db)
+      if (local?.NetworkSettings?.Networks?.[network])
+        throw new HttpError(409, `Project ${ref} has a stack on this server`)
+      const self = await inspectContainer(SELF)
+      if (!self) throw new HttpError(503, 'This service could not find its own container')
+      const relay = buildRelayContainer({ ...body, ref, image: self.Image, network })
+      const existing = await inspectContainer(relay.name)
+      const same =
+        existing &&
+        relay.body.Env.every((entry) => (existing.Config.Env ?? []).includes(entry)) &&
+        existing.Image === self.Image
+      if (existing && !same) {
+        await docker('DELETE', `/containers/${relay.name}?force=true`, undefined, { allow: [404] })
+      }
+      if (!existing || !same) await docker('POST', `/containers/create?name=${relay.name}`, relay.body)
+      await docker('POST', `/containers/${relay.name}/start`, undefined, { allow: [304] })
+      return [200, { ref, relay: relay.name }]
+    }
+    if (method === 'DELETE' && parts.length === 2) {
+      const ref = assertProjectRef(parts[1])
+      await docker('DELETE', `/containers/${projectNames(ref).relay}?force=true`, undefined, {
+        allow: [404],
+      })
+      return [200, { ref, removed: true }]
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
+  if (parts[0] === 'copies') return copyRequest(method, parts, request)
 
   if (parts[0] === 'backup-jobs') {
     try {
@@ -1386,7 +1603,7 @@ async function route(request) {
         409,
         MAX_PROJECTS === 0
           ? 'Creating projects is turned off on this server (SOCKET_MAX_PROJECTS=0).'
-          : `This server is set to hold at most ${MAX_PROJECTS} projects besides the default one, and it has ${existing.length + beingCreated}. Delete a project, or raise SOCKET_MAX_PROJECTS in the .env file and run docker compose up -d. Each running project needs about 250 MB of memory.`
+          : `This server is set to hold at most ${MAX_PROJECTS} projects and read copies besides the default project, and it has ${existing.length + beingCreated}. Delete one, or raise SOCKET_MAX_PROJECTS in the .env file and run docker compose up -d. Each running project needs about 250 MB of memory.`
       )
     }
     // Fail on bad input now, not in the background

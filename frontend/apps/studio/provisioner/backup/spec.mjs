@@ -68,6 +68,51 @@ function envToMap(env = []) {
   return map
 }
 
+/** What the worker can do for a project whose containers are on a joined server. */
+const FOR_REMOTE = ['backup', 'delete', 'offsite-test', 'offsite-list']
+
+/**
+ * A project on a joined server, written like `docker inspect` of its containers would be.
+ * Its database and Storage answer on this network under their usual names, through the
+ * project's stand-in. Its volumes are out of reach.
+ */
+export function remoteTarget({ names, secrets }) {
+  for (const [name, value] of Object.entries(secrets ?? {})) {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{16,2000}$/.test(value)) throw new Error(`${name} is not valid`)
+  }
+  const { dbPassword, jwtSecret, anonKey, serviceRoleKey } = secrets ?? {}
+  if (!dbPassword || !jwtSecret || !anonKey || !serviceRoleKey) {
+    throw new Error('The passwords of the project on the joined server are missing')
+  }
+  return {
+    remote: { storage: `http://${names.storage}:5000` },
+    db: {
+      Name: `/${names.db}`,
+      Config: { Env: [`POSTGRES_PASSWORD=${dbPassword}`, 'POSTGRES_DB=postgres'] },
+      State: { Running: true },
+      Mounts: [],
+    },
+    storage: {
+      Config: {
+        Env: [`AUTH_JWT_SECRET=${jwtSecret}`, `ANON_KEY=${anonKey}`, `SERVICE_KEY=${serviceRoleKey}`],
+      },
+      Mounts: [],
+    },
+  }
+}
+
+export function assertRemoteCan(type) {
+  if (FOR_REMOTE.includes(type)) return
+  throw new Error(
+    type === 'restore' || type === 'undo'
+      ? 'A project on a joined server cannot be restored in place. Restore the backup into a new project.'
+      : 'Going back to any minute works for projects on the main server only.'
+  )
+}
+
+/** Where the files brought from a joined server are kept: see remote-files.mjs. */
+const broughtFiles = (ref) => `/backups/projects/${assertRef(ref)}/files`
+
 const volumeAt = (container, destination) =>
   (container?.Mounts || []).find(
     (mount) => mount.Type === 'volume' && mount.Destination === destination
@@ -144,6 +189,11 @@ export function buildBackupJob({ job, prefix, self, studio, target, source, netw
   for (const [key, value] of studioEnv) {
     if (PASSED_ON.test(key) && key !== 'SOCKET_BACKUP_DIR') env.push(`${key}=${value}`)
   }
+  if (target.remote) {
+    env.push(`SOCKET_JOB_REMOTE_STORAGE=${target.remote.storage}`)
+    env.push(`SOCKET_JOB_STORAGE=${broughtFiles(job.ref)}`)
+  }
+  if (source?.remote) env.push(`SOCKET_JOB_SOURCE_STORAGE=${broughtFiles(job.fromRef)}`)
   if (job.kind) env.push(`SOCKET_JOB_KIND=${job.kind}`)
   if (job.backup) env.push(`SOCKET_JOB_BACKUP=${job.backup}`)
   if (job.source) env.push(`SOCKET_JOB_SOURCE=${job.source}`)
