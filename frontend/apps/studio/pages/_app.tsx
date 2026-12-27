@@ -17,6 +17,7 @@ import '@/styles/ui.scss'
 import 'ui-patterns/ShimmeringLoader/index.css'
 import 'ui/build/css/themes/dark.css'
 import 'ui/build/css/themes/light.css'
+import '@/fonts/source-code-pro/other-letters.css'
 
 import { loader } from '@monaco-editor/react'
 import * as Sentry from '@sentry/nextjs'

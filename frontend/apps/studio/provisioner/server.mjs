@@ -168,6 +168,31 @@ async function projectStatus(ref) {
   return { ref, containers, volumes, job: jobs.get(ref) ?? null }
 }
 
+/**
+ * The keys a project's containers run with, for Studio when its own record of them cannot be
+ * read. Null when the containers are not there.
+ */
+async function projectSecrets(ref) {
+  const names = projectNames(ref)
+  const read = async (role) => {
+    const info = await inspectContainer(names[role])
+    return new Map(
+      (info?.Config?.Env ?? []).map((line) => {
+        const at = line.indexOf('=')
+        return [line.slice(0, at), line.slice(at + 1)]
+      })
+    )
+  }
+  const [db, storage] = await Promise.all([read('db'), read('storage')])
+  const secrets = {
+    jwtSecret: storage.get('AUTH_JWT_SECRET') || storage.get('PGRST_JWT_SECRET'),
+    anonKey: storage.get('ANON_KEY'),
+    serviceKey: storage.get('SERVICE_KEY'),
+    dbPassword: db.get('POSTGRES_PASSWORD'),
+  }
+  return { ref, secrets: Object.values(secrets).every(Boolean) ? secrets : null }
+}
+
 async function setRunning(ref, running) {
   const names = projectNames(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
@@ -716,6 +741,8 @@ async function route(request) {
 
   const ref = assertProjectRef(parts[1])
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
+  if (method === 'GET' && parts.length === 3 && parts[2] === 'secrets')
+    return [200, await projectSecrets(ref)]
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
