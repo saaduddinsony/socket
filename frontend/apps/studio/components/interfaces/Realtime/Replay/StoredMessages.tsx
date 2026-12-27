@@ -1,58 +1,40 @@
-import { useDebounce } from "@uidotdev/usehooks";
-import { ChevronRight, RefreshCw, Search } from "lucide-react";
-import { Fragment, useState } from "react";
-import {
-  Button,
-  Card,
-  cn,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "ui";
-import { Input } from "ui-patterns/DataInputs/Input";
-import { GenericSkeletonLoader } from "ui-patterns/ShimmeringLoader";
-import { TimestampInfo } from "ui-patterns/TimestampInfo";
+import { useDebounce } from '@uidotdev/usehooks'
+import { ChevronRight, RefreshCw, Search } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { Button, Card, cn, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ui'
+import { Input } from 'ui-patterns/DataInputs/Input'
+import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
+import { TimestampInfo } from 'ui-patterns/TimestampInfo'
 
-import {
-  formatPayload,
-  STORED_COUNT_LIMIT,
-  STORED_MESSAGES_PAGE,
-} from "./Replay.utils";
-import AlertError from "@/components/ui/AlertError";
-import { useStoredMessagesQuery } from "@/data/realtime/replay-query";
-import { formatBytes } from "@/lib/helpers";
+import { formatPayload, STORED_COUNT_LIMIT, STORED_MESSAGES_PAGE } from './Replay.utils'
+import AlertError from '@/components/ui/AlertError'
+import { useStoredMessagesQuery } from '@/data/realtime/replay-query'
+import { formatBytes } from '@/lib/helpers'
 
 interface StoredMessagesProps {
-  projectRef: string;
-  connectionString?: string | null;
+  projectRef: string
+  connectionString?: string | null
 }
 
 const plural = (count: number, word: string) =>
-  `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
+  `${count.toLocaleString('en')} ${word}${count === 1 ? '' : 's'}`
 
-export const StoredMessages = ({
-  projectRef,
-  connectionString,
-}: StoredMessagesProps) => {
-  const [search, setSearch] = useState("");
-  const [openId, setOpenId] = useState<string>();
-  const channel = useDebounce(search, 300).trim();
+export const StoredMessages = ({ projectRef, connectionString }: StoredMessagesProps) => {
+  const [search, setSearch] = useState('')
+  const [openId, setOpenId] = useState<string>()
+  const channel = useDebounce(search, 300).trim()
 
-  const { data, error, isPending, isFetching, refetch } =
-    useStoredMessagesQuery({
-      projectRef,
-      connectionString,
-      channel,
-    });
+  const { data, error, isPending, isFetching, refetch } = useStoredMessagesQuery({
+    projectRef,
+    connectionString,
+    channel,
+  })
 
   const summary = !data
-    ? ""
+    ? ''
     : data.count > STORED_COUNT_LIMIT
-      ? `More than ${plural(STORED_COUNT_LIMIT, "message")}, ${formatBytes(data.bytes)}`
-      : `${plural(data.count, "message")} on ${plural(data.channels, "channel")}, ${formatBytes(data.bytes)}`;
+      ? `More than ${plural(STORED_COUNT_LIMIT, 'message')}, ${formatBytes(data.bytes)}`
+      : `${plural(data.count, 'message')} on ${plural(data.channels, 'channel')}, ${formatBytes(data.bytes)}`
 
   return (
     <div className="flex flex-col gap-4">
@@ -84,10 +66,7 @@ export const StoredMessages = ({
       {isPending ? (
         <GenericSkeletonLoader />
       ) : error ? (
-        <AlertError
-          error={error}
-          subject="The stored messages could not be read"
-        />
+        <AlertError error={error} subject="The stored messages could not be read" />
       ) : (
         <Card>
           <Table>
@@ -97,26 +76,21 @@ export const StoredMessages = ({
                 <TableHead>Sent</TableHead>
                 <TableHead>Channel</TableHead>
                 <TableHead>Event</TableHead>
-                <TableHead className="hidden md:table-cell">
-                  Can be replayed until
-                </TableHead>
+                <TableHead className="hidden lg:table-cell">Replay until</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {data.messages.length === 0 && (
                 <TableRow>
-                  <TableCell
-                    colSpan={5}
-                    className="py-6 text-center text-sm text-foreground-light"
-                  >
+                  <TableCell colSpan={5} className="py-6 text-center text-sm text-foreground-light">
                     {channel
                       ? `No stored message is on a channel that starts with "${channel}"`
-                      : "Nothing is stored. A message shows here when an app sends it with persist."}
+                      : 'Nothing is stored. A message shows here when an app sends it with persist.'}
                   </TableCell>
                 </TableRow>
               )}
               {data.messages.map((message) => {
-                const isOpen = openId === message.id;
+                const isOpen = openId === message.id
                 return (
                   <Fragment key={message.id}>
                     <TableRow>
@@ -125,48 +99,35 @@ export const StoredMessages = ({
                           type="text"
                           className="px-1"
                           aria-expanded={isOpen}
-                          aria-label={`${isOpen ? "Hide" : "Show"} the message on ${message.topic}`}
+                          aria-label={`${isOpen ? 'Hide' : 'Show'} the message on ${message.topic}`}
                           icon={
                             <ChevronRight
-                              className={cn(
-                                "transition-transform",
-                                isOpen && "rotate-90",
-                              )}
+                              className={cn('transition-transform', isOpen && 'rotate-90')}
                             />
                           }
-                          onClick={() =>
-                            setOpenId(isOpen ? undefined : message.id)
-                          }
+                          onClick={() => setOpenId(isOpen ? undefined : message.id)}
                         />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
-                        <TimestampInfo
-                          className="text-sm"
-                          utcTimestamp={message.inserted_at}
-                        />
+                        <TimestampInfo className="text-sm" utcTimestamp={message.inserted_at} />
                       </TableCell>
                       <TableCell
-                        className="max-w-40 truncate font-mono"
+                        className="max-w-36 sm:max-w-56 truncate font-mono"
                         title={message.topic}
                       >
                         {message.topic}
                       </TableCell>
                       <TableCell
-                        className="max-w-40 truncate"
+                        className="max-w-36 sm:max-w-56 truncate"
                         title={message.event ?? undefined}
                       >
                         {message.event}
                       </TableCell>
-                      <TableCell className="hidden whitespace-nowrap md:table-cell">
+                      <TableCell className="hidden whitespace-nowrap lg:table-cell">
                         {message.expires_at ? (
-                          <TimestampInfo
-                            className="text-sm"
-                            utcTimestamp={message.expires_at}
-                          />
+                          <TimestampInfo className="text-sm" utcTimestamp={message.expires_at} />
                         ) : (
-                          <span className="text-foreground-light">
-                            It is cleaned up
-                          </span>
+                          <span className="text-foreground-light">Up to three days</span>
                         )}
                       </TableCell>
                     </TableRow>
@@ -180,7 +141,7 @@ export const StoredMessages = ({
                       </TableRow>
                     )}
                   </Fragment>
-                );
+                )
               })}
             </TableBody>
           </Table>
@@ -188,10 +149,9 @@ export const StoredMessages = ({
       )}
       {!!data && data.count > data.messages.length && (
         <p className="text-sm text-foreground-light">
-          The newest {STORED_MESSAGES_PAGE} are listed. Search for a channel to
-          see others.
+          The newest {STORED_MESSAGES_PAGE} are listed. Search for a channel to see others.
         </p>
       )}
     </div>
-  );
-};
+  )
+}

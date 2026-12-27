@@ -1,27 +1,27 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 
-import { realtimeKeys } from "./keys";
+import { realtimeKeys } from './keys'
 import {
   saveAccessSql,
   TURN_OFF_SQL,
   TURN_ON_SQL,
   type ReplayAccess,
-} from "@/components/interfaces/Realtime/Replay/Replay.utils";
-import { databasePoliciesKeys } from "@/data/database-policies/keys";
-import { executeSql } from "@/data/sql/execute-sql-query";
-import type { ResponseError, UseCustomMutationOptions } from "@/types";
+} from '@/components/interfaces/Realtime/Replay/Replay.utils'
+import { databasePoliciesKeys } from '@/data/database-policies/keys'
+import { executeSql } from '@/data/sql/execute-sql-query'
+import type { ResponseError, UseCustomMutationOptions } from '@/types'
 
 export type ReplayChange =
-  | { type: "save"; access: ReplayAccess }
-  | { type: "turn-on" }
-  | { type: "turn-off" };
+  | { type: 'save'; access: ReplayAccess }
+  | { type: 'turn-on' }
+  | { type: 'turn-off' }
 
 type ReplayAccessVariables = {
-  projectRef: string;
-  connectionString?: string | null;
-  change: ReplayChange;
-};
+  projectRef: string
+  connectionString?: string | null
+  change: ReplayChange
+}
 
 export async function updateReplayAccess({
   projectRef,
@@ -29,17 +29,17 @@ export async function updateReplayAccess({
   change,
 }: ReplayAccessVariables) {
   const sql =
-    change.type === "save"
+    change.type === 'save'
       ? saveAccessSql(change.access)
-      : change.type === "turn-off"
+      : change.type === 'turn-off'
         ? TURN_OFF_SQL
-        : TURN_ON_SQL;
+        : TURN_ON_SQL
   await executeSql({
     projectRef,
     connectionString,
     sql,
-    queryKey: ["realtime-replay-access"],
-  });
+    queryKey: ['realtime-replay-access'],
+  })
 }
 
 export const useReplayAccessMutation = ({
@@ -48,14 +48,14 @@ export const useReplayAccessMutation = ({
   ...options
 }: Omit<
   UseCustomMutationOptions<void, ResponseError, ReplayAccessVariables>,
-  "mutationFn"
+  'mutationFn'
 > = {}) => {
-  const queryClient = useQueryClient();
+  const queryClient = useQueryClient()
 
   return useMutation<void, ResponseError, ReplayAccessVariables>({
     mutationFn: updateReplayAccess,
     async onSuccess(...args) {
-      const [, { projectRef }] = args;
+      const [, { projectRef }] = args
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: realtimeKeys.replay(projectRef),
@@ -63,13 +63,13 @@ export const useReplayAccessMutation = ({
         queryClient.invalidateQueries({
           queryKey: databasePoliciesKeys.list(projectRef),
         }),
-      ]);
-      await onSuccess?.(...args);
+      ])
+      await onSuccess?.(...args)
     },
     async onError(...args) {
-      if (onError) await onError(...args);
-      else toast.error(`Replay was not changed: ${args[0].message}`);
+      if (onError) await onError(...args)
+      else toast.error(`Replay was not changed: ${args[0].message}`)
     },
     ...options,
-  });
-};
+  })
+}
