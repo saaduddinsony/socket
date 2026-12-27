@@ -323,7 +323,7 @@ const DeletedFiles = ({ bucketId, versions, canEdit }: SectionProps) => {
         <p className="text-sm text-foreground">Deleted files</p>
         <p className="text-sm text-foreground-light">
           {versions.deletedFiles === 0
-            ? 'No file was deleted since this bucket keeps old versions.'
+            ? 'There are no deleted files to bring back.'
             : 'Files deleted since this bucket keeps old versions. Bring one back with its last content.'}
         </p>
       </div>

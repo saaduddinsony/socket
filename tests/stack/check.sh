@@ -169,6 +169,14 @@ answer=$(studio PUT "$versions/clean-up" '{"days":1,"keep":0}')
   fail "after saving a clean-up rule: $(body_of "$answer")"
 echo "replaced, read the old copy, brought it back; a rule of 1 day removes nothing on the first day"
 
+step "A bucket can be deleted as soon as it is emptied"
+for call in 'POST bucket {"id":"scratch","name":"scratch"}' 'POST object/scratch/a.txt "a"' 'POST bucket/scratch/empty {}' 'DELETE bucket/scratch {}'; do
+  read -r method path body <<<"$call"
+  answer=$(project "$method" "/storage/v1/$path" -H 'Content-Type: application/json' -d "$body")
+  [ "$(status_of "$answer")" = 200 ] || fail "$method $path answered $(status_of "$answer"): $(body_of "$answer")"
+done
+echo "emptied and deleted"
+
 step "Back up the project"
 answer=$(studio POST "/api/platform/database/$ref/backups")
 [ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
