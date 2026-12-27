@@ -132,7 +132,6 @@ docker inspect -f '{{json .Config.Env}}' default-project-api |
   python3 -c 'import json,sys; print("\n".join(e for e in json.load(sys.stdin) if "\n" not in e))' >"$work/env"
 docker run -d --name code-check-ai --network default-internal --env-file "$work/env" \
   -v socket-default-code-runner:/run/code-runner:ro -e SOCKET_AI_SKIP_BACKUP=yes \
-  -e CELERY_BROKER_URL=redis://redis-internal:6379/6 -e CELERY_RESULT_BACKEND=redis://redis-internal:6379/6 \
   -e OPENAI_API_KEY=code-check -e OPENAI_API_BASE=http://code-check-model:8080/v1 -e OPENAI_BASE_URL=http://code-check-model:8080/v1 \
   "$image" gunicorn --bind 0.0.0.0:5000 --workers 1 --threads 8 --worker-class gthread --timeout 120 'agentic_project_service.main:create_app()' >/dev/null
 docker network connect default-network code-check-ai
@@ -181,6 +180,18 @@ sql <<<"delete from ai.ai_provider_keys where provider = 'openai'"
 grep -qi '^content-type: text/event-stream' "$work/headers" || fail "the dashboard does not stream a run: $(cat "$work/headers")"
 ! grep -qi '^content-encoding' "$work/headers" || fail "the dashboard compresses a run, so a question would not show"
 echo "the dashboard passes a run on as it happens"
+# Somebody who may look at the project and no more
+members=/api/platform/organizations/default-org-slug/members/invitations
+token=$(body_of "$(studio POST "$members" "{\"email\":\"reader-$RANDOM$RANDOM@example.com\",\"role_id\":4}")" | json 'd["token"]')
+press() { # server or reader, true or false: answers the waiting run in the dashboard, prints the status
+  curl -sS -o "$work/pressed" -w '%{http_code}' -b "$work/$1" -H "Origin: $base" -H 'Content-Type: application/json' \
+    -d "{\"approved\":$2}" "$base/api/platform/project-api/default/agents/runs/$run/approve"
+}
+cp "$jar" "$work/server"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -c "$work/reader" -H 'Content-Type: application/json' \
+  -d '{"password":"a-long-password-of-a-reader","first_name":"Reader"}' "$base$members/$token")
+[ "$code" = 200 ] || fail "joining as a read-only person answered $code"
+ran() { docker logs "$runner" 2>&1 | grep -c '^python' || true; }
 for approved in false true; do
   before=$(docker logs "$runner" 2>&1 | grep -c '^python' || true)
   ai POST "/agents/$agent/run/stream" -H 'Content-Type: application/json' -d @- <"$work/question" >"$work/answer" &
@@ -195,8 +206,17 @@ for approved in false true; do
   run=$(sed -n 's/^data: //p' "$work/answer" | python3 -c '
 import json, sys
 print([e["run_id"] for e in map(json.loads, filter(str.strip, sys.stdin)) if e.get("run_id")][-1])')
-  post "/agents/runs/$run/approve" "{\"approved\":$approved}" | grep -q resumed || fail "the answer was not taken"
+  code=$(press reader true)
+  [ "$code" = 403 ] || fail "a read-only person who says yes gets $code: $(cat "$work/pressed")"
+  sleep 3
+  [ "$(ran)" = "$before" ] || fail "it ran because a read-only person said yes"
+  code=$(press server "$approved")
+  [ "$code" = 200 ] && grep -q resumed "$work/pressed" || fail "the answer was not taken: $code $(cat "$work/pressed")"
+  press server "$approved" >/dev/null # pressed twice
   wait "$asking"
+  code=$(press server true)
+  [ "$code" = 404 ] || fail "an answer to a run that is over gets $code: $(cat "$work/pressed")"
+  sleep 3
   after=$(docker logs "$runner" 2>&1 | grep -c '^python' || true)
   if [ "$approved" = false ]; then
     [ "$after" = "$before" ] || fail "it ran although the person said no"
@@ -216,6 +236,7 @@ curl -sSf -o "$work/sales.png" "$base$path" || fail "the link does not open"
 [ "$(head -c 4 "$work/sales.png" | tail -c 3)" = PNG ] || fail "the link is not the chart"
 code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/storage/v1/object/public/$(sed -E 's#.*/sign/([^?]*)\?.*#\1#' "$work/link")")
 [ "$code" != 200 ] || fail "the chart is open to everyone"
+echo "a read-only person is refused, and a second press runs nothing"
 echo "said yes: it read the table, printed the total and drew a chart that only the link opens"
 
 step "The largest file is kept, and never in a bucket that is public"
