@@ -370,7 +370,7 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - **The rule** removes a version N whole days (UTC) after it was replaced, except the newest M. It never removes the current copy of a file. Storage starts it within a few minutes of saving and then once a day. `CLEAN_UP_PREVIEW_SQL` makes the same choice as Storage's own query; compare the two when the Storage version changes. Rules set with an S3 client are shown as such and not as "no rule".
 - **In `storage.objects`** the current copy has no `archived_at`; old versions have one; a deletion is a row with `is_delete_marker`. A query that counts files must leave both out. Emptying or deleting a bucket removes old versions too.
 - **Projects with their own stack** copy Storage's settings from the default stack. The database must be prepared first (`STORAGE_PREPARE_SQL`, `prepareForStorage`), or Storage stops again and again with "permission denied for database". Code that creates or replaces a project's Storage container calls it before that (`tests/test_storage_versions_wiring.py`).
-- **Backups** of the database hold the list of versions, not the files. A backup from before a clean-up lists versions whose files the rule has removed since.
+- **Backups** hold old versions like any other file. A file that a clean-up rule removed stays on the disk for as long as a backup lists it, and a restore of that backup brings it back.
 - **Cost** when nobody uses it, measured: about 5 more database connections per Storage container.
 - Tests: `storage-versions.test.ts`, `FileVersions.utils.test.ts`, `tests/test_storage_versions_wiring.py`, `conformance/tests/storage.test.mjs`, and a step in both stack scripts.
 

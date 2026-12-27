@@ -15,11 +15,11 @@ import {
   Label_Shadcn_,
 } from 'ui'
 
+import { useStorageLocationQuery } from '@/data/config/storage-location-query'
 import {
   useRestoreBackupMutation,
   useRestoreToNewProjectMutation,
 } from '@/data/database/self-hosted-backups-query'
-import { useStorageLocationQuery } from '@/data/config/storage-location-query'
 import type { BackupFile } from '@/lib/api/self-hosted/backups'
 
 const when = (backup: BackupFile) => dayjs(backup.createdAt).format('D MMM YYYY, HH:mm')
@@ -32,6 +32,12 @@ type Props = {
   /** In place of a backup: a moment the project goes back to */
   moment?: string | null
   onClose: () => void
+}
+
+/** A backup says itself that it has no files. For a moment, where the files are now decides. */
+function useWithoutFiles(projectRef: string, backup: BackupFile | null, moment: string | null) {
+  const { data: place } = useStorageLocationQuery(projectRef, { enabled: !!moment })
+  return backup ? backup.filesOutside : !!moment && !!place?.available && place.s3 !== null
 }
 
 /** Replaces this project's data with a backup, after the person typed the project's name. */
@@ -47,11 +53,7 @@ export const RestoreHereDialog = ({
 }: Props & { undoDays: number; isDefaultProject: boolean; hasSafetyCopy: boolean }) => {
   const [typed, setTyped] = useState('')
   const { mutate: restore, isPending } = useRestoreBackupMutation(projectRef)
-  // A backup says so itself. For a moment, where the files are now is what is known.
-  const { data: place } = useStorageLocationQuery(projectRef, {
-    enabled: isDefaultProject && !!moment,
-  })
-  const withoutFiles = backup ? backup.filesOutside : !!place?.available && place.s3 !== null
+  const withoutFiles = useWithoutFiles(projectRef, backup, moment)
   const close = () => {
     setTyped('')
     onClose()
@@ -156,6 +158,7 @@ export const RestoreToNewProjectDialog = ({
 }: Props & { organizationSlug?: string }) => {
   const [name, setName] = useState('')
   const { mutate: restore, isPending } = useRestoreToNewProjectMutation(projectRef)
+  const withoutFiles = useWithoutFiles(projectRef, backup, moment)
   const close = () => {
     setName('')
     onClose()
@@ -185,6 +188,12 @@ export const RestoreToNewProjectDialog = ({
             keep their passwords. Apps reach it at its own address with its own keys, and it needs
             about 250 MB of memory.
           </p>
+          {withoutFiles && (
+            <p className="m-0">
+              Uploaded files are not part of this, because they are in an S3 bucket. The new project
+              lists them, but cannot open them.
+            </p>
+          )}
           <div className="flex flex-col gap-2">
             <Label_Shadcn_ htmlFor="restore-project-name">Name of the new project</Label_Shadcn_>
             <Input_Shadcn_
