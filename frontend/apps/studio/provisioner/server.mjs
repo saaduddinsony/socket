@@ -407,7 +407,7 @@ async function standInDatabase(ref, password) {
 
 async function poolerParts(ref, settings, password) {
   const names = poolerNames(ref, PREFIX)
-  const db = (await inspectContainer(names.db)) ?? (await standInDatabase(ref, password))
+  const db = (await standInDatabase(ref, password)) ?? (await inspectContainer(names.db))
   if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
   const networks = db.NetworkSettings?.Networks || {}
   const networkName =
