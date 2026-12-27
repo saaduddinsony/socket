@@ -133,6 +133,16 @@ dump=/tmp/socket-restore.dump
 toc=/tmp/socket-restore.toc
 pg_restore --list $dump >$toc.all
 grep -vE ' (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public ' $toc.all >$toc
+# Message queues: see withoutLostQueues in provisioner/backup/lib.mjs. An older Studio lacks it.
+node -e 'const { readFileSync, writeFileSync } = require("node:fs")
+const [toc, sql] = process.argv.slice(1)
+const backup = "/app/apps/studio/provisioner/backup/"
+import(backup + "lib.mjs").then((lib) => {
+  if (!lib.withoutLostQueues) return writeFileSync(sql, "")
+  const { toc: kept, lostQueues } = lib.withoutLostQueues(readFileSync(toc, "utf8"))
+  writeFileSync(toc, kept)
+  writeFileSync(sql, lib.queuesSql(readFileSync(backup + "after-restore.sql", "utf8"), lostQueues))
+})' $toc $toc.queues
 # Event triggers and publications of a project's owner need a hand: see withOwners in
 # provisioner/backup/lib.mjs
 owned='^[0-9]+; [0-9]+ [0-9]+ (COMMENT - )?(EVENT TRIGGER|PUBLICATION|PUBLICATION TABLE|PUBLICATION TABLES IN SCHEMA) '
@@ -140,6 +150,9 @@ grep -E "$owned" $toc >$toc.owned || true
 grep -vE "$owned" $toc >$toc.all
 mv $toc.all $toc
 pg_restore --use-list=$toc --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )'
+echo
+cat $toc.queues
+echo
 if [ -s $toc.owned ]; then
   pg_restore --use-list=$toc.owned --file=- $dump | grep -vE '^(SET transaction_timeout = |\\(un)?restrict )' |
     node -e 'import("/app/apps/studio/provisioner/backup/lib.mjs").then(({ withOwners }) => {
@@ -147,7 +160,7 @@ if [ -s $toc.owned ]; then
       process.stdout.write(withOwners ? withOwners(sql) : sql)
     })'
 fi
-rm -f $toc.owned
+rm -f $toc.owned $toc.queues
 if grep -q ' EXTENSION - pg_graphql ' $toc; then
   echo 'drop extension pg_graphql; create extension pg_graphql with schema graphql;'
   # The right to use its schema counts as part of the extension, so a backup leaves it

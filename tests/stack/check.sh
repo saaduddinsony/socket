@@ -779,6 +779,17 @@ answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stac
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "scheduling a job answered $(status_of "$answer"): $(body_of "$answer")"
 jobs_of() { docker exec "$1" psql -U supabase_admin -d postgres -qtAc "select jobname from cron.job" 2>&1; }
 
+step "A message queue in the project's database, to be in the backup"
+answer=$(sql "create extension if not exists pgmq; select pgmq.create('stack_check'); select pgmq.send('stack_check', '{\"n\": 1}');")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "making a queue answered $(status_of "$answer"): $(body_of "$answer")"
+queue_works() { # says what the queue holds, then sends one more and takes it out again
+  local answer
+  answer=$(sql "select (select string_agg(message::text, ',') from pgmq.q_stack_check) as held, (select count(*)::int from pgmq.list_queues() where queue_name = 'stack_check') as listed, pgmq.delete('stack_check', pgmq.send('stack_check', '{}')) as works")
+  [ "$(body_of "$answer" | json "(d[0]['held'], d[0]['listed'], d[0]['works'])" 2>/dev/null)" = "('{\"n\": 1}', 1, True)" ] ||
+    fail "$1, the message queue answered $(body_of "$answer")"
+}
+queue_works "before the backup"
+
 step "Keep a notebook, run it, and save over it"
 notebooks=/api/platform/projects/$ref/notebooks
 answer=$(studio POST "$notebooks" '{"name":"Check","cells":[{"id":"a","type":"sql","source":"select body from public.notes","view":"table"},{"id":"b","type":"markdown","source":"A note"}]}')
@@ -857,6 +868,7 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during th
 [ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
 [ "$(analytics_table)" = id ] || fail "the deleted analytics table did not come back"
 graphql_answers "after the restore"
+queue_works "after the restore"
 tests_kept() { SOCKET_JAR=$jar tests/stack/owner-sql.sh "$@" kept; }
 tests_kept "$ref" "socket-$internal-db"
 # Right after a restore the gateway may still ask at the address Storage had before
@@ -868,7 +880,7 @@ for attempt in $(seq 10); do
 done
 kept=$(body_of "$answer" | json "(d['status'], d['oldVersions']['count'])")
 [ "$kept" = "('ENABLED', 2)" ] || fail "old versions after the restore: $kept"
-echo "row, table list, user, vectors, the deleted analytics table, the stored files and their old versions are as they were at the backup"
+echo "row, table list, user, queue with its message, vectors, the deleted analytics table, the stored files and their old versions are as they were at the backup"
 
 step "Restore the same backup from the dashboard, then undo it"
 wait_for_job() { # restore, undo or pitr-on; the project, when it is another one
@@ -908,6 +920,7 @@ answer=$(studio POST "/api/platform/database/$ref/backups/restore" "{\"name\":\"
 [ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
 wait_for_job restore
 [ "$(notes_body)" = "before the backup" ] || fail "the dashboard restore did not bring the row back"
+queue_works "after a restore from the dashboard"
 [ "$(jobs_of "socket-$internal-db")" = stack-check ] || fail "the scheduled job is not there after the restore: $(jobs_of "socket-$internal-db")"
 fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
