@@ -274,8 +274,6 @@ export async function changeAccessKey(input: Record<string, unknown>, waitMs = 1
   await restartService('storage')
 }
 
-const PLACE_PURPOSE = 'storage-place:default'
-
 async function savePlace(values: FileValues) {
   const place = placeOf(values)
   const saved: SavedPlace = place
