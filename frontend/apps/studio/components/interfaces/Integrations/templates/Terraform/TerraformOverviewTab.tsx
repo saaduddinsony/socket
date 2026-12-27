@@ -24,7 +24,7 @@ const Step = ({
         <h4 className="text-base text-foreground m-0">{title}</h4>
         <p className="text-sm text-foreground-light mt-1 m-0">{description}</p>
       </div>
-      <CodeBlock language="ini" value={code} hideLineNumbers className="text-xs" />
+      <CodeBlock language="bash" value={code} hideLineNumbers className="text-xs" />
     </CardContent>
   </Card>
 )
