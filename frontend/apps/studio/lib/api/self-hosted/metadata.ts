@@ -296,6 +296,22 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS permissions TEXT[];
     CREATE INDEX IF NOT EXISTS personal_access_tokens_token_hash_idx ON _socket_metadata.personal_access_tokens (token_hash);
 
+    -- Addresses an administrator has banned from a project's public API. The gateway reads these
+    -- to turn the address away. Signed, so a row this server did not write is not enforced, and so
+    -- that the bans survive updates, redeploys and backups. cidr holds a single address (/32, /128)
+    -- or a range, for IPv4 or IPv6.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.network_bans (
+      id SERIAL PRIMARY KEY,
+      project_ref TEXT NOT NULL,
+      cidr TEXT NOT NULL,
+      note TEXT,
+      created_by TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      signature TEXT,
+      UNIQUE(project_ref, cidr)
+    );
+    CREATE INDEX IF NOT EXISTS network_bans_project_ref_idx ON _socket_metadata.network_bans (project_ref);
+
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_sessions (
       id TEXT PRIMARY KEY,
       project_ref TEXT NOT NULL DEFAULT 'default',
