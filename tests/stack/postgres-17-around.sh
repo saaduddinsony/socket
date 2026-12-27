@@ -152,7 +152,15 @@ around() { # the first note
 }
 around "before the move"
 
-postgres() { studio "${1:-GET}" "/api/platform/projects/$ref/postgres" "${2:-}"; }
+postgres() { # method, body. The helper does one thing at a time, so it can ask to come back.
+  local answer attempt
+  for attempt in $(seq 40); do
+    answer=$(studio "${1:-GET}" "/api/platform/projects/$ref/postgres" "${2:-}")
+    grep -qE 'Try again in a moment|is already running' <<<"$answer" || break
+    sleep 3
+  done
+  echo "$answer"
+}
 wait_done() { # version at the end, how the job has to end
   local answer attempt state
   for attempt in $(seq 200); do
