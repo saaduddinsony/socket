@@ -21,6 +21,7 @@ from ..celery import celery_app
 from ..db import db, AI_SCHEMA
 from ..services.ai_provider_keys_resolver import get_all_user_provider_keys
 from ..services import billing_port as billing, outbound
+from ..services.firecrawl import FirecrawlNotConfigured, firecrawl_target, operator_base
 from ..services.rate_limit import external_limiter
 from ..services.settings_registry import EXTRACTION_METHOD_CHOICES, get_setting
 from ..services.storage import (
@@ -527,11 +528,13 @@ def _discover_urls_crawl(url: str, max_pages: int) -> list[str]:
     is empty here, Firecrawl returns 401 and we fall back to HTML link
     extraction — graceful, but a sign the pre-check upstream needs review.
     """
-    firecrawl_key = os.environ.get("FIRECRAWL_API_KEY", "")
-    firecrawl_base = get_setting("FIRECRAWL_API_BASE").rstrip("/")
+    try:
+        firecrawl_base, firecrawl_key = firecrawl_target()
+    except FirecrawlNotConfigured:
+        firecrawl_base, firecrawl_key = operator_base(), ""
 
     rate_limit = get_setting("FIRECRAWL_RATE_LIMIT_PER_MINUTE")
-    if external_limiter.acquire_blocking("firecrawl", rate_limit, timeout_s=5.0):
+    if firecrawl_key and external_limiter.acquire_blocking("firecrawl", rate_limit, timeout_s=5.0):
         try:
             with outbound.guarded(), httpx.Client(timeout=30) as client:
                 resp = client.post(
@@ -647,12 +650,13 @@ def import_url():
     if mode not in ("urls", "crawl", "sitemap"):
         return jsonify({"error": "mode must be one of: urls, crawl, sitemap"}), 400
 
-    # Firecrawl key is platform-injected; missing means operator misconfiguration.
-    firecrawl_key = os.environ.get("FIRECRAWL_API_KEY", "")
-    if not firecrawl_key:
-        logger.error("FIRECRAWL_API_KEY missing from pod env — platform misconfiguration")
+    # The key for this project's Firecrawl: the operator's for the operator's address, else its own.
+    try:
+        firecrawl_target()
+    except FirecrawlNotConfigured as e:
+        logger.error("Firecrawl not configured: %s", e)
         return jsonify(
-            {"error": "URL import is currently unavailable. Please try again later."}
+            {"error": "URL import is not configured for this project. Please try again later."}
         ), 503
 
     max_pages_setting = get_setting("URL_IMPORT_MAX_PAGES")

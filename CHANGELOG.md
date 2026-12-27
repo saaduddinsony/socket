@@ -30,6 +30,13 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI, a project's own Firecrawl** · **[image]**
+
+- **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets
+  `FIRECRAWL_API_BASE` to another Firecrawl now gives that one its own key under Project Settings
+  (Firecrawl API Key). This matters when several clients share one server.
+- The AI service is `0.15.0-socket.5`. A project of its own gets it with **Update services**.
+
 **AI, addresses that agents ask** · **[config]** · **[image]**
 
 - **Changed: agents and workflows ask public addresses only.** This covers the web request tool,

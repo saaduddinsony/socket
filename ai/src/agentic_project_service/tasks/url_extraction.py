@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from ..db import AI_SCHEMA, db
 from ..services import billing_port as billing, outbound
+from ..services.firecrawl import FirecrawlNotConfigured, firecrawl_target
 from ..services.external_api import PERMANENT_STATUSES, parse_retry_after
 from ..services.rate_limit import external_limiter
 from ..services.settings_registry import get_setting
@@ -147,7 +148,10 @@ def extract_url_source(
 
         update_source_status(source_id, "extracting", celery_task_id=task_id)
 
-        firecrawl_key = os.environ.get("FIRECRAWL_API_KEY", "")
+        try:
+            firecrawl_base, firecrawl_key = firecrawl_target()
+        except FirecrawlNotConfigured:
+            firecrawl_key = ""
         if not firecrawl_key:
             # Mark the source `extracting` (it stays visible as a retry-able
             # state in Studio) and ask Celery to retry. A plain `return`
@@ -183,8 +187,6 @@ def extract_url_source(
             )
 
         # 1. Scrape via Firecrawl
-        firecrawl_base = get_setting("FIRECRAWL_API_BASE").rstrip("/")
-
         rate_limit = get_setting("FIRECRAWL_RATE_LIMIT_PER_MINUTE")
         wait = external_limiter.try_acquire("firecrawl", rate_limit)
         if wait is not None:

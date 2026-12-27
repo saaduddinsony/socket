@@ -10,6 +10,14 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.5
+
+Changed:
+
+- The operator's `FIRECRAWL_API_KEY` is sent only to Firecrawl's own address. A project that points
+  `FIRECRAWL_API_BASE` at another Firecrawl gives that one its own key in `FIRECRAWL_API_KEY_SELF`
+  under Project Settings; the operator's key is never sent there. `services/firecrawl.py`.
+
 ## 0.15.0-socket.4
 
 New:

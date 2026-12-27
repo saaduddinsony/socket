@@ -8,6 +8,7 @@ to defaults, and `validate_setting()` for the API layer.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -379,13 +380,27 @@ def _build_registry() -> dict[str, SettingDef]:
         # web_search_handler / web_scrape_handler read them directly from
         # os.environ.
         SettingDef(
+            key="FIRECRAWL_API_KEY_SELF",
+            category=cat,
+            label="Firecrawl API Key (for a custom base)",
+            type="str",
+            default="",
+            advanced=True,
+            secret=True,
+            description="Only used when FIRECRAWL_API_BASE points at a Firecrawl other than the "
+            "operator's. The operator's key is never sent to another base.",
+        ),
+        SettingDef(
             key="FIRECRAWL_API_BASE",
             category=cat,
             label="Firecrawl API Base URL",
             type="str",
-            default="https://api.firecrawl.dev/v1",
+            # The operator's own Firecrawl, from the service environment (default: the public API).
+            # A project override here points at a different Firecrawl and needs FIRECRAWL_API_KEY_SELF.
+            default=os.environ.get("FIRECRAWL_API_BASE") or "https://api.firecrawl.dev/v1",
             advanced=True,
-            description="Base URL for Firecrawl API. Change for self-hosted instances.",
+            description="Base URL for Firecrawl API. The operator sets their own in the service "
+            "environment; a project override here needs its own key in FIRECRAWL_API_KEY_SELF.",
         ),
         SettingDef(
             key="FIRECRAWL_RATE_LIMIT_PER_MINUTE",
