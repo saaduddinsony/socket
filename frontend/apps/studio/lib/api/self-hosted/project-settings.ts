@@ -124,8 +124,12 @@ function sealingKeys(): Buffer[] {
   if (env.SOCKET_ENCRYPTION_KEY) {
     keys.push(hash(`socket-settings:key:${env.SOCKET_ENCRYPTION_KEY}`))
   }
-  // Also tried when opening, so that adding SOCKET_ENCRYPTION_KEY later loses nothing
-  if (process.env.AUTH_JWT_SECRET) keys.push(hash(`socket-settings:${process.env.AUTH_JWT_SECRET}`))
+  // Also tried when opening, so that adding SOCKET_ENCRYPTION_KEY later loses nothing. The
+  // same formula for both: a server whose JWT secret is replaced one day keeps reading its
+  // sealed values by setting SOCKET_ENCRYPTION_KEY to the old JWT secret.
+  if (process.env.AUTH_JWT_SECRET) {
+    keys.push(hash(`socket-settings:key:${process.env.AUTH_JWT_SECRET}`))
+  }
   if (keys.length === 0) {
     throw new SettingsError('This server has no key in .env to protect secrets with', 500)
   }

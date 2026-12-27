@@ -24,6 +24,13 @@ describe('secrets among the saved settings', () => {
     expect(openSecret('plain text')).toBeUndefined()
   })
 
+  it('stay readable after the JWT secret is replaced, when the old one becomes the encryption key', () => {
+    const old = sealSecret('s3-secret')
+    vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'a-jwt-secret-with-at-least-32-characters')
+    vi.stubEnv('AUTH_JWT_SECRET', 'a-new-jwt-secret-with-at-least-32-chars')
+    expect(openSecret(old)).toBe('s3-secret')
+  })
+
   it('stay readable when SOCKET_ENCRYPTION_KEY is added later, and then use it', () => {
     const old = sealSecret('s3-secret')
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'an-encryption-key-of-its-own')
