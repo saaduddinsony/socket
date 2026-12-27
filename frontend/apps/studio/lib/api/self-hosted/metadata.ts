@@ -16,6 +16,8 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { writeAuthAddress } from './custom-domains/auth-address'
+import { removeDomainOf } from './custom-domains/store'
 import {
   createBackup,
   dropSafetyCopyIfDue,
@@ -1149,7 +1151,10 @@ export async function createSocketProject({
 
   // The Auth service watches this folder, so it has to exist before the service starts
   const authDir = projectAuthConfigDir(ref)
-  if (authDir) await fs.mkdir(authDir, { recursive: true })
+  if (authDir) {
+    await fs.mkdir(authDir, { recursive: true })
+    await writeAuthAddress(ref, null)
+  }
 
   // A new project starts with the services that cost next to nothing, where this server
   // has them. The heavy one, AI, waits for its switch.
@@ -1218,6 +1223,12 @@ async function emitProjectEvent(
     data: { project: projectData({ ...project, status }) },
   })
 }
+
+/** A deleted project gives its domain back, so that another one can have it. */
+const releaseDomain = (ref: string) =>
+  removeDomainOf(ref).catch((error) =>
+    console.error(`Could not release the domain of project ${ref}:`, error)
+  )
 
 /** Removes the webhooks of a project whose data is gone for good. */
 const removeProjectEndpoints = (ref: string) =>
@@ -1823,6 +1834,7 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
     })
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
+    await releaseDomain(ref)
     await syncProjectStacks().catch(() => {})
     await emitProjectEvent('project.deleted', project!, 'REMOVED')
     return true

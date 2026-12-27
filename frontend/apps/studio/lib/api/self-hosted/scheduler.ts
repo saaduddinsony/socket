@@ -1,10 +1,12 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
+import { syncCustomDomains, writeAuthAddresses } from './custom-domains'
 import { failAbandonedBranches } from './branching/branches'
 import { syncAllPullRequests } from './branching/pull-requests'
 import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
+  getSocketProjects,
   listRunningStacks,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
@@ -12,6 +14,7 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
+import { hasOwnStack } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
@@ -28,6 +31,12 @@ const GATEWAY_TICK = 10 * 1000
 const shared = globalThis as unknown as {
   __socketScheduler?: NodeJS.Timeout
   __socketGatewayTick?: NodeJS.Timeout
+}
+
+async function syncDomains() {
+  const projects = await getSocketProjects()
+  await writeAuthAddresses(projects.filter(hasOwnStack).map((project) => project.ref))
+  await syncCustomDomains()
 }
 
 /** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
@@ -81,6 +90,7 @@ export function startScheduler() {
     syncAllPullRequests().catch((error) =>
       console.error('Could not check the pull requests:', error)
     )
+    syncDomains().catch((error) => console.error('Could not check the custom domains:', error))
     runWebhooksIfDue().catch((error) => console.error('Could not send the webhooks:', error))
   }, TICK)
   shared.__socketScheduler.unref()

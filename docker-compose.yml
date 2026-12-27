@@ -574,6 +574,8 @@ services:
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
       # Webhooks only go to public addresses. "true" also allows ones on your own network.
       SOCKET_WEBHOOKS_ALLOW_PRIVATE: ${SOCKET_WEBHOOKS_ALLOW_PRIVATE:-}
+      # The root certificate of an authority of your own, to check custom domains with
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
@@ -758,6 +760,11 @@ services:
       SOCKET_LOGS: ${SOCKET_LOGS:-on}
       # true also hides email addresses and the end of IP addresses in what is kept
       SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+      # Certificates for custom domains come from Let's Encrypt. Set these to use another
+      # authority (its ACME address, and its root certificate as base64 of the PEM text).
+      SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
+      SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
     networks:
       - default
       - logs

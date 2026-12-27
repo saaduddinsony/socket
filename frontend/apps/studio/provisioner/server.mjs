@@ -9,6 +9,7 @@ import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
+import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
@@ -982,6 +983,11 @@ async function route(request) {
     return [200, { containers: await listContainerHealth({ docker, inspectContainer, prefix: PREFIX }) }]
   }
 
+  if (url.pathname === '/domains') {
+    if (method === 'GET') return [200, await describeServer()]
+    if (method === 'POST') return [200, await applyDomains((await readBody(request)).domains)]
+  }
+
   if (url.pathname === '/update') {
     if (method === 'GET') return [200, await readUpdate()]
     if (method === 'POST') {
@@ -1042,6 +1048,8 @@ async function route(request) {
       if (error instanceof HttpError || error instanceof DockerError) throw error
       throw new HttpError(400, error.message)
     }
+  }
+
   if (method === 'GET' && url.pathname === '/services') {
     const { base } = await baseStack()
     return [200, { services: describeServices(base) }]

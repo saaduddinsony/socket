@@ -7,6 +7,7 @@ import {
   PageHeaderTitle,
 } from 'ui-patterns/PageHeader'
 
+import { CustomDomainPanel } from '@/components/interfaces/Settings/General/CustomDomainConfig/CustomDomainPanel'
 import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/DeleteProjectPanel/DeleteProjectPanel'
 import { General } from '@/components/interfaces/Settings/General/General'
 import { PauseStackProjectPanel } from '@/components/interfaces/Settings/General/PauseStackProjectPanel'
@@ -37,6 +38,7 @@ const ProjectSettings: NextPageWithLayout = () => {
       <PageContainer size="small">
         <General />
         <ProjectServicesPanel />
+        {!isBranch && <CustomDomainPanel />}
         <PauseStackProjectPanel />
         {!isBranch && <MoveProjectPanel />}
         {!isBranch && <DeleteProjectPanel />}

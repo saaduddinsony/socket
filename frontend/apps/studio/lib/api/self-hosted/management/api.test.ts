@@ -288,9 +288,9 @@ describe('the management API', () => {
     expect(functions.status).toBe(501)
     expect(functions.body.message).toMatch(/Server functions/)
 
-    const unknown = await call('GET', 'projects/default/custom-hostname')
+    const unknown = await call('GET', 'projects/default/vanity-subdomain')
     expect(unknown.status).toBe(501)
-    expect(unknown.body.message).toContain('/v1/projects/default/custom-hostname')
+    expect(unknown.body.message).toContain('/v1/projects/default/vanity-subdomain')
 
     const method = await call('DELETE', 'projects/default')
     expect(method.status).toBe(405)
