@@ -2,13 +2,17 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 import {
   DASHBOARD_SESSION_COOKIE,
+  FOREIGN_WRITE_MESSAGE,
   hasValidDashboardCredentials,
   hasValidDashboardSession,
   isDashboardAuthEnabled,
+  isForeignWrite,
   isOAuthDiscoveryRoute,
   isPublicRoute,
+  writeSourceOf,
 } from '@/lib/api/self-hosted/dashboard-auth'
 import { isHostedOnlyPage } from '@/lib/api/self-hosted/hosted-only-pages'
+import { callerAddresses, guardedLogin, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
 import { IS_PLATFORM } from '@/lib/constants'
 
 export const config = {
@@ -89,10 +93,19 @@ function selfHostedProxy(request: NextRequest) {
     return
   }
 
-  const isSignedIn =
-    hasValidDashboardSession(request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value) ||
-    // Scripts and older gateways can still send the login with each request
-    hasValidDashboardCredentials(request.headers.get('authorization'))
+  const hasSession = hasValidDashboardSession(request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value)
+  let isSignedIn = hasSession
+
+  // Scripts and older gateways can still send the login with each request. Wrong ones count
+  // as failed sign-ins, so this is no way around the limit of the sign-in page.
+  const authorization = request.headers.get('authorization')
+  if (!isSignedIn && /^Basic\s/i.test(authorization ?? '')) {
+    const check = guardedLogin(callerAddresses(request.headers.get('x-forwarded-for')), () =>
+      hasValidDashboardCredentials(authorization)
+    )
+    if (check === 'locked') return Response.json({ message: LOCKED_MESSAGE }, { status: 429 })
+    isSignedIn = check === 'ok'
+  }
 
   if (!isSignedIn) {
     const isPageRequest =
@@ -109,6 +122,21 @@ function selfHostedProxy(request: NextRequest) {
     const returnTo = `${pathname}${request.nextUrl.search}`
     if (returnTo !== '/') signIn.searchParams.set('returnTo', returnTo)
     return NextResponse.redirect(signIn)
+  }
+
+  // The browser sends the session along with requests that other sites make. Only the
+  // dashboard's own pages may change anything with it.
+  if (
+    isForeignWrite({
+      ...writeSourceOf(request.method, (name) => request.headers.get(name)),
+      hosts: [
+        request.headers.get('x-forwarded-host'),
+        request.headers.get('host'),
+        request.nextUrl.host,
+      ],
+    })
+  ) {
+    return Response.json({ message: FOREIGN_WRITE_MESSAGE }, { status: 403 })
   }
 
   // API routes forward some request headers upstream, so don't let them see the dashboard login

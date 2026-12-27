@@ -10,6 +10,7 @@ import {
   zBooleanString,
 } from '@/lib/api/apiHelpers'
 import { hasValidDashboardCredentials, safeEqual } from '@/lib/api/self-hosted/dashboard-auth'
+import { callerAddresses, guardedLogin } from '@/lib/api/self-hosted/login-guard'
 import {
   getDatabaseOperations,
   getDebuggingOperations,
@@ -47,7 +48,14 @@ const mcpQuerySchema = z.object({
 async function isAuthorized(req: NextApiRequest): Promise<boolean> {
   const authorization = req.headers.authorization as string | undefined
   const apikey = req.headers.apikey
-  if (hasValidDashboardCredentials(authorization)) return true
+  if (/^Basic\s/i.test(authorization ?? '')) {
+    // A wrong dashboard login counts as a failed sign-in here as well
+    const check = guardedLogin(
+      callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress),
+      () => hasValidDashboardCredentials(authorization)
+    )
+    return check === 'ok'
+  }
 
   const bearer = /^Bearer\s+(.+)$/i.exec(authorization ?? '')?.[1].trim()
   const token = bearer || (typeof apikey === 'string' ? apikey.trim() : undefined)
