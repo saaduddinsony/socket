@@ -18,6 +18,7 @@ import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import { InlineLink } from '@/components/ui/InlineLink'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useCheckEntitlements } from '@/hooks/misc/useCheckEntitlements'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 
@@ -40,7 +41,12 @@ export const AddHookDropdown = ({
   const { data: authConfig } = useAuthConfigQuery({ projectRef })
   const { can: canUpdateAuthHook } = useAsyncCheckPermissions(PermissionAction.AUTH_EXECUTE, '*')
   const { getEntitlementSetValues: getEntitledHookSet } = useCheckEntitlements('auth.hooks')
-  const entitledHookSet = getEntitledHookSet()
+  const hostedHookSet = getEntitledHookSet()
+  // Plans limit hooks on hosted Supabase only. A self-hosted server has them all.
+  const entitledHookSet = useMemo(
+    () => (IS_PLATFORM ? hostedHookSet : HOOKS_DEFINITIONS.map((hook) => hook.entitlementKey)),
+    [hostedHookSet]
+  )
 
   const { availableHooks, nonAvailableHooks } = useMemo(() => {
     const allHooks: Hook[] = HOOKS_DEFINITIONS.map((definition) => ({

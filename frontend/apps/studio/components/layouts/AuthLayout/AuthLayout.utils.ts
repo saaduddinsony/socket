@@ -39,7 +39,7 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
             ]
           : []),
         { name: 'Users', key: 'users', url: `${baseUrl}/users`, items: [] },
-        // OAuth Apps — gated: no backend support
+        { name: 'OAuth Apps', key: 'oauth-apps', url: `${baseUrl}/oauth-apps`, items: [] },
       ],
     },
     ...(features.emails
@@ -78,6 +78,11 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
               },
             ]
           : []),
+        ...(passkeysInMenu
+          ? [{ name: 'Passkeys', key: 'passkeys', url: `${baseUrl}/passkeys`, items: [] }]
+          : []),
+        { name: 'Company SSO', key: 'sso', url: `${baseUrl}/sso`, items: [] },
+        { name: 'OAuth Server', key: 'oauth-server', url: `${baseUrl}/oauth-server`, items: [] },
         {
           name: 'Sessions',
           key: 'sessions',
@@ -110,6 +115,7 @@ export function generateAuthMenu(options: GenerateAuthMenuOptions): ProductMenuG
           url: `${baseUrl}/url-configuration`,
           items: [],
         },
+        { name: 'Auth Hooks', key: 'hooks', url: `${baseUrl}/hooks`, items: [] },
         ...(features.attackProtection
           ? [
               {
@@ -157,7 +163,8 @@ export const useGenerateAuthMenu = (): ProductMenuGroup[] => {
       multiFactor: authenticationMultiFactor,
       attackProtection: authenticationAttackProtection,
       performance: authenticationPerformance,
-      passkeys: enablePasskeyAuth,
+      // Hosted Supabase turns passkeys on per project; a self-hosted Auth service has them
+      passkeys: !IS_PLATFORM || enablePasskeyAuth,
     },
   })
 }

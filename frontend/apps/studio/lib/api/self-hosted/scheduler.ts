@@ -1,10 +1,18 @@
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
-import { runProjectBackupsIfDue, syncGatewayKeys, syncProjectStacks } from './metadata'
+import {
+  refreshProjectThirdPartyKeys,
+  runProjectBackupsIfDue,
+  syncGatewayKeys,
+  syncProjectStacks,
+} from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
+import { refreshThirdPartyKeys } from './third-party-auth'
 
 const TICK = 60 * 1000
+/** How often the keys of third-party auth providers are looked at, in ticks */
+const KEYS_EVERY = 10
 
 // A restarted gateway has forgotten the API keys made in the dashboard until it is told again
 const GATEWAY_TICK = 10 * 1000
@@ -25,7 +33,16 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
+  let ticks = 0
   shared.__socketScheduler = setInterval(() => {
+    if (ticks++ % KEYS_EVERY === 0) {
+      refreshThirdPartyKeys().catch((error) =>
+        console.error('Could not refresh the keys of third-party auth providers:', error)
+      )
+      refreshProjectThirdPartyKeys().catch((error) =>
+        console.error('Could not refresh the keys of third-party auth providers:', error)
+      )
+    }
     loadSignedOut()
     // One after the other: a project runs one backup job at a time
     runBackupIfDue()
@@ -42,7 +59,9 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
-    syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
+    syncSavedSettings().catch((error) =>
+      console.error('Could not check the saved settings:', error)
+    )
   }, TICK)
   shared.__socketScheduler.unref()
 

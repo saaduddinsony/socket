@@ -10,7 +10,6 @@ import {
   INTEGRATION_TYPES,
 } from './ThirdPartyAuthForm.utils'
 import { ThirdPartyAuthIntegration } from '@/data/third-party-auth/integrations-query'
-import { DOCS_URL } from '@/lib/constants'
 
 interface IntegrationCardProps {
   integration: ThirdPartyAuthIntegration
@@ -19,87 +18,15 @@ interface IntegrationCardProps {
 }
 
 export const getIntegrationTypeDescription = (type: INTEGRATION_TYPES) => {
-  switch (type) {
-    case 'firebase':
-      return (
-        <>
-          Allow users to use Powabase with Firebase project. You'll need to setup RLS policies for
-          all tables that you want to access with a Firebase JWT token. Additionally, you'll need to
-          add custom code to set the <code>authenticated</code> role to all your present and future
-          users. You can read more in the{' '}
-          <a
-            className="hover:decoration-brand underline hover:text-foreground transition"
-            href={`${DOCS_URL}/guides/auth`}
-          >
-            documentation
-          </a>
-          .
-        </>
-      )
-
-    case 'auth0':
-      return (
-        <>
-          Allow users to use Powabase with Auth0 project. Additional setup may be required. You can
-          read more in the{' '}
-          <a
-            className="hover:decoration-brand underline hover:text-foreground transition"
-            href={`${DOCS_URL}/guides/auth`}
-          >
-            documentation
-          </a>
-          .
-        </>
-      )
-    case 'awsCognito':
-      return (
-        <>
-          Allow users to use Powabase with an Amazon Cognito. Additional setup may be required. You
-          can read more in the{' '}
-          <a
-            className="hover:decoration-brand underline hover:text-foreground transition"
-            href={`${DOCS_URL}/guides/auth/third-party/aws-cognito`}
-          >
-            documentation
-          </a>
-          .
-        </>
-      )
-
-    case 'clerk':
-      return (
-        <>
-          Allow users to use Powabase with Clerk. Additional setup may be required. You can read
-          more in the{' '}
-          <a
-            className="hover:decoration-brand underline hover:text-foreground transition"
-            href={`${DOCS_URL}/guides/auth/third-party/clerk`}
-          >
-            documentation
-          </a>
-          .
-        </>
-      )
-
-    case 'workos':
-      return (
-        <>
-          Allow users to use Powabase with WorkOS. Additional setup may be required. You can read
-          more in the{' '}
-          <a
-            className="hover:decoration-brand underline hover:text-foreground transition"
-            href={`${DOCS_URL}/guides/auth/third-party/workos`}
-          >
-            documentation
-          </a>
-          .
-        </>
-      )
-
-    case 'custom':
-    default:
-      return 'Custom'
-  }
+  const provider = type === 'custom' ? 'this provider' : getIntegrationTypeLabel(type)
+  return (
+    <>
+      A user signed in with {provider} counts as a signed-in user on the data API of this project,
+      whatever role the token names. Tell users apart in your row level security policies with{' '}
+      <code>auth.jwt() -&gt;&gt; 'sub'</code>. Socket reads the provider's signing keys again every
+      hour.
+    </>
+  )
 }
 
 export const IntegrationTypeContent = ({
@@ -170,7 +97,12 @@ export const IntegrationTypeContent = ({
 
     case 'custom':
     default:
-      return <>Custom</>
+      return (
+        <div className="text-sm flex flex-row gap-x-4">
+          <span className="text-foreground-light w-36">Issuer URL</span>
+          <span className="text-foreground break-all">{integration?.oidc_issuer_url ?? ''}</span>
+        </div>
+      )
   }
 }
 
@@ -179,11 +111,7 @@ export const IntegrationCard = ({
   canUpdateConfig,
   onDelete,
 }: IntegrationCardProps) => {
-  let type = getIntegrationType(integration)
-
-  if (type === 'custom') {
-    return null
-  }
+  const type = getIntegrationType(integration)
 
   return (
     <>
@@ -202,7 +130,7 @@ export const IntegrationCard = ({
             {/* TODO: this should be a configure integration where it would show the sheet and the user can disable or delete the integration
               but there's no "edit integration" endpoing for now. */}
             <Button type="danger" disabled={!canUpdateConfig} onClick={() => onDelete()}>
-              Delete integration
+              Remove provider
             </Button>
           </div>
         </div>

@@ -203,7 +203,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "11"
+      KONG_CONFIG_REVISION: "12"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
@@ -312,6 +312,8 @@ services:
       # What the auth service starts with, so that Studio shows the real values. Keep
       # these the same as in the auth service (tests/test_auth_settings_parity.py).
       GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS}
       GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP}
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
@@ -478,7 +480,7 @@ services:
 
   auth:
     container_name: default-auth
-    image: supabase/gotrue:v2.184.0
+    image: supabase/gotrue:v2.200.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -525,6 +527,12 @@ services:
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      # Who issued a token: read by apps that sign in through this server's OAuth server
+      GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL}/auth/v1
+
+      # The addresses identity providers send people back to. Auth is reached under /auth/v1.
+      GOTRUE_SAML_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
+      GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL: ${API_EXTERNAL_URL}/auth/v1
 
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}

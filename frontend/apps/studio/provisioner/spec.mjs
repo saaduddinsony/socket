@@ -165,6 +165,14 @@ export function buildProjectContainers({
   authEnv.set('API_EXTERNAL_URL', publicUrl)
   authEnv.set('GOTRUE_DB_DATABASE_URL', dbUrl('supabase_auth_admin'))
   authEnv.set('GOTRUE_JWT_SECRET', jwtSecret)
+  // Tokens, SAML and custom providers name the project's own address, not the default project's
+  for (const key of [
+    'GOTRUE_JWT_ISSUER',
+    'GOTRUE_SAML_EXTERNAL_URL',
+    'GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL',
+  ]) {
+    authEnv.set(key, `${publicUrl}/auth/v1`)
+  }
   // Studio writes a project's Auth settings into a folder of its own in the shared volume
   const authConfig = (base.auth.Mounts || []).find((mount) => mount.Destination === '/etc/auth.d')
   const auth = common('auth', base.auth, authEnv, {

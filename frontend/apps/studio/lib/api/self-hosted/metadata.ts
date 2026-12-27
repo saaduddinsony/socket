@@ -21,6 +21,7 @@ import {
 } from './backups'
 import { organizationSlugProblem } from './organization-slug'
 import { projectIdProblem, suggestProjectId } from './project-id'
+import { refreshThirdPartyKeys } from './third-party-auth'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { writeServiceFile } from './service-config'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
@@ -1211,7 +1212,9 @@ async function syncGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
-  writeServiceFile('kong', { SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off' })
+  writeServiceFile('kong', {
+    SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+  })
   await callProvisioner('POST', '/gateway', {
     default: defaults,
     projects: projects
@@ -1302,14 +1305,30 @@ export async function runProjectBackupsIfDue(): Promise<void> {
   try {
     await ensureMetadataSchema()
     for (const project of await listStackProjects()) {
-      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+      if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project))
+        continue
       await runWithProjectStack(stackOfProject(project), async () => {
         await runBackupIfDue(new Date(), { wait: true })
         await dropSafetyCopyIfDue()
-      }).catch((error) => console.error(`Scheduled backup of project ${project.ref} failed:`, error))
+      }).catch((error) =>
+        console.error(`Scheduled backup of project ${project.ref} failed:`, error)
+      )
     }
   } finally {
     projectBackupsRunning.busy = false
+  }
+}
+
+/** The same for the keys of third-party auth providers of every running project with its own stack. */
+export async function refreshProjectThirdPartyKeys(): Promise<void> {
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  for (const project of await listStackProjects()) {
+    if (project.removed_at || project.status !== 'ACTIVE_HEALTHY' || !hasOwnStack(project)) continue
+    await runWithProjectStack(stackOfProject(project), () => refreshThirdPartyKeys()).catch(
+      (error) =>
+        console.error(`Could not refresh the provider keys of project ${project.ref}:`, error)
+    )
   }
 }
 

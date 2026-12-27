@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto'
 import { accessSync, constants, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -5,6 +6,8 @@ import { currentStack } from './project-stack'
 
 import {
   AUTH_FIELDS,
+  AUTH_HOOKS,
+  INTERNAL_AUTH_KEYS,
   PROVIDERS_WITH_ADDITIONAL_CLIENT_IDS,
   type AuthField,
 } from './auth-config.fields'
@@ -115,16 +118,54 @@ function addAdditionalClientIds(config: AuthConfig): AuthConfig {
 
 /** The settings GoTrue runs with, in the shape of the Supabase API. */
 export function getAuthConfig(): AuthConfig {
-  return addAdditionalClientIds({
+  const config = addAdditionalClientIds({
     ...getBaseConfig(),
     ...readSaved(),
     // Shown by some forms, but fixed in this GoTrue version
     MFA_ALLOW_LOW_AAL: true,
     PASSWORD_REQUIRE_CURRENT_PASSWORD: false,
     SECURITY_SB_FORWARDED_FOR_ENABLED: false,
-    HOOK_SEND_SMS_ENABLED: false,
-    HOOK_SEND_EMAIL_ENABLED: false,
   })
+  for (const key of INTERNAL_AUTH_KEYS) delete config[key]
+  return config
+}
+
+/**
+ * The key Auth signs its SAML requests with: RSA 2048, PKCS#1, base64. Made once, when
+ * company SSO is first turned on, and kept after it is turned off, because the identity
+ * providers that were set up hold the certificate that belongs to it.
+ */
+function createSamlPrivateKey() {
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicExponent: 0x10001,
+  })
+  return privateKey.export({ type: 'pkcs1', format: 'der' }).toString('base64')
+}
+
+const POSTGRES_NAME = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/
+const HOOK_SECRET =
+  /^v1,whsec_[A-Za-z0-9+/=]{32,88}|^v1a,whpk_[A-Za-z0-9+/=]{44,}:whsk_[A-Za-z0-9+/=]{44,}$/
+
+/** The reason GoTrue would refuse a hook, in words for the person who typed it. */
+function hookProblem(uri: string, secrets: string): string | undefined {
+  if (!URL.canParse(uri)) return 'needs a full address'
+  const url = new URL(uri)
+  if (url.protocol === 'pg-functions:') {
+    const [, schema, name] = url.pathname.split('/')
+    return POSTGRES_NAME.test(schema ?? '') && POSTGRES_NAME.test(name ?? '')
+      ? undefined
+      : 'needs a database function as pg-functions://postgres/<schema>/<function>'
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]', 'host.docker.internal'].includes(url.hostname)
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+    return 'needs a database function or an https:// address'
+  }
+  const list = secrets.split('|').filter(Boolean)
+  if (list.length === 0) return 'needs a secret, so the receiver can check who is calling'
+  return list.every((secret) => HOOK_SECRET.test(secret))
+    ? undefined
+    : 'has a secret in the wrong format. It starts with v1,whsec_'
 }
 
 function validate(key: string, field: AuthField, value: unknown): AuthValue {
@@ -188,6 +229,34 @@ function validateCombination(config: AuthConfig, saved: AuthConfig) {
   }
   if (config.SECURITY_CAPTCHA_ENABLED && !String(config.SECURITY_CAPTCHA_SECRET).trim()) {
     throw new AuthConfigError('Captcha protection needs a secret')
+  }
+  if (config.PASSKEY_ENABLED) {
+    const origins = String(config.WEBAUTHN_RP_ORIGINS)
+      .split(',')
+      .map((origin) => origin.trim())
+    if (!String(config.WEBAUTHN_RP_ID).trim() || !String(config.WEBAUTHN_RP_DISPLAY_NAME).trim()) {
+      throw new AuthConfigError('Passkeys need a name and the domain of your app')
+    }
+    if (/[:/]/.test(String(config.WEBAUTHN_RP_ID))) {
+      throw new AuthConfigError('The passkey domain is a bare domain, such as example.com')
+    }
+    if (origins.some((origin) => !URL.canParse(origin) || new URL(origin).origin !== origin)) {
+      throw new AuthConfigError(
+        'Passkeys need the addresses of your app, such as https://example.com, separated by commas'
+      )
+    }
+  }
+  if (config.SAML_EXTERNAL_URL && !URL.canParse(String(config.SAML_EXTERNAL_URL))) {
+    throw new AuthConfigError('The SSO address must be a full address, such as https://example.com')
+  }
+  for (const hook of AUTH_HOOKS) {
+    const uri = String(config[`HOOK_${hook}_URI`] ?? '')
+    if (!uri && !config[`HOOK_${hook}_ENABLED`]) continue
+    const problem = uri
+      ? hookProblem(uri, String(config[`HOOK_${hook}_SECRETS`] ?? ''))
+      : 'needs a database function or an https:// address'
+    if (problem)
+      throw new AuthConfigError(`The ${hook.toLowerCase().replace(/_/g, ' ')} hook ${problem}`)
   }
   if (config.MAILER_AUTOCONFIRM && config.MAILER_ALLOW_UNVERIFIED_EMAIL_SIGN_INS) {
     throw new AuthConfigError(
@@ -261,7 +330,9 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
 
   const unsupported: string[] = []
   for (const [key, value] of Object.entries(requested)) {
-    const field = AUTH_FIELDS[key]
+    const field = (INTERNAL_AUTH_KEYS as readonly string[]).includes(key)
+      ? undefined
+      : AUTH_FIELDS[key]
     if (field) {
       const valid = validate(key, field, value)
       if (key in saved || valid !== current[key]) saved[key] = valid
@@ -278,6 +349,11 @@ export function updateAuthConfig(updates: Record<string, unknown>): AuthConfig {
 
   const next = { ...current, ...saved }
   validateCombination(next, saved)
+  for (const key of INTERNAL_AUTH_KEYS) delete next[key]
+  // GoTrue refuses SAML without a key, and would keep running with its old settings
+  if (next.SAML_ENABLED && !saved.SAML_PRIVATE_KEY && !getBaseConfig().SAML_PRIVATE_KEY) {
+    saved.SAML_PRIVATE_KEY = createSamlPrivateKey()
+  }
 
   const dir = getDir()!
   writeAtomically(path.join(dir, SETTINGS_FILE), JSON.stringify(saved, null, 2))
