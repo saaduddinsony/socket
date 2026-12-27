@@ -28,7 +28,8 @@ vi.mock('./source', () => ({
 }))
 
 const table = { oid: 1, schema: 'public', name: 'orders', key: ['id'], columns: [] }
-const batch = (size: number) => Array.from({ length: size }, () => ({ table })) as unknown as Change[]
+const batch = (size: number) =>
+  Array.from({ length: size }, () => ({ table })) as unknown as Change[]
 
 /** Hands the batches over one after the other, as the real ones do */
 const handOver = (sizes: number[]) => async (onBatch: (changes: Change[]) => Promise<void>) => {
