@@ -44,7 +44,8 @@ describe('message queues', () => {
     const read = await Promise.all(Array.from({ length: 4 }, () => call(socket.as(ann.jwt), 'read', { queue_name: 'jobs', sleep_seconds: 60, n: 2 })))
     const got = read.flatMap((answer) => answer.json.map((message) => message.message.n))
     assert.equal(new Set(got).size, got.length, `twice handed out: ${got}`)
-    assert.deepEqual(Object.keys(read[0].json[0] ?? read[1].json[0]), ['msg_id', 'read_ct', 'enqueued_at', 'vt', 'message', 'headers'])
+    // Who comes first is up to the database, so any of the four may go away empty
+    assert.deepEqual(Object.keys(read.flatMap((answer) => answer.json)[0]), ['msg_id', 'read_ct', 'enqueued_at', 'vt', 'message', 'headers'])
     assert.equal((await call(socket.anon, 'read', { queue_name: 'jobs', sleep_seconds: 60, n: 2 })).json?.length ?? 0, 0)
   })
 })
