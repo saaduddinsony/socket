@@ -2367,6 +2367,11 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
     await releaseDomain(ref)
+    // Loaded here, because that file needs this one
+    const { deleteBranchesOf } = await import('./branching/branches')
+    await deleteBranchesOf(ref).catch((cause) =>
+      console.error('Could not delete the branches of project', ref, cause)
+    )
     await syncProjectStacks().catch(() => {})
     await emitProjectEvent('project.deleted', project!, 'REMOVED')
     return true

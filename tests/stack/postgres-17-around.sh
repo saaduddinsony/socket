@@ -285,7 +285,8 @@ around "before the move"
 
 step "Clean up"
 ok "deleting the pipeline" "$(studio DELETE "$pipelines/$pipeline")"
-ok "deleting the branch" "$(studio DELETE "/api/v1/branches/$branch")"
 ok "deleting the project" "$(studio DELETE "/api/platform/projects/$ref")"
+[ -z "$(docker ps -aq --filter "name=socket-$branch_ref")" ] || fail "the branch of the deleted project still runs"
+echo "the project's branch went with it"
 
 printf '\nA project moves to Postgres 17 and back with everything around it on %s.\n' "$(uname -m)"

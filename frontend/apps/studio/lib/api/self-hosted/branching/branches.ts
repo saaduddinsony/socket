@@ -521,6 +521,23 @@ export async function deleteStackBranch(branch: BranchRow) {
   await query(`DELETE FROM _socket_metadata.branches WHERE id = $1`, [branch.id])
 }
 
+/**
+ * The branches of a project that is being deleted go with it: nobody could reach them any more,
+ * and they would go on using memory. Their data is kept as long as the project's.
+ */
+export async function deleteBranchesOf(ref: string) {
+  const rows = await query<BranchRow>(
+    `SELECT ${BRANCH_COLUMNS} FROM _socket_metadata.branches
+     WHERE project_ref = $1 AND kind = 'stack' AND stack_ref IS NOT NULL`,
+    [ref]
+  )
+  for (const branch of rows.filter(isGenuineBranch)) {
+    await deleteStackBranch(branch).catch((error) =>
+      console.error(`Branch ${branch.name} of the deleted project ${ref} is still there:`, error)
+    )
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Merging
 // ---------------------------------------------------------------------------
