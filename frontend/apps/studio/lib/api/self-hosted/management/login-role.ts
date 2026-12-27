@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import { getProjectStack, getSocketProjects } from '../metadata'
 import { hasOwnStack, runWithProjectStack } from '../project-stack'
 import { executeQuery } from '../query'
+import { assertReadOnlyAccess } from '../read-only-access'
 
 export const LOGIN_ROLE_TTL_SECONDS = 3600
 
@@ -49,6 +50,7 @@ export async function createLoginRole({
   tokenId: number
   readOnly: boolean
 }) {
+  if (readOnly) await assertReadOnlyAccess()
   const role = `${PREFIX}${crypto.randomBytes(8).toString('hex')}`
   const password = crypto.randomBytes(24).toString('hex')
   // Both are generated here from hex digits, so they are safe inside the statement
