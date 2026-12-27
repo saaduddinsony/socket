@@ -1,0 +1,99 @@
+<?php
+
+namespace Socket\Core;
+
+use Socket\Core\Db\Db;
+use Socket\Core\Schema\Catalog;
+use Socket\Core\Schema\Store;
+
+/**
+ * One Socket project: its database, what is in it, its keys and its settings.
+ *
+ * The host around it (Laravel, or a WordPress plugin) makes one from its own configuration and
+ * hands requests to it.
+ */
+final class Project
+{
+    private ?Catalog $catalog = null;
+
+    /**
+     * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,url:string,site_url?:string,data_dir:string}  $config
+     * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage
+     */
+    public function __construct(
+        public readonly Db $db,
+        public readonly array $config,
+        public array $settings = [],
+        public readonly ?Host $host = null,
+    ) {}
+
+    public function ref(): string
+    {
+        return $this->config['ref'];
+    }
+
+    /** The public address of the project, without a slash at the end */
+    public function url(): string
+    {
+        return rtrim($this->config['url'], '/');
+    }
+
+    public function setting(string $path, mixed $default = null): mixed
+    {
+        $value = $this->settings;
+        foreach (explode('.', $path) as $key) {
+            if (! is_array($value) || ! array_key_exists($key, $value)) {
+                return $default;
+            }
+            $value = $value[$key];
+        }
+
+        return $value;
+    }
+
+    public function store(): Store
+    {
+        return new Store($this->db, $this->config['prefix']);
+    }
+
+    public function catalog(): Catalog
+    {
+        return $this->catalog ??= $this->store()->load();
+    }
+
+    public function useCatalog(?Catalog $catalog): void
+    {
+        $this->catalog = $catalog;
+    }
+
+    /** The database's name for a table of Socket's own, in quotes: table('auth.users') */
+    public function table(string $name): string
+    {
+        [$schema, $table] = explode('.', $name, 2);
+
+        return $this->db->mysql ? Db::quote(self::physical($this->config['prefix'], $schema, $table)) : Db::quote($schema).'.'.Db::quote($table);
+    }
+
+    /** SQL in which {auth.users} stands for the table */
+    public function sql(string $sql): string
+    {
+        return preg_replace_callback('/\{([a-z_]+\.[a-z_]+)\}/', fn ($m) => $this->table($m[1]), $sql);
+    }
+
+    /** The name a table has in MySQL, where all schemas share one database */
+    public static function physical(string $prefix, string $schema, string $name): string
+    {
+        $full = $prefix.($schema === 'public' ? '' : "{$schema}__").$name;
+        // Names have at most 64 characters, and may not tell big letters from small ones
+        if (strlen($full) > 60 || $full !== strtolower($full) || ! preg_match('/^[a-z0-9_]+$/', $full)) {
+            $full = substr(preg_replace('/[^a-z0-9_]/', '_', strtolower($full)), 0, 50).'_'.substr(hash('sha256', "{$schema}.{$name}"), 0, 8);
+        }
+
+        return $full;
+    }
+
+    public function path(string $inside = ''): string
+    {
+        return rtrim($this->config['data_dir'], '/').($inside === '' ? '' : '/'.$inside);
+    }
+}

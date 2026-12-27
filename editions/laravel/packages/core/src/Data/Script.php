@@ -1,0 +1,405 @@
+<?php
+
+namespace Socket\Core\Data;
+
+use Socket\Core\Db\Db;
+use Socket\Core\Realtime\Outbox;
+use Socket\Core\Schema\Catalog;
+use Socket\Core\Schema\Values;
+use Socket\Core\Sql\Compiler;
+use Socket\Core\Sql\Lexer;
+use Socket\Core\Sql\Parser;
+use Socket\Core\Sql\Scope;
+use Socket\Core\Sql\SqlError;
+use Socket\Core\Sql\Types;
+use Socket\Core\Support\Json;
+
+/** Runs queries and changes to rows that are written in Postgres SQL, on MySQL. */
+final class Script
+{
+    public function __construct(private Rows $rows) {}
+
+    /** @return array{rows:list<array>,cols:array<string,string>,count:int} */
+    public function run(array $node, ?Scope $scope = null): array
+    {
+        $scope ??= new Scope;
+
+        return match ($node['k']) {
+            'select', 'set', 'values' => $this->select($node, $scope),
+            'insert' => $this->insert($node, $scope),
+            'update' => $this->update($node, $scope),
+            'delete' => $this->delete($node, $scope),
+            'nothing' => ['rows' => [], 'cols' => [], 'count' => 0],
+            default => $this->schema($node),
+        };
+    }
+
+    private function schema(array $node): array
+    {
+        if ($this->rows->schema === null) {
+            throw SqlError::unsupported('Changing the schema inside a function');
+        }
+        ($this->rows->schema)($node);
+
+        return ['rows' => [], 'cols' => [], 'count' => 0];
+    }
+
+    private function select(array $node, Scope $scope): array
+    {
+        if ($node['k'] === 'select' && $node['from'] === [] && $node['where'] === null && count($node['items']) === 1) {
+            $done = $this->effect($node['items'][0]['e'], $scope);
+            if ($done !== null) {
+                $name = $node['items'][0]['as'] ?? $node['items'][0]['e']['name'];
+
+                return ['rows' => [[$name => $done['value']]], 'cols' => [$name => $done['type']], 'count' => 1];
+            }
+        }
+        $compiler = $this->rows->compiler();
+        $query = $compiler->select($node, $scope);
+        [$sql, $params] = $compiler->binds->finish($query['sql']);
+        $rows = $this->rows->db->all($sql, $params);
+
+        return ['rows' => $rows, 'cols' => $query['cols'], 'count' => count($rows)];
+    }
+
+    private function find(array $node): array
+    {
+        $table = $this->rows->project->catalog()->find($node['schema'], $node['name']);
+        if ($table === null) {
+            throw new SqlError('relation "'.($node['schema'] === null ? '' : $node['schema'].'.').$node['name'].'" does not exist', '42P01');
+        }
+
+        return $table;
+    }
+
+    // ------------------------------------------------------------------ insert
+
+    private function insert(array $node, Scope $scope): array
+    {
+        $table = $this->find($node);
+        $names = $node['columns'] ?? array_keys($table['columns']);
+        foreach ($names as $name) {
+            if (! isset($table['columns'][$name])) {
+                throw new SqlError("column \"{$name}\" of relation \"{$table['name']}\" does not exist", '42703');
+            }
+        }
+        $catalog = $this->rows->project->catalog();
+        $rows = [];
+        if ($node['q'] === null) {
+            $rows[] = [];
+        } elseif ($node['q']['k'] === 'values' && ! isset($node['q']['with'])) {
+            foreach ($node['q']['rows'] as $values) {
+                if (count($values) > count($names) || ($node['columns'] !== null && count($values) < count($names))) {
+                    throw new SqlError(count($values) > count($names) ? 'INSERT has more expressions than target columns' : 'INSERT has more target columns than expressions', '42601');
+                }
+                $row = [];
+                foreach ($values as $index => $value) {
+                    if ($value['k'] === 'default') {
+                        continue;
+                    }
+                    $row[$names[$index]] = $this->rows->evaluateNode($value, $table['columns'][$names[$index]]['type'], $scope);
+                }
+                $rows[] = $row;
+            }
+        } else {
+            $result = $this->select($node['q'], $scope);
+            $types = array_values($result['cols']);
+            if (count($types) > count($names) || ($node['columns'] !== null && count($types) !== count($names))) {
+                throw new SqlError('INSERT has more expressions than target columns', '42601');
+            }
+            foreach ($result['rows'] as $source) {
+                $row = [];
+                foreach (array_values($source) as $index => $value) {
+                    $type = $table['columns'][$names[$index]]['type'];
+                    $row[$names[$index]] = $value === null || Types::kind($type) === Types::kind($types[$index]) && $catalog->enumOf($type) === null
+                        ? $value : Values::fromText(Values::toText($value, $types[$index]), $type, $catalog->enumOf($type));
+                }
+                $rows[] = $row;
+            }
+        }
+        $conflict = null;
+        if ($node['conflict'] !== null) {
+            $columns = $node['conflict']['columns'];
+            if ($node['conflict']['constraint'] !== null) {
+                foreach ([['name' => $table['name'].'_pkey', 'columns' => $table['pk']], ...$table['unique']] as $unique) {
+                    if ($unique['name'] === $node['conflict']['constraint']) {
+                        $columns = $unique['columns'];
+                    }
+                }
+                $columns ?? throw new SqlError("constraint \"{$node['conflict']['constraint']}\" for table \"{$table['name']}\" does not exist", '42704');
+            }
+            $conflict = ['columns' => $columns, 'set' => $node['conflict']['set'] === null ? null
+                : fn (array $row, array $key) => $this->conflictValues($node, $table, $row, $key, $scope)];
+        }
+        $done = $this->rows->insert($table, $rows, $conflict, true);
+        $keys = array_column(array_filter($done, fn ($item) => $item['did'] !== 'skip'), 'key');
+
+        return $this->answer($node, $table, $keys, $scope);
+    }
+
+    private function conflictValues(array $node, array $table, array $row, array $key, Scope $outer): ?array
+    {
+        $types = array_map(fn ($column) => $column['type'], $table['columns']);
+        $scope = new Scope($outer);
+        $scope->vars['excluded'] = ['type' => 'record', 'record' => $row, 'types' => $types];
+        $there = $this->rows->read($table, $key);
+        $scope->vars[$node['as'] ?? $table['name']] = ['type' => 'record', 'record' => $there, 'types' => $types];
+        $inside = new Scope($scope);
+        foreach ($types as $name => $type) {
+            $inside->vars[$name] = ['type' => $type, 'value' => $there[$name] ?? null];
+        }
+        if ($node['conflict']['where'] !== null && ! $this->rows->evaluateNode($node['conflict']['where'], 'boolean', $inside)) {
+            return null;
+        }
+        $set = [];
+        foreach ($node['conflict']['set'] as [$name, $value]) {
+            $column = $table['columns'][$name] ?? throw new SqlError("column \"{$name}\" of relation \"{$table['name']}\" does not exist", '42703');
+            $set[$name] = $value['k'] === 'default' ? ($column['default'] === null ? null : $this->rows->evaluate($column['default'], $column['type']))
+                : $this->rows->evaluateNode($value, $column['type'], $inside);
+        }
+
+        return $set;
+    }
+
+    // ------------------------------------------------------------------ update, delete
+
+    private function update(array $node, Scope $outer): array
+    {
+        $table = $this->find($node);
+        $this->rows->mayOrFail($table, 'update');
+        [$compiler, $scope, $from, $alias] = $this->around($node, $table, $outer);
+        $list = [];
+        $names = [];
+        foreach ($node['set'] as [$name, $value]) {
+            $column = $table['columns'][$name] ?? throw new SqlError("column \"{$name}\" of relation \"{$table['name']}\" does not exist", '42703');
+            if ($value['k'] === 'default') {
+                $x = $compiler->value($column['default'] === null ? null : $this->rows->evaluate($column['default'], $column['type']), $column['type']);
+            } else {
+                $x = $compiler->expr($value, $scope);
+                $x = in_array($x->kind(), ['unknown', 'null'], true) || $x->kind() === Types::kind($column['type']) ? $compiler->as($x, $column['type']) : $compiler->cast($x, $column['type']);
+            }
+            $names[] = $name;
+            $list[] = "{$x->sql} as \"s".count($list).'"';
+        }
+        $rows = $this->matching($compiler, $scope, $node, $table, $from, $alias, 'update', $list);
+        $changes = [];
+        foreach ($rows as $row) {
+            $key = $this->keyOf($table, $row);
+            $id = Json::encode(array_map(strval(...), array_values($key)));
+            // A row that several rows of FROM match is changed once
+            $changes[$id] ??= [$key, array_combine($names, array_map(fn ($i) => $this->fit($row["s{$i}"], $table['columns'][$names[$i]]['type']), array_keys($names)))];
+        }
+        $keys = $this->rows->apply($table, array_values($changes));
+
+        return $this->answer($node, $table, $keys, $outer);
+    }
+
+    private function fit(mixed $value, string $type): mixed
+    {
+        return $value === null ? null : Values::fromText(Values::toText($value, $type), $type, $this->rows->project->catalog()->enumOf($type));
+    }
+
+    private function delete(array $node, Scope $outer): array
+    {
+        $table = $this->find($node);
+        $this->rows->mayOrFail($table, 'delete');
+        [$compiler, $scope, $from, $alias] = $this->around($node, $table, $outer);
+        $rows = $this->matching($compiler, $scope, $node, $table, $from, $alias, 'delete', []);
+        $keys = array_values(array_map(fn ($row) => $this->keyOf($table, $row), $rows));
+        if ($keys === []) {
+            return ['rows' => [], 'cols' => [], 'count' => 0];
+        }
+        $answer = null;
+        $gone = 0;
+        foreach (array_chunk($keys, 500) as $chunk) {
+            $done = $this->rows->delete($table, function (Compiler $compiler) use ($table, $chunk) {
+                [$where, $params] = $this->rows->whereKeys($table, $chunk, 't');
+                foreach ($params as $value) {
+                    $where = preg_replace('/\?/', $compiler->binds->add($value), $where, 1);
+                }
+
+                return $where;
+            }, function (array $keys) use (&$answer, $node, $table, $outer) {
+                $part = $this->answer($node, $table, $keys, $outer);
+                $answer = $answer === null ? $part : ['rows' => [...$answer['rows'], ...$part['rows']]] + $answer;
+            });
+            $gone += count($done);
+        }
+
+        return ['count' => $gone] + ($answer ?? ['rows' => [], 'cols' => []]);
+    }
+
+    /** @return array{0:Compiler,1:Scope,2:list<string>,3:string} */
+    private function around(array $node, array $table, Scope $outer): array
+    {
+        $compiler = $this->rows->compiler();
+        $alias = $node['as'] ?? $table['name'];
+        $scope = $compiler->rowScope($table, $alias, $outer);
+        $from = [Db::quote($table['phys']).' as '.Db::quote($alias)];
+        foreach ($node['from'] as $item) {
+            $from[] = $compiler->from($item, $scope);
+        }
+
+        return [$compiler, $scope, $from, $alias];
+    }
+
+    private function matching(Compiler $compiler, Scope $scope, array $node, array $table, array $from, string $alias, string $action, array $list): array
+    {
+        foreach (Catalog::key($table) as $index => $name) {
+            $list[] = Db::quote($alias).'.'.Db::quote($name)." as \"k{$index}\"";
+        }
+        $where = array_filter([
+            $node['where'] === null ? null : $compiler->condition($node['where'], $scope),
+            $compiler->policy($table, $action, $alias),
+            $compiler->policy($table, 'select', $alias),
+        ], fn ($condition) => $condition !== null);
+        [$sql, $params] = $compiler->binds->finish('select '.implode(', ', $list).' from '.implode(', ', $from)
+            .($where === [] ? '' : ' where '.implode(' and ', $where)).($this->rows->db->inTransaction() ? ' for update' : ''));
+
+        return $this->rows->db->all($sql, $params);
+    }
+
+    private function keyOf(array $table, array $row): array
+    {
+        $key = [];
+        foreach (Catalog::key($table) as $index => $name) {
+            $key[$name] = $row["k{$index}"];
+        }
+
+        return $key;
+    }
+
+    private function answer(array $node, array $table, array $keys, Scope $outer): array
+    {
+        if ($node['returning'] === null) {
+            return ['rows' => [], 'cols' => [], 'count' => count($keys)];
+        }
+        $alias = $node['as'] ?? $table['name'];
+        $compiler = $this->rows->compiler();
+        $scope = $compiler->rowScope($table, $alias, $outer);
+        $query = ['k' => 'select', 'distinct' => false, 'items' => $node['returning'], 'from' => [['k' => 'table', 'schema' => $table['schema'], 'name' => $table['name'], 'as' => $alias]],
+            'where' => null, 'group' => [], 'having' => null, 'order' => [], 'limit' => null, 'offset' => null];
+        $rows = [];
+        $columns = $compiler->select($query, $outer)['cols'];
+        foreach ($keys as $key) {
+            $compiler = $this->rows->compiler();
+            $where = null;
+            foreach ($key as $name => $value) {
+                $scope->vars["\0{$name}"] = ['type' => 'x', 'value' => $value];
+                $test = ['k' => 'bin', 'op' => '=', 'l' => ['k' => 'col', 'p' => [$alias, $name]], 'r' => ['k' => 'lit', 'type' => 'unknown', 'v' => (string) $value]];
+                $where = $where === null ? $test : ['k' => 'bin', 'op' => 'and', 'l' => $where, 'r' => $test];
+            }
+            if (isset($key[Catalog::ROWID])) {
+                throw SqlError::unsupported('RETURNING from a table without a primary key');
+            }
+            [$sql, $params] = $compiler->binds->finish($compiler->select(['where' => $where] + $query, $outer)['sql']);
+            $row = $this->rows->db->one($sql, $params);
+            if ($row !== null) {
+                $rows[] = $row;
+            }
+        }
+
+        return ['rows' => $rows, 'cols' => $columns, 'count' => count($keys)];
+    }
+
+    // ------------------------------------------------------------------ functions that do something
+
+    /** @return ?array{value:mixed,type:string} null when it is an ordinary expression */
+    public function effect(array $node, Scope $scope): ?array
+    {
+        if ($node['k'] !== 'func') {
+            return null;
+        }
+        $name = ($node['schema'] !== null && $node['schema'] !== 'pg_catalog' ? $node['schema'].'.' : '').$node['name'];
+        static $known = [
+            'realtime.send', 'realtime.broadcast_changes', 'cron.schedule', 'cron.unschedule', 'setval', 'nextval', 'pg_notify', 'pg_sleep', 'set_config',
+            'net.http_post', 'net.http_get', 'net.http_delete', 'pg_advisory_xact_lock',
+        ];
+        if (! in_array($name, $known, true)) {
+            return null;
+        }
+        $args = array_map(fn ($arg) => $this->value($arg, $scope), $node['args']);
+        $named = array_map(fn ($arg) => $this->value($arg, $scope), $node['named'] ?? []);
+        $get = fn (int $index, string $key, mixed $default = null) => $args[$index] ?? $named[$key] ?? $default;
+        $sql = $this->rows->project->sql(...);
+        $db = $this->rows->db;
+        if ($this->rows->enforced() && $name !== 'pg_notify') {
+            throw new SqlError("permission denied for function {$node['name']}", '42501');
+        }
+        switch ($name) {
+            case 'pg_notify':
+            case 'pg_sleep':
+            case 'set_config':
+            case 'pg_advisory_xact_lock':
+                return ['value' => null, 'type' => 'text'];
+            case 'realtime.send':
+                (new Outbox($this->rows->project))->message((string) $get(2, 'topic'), (string) $get(1, 'event'), $get(0, 'payload', '{}'), (bool) $get(3, 'private', 1), null, true);
+
+                return ['value' => null, 'type' => 'text'];
+            case 'realtime.broadcast_changes':
+                $payload = Json::encode(['schema' => $get(4, 'table_schema'), 'table' => $get(3, 'table_name'), 'operation' => $get(2, 'operation'), 'record' => json_decode($get(5, 'new') ?? 'null'), 'old_record' => json_decode($get(6, 'old') ?? 'null')]);
+                (new Outbox($this->rows->project))->message((string) $get(0, 'topic_name'), (string) $get(1, 'event_name'), $payload, true, null, true);
+
+                return ['value' => null, 'type' => 'text'];
+            case 'cron.schedule':
+                $short = count($args) === 2;
+                $jobName = $short ? null : (string) $get(0, 'job_name');
+                $line = (string) ($short ? $args[0] : $get(1, 'schedule'));
+                $command = (string) ($short ? $args[1] : $get(2, 'command'));
+                \Socket\Core\Jobs\CronLine::parse($line);
+                foreach (Lexer::statements($command) as $statement) {
+                    Parser::statement($statement);
+                }
+                if ($jobName !== null) {
+                    $db->run($sql('delete from {cron.job} where jobname = ?'), [$jobName]);
+                }
+                $db->run($sql('insert into {cron.job} (jobname, schedule, command, active) values (?, ?, ?, 1)'), [$jobName, $line, $command]);
+
+                return ['value' => (int) $db->pdo->lastInsertId(), 'type' => 'bigint'];
+            case 'cron.unschedule':
+                $which = $get(0, 'job_name');
+                $done = $db->exec($sql(is_int($which) ? 'delete from {cron.job} where jobid = ?' : 'delete from {cron.job} where jobname = ?'), [$which]);
+                if ($done === 0) {
+                    throw new SqlError("could not find valid entry for job '{$which}'", 'XX000');
+                }
+
+                return ['value' => 1, 'type' => 'boolean'];
+            case 'setval':
+                $this->schema(['k' => 'setval', 'sequence' => (string) $args[0], 'value' => (int) $args[1], 'called' => (bool) ($args[2] ?? 1)]);
+
+                return ['value' => $args[1], 'type' => 'bigint'];
+            case 'nextval':
+                $sequence = str_replace('"', '', (string) $args[0]);
+                $sequence = str_contains($sequence, '.') ? $sequence : "public.{$sequence}";
+                if ($db->exec($sql('update {socket.sequences} set value = last_insert_id(value + 1) where name = ?'), [$sequence]) === 0) {
+                    throw new SqlError("relation \"{$sequence}\" does not exist", '42P01');
+                }
+
+                return ['value' => (int) $db->pdo->lastInsertId(), 'type' => 'bigint'];
+            case 'net.http_post':
+            case 'net.http_get':
+            case 'net.http_delete':
+                $post = $name === 'net.http_post';
+                $db->run($sql('insert into {net.http_request_queue} (method, url, headers, body, timeout_milliseconds, created_at) values (?, ?, ?, ?, ?, ?)'), [
+                    strtoupper(substr($name, 9)), (string) $get(0, 'url'), $get($post ? 3 : 2, 'headers', '{}') ?? '{}', $post ? $get(1, 'body', '{}') : null,
+                    (int) ($get($post ? 4 : 3, 'timeout_milliseconds') ?? 5000), $this->rows->now(),
+                ]);
+
+                return ['value' => (int) $db->pdo->lastInsertId(), 'type' => 'bigint'];
+        }
+
+        return null;
+    }
+
+    private function value(array $node, Scope $scope): mixed
+    {
+        if ($node['k'] === 'lit') {
+            return $node['type'] === 'int' ? (int) $node['v'] : ($node['type'] === 'bool' ? (int) $node['v'] : $node['v']);
+        }
+        $compiler = $this->rows->compiler();
+        $x = $compiler->settle($compiler->expr($node, $scope));
+        [$sql, $params] = $compiler->binds->finish("select {$x->sql}");
+
+        return $this->rows->db->value($sql, $params);
+    }
+}

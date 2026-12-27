@@ -1,0 +1,181 @@
+<?php
+
+namespace Socket\Core\Schema;
+
+use Socket\Core\Sql\Types;
+
+/**
+ * What the project's database holds, in Postgres's own terms: tables, columns, policies, grants,
+ * functions and triggers. On MySQL this is the truth and the MySQL tables follow it. On Postgres
+ * it is read from the database.
+ *
+ * Tables are keyed "schema.name".
+ */
+final class Catalog
+{
+    /** Schemas that belong to Socket. A script or a bundle never creates, replaces or drops them. */
+    public const RESERVED = [
+        'auth', 'storage', 'storage_catalog', 'storage_vectors', 'realtime', '_realtime', 'extensions', 'graphql',
+        'graphql_public', 'vault', 'pgsodium', 'pgsodium_masks', 'pgboss_v12', 'pgbouncer', 'net', 'cron', 'pgmq', 'supabase_functions',
+        'supabase_migrations', '_analytics', '_socket_metadata', 'ai', 'information_schema', 'pg_catalog', 'pg_toast', 'socket',
+    ];
+
+    public int $version = 0;
+
+    /** @var list<string> */
+    public array $schemas = ['public'];
+
+    /** @var array<string,array> */
+    public array $tables = [];
+
+    /** @var array<string,list<string>> */
+    public array $enums = [];
+
+    /** @var array<string,list<array>> */
+    public array $functions = [];
+
+    /** @var array<string,list<array>> */
+    public array $policies = [];
+
+    /** @var array<string,array<string,list<string>>> table => role => privileges */
+    public array $grants = [];
+
+    /** @var array<string,list<array>> */
+    public array $triggers = [];
+
+    /** @var list<string> tables that announce their changes */
+    public array $publication = [];
+
+    /** @var array<string,array{schema:?string}> */
+    public array $extensions = [];
+
+    /** @var array<string,int> */
+    public array $sequences = [];
+
+    /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
+    public array $stored = [];
+
+    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored'];
+
+    public static function fromArray(array $data, int $version = 0): self
+    {
+        $catalog = new self;
+        $catalog->version = $version;
+        foreach (self::PARTS as $part) {
+            if (isset($data[$part])) {
+                $catalog->{$part} = $data[$part];
+            }
+        }
+
+        return $catalog;
+    }
+
+    public function toArray(): array
+    {
+        $data = [];
+        foreach (self::PARTS as $part) {
+            $data[$part] = $this->{$part};
+        }
+
+        return $data;
+    }
+
+    public static function isReserved(string $schema): bool
+    {
+        return in_array($schema, self::RESERVED, true) || str_starts_with($schema, 'pg_') || str_starts_with($schema, '_socket');
+    }
+
+    public function find(?string $schema, string $name): ?array
+    {
+        return $this->tables[($schema ?? 'public').'.'.$name] ?? null;
+    }
+
+    /** @return list<array> the relations of a schema */
+    public function of(string $schema): array
+    {
+        return array_values(array_filter($this->tables, fn ($table) => $table['schema'] === $schema));
+    }
+
+    /** @return list<string> the schemas of the person's own, in name order */
+    public function ownSchemas(): array
+    {
+        $own = array_values(array_filter($this->schemas, fn ($schema) => ! self::isReserved($schema)));
+        sort($own);
+
+        return $own;
+    }
+
+    /** The values an enum column accepts, or null for any other column */
+    public function enumOf(string $type): ?array
+    {
+        $type = Types::element($type) ?? $type;
+
+        return $this->enums[str_contains($type, '.') ? $type : "public.{$type}"] ?? null;
+    }
+
+    public static function kindOf(array $column): string
+    {
+        return Types::kind($column['type']);
+    }
+
+    /** Columns a caller may see: everything but the row number Socket adds to a table without a primary key */
+    public static function visible(array $table): array
+    {
+        return $table['columns'];
+    }
+
+    /** The columns that name one row */
+    public static function key(array $table): array
+    {
+        if ($table['pk'] !== []) {
+            return $table['pk'];
+        }
+        if (! empty($table['rowid'])) {
+            return [self::ROWID];
+        }
+        foreach ($table['columns'] as $column) {
+            if ($column['identity'] !== null) {
+                return [$column['name']];
+            }
+        }
+
+        return [];
+    }
+
+    /** The hidden column that names a row where a table has no primary key */
+    public const ROWID = '__socket_row';
+
+    public function isGranted(string $table, string $role, string $privilege): bool
+    {
+        if ($role === 'service_role') {
+            return true;
+        }
+
+        return in_array($privilege, $this->grants[$table][$role] ?? [], true);
+    }
+
+    /** Policies on a table for an action, for the role that asks. @return list<array> */
+    public function policiesFor(string $table, string $action, string $role): array
+    {
+        return array_values(array_filter(
+            $this->policies[$table] ?? [],
+            fn ($policy) => ($policy['action'] === 'all' || $policy['action'] === $action)
+                && ($policy['roles'] === [] || in_array($role, $policy['roles'], true)),
+        ));
+    }
+
+    /** @return list<array{fk:array,from:array}> foreign keys of other tables that point at this one */
+    public function incoming(string $table): array
+    {
+        $found = [];
+        foreach ($this->tables as $other) {
+            foreach ($other['fks'] ?? [] as $key) {
+                if ($key['ref'][0].'.'.$key['ref'][1] === $table) {
+                    $found[] = ['fk' => $key, 'from' => $other];
+                }
+            }
+        }
+
+        return $found;
+    }
+}
