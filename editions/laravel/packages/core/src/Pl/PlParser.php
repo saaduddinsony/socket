@@ -219,7 +219,10 @@ final class PlParser extends Parser
 
                 return ['s' => 'diagnostics', 'set' => $set];
             case 'execute':
-                throw SqlError::unsupported('EXECUTE, SQL that is put together while a function runs');
+                $dynamic = $this->parseExecute();
+                $this->expectOp(';');
+
+                return ['s' => 'sql', 'q' => null, 'dynamic' => $dynamic, 'perform' => true];
             case 'open':
             case 'fetch':
             case 'close':
@@ -260,6 +263,28 @@ final class PlParser extends Parser
         $this->expectOp(';');
 
         return ['s' => 'set', 'to' => $target, 'e' => $value];
+    }
+
+    /** EXECUTE text [INTO [STRICT] targets] [USING values] */
+    private function parseExecute(): array
+    {
+        $this->expectWord('execute');
+        $dynamic = ['text' => $this->parseExpr(), 'using' => [], 'into' => null, 'strict' => false];
+        while (true) {
+            if ($this->takeWord('into')) {
+                $dynamic['strict'] = $this->takeWord('strict');
+                $dynamic['into'] = [];
+                do {
+                    $dynamic['into'][] = $this->parseTarget();
+                } while ($this->takeOp(','));
+            } elseif ($this->takeWord('using')) {
+                do {
+                    $dynamic['using'][] = $this->parseExpr();
+                } while ($this->takeOp(','));
+            } else {
+                return $dynamic;
+            }
+        }
     }
 
     private function restOfStep(): string
@@ -352,7 +377,10 @@ final class PlParser extends Parser
         } while ($this->takeOp(','));
         $this->expectWord('in');
         if ($this->isWord('execute')) {
-            throw SqlError::unsupported('EXECUTE, SQL that is put together while a function runs');
+            $dynamic = $this->parseExecute();
+            $this->expectWord('loop');
+
+            return ['s' => 'forrow', 'label' => null, 'vars' => $names, 'q' => null, 'dynamic' => $dynamic, 'do' => $this->parseLoopBody()];
         }
         $reverse = $this->takeWord('reverse');
         if ($this->startsQuery() && ! $this->isOp('(')) {
@@ -392,7 +420,10 @@ final class PlParser extends Parser
         }
         if ($this->takeWord('query')) {
             if ($this->isWord('execute')) {
-                throw SqlError::unsupported('EXECUTE, SQL that is put together while a function runs');
+                $dynamic = $this->parseExecute();
+                $this->expectOp(';');
+
+                return ['s' => 'return_query', 'q' => null, 'dynamic' => $dynamic];
             }
             $query = $this->parseStatement();
             $this->expectOp(';');

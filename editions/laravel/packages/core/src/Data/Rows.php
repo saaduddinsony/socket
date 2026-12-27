@@ -18,6 +18,7 @@ use Socket\Core\Sql\Types;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
+use Socket\Core\Support\Vault;
 
 /**
  * Writes rows on MySQL the way Postgres would: defaults, triggers, policies and the outbox that
@@ -43,6 +44,8 @@ final class Rows
         public readonly int $depth = 0,
         /** Runs statements that change the schema. Only an SQL script of the owner's has one. */
         public readonly ?\Closure $schema = null,
+        /** Changes who the rest of an SQL script runs as */
+        public readonly ?\Closure $session = null,
     ) {
         $this->db = $project->db;
         $this->now = $now ?? Time::now();
@@ -62,6 +65,7 @@ final class Rows
     {
         $compiler = new Compiler($this->project->catalog(), $this->db, $this->caller, $this->enforce);
         $compiler->setNow($this->now);
+        $compiler->secrets = fn () => (new Vault($this->project))->all();
         $compiler->callFunction = fn (array $function, array $values) => (new Runner($this))->callValue($compiler, $function, $values);
         $compiler->callRows = fn (array $function, array $values) => (new Runner($this))->callRows($compiler, $function, $values);
 
@@ -88,9 +92,14 @@ final class Rows
         return $table['schema'].'.'.$table['name'];
     }
 
-    public function mayOrFail(array $table, string $privilege): void
+    /** @param  ?list<string>  $columns  the columns that are written, where the right can be on single columns */
+    public function mayOrFail(array $table, string $privilege, ?array $columns = null): void
     {
-        if ($this->enforced() && ! $this->project->catalog()->isGranted($this->key($table), $this->caller->role, $privilege)) {
+        if (! $this->enforced()) {
+            return;
+        }
+        $may = $this->project->catalog()->grantedColumns($this->key($table), $this->caller->role, $privilege);
+        if ($may !== null && ($may === [] || ($columns !== null && array_diff($columns, $may) !== []))) {
             throw new SqlError("permission denied for ".($table['kind'] === 'view' ? 'view' : 'table')." {$table['name']}", '42501');
         }
         if ($table['kind'] === 'view') {
@@ -153,9 +162,10 @@ final class Rows
      */
     public function insert(array $table, array $rows, ?array $conflict = null, bool $anyId = false): array
     {
-        $this->mayOrFail($table, 'insert');
+        $given = array_keys(array_replace([], ...array_values($rows)));
+        $this->mayOrFail($table, 'insert', $given);
         if ($conflict !== null && $conflict['set'] !== null) {
-            $this->mayOrFail($table, 'update');
+            $this->mayOrFail($table, 'update', $conflict['set'] === 'all' ? array_values(array_intersect($given, $conflict['given'] ?? $given)) : null);
         }
         $columns = $table['columns'];
         foreach ($rows as $row) {
@@ -443,7 +453,7 @@ final class Rows
      */
     public function update(array $table, ?\Closure $where, array|\Closure $set, string $tail = ''): array
     {
-        $this->mayOrFail($table, 'update');
+        $this->mayOrFail($table, 'update', is_array($set) ? array_keys($set) : null);
         if (is_array($set)) {
             $this->settable($table, $set);
         }
@@ -467,6 +477,7 @@ final class Rows
             $this->fireStatement($table, 'before', 'update');
             $done = [];
             foreach ($changes as [$key, $set]) {
+                $this->mayOrFail($table, 'update', array_keys($set));
                 $this->settable($table, $set);
                 array_push($done, ...$this->updateKeys($table, [$key], $set));
             }
@@ -490,7 +501,7 @@ final class Rows
     private function lockKeys(array $table, string $action, ?\Closure $where, string $tail = ''): array
     {
         $compiler = $this->compiler();
-        $scope = $compiler->rowScope($table, 't');
+        $scope = $compiler->rowScope($table, 't', asked: true);
         $conditions = array_filter([
             $where === null ? null : $where($compiler, $scope, 't'),
             $compiler->policy($table, $action, 't'),

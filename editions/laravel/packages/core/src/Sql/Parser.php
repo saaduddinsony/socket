@@ -858,23 +858,29 @@ class Parser
 
     // ------------------------------------------------------------------ queries
 
+    /** @return array{0:list<array>,1:bool} */
+    private function parseWithList(): array
+    {
+        $this->expectWord('with');
+        $recursive = $this->takeWord('recursive');
+        $with = [];
+        do {
+            $name = $this->parseName();
+            $columns = $this->isOp('(') ? $this->parseNames() : null;
+            $this->expectWord('as');
+            $this->takeWord('not');
+            $this->takeWord('materialized');
+            $this->expectOp('(');
+            $with[] = ['name' => $name, 'columns' => $columns, 'q' => $this->parseStatement()];
+            $this->expectOp(')');
+        } while ($this->takeOp(','));
+
+        return [$with, $recursive];
+    }
+
     public function parseQuery(): array
     {
-        $with = [];
-        $recursive = false;
-        if ($this->takeWord('with')) {
-            $recursive = $this->takeWord('recursive');
-            do {
-                $name = $this->parseName();
-                $columns = $this->isOp('(') ? $this->parseNames() : null;
-                $this->expectWord('as');
-                $this->takeWord('not');
-                $this->takeWord('materialized');
-                $this->expectOp('(');
-                $with[] = ['name' => $name, 'columns' => $columns, 'q' => $this->parseStatement()];
-                $this->expectOp(')');
-            } while ($this->takeOp(','));
-        }
+        [$with, $recursive] = $this->isWord('with') ? $this->parseWithList() : [[], false];
         $query = $this->parseSelectCore();
         while (true) {
             $set = null;
@@ -1176,6 +1182,7 @@ class Parser
     /** `with ... insert/update/delete` keeps its with list on the statement it belongs to */
     private function parseWith(): array
     {
+        $begin = $this->at;
         $depth = 0;
         for ($i = $this->at + 1; $this->tokens[$i][0] !== 'end'; $i++) {
             [$type, $value] = $this->tokens[$i];
@@ -1186,7 +1193,10 @@ class Parser
                 }
             }
             if ($depth === 0 && $type === 'id' && in_array($value, ['insert', 'update', 'delete'], true)) {
-                throw SqlError::unsupported('WITH in front of '.strtoupper($value));
+                $this->at = $begin;
+                [$with, $recursive] = $this->parseWithList();
+
+                return ['with' => $with, 'recursive' => $recursive] + $this->parseStatement();
             }
         }
 

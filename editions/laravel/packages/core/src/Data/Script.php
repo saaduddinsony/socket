@@ -23,6 +23,25 @@ final class Script
     public function run(array $node, ?Scope $scope = null): array
     {
         $scope ??= new Scope;
+        $changes = fn (array $q) => in_array($q['k'], ['insert', 'update', 'delete'], true);
+        if (isset($node['with']) && ($changes($node) || array_filter($node['with'], fn ($with) => $changes($with['q'])) !== [])) {
+            // What changes rows runs first, one after the other, and its rows stand in for it
+            $scope = new Scope($scope);
+            foreach ($node['with'] as $with) {
+                $query = $with['q'];
+                if (! empty($node['recursive']) && ! $changes($query)) {
+                    $query = ['k' => 'select', 'distinct' => false, 'items' => [['e' => ['k' => 'star'], 'as' => null]], 'from' => [['k' => 'table', 'schema' => null, 'name' => $with['name'], 'as' => null]],
+                        'where' => null, 'group' => [], 'having' => null, 'order' => [], 'limit' => null, 'offset' => null, 'with' => [$with], 'recursive' => true];
+                }
+                $done = $this->run($query, $scope);
+                $names = array_replace(array_keys($done['cols']), empty($node['recursive']) ? $with['columns'] ?? [] : []);
+                $scope->vars['with '.$with['name']] = [
+                    'type' => 'with', 'cols' => array_combine($names, array_values($done['cols'])),
+                    'rows' => array_map(fn ($row) => array_combine($names, array_values($row)), $done['rows']),
+                ];
+            }
+            unset($node['with'], $node['recursive']);
+        }
 
         return match ($node['k']) {
             'select', 'set', 'values' => $this->select($node, $scope),
@@ -47,13 +66,23 @@ final class Script
 
     private function select(array $node, Scope $scope): array
     {
-        if ($node['k'] === 'select' && $node['from'] === [] && $node['where'] === null && count($node['items']) === 1) {
-            $done = $this->effect($node['items'][0]['e'], $scope);
-            if ($done !== null) {
-                $name = $node['items'][0]['as'] ?? $node['items'][0]['e']['name'];
-
-                return ['rows' => [[$name => $done['value']]], 'cols' => [$name => $done['type']], 'count' => 1];
+        if ($node['k'] === 'select' && $node['from'] === [] && $node['where'] === null && $node['items'] !== []
+            && array_filter($node['items'], fn ($item) => ! $this->isEffect($item['e'])) === []) {
+            $row = $types = [];
+            foreach ($node['items'] as $item) {
+                $done = $this->effect($item['e'], $scope);
+                $base = $name = $item['as'] ?? $item['e']['name'];
+                for ($n = 1; isset($types[$name]); $n++) {
+                    $name = "{$base}_{$n}";
+                }
+                $row[$name] = $done['value'];
+                $types[$name] = $done['type'];
             }
+
+            return ['rows' => [$row], 'cols' => $types, 'count' => 1];
+        }
+        if ($node['k'] === 'select' && count($node['items']) === 1 && $this->isEffect($node['items'][0]['e'])) {
+            return $this->effectPerRow($node, $scope);
         }
         $compiler = $this->rows->compiler();
         $query = $compiler->select($node, $scope);
@@ -61,6 +90,28 @@ final class Script
         $rows = $this->rows->db->all($sql, $params);
 
         return ['rows' => $rows, 'cols' => $query['cols'], 'count' => count($rows)];
+    }
+
+    /** `select cron.unschedule(jobid) from cron.job where …`: the rows are found first, then it is done for each */
+    private function effectPerRow(array $node, Scope $scope): array
+    {
+        ['e' => $call, 'as' => $as] = $node['items'][0];
+        $given = [...$call['args'], ...array_values($call['named'] ?? [])];
+        $items = array_map(fn ($index, $e) => ['e' => $e, 'as' => "a{$index}"], array_keys($given), $given);
+        $found = $this->select(['items' => $items ?: [['e' => ['k' => 'lit', 'type' => 'int', 'v' => '1'], 'as' => 'a0']]] + $node, $scope);
+        $name = $as ?? $call['name'];
+        $rows = [];
+        $type = 'text';
+        foreach ($found['rows'] as $row) {
+            $values = array_values($row);
+            $args = array_slice($values, 0, count($call['args']));
+            $named = array_combine(array_keys($call['named'] ?? []), array_slice($values, count($call['args']), count($call['named'] ?? [])));
+            $done = $this->act($call, $args, $named);
+            $rows[] = [$name => $done['value']];
+            $type = $done['type'];
+        }
+
+        return ['rows' => $rows, 'cols' => [$name => $type], 'count' => count($rows)];
     }
 
     /** How the database will go about a query, in the words of Postgres */
@@ -194,7 +245,7 @@ final class Script
     private function update(array $node, Scope $outer): array
     {
         $table = $this->find($node);
-        $this->rows->mayOrFail($table, 'update');
+        $this->rows->mayOrFail($table, 'update', array_column($node['set'], 0));
         [$compiler, $scope, $from, $alias] = $this->around($node, $table, $outer);
         $list = [];
         $names = [];
@@ -262,7 +313,7 @@ final class Script
     {
         $compiler = $this->rows->compiler();
         $alias = $node['as'] ?? $table['name'];
-        $scope = $compiler->rowScope($table, $alias, $outer);
+        $scope = $compiler->rowScope($table, $alias, $outer, asked: true);
         $from = [Db::quote($table['phys']).' as '.Db::quote($alias)];
         foreach ($node['from'] as $item) {
             $from[] = $compiler->from($item, $scope);
@@ -333,33 +384,56 @@ final class Script
     // ------------------------------------------------------------------ functions that do something
 
     /** @return ?array{value:mixed,type:string} null when it is an ordinary expression */
+    private const EFFECTS = [
+        'realtime.send', 'realtime.broadcast_changes', 'cron.schedule', 'cron.unschedule', 'cron.alter_job', 'setval', 'nextval', 'pg_notify', 'pg_sleep',
+        'set_config', 'net.http_post', 'net.http_get', 'net.http_delete', 'pg_advisory_xact_lock', 'vault.create_secret', 'vault.update_secret',
+    ];
+
+    private static function effectName(array $node): ?string
+    {
+        return $node['k'] !== 'func' ? null : ($node['schema'] !== null && $node['schema'] !== 'pg_catalog' ? $node['schema'].'.' : '').$node['name'];
+    }
+
+    public function isEffect(array $node): bool
+    {
+        return in_array(self::effectName($node), self::EFFECTS, true);
+    }
+
     public function effect(array $node, Scope $scope): ?array
     {
-        if ($node['k'] !== 'func') {
+        if (! $this->isEffect($node)) {
             return null;
         }
-        $name = ($node['schema'] !== null && $node['schema'] !== 'pg_catalog' ? $node['schema'].'.' : '').$node['name'];
-        static $known = [
-            'realtime.send', 'realtime.broadcast_changes', 'cron.schedule', 'cron.unschedule', 'setval', 'nextval', 'pg_notify', 'pg_sleep', 'set_config',
-            'net.http_post', 'net.http_get', 'net.http_delete', 'pg_advisory_xact_lock',
-        ];
-        if (! in_array($name, $known, true)) {
-            return null;
-        }
-        $args = array_map(fn ($arg) => $this->value($arg, $scope), $node['args']);
-        $named = array_map(fn ($arg) => $this->value($arg, $scope), $node['named'] ?? []);
+
+        return $this->act($node, array_map(fn ($arg) => $this->value($arg, $scope), $node['args']), array_map(fn ($arg) => $this->value($arg, $scope), $node['named'] ?? []));
+    }
+
+    /** @return array{value:mixed,type:string} */
+    private function act(array $node, array $args, array $named): array
+    {
+        $name = self::effectName($node);
         $get = fn (int $index, string $key, mixed $default = null) => $args[$index] ?? $named[$key] ?? $default;
         $sql = $this->rows->project->sql(...);
         $db = $this->rows->db;
-        if ($this->rows->enforced() && $name !== 'pg_notify') {
+        if ($this->rows->enforced() && ! in_array($name, ['pg_notify', 'set_config'], true)) {
             throw new SqlError("permission denied for function {$node['name']}", '42501');
         }
         switch ($name) {
             case 'pg_notify':
             case 'pg_sleep':
-            case 'set_config':
             case 'pg_advisory_xact_lock':
                 return ['value' => null, 'type' => 'text'];
+            case 'set_config':
+                $value = $get(1, 'new_value');
+                $setting = strtolower((string) $get(0, 'setting_name'));
+                if ($setting === 'role' || str_starts_with($setting, 'request.')) {
+                    // Who asks is settled when a request comes in. Only an SQL script of the owner's may say otherwise.
+                    ($this->rows->session ?? throw SqlError::unsupported("Changing {$setting} inside a function"))($setting, $value === null ? null : (string) $value, (bool) $get(2, 'is_local', 0));
+                } else {
+                    $this->rows->caller->live[$setting] = $value === null ? '' : (string) $value;
+                }
+
+                return ['value' => $value === null ? null : (string) $value, 'type' => 'text'];
             case 'realtime.send':
                 (new Outbox($this->rows->project))->message((string) $get(2, 'topic'), (string) $get(1, 'event'), $get(0, 'payload', '{}'), (bool) $get(3, 'private', 1), null, true);
 
@@ -392,6 +466,37 @@ final class Script
                 }
 
                 return ['value' => 1, 'type' => 'boolean'];
+            case 'cron.alter_job':
+                $id = (int) $get(0, 'job_id');
+                $change = [];
+                foreach (['schedule', 'command', 'database', 'username', 'active'] as $at => $part) {
+                    $value = $get($at + 1, $part);
+                    if ($value === null || in_array($part, ['database', 'username'], true)) {
+                        continue;
+                    }
+                    if ($part === 'schedule') {
+                        \Socket\Core\Jobs\CronLine::parse((string) $value);
+                    } elseif ($part === 'command') {
+                        array_map(Parser::statement(...), Lexer::statements((string) $value));
+                    }
+                    $change[$part] = $part === 'active' ? (int) (bool) $value : (string) $value;
+                }
+                if ($db->value($sql('select count(*) from {cron.job} where jobid = ?'), [$id]) == 0) {
+                    throw new SqlError("Job {$id} does not exist or you don't own it", 'XX000');
+                }
+                foreach ($change as $part => $value) {
+                    $db->run($sql("update {cron.job} set {$part} = ? where jobid = ?"), [$value, $id]);
+                }
+
+                return ['value' => null, 'type' => 'text'];
+            case 'vault.create_secret':
+                $id = (new \Socket\Core\Support\Vault($this->rows->project))->create((string) $get(0, 'new_secret'), $get(1, 'new_name'), (string) $get(2, 'new_description', ''));
+
+                return ['value' => $id, 'type' => 'uuid'];
+            case 'vault.update_secret':
+                (new \Socket\Core\Support\Vault($this->rows->project))->update((string) $get(0, 'secret_id'), $get(1, 'new_secret'), $get(2, 'new_name'), $get(3, 'new_description'));
+
+                return ['value' => null, 'type' => 'text'];
             case 'setval':
                 $this->schema(['k' => 'setval', 'sequence' => (string) $args[0], 'value' => (int) $args[1], 'called' => (bool) ($args[2] ?? 1)]);
 
@@ -416,8 +521,7 @@ final class Script
 
                 return ['value' => (int) $db->pdo->lastInsertId(), 'type' => 'bigint'];
         }
-
-        return null;
+        throw SqlError::unsupported("{$name}() here");
     }
 
     private function value(array $node, Scope $scope): mixed

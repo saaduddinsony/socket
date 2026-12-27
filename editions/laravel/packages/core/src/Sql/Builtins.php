@@ -396,6 +396,14 @@ final class Builtins
                 return $make("(left({$text(0)}, char_length({$text(1)})) = {$text(1)})", 'boolean');
             case 'concat':
                 return $make('concat('.implode(', ', array_map(fn ($i) => "coalesce({$text($i)}, '')", array_keys($a))).')', 'text');
+            case 'quote_ident':
+                return $make(self::quotedName($text(0)), 'text');
+            case 'quote_literal':
+                return $make("concat('''', replace({$text(0)}, '''', ''''''), '''')", 'text');
+            case 'quote_nullable':
+                return $make("(case when {$text(0)} is null then 'NULL' else concat('''', replace({$text(0)}, '''', ''''''), '''') end)", 'text');
+            case 'format':
+                return $this->format($a, $text);
             case 'concat_ws':
                 return $make('concat_ws('.implode(', ', array_map(fn ($i) => $text($i), array_keys($a))).')', 'text');
             case 'md5':
@@ -592,6 +600,43 @@ final class Builtins
         return new X($nullWhenEmpty ? "nullif({$sql}, 0)" : $sql, 'integer', $constant);
     }
 
+    private static function quotedName(string $value): string
+    {
+        return "(case when {$value} regexp '^[a-z_][a-z0-9_$]*$' then {$value} else concat('\"', replace({$value}, '\"', '\"\"'), '\"') end)";
+    }
+
+    /** @param list<X> $a */
+    private function format(array $a, \Closure $text): X
+    {
+        $pattern = $a[0]->literal ?? throw SqlError::unsupported('format() with a pattern that changes');
+        $next = 1;
+        $parts = [];
+        foreach (preg_split('/(%(?:\d+\$)?[-]?\d*[sIL%])/', $pattern, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY) as $part) {
+            if ($part[0] !== '%' || $part === '%%' || ! preg_match('/^%(?:(\d+)\$)?(-?\d*)([sIL])$/', $part, $m)) {
+                if ($part[0] === '%' && $part !== '%%') {
+                    throw new SqlError('unrecognized format() type specifier', '22023');
+                }
+                $parts[] = $this->c->binds->add($part === '%%' ? '%' : $part);
+
+                continue;
+            }
+            if ($m[2] !== '') {
+                throw SqlError::unsupported('format() with a width');
+            }
+            $index = $m[1] !== '' ? (int) $m[1] : $next;
+            $next = $index + 1;
+            isset($a[$index]) || throw new SqlError('too few arguments for format()', '22023');
+            $value = $text($index);
+            $parts[] = match ($m[3]) {
+                's' => "coalesce({$value}, '')",
+                'I' => self::quotedName($value),
+                'L' => "(case when {$value} is null then 'NULL' else concat('''', replace({$value}, '''', ''''''), '''') end)",
+            };
+        }
+
+        return new X($parts === [] ? "''" : 'concat('.implode(', ', $parts).')', 'text', array_filter($a, fn ($x) => ! $x->constant) === []);
+    }
+
     /** current_setting('request.jwt.claims', true) and its relatives */
     private function setting(array $a): X
     {
@@ -601,7 +646,7 @@ final class Builtins
             $name === 'request.jwt.claims' => Json::encode((object) $caller->claims),
             $name === 'role', $name === 'request.jwt.claim.role' => $caller->role,
             str_starts_with($name, 'request.jwt.claim.') => $caller->claims[substr($name, 18)] ?? null,
-            default => $caller->settings[$name] ?? null,
+            default => $caller->live[$name] ?? $caller->settings[$name] ?? null,
         };
         if (is_array($value)) {
             $value = Json::encode($value);

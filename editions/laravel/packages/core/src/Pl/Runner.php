@@ -6,6 +6,7 @@ use Socket\Core\Data\Rows;
 use Socket\Core\Data\Script;
 use Socket\Core\Db\DbError;
 use Socket\Core\Schema\Values;
+use Socket\Core\Sql\Lexer;
 use Socket\Core\Sql\Compiler;
 use Socket\Core\Sql\Parser;
 use Socket\Core\Sql\Scope;
@@ -581,7 +582,7 @@ final class Runner
 
                 return null;
             case 'forrow':
-                $result = $this->script->run($step['q'], $this->scope());
+                $result = $this->query($step);
                 $single = count($step['vars']) === 1 && $this->isRecord($step['vars'][0]);
                 $this->frames[0]['found']['value'] = $result['rows'] === [] ? 0 : 1;
                 foreach ($result['rows'] as $row) {
@@ -630,7 +631,7 @@ final class Runner
 
                 return null;
             case 'return_query':
-                $result = $this->script->run($step['q'], $this->scope());
+                $result = $this->query($step);
                 if (count($result['cols']) !== count($this->returnTypes)) {
                     throw new SqlError('structure of query does not match function result type', '42804');
                 }
@@ -712,13 +713,37 @@ final class Runner
         return null;
     }
 
+    /** Runs the query of a step, or the text that the function put together for it */
+    private function query(array $step): array
+    {
+        if (! isset($step['dynamic'])) {
+            return $this->script->run($step['q'], $this->scope());
+        }
+        $text = $this->evaluate($step['dynamic']['text']);
+        if ($text['value'] === null) {
+            throw new SqlError('query string argument of EXECUTE is null', '22004');
+        }
+        // The text only knows the values it is handed, as $1, $2 and so on
+        $scope = new Scope;
+        foreach ($step['dynamic']['using'] as $index => $node) {
+            $value = $this->evaluate($node);
+            $scope->vars['$'.($index + 1)] = ['type' => $value['type'], 'value' => $value['value'], 'constant' => true];
+        }
+        $result = ['rows' => [], 'cols' => [], 'count' => 0];
+        foreach (Lexer::statements((string) $text['value']) as $statement) {
+            $result = $this->script->run(Parser::statement($statement), $scope);
+        }
+
+        return $result;
+    }
+
     private function sql(array $step): void
     {
-        $node = $step['q'];
+        $node = $step['q'] ?? $step['dynamic'];
         $into = $node['into'] ?? null;
         $strict = $node['strict'] ?? false;
         unset($node['into'], $node['strict']);
-        $result = $this->script->run($node, $this->scope());
+        $result = $this->query(isset($step['dynamic']) ? $step : ['q' => $node]);
         $count = $result['count'] ?? count($result['rows'] ?? []);
         $this->rowCount = $count;
         $this->frames[0]['found'] = ['type' => 'boolean', 'value' => $count > 0 ? 1 : 0];

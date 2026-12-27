@@ -25,6 +25,9 @@ final class Compiler
     /** One moment for the whole request, as now() is one moment for a transaction */
     private ?string $now = null;
 
+    /** Gives the secrets of the vault, opened. Only a query with the owner's rights asks for them. */
+    public ?\Closure $secrets = null;
+
     public function __construct(
         public readonly Catalog $catalog,
         public readonly Db $db,
@@ -104,10 +107,12 @@ final class Compiler
         return implode(' and ', array_map(fn ($part) => "coalesce({$part}, 0)", [$sql, ...$narrow]));
     }
 
-    public function rowScope(array $table, string $alias, ?Scope $parent = null): Scope
+    /** @param  bool  $asked  the caller wrote what is read here, so only what they may read is open */
+    public function rowScope(array $table, string $alias, ?Scope $parent = null, bool $asked = false): Scope
     {
         $scope = new Scope($parent);
         $columns = array_map(fn ($column) => $column['type'], $table['columns']);
+        $columns = $asked ? $this->close($table, $columns) : $columns;
         $scope->table($alias, $columns);
         $scope->tables[$alias]['name'] = $table['name'];
 
@@ -311,8 +316,34 @@ final class Compiler
         throw new SqlError("column \"{$name}\" does not exist", '42703');
     }
 
+    /** Stands for the type of a column that the caller has no right to */
+    public const CLOSED = '!';
+
+    private static function open(string $type): string
+    {
+        return str_starts_with($type, self::CLOSED) ? throw new SqlError('permission denied for table '.substr($type, 1), '42501') : $type;
+    }
+
+    /** Closes the columns that the caller may not read */
+    public function close(array $table, array $columns): array
+    {
+        if (! $this->enforce) {
+            return $columns;
+        }
+        $may = $this->catalog->grantedColumns($table['schema'].'.'.$table['name'], $this->caller->role, 'select');
+        if ($may !== null) {
+            foreach (array_diff(array_keys($columns), $may) as $name) {
+                $columns[$name] = self::CLOSED.$table['name'];
+            }
+        }
+
+        return $columns;
+    }
+
     private function columnOf(array $source, string $name): X
     {
+        self::open($source['cols'][$name]);
+
         return new X(($source['sql'] === '' ? '' : $source['sql'].'.').Db::quote($name), $source['cols'][$name]);
     }
 
@@ -320,6 +351,7 @@ final class Compiler
     {
         $pairs = [];
         foreach ($source['cols'] as $name => $type) {
+            self::open($type);
             $pairs[] = $this->binds->add($name).', '.$this->jsonOf(new X($source['sql'].'.'.Db::quote($name), $type));
         }
 
@@ -506,7 +538,7 @@ final class Compiler
                 $this->isJson($l, $op);
                 $key = $this->as($r, 'text')->sql;
 
-                return new X("(json_contains_path({$l->sql}, 'one', concat('$.', json_quote({$key}))) or ({$this->bin("json_type({$l->sql})")} = 'ARRAY' and json_contains({$l->sql}, json_quote({$key}))))", 'boolean', $constant);
+                return new X("(json_contains_path({$l->sql}, 'one', concat('$.', {$this->bin("json_quote({$key})")})) or ({$this->bin("json_type({$l->sql})")} = 'ARRAY' and json_contains({$l->sql}, json_quote({$key}))))", 'boolean', $constant);
             case '?|':
             case '?&':
                 $this->isJson($l, $op);
@@ -567,7 +599,7 @@ final class Compiler
             return "concat('$[', {$key->sql}, ']')";
         }
 
-        return "concat('$.', json_quote({$this->as($key, 'text')->sql}))";
+        return "concat('$.', {$this->bin("json_quote({$this->as($key, 'text')->sql})")})";
     }
 
     public function extract(string $json, string $path, bool $text, bool $constant): X
@@ -654,7 +686,12 @@ final class Compiler
             return new X("json_array_insert({$r->sql}, '$[0]', {$this->jsonOf($this->as($l, Types::element($r->type)))})", $r->type, $constant);
         }
         if ($l->kind() === 'json' || $r->kind() === 'json') {
-            throw SqlError::unsupported('Joining two JSON documents with ||');
+            $l = $this->as($l, 'jsonb');
+            $r = $this->as($r, 'jsonb');
+            // Of two objects, the right one's keys win as a whole. Anything else becomes one list.
+            $keys = "(select concat('{', coalesce(group_concat(concat({$this->bin('json_quote(k)')}, ':null') separator ','), ''), '}') from json_table(json_keys({$r->sql}), '$[*]' columns (k varchar(1000) path '$')) as t)";
+
+            return new X("case when {$this->bin("json_type({$l->sql})")} = 'OBJECT' and {$this->bin("json_type({$r->sql})")} = 'OBJECT' then json_merge_preserve(json_merge_patch({$l->sql}, {$keys}), {$r->sql}) else json_merge_preserve({$l->sql}, {$r->sql}) end", 'jsonb', $constant);
         }
 
         return new X("concat({$this->as($l, 'text')->sql}, {$this->as($r, 'text')->sql})", 'text', $constant);
@@ -1103,7 +1140,7 @@ final class Compiler
     private function asText(X $x): string
     {
         return match ($x->kind()) {
-            'text', 'uuid', 'other' => "convert({$x->sql} using utf8mb4)".($x->kind() === 'uuid' ? " collate {$this->db->collation}" : ''),
+            'text', 'uuid', 'other' => $this->bin($x->sql),
             'int' => $this->bin("cast({$x->sql} as char)"),
             'num' => $this->bin(Types::size($x->type) === [] && Types::base($x->type) === 'numeric'
                 ? "(case when instr(cast({$x->sql} as char), '.') > 0 then trim(trailing '.' from trim(trailing '0' from cast({$x->sql} as char))) else cast({$x->sql} as char) end)"
@@ -1472,6 +1509,7 @@ final class Compiler
                 }
                 foreach ($tables as $source) {
                     foreach ($source['cols'] as $name => $type) {
+                        self::open($type);
                         $key = $this->free($columns, $name);
                         $items[] = $source['sql'].'.'.Db::quote($name).' as '.Db::quote($key);
                         $columns[$key] = $type;
@@ -1612,6 +1650,7 @@ final class Compiler
                     'ts', 'tstz' => "cast({$sql} as datetime(6))",
                     'date' => "cast({$sql} as date)",
                     'json', 'array' => $value === null ? 'null' : $this->jsonValue($sql),
+                    'text', 'uuid', 'other' => $value === null ? $sql : "cast({$sql} as char)",
                     default => $sql,
                 }).' as '.Db::quote($name);
             }, $names));
@@ -1687,12 +1726,28 @@ final class Compiler
         $alias = $item['as'] ?? $item['name'];
         if ($item['schema'] === null) {
             for ($at = $scope; $at !== null; $at = $at->parent) {
+                if (isset($at->vars['with '.$item['name']]['rows'])) {
+                    // It ran before, because it changes something
+                    $with = $at->vars['with '.$item['name']];
+                    $this->claim($scope, $alias)->table($alias, $with['cols']);
+
+                    return '('.$this->rowsSql($with['rows'], $with['cols']).') as '.Db::quote($alias);
+                }
                 if (isset($at->vars['with '.$item['name']])) {
                     $this->claim($scope, $alias)->table($alias, $at->vars['with '.$item['name']]['cols']);
 
                     return Db::quote('w_'.$item['name']).' as '.Db::quote($alias);
                 }
             }
+        }
+        if ($item['schema'] === 'vault' && $item['name'] === 'decrypted_secrets') {
+            if (($this->enforce && ! $this->caller->isService()) || $this->secrets === null) {
+                throw new SqlError('permission denied for view decrypted_secrets', '42501');
+            }
+            $columns = ['id' => 'uuid', 'name' => 'text', 'description' => 'text', 'secret' => 'text', 'decrypted_secret' => 'text', 'created_at' => 'timestamp with time zone', 'updated_at' => 'timestamp with time zone'];
+            $this->claim($scope, $alias)->table($alias, $columns);
+
+            return '('.$this->rowsSql(($this->secrets)(), $columns).') as '.Db::quote($alias);
         }
         if (in_array($item['schema'], ['information_schema', 'pg_catalog'], true) || ($item['schema'] === null && str_starts_with($item['name'], 'pg_'))) {
             [$sql, $columns] = (new Mirror($this))->table($item['name']);
@@ -1704,7 +1759,7 @@ final class Compiler
         if ($table === null) {
             throw new SqlError('relation "'.($item['schema'] === null ? '' : $item['schema'].'.').$item['name'].'" does not exist', '42P01');
         }
-        $columns = array_map(fn ($column) => $column['type'], $table['columns']);
+        $columns = $this->close($table, array_map(fn ($column) => $column['type'], $table['columns']));
         $sql = $this->source($table);
         if (isset($item['columns'])) {
             $renamed = $this->renamed($columns, $item['columns']);
@@ -1719,12 +1774,12 @@ final class Compiler
     /** What stands for a table in FROM: the table itself, or only the rows and rights the caller has */
     public function source(array $table): string
     {
+        $key = $table['schema'].'.'.$table['name'];
+        if ($this->enforce && $this->catalog->grantedColumns($key, $this->caller->role, 'select') === []) {
+            throw new SqlError('permission denied for '.($table['kind'] === 'view' ? 'view' : 'table')." {$table['name']}", '42501');
+        }
         if ($table['kind'] === 'view') {
             return '('.$this->select(Parser::statement($table['sql']))['sql'].')';
-        }
-        $key = $table['schema'].'.'.$table['name'];
-        if ($this->enforce && ! $this->catalog->isGranted($key, $this->caller->role, 'select')) {
-            throw new SqlError("permission denied for table {$table['name']}", '42501');
         }
         $condition = $this->policy($table, 'select', 'p');
         $phys = Db::quote($table['phys']);

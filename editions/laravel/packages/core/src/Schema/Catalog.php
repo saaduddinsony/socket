@@ -43,6 +43,12 @@ final class Catalog
     /** @var array<string,array<string,list<string>>> table => role => privileges */
     public array $grants = [];
 
+    /** @var array<string,array<string,array<string,list<string>>>> table => role => privilege => columns, where a role has it on single columns */
+    public array $columnGrants = [];
+
+    /** @var array<string,array{table?:array<string,list<string>>,function?:list<string>}> schema => what new things in it give away, where that was changed */
+    public array $defaults = [];
+
     /** How many of Socket's own steps this project has run, see Setup */
     public int $step = 0;
 
@@ -61,7 +67,7 @@ final class Catalog
     /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
     public array $stored = [];
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid'];
+    private const PARTS = ['schemas', 'tables', 'enums', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid'];
 
     public static function fromArray(array $data, int $version = 0): self
     {
@@ -158,6 +164,30 @@ final class Catalog
         }
 
         return in_array($privilege, $this->grants[$table][$role] ?? [], true);
+    }
+
+    /**
+     * The columns a role may use, where it has the right on single columns only
+     *
+     * @return ?list<string> null when the right is on the whole table
+     */
+    public function grantedColumns(string $table, string $role, string $privilege): ?array
+    {
+        return $this->isGranted($table, $role, $privilege) ? null : ($this->columnGrants[$table][$role][$privilege] ?? []);
+    }
+
+    public const TABLE_RIGHTS = ['select', 'insert', 'update', 'delete'];
+
+    /** @return array<string,list<string>> role => rights, for a new table */
+    public function defaultRights(string $schema): array
+    {
+        return $this->defaults[$schema]['table'] ?? ['anon' => self::TABLE_RIGHTS, 'authenticated' => self::TABLE_RIGHTS];
+    }
+
+    /** @return list<string> the roles that may call a new function */
+    public function defaultCallers(string $schema): array
+    {
+        return $this->defaults[$schema]['function'] ?? ['public', 'anon', 'authenticated'];
     }
 
     /** Policies on a table for an action, for the role that asks. @return list<array> */

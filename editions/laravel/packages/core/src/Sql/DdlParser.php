@@ -70,8 +70,29 @@ final class DdlParser extends Parser
             case 'reset':
                 $text = substr($this->sql, $token[2]);
                 $this->at++;
-                $this->takeWord('local') || $this->takeWord('session');
+                $local = $this->takeWord('local');
+                $local || $this->takeWord('session');
                 $path = null;
+                $who = $this->takeWord('authorization') ? 'role' : strtolower((string) $this->peek()[1]);
+                if ($word === 'reset' && in_array($who, ['all', 'role'], true)) {
+                    $this->skipRest();
+
+                    return ['k' => 'set', 'text' => $text, 'search_path' => null, 'name' => $who === 'all' ? null : 'role', 'value' => null, 'local' => false];
+                }
+                if ($word === 'set' && in_array($who, ['role', 'request'], true) || str_starts_with($who, 'request.')) {
+                    $name = $who === 'role' ? 'role' : '';
+                    if ($name === '' || $this->isWord('role')) {
+                        $name = strtolower($this->next()[1]);
+                    }
+                    while ($this->takeOp('.')) {
+                        $name .= '.'.strtolower($this->next()[1]);
+                    }
+                    $this->takeOp('=') || $this->takeWord('to');
+                    $value = $this->next()[1];
+                    $this->skipRest();
+
+                    return ['k' => 'set', 'text' => $text, 'search_path' => null, 'name' => $name, 'value' => $value === 'default' ? null : $value, 'local' => $local];
+                }
                 if ($this->takeWord('search_path')) {
                     $this->takeOp('=') || $this->takeWord('to');
                     $path = [];
@@ -84,14 +105,14 @@ final class DdlParser extends Parser
                 }
                 $this->skipRest();
 
-                return ['k' => 'set', 'text' => $text, 'search_path' => $path];
+                return ['k' => 'set', 'text' => $text, 'search_path' => $path, 'name' => '', 'value' => null, 'local' => false];
             case 'begin':
             case 'commit':
             case 'start':
             case 'end':
                 $this->skipRest();
 
-                return ['k' => 'nothing', 'what' => 'transaction'];
+                return ['k' => 'nothing', 'what' => in_array($word, ['commit', 'end'], true) ? 'end' : 'transaction'];
             case 'rollback':
                 throw SqlError::unsupported('ROLLBACK inside a script');
             case 'analyze':

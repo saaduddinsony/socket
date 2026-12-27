@@ -15,10 +15,18 @@ final class Time
         return (new \DateTimeImmutable("@".(time() + $seconds)))->format('Y-m-d H:i:s').'.000000';
     }
 
+    /** MySQL has no endless time. These stand for it, and read as "infinity" again. */
+    public const ALWAYS = '9999-12-31 23:59:59.999999';
+
+    public const NEVER = '1000-01-01 00:00:00.000000';
+
     /** Text a person or an app wrote, as a moment in UTC. Null when it is not a date. */
     public static function parse(string $text, bool $zone = true): ?string
     {
         $text = trim($text);
+        if (preg_match('/^([+-]?)infinity$/i', $text, $m)) {
+            return $m[1] === '-' ? self::NEVER : self::ALWAYS;
+        }
         if (preg_match('/^(now|today|yesterday|tomorrow)$/i', $text) !== 1
             && ! preg_match('/^\d{4,6}-\d{1,2}-\d{1,2}([T ]\d{1,2}(:?\d{2}(:?\d{2}([.,]\d+)?)?)?\s*(Z|UTC|GMT|[+-]\d{1,2}(:?\d{2})?)?)?$/i', $text)) {
             return null;
@@ -46,6 +54,9 @@ final class Time
     {
         if ($value === null) {
             return null;
+        }
+        if ($value === self::ALWAYS || $value === self::NEVER) {
+            return $value === self::ALWAYS ? 'infinity' : '-infinity';
         }
         // Postgres adds the zone, which is always UTC here
         $text = preg_replace('/\+00$/', '', str_replace(' ', 'T', $value));

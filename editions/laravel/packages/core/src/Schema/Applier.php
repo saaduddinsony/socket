@@ -98,7 +98,8 @@ final class Applier
             $this->project->useCatalog($this->catalog);
             $this->dry = $dry;
             $this->system = $system;
-            $this->made = $this->saved = $this->results = [];
+            $this->made = $this->saved = $this->results = $this->session = $this->local = [];
+            $this->live = new \ArrayObject;
             $stored = count($this->catalog->stored);
             $changesRows = $changesTables = false;
             foreach ($steps as $step) {
@@ -221,6 +222,9 @@ final class Applier
 
     public function step(array $node): void
     {
+        if (($this->session['role'] ?? null) !== null && ! in_array($node['k'], ['insert', 'update', 'delete', 'select', 'values', 'explain', 'do', 'set', 'nothing'], true)) {
+            throw new SqlError("permission denied: the role {$this->session['role']} cannot do this", '42501');
+        }
         match ($node['k']) {
             'create_schema' => $this->createSchema($node),
             'create_table' => $this->createTable($node),
@@ -248,8 +252,8 @@ final class Applier
             'index_rename' => $this->renameIndex($node),
             'truncate' => $this->truncate($node),
             'setval' => $this->setval($node),
-            'nothing' => null,
-            'set' => isset($node['text']) ? null : $this->rows($node),
+            'nothing' => $this->nothing($node),
+            'set' => isset($node['text']) ? $this->set($node) : $this->rows($node),
             'do' => $this->block($node),
             default => $this->rows($node),
         };
@@ -284,9 +288,62 @@ final class Applier
         $this->catalog->tables[$table['schema'].'.'.$table['name']] = $table;
     }
 
+    /** @var array<string,?string> what the script itself set: the role and the claims to run as */
+    private array $session = [];
+
+    /** @var array<string,?string> what stood there before, for a change that ends with the transaction */
+    private array $local = [];
+
+    /** What set_config() set in the script */
+    private \ArrayObject $live;
+
+    private function setting(string $name, ?string $value, bool $local): void
+    {
+        if ($local) {
+            $this->local += [$name => $this->session[$name] ?? null];
+        } else {
+            unset($this->local[$name]);
+        }
+        if ($name === 'role') {
+            $value = in_array($value, [null, '', 'none', 'postgres', 'supabase_admin', 'service_role'], true) ? null : $value;
+            if ($value !== null && ! in_array($value, Caller::ROLES, true)) {
+                throw new SqlError("role \"{$value}\" does not exist", '22023');
+            }
+        }
+        $this->session[$name] = $value;
+    }
+
+    private function set(array $node): void
+    {
+        if ($node['name'] === null) {
+            $this->session = $this->local = [];
+
+            return;
+        }
+        $this->setting($node['name'], $node['value'], $node['local']);
+    }
+
+    /** Runs the rest of the script as somebody else, the way the dashboard shows what a person would see */
+    private function person(): ?Rows
+    {
+        $role = $this->session['role'] ?? null;
+        if ($role === null) {
+            return null;
+        }
+        $claims = json_decode($this->session['request.jwt.claims'] ?? '{}', true);
+        foreach ($this->session as $name => $value) {
+            if (str_starts_with($name, 'request.jwt.claim.') && $value !== null) {
+                $claims[substr($name, 18)] = $value;
+            }
+        }
+        $caller = new Caller($role, (is_array($claims) ? $claims : []) + ['role' => $role], array_filter($this->session, fn ($value) => $value !== null), $this->live);
+
+        return new Rows($this->project, $caller, session: $this->setting(...));
+    }
+
     private function owner(): Rows
     {
-        return new Rows($this->project, Caller::service(), false, schema: fn (array $node) => $this->step($node));
+        return new Rows($this->project, new Caller('service_role', ['role' => 'service_role'], [], $this->live), false, schema: fn (array $node) => $this->step($node), session: $this->setting(...));
     }
 
     private function compiler(): Compiler
@@ -315,7 +372,7 @@ final class Applier
 
             return;
         }
-        $this->results[] = (new Script($this->owner()))->run($node);
+        $this->results[] = (new Script($this->person() ?? $this->owner()))->run($node);
     }
 
     private function compileOnly(array $query): void
@@ -357,6 +414,14 @@ final class Applier
         return substr($this->project->config['prefix'], 0, 20)."_{$what}_".bin2hex(random_bytes(6));
     }
 
+    private function nothing(array $node): void
+    {
+        if ($node['what'] === 'end') {
+            $this->session = $this->local + $this->session;
+            $this->local = [];
+        }
+    }
+
     private function block(array $node): void
     {
         if ($node['language'] !== 'plpgsql') {
@@ -366,8 +431,7 @@ final class Applier
         if ($this->dry) {
             return;
         }
-        $rows = $this->owner();
-        (new Runner($rows))->block($body);
+        (new Runner($this->person() ?? $this->owner()))->block($body);
     }
 
     private function truncate(array $node): void
@@ -541,11 +605,11 @@ final class Applier
         $schema = $node['name'][0] ?? 'public';
         $name = $node['name'][1];
         $key = "{$schema}.{$name}";
+        if ($node['if'] && isset($this->catalog->tables[$key])) {
+            return;
+        }
         $this->schemaMustExist($schema);
         if (isset($this->catalog->tables[$key])) {
-            if ($node['if']) {
-                return;
-            }
             throw new SqlError("relation \"{$name}\" already exists", '42P07');
         }
         if ($node['as'] !== null) {
@@ -579,7 +643,7 @@ final class Applier
         $this->put($table);
         if (! $this->system) {
             // As on Supabase: the roles may ask, and the policies decide. No policy, no rows.
-            $this->catalog->grants[$key] = ['anon' => ['select', 'insert', 'update', 'delete'], 'authenticated' => ['select', 'insert', 'update', 'delete']];
+            $this->catalog->grants[$key] = $this->catalog->defaultRights($schema);
         }
         $lines = [];
         foreach ($table['columns'] as $column) {
@@ -1193,6 +1257,9 @@ final class Applier
                 }
             }
         }
+        foreach ($this->catalog->columnGrants[$key] ?? [] as $role => $rights) {
+            $this->catalog->columnGrants[$key][$role] = array_map($swap, $rights);
+        }
         foreach ($this->catalog->policies[$key] ?? [] as $index => $policy) {
             foreach (['using', 'check'] as $part) {
                 $this->catalog->policies[$key][$index][$part] = $this->renamed($policy[$part], $from, $to, $table['name']);
@@ -1235,7 +1302,7 @@ final class Applier
                 $this->catalog->tables[$key]['sql'] = $this->renamed($other['sql'], $old[1], $name);
             }
         }
-        foreach (['policies', 'grants', 'triggers'] as $part) {
+        foreach (['policies', 'grants', 'columnGrants', 'triggers'] as $part) {
             if (isset($this->catalog->{$part}[$from])) {
                 $this->catalog->{$part}[$to] = $this->catalog->{$part}[$from];
                 unset($this->catalog->{$part}[$from]);
@@ -1667,7 +1734,12 @@ final class Applier
                 $roles[] = $role;
             }
         }
-        if ($node['default'] || $roles === [] || in_array($node['on'], ['schema', 'sequence', 'type', 'database', 'language', 'foreign'], true)) {
+        if ($node['default']) {
+            $this->grantDefaults($node, $roles);
+
+            return;
+        }
+        if ($roles === [] || in_array($node['on'], ['schema', 'sequence', 'type', 'database', 'language', 'foreign'], true)) {
             return;
         }
         if ($node['on'] === 'function') {
@@ -1679,14 +1751,18 @@ final class Applier
         foreach ($node['schemas'] as $schema) {
             array_push($keys, ...array_map(fn ($table) => "{$table['schema']}.{$table['name']}", $this->catalog->of($schema)));
         }
-        $wanted = [];
+        $wanted = $columns = [];
         foreach ($node['privileges'] as $privilege) {
-            if ($privilege['columns'] !== null) {
-                throw SqlError::unsupported('A right on single columns');
+            $names = $privilege['name'] === 'all' ? Catalog::TABLE_RIGHTS : [$privilege['name']];
+            if ($privilege['columns'] === null) {
+                $wanted = [...$wanted, ...$names];
+            } else {
+                foreach (array_intersect(['select', 'insert', 'update'], $names) as $name) {
+                    $columns[$name] = [...$columns[$name] ?? [], ...$privilege['columns']];
+                }
             }
-            $wanted = [...$wanted, ...($privilege['name'] === 'all' ? ['select', 'insert', 'update', 'delete'] : [$privilege['name']])];
         }
-        $wanted = array_values(array_intersect(['select', 'insert', 'update', 'delete'], $wanted));
+        $wanted = array_values(array_intersect(Catalog::TABLE_RIGHTS, $wanted));
         foreach ($keys as $key) {
             if (! isset($this->catalog->tables[$key])) {
                 throw new SqlError('relation "'.$key.'" does not exist', '42P01');
@@ -1698,6 +1774,36 @@ final class Applier
             foreach (array_diff($roles, ['public']) as $role) {
                 $has = $this->catalog->grants[$key][$role] ?? [];
                 $this->catalog->grants[$key][$role] = array_values($node['grant'] ? array_unique([...$has, ...$wanted]) : array_diff($has, $wanted));
+                // A right taken from the whole table is gone from its columns too
+                $single = $node['grant'] ? $this->catalog->columnGrants[$key][$role] ?? [] : array_diff_key($this->catalog->columnGrants[$key][$role] ?? [], array_flip($wanted));
+                foreach ($columns as $right => $names) {
+                    foreach ($names as $name) {
+                        $this->columnMust($this->catalog->tables[$key], $name);
+                    }
+                    $single[$right] = array_values($node['grant'] ? array_unique([...$single[$right] ?? [], ...$names]) : array_diff($single[$right] ?? [], $names));
+                }
+                $this->catalog->columnGrants[$key][$role] = array_filter($single);
+                $this->catalog->columnGrants[$key] = array_filter($this->catalog->columnGrants[$key]);
+                $this->catalog->columnGrants = array_filter($this->catalog->columnGrants);
+            }
+        }
+    }
+
+    /** ALTER DEFAULT PRIVILEGES: what tables and functions made from now on give away */
+    private function grantDefaults(array $node, array $roles): void
+    {
+        foreach ($node['schemas'] ?: $this->catalog->ownSchemas() as $schema) {
+            if ($node['on'] === 'function') {
+                $has = $this->catalog->defaultCallers($schema);
+                $this->catalog->defaults[$schema]['function'] = array_values($node['grant'] ? array_unique([...$has, ...$roles]) : array_diff($has, $roles));
+            } elseif ($node['on'] === 'table') {
+                $names = array_column($node['privileges'], 'name');
+                $wanted = in_array('all', $names, true) ? Catalog::TABLE_RIGHTS : array_intersect(Catalog::TABLE_RIGHTS, $names);
+                $rights = $this->catalog->defaultRights($schema);
+                foreach (array_diff($roles, ['public']) as $role) {
+                    $rights[$role] = array_values(array_intersect(Catalog::TABLE_RIGHTS, $node['grant'] ? [...$rights[$role] ?? [], ...$wanted] : array_diff($rights[$role] ?? [], $wanted)));
+                }
+                $this->catalog->defaults[$schema]['table'] = $rights;
             }
         }
     }
@@ -1772,7 +1878,7 @@ final class Applier
         $function = array_intersect_key($node, array_flip(['args', 'returns', 'setof', 'table', 'language', 'body', 'definer', 'volatile', 'strict', 'sql']));
         $function['schema'] = $schema;
         $function['name'] = $node['name'][1];
-        $function['grants'] = ['public', 'anon', 'authenticated'];
+        $function['grants'] = $this->catalog->defaultCallers($schema);
         $function['returns'] ??= count(array_filter($node['args'], fn ($arg) => $arg['mode'] !== 'in')) === 1
             ? array_values(array_filter($node['args'], fn ($arg) => $arg['mode'] !== 'in'))[0]['type'] : 'record';
         $function['off'] = null;
@@ -2078,7 +2184,7 @@ final class Applier
             'schema' => $schema, 'name' => $node['name'][1], 'phys' => '', 'kind' => 'view', 'columns' => $columns, 'pk' => [], 'unique' => [], 'fks' => [],
             'checks' => [], 'indexes' => [], 'rls' => false, 'rowid' => false, 'comment' => null, 'sql' => $sql, 'materialized' => $node['materialized'],
         ]);
-        $this->catalog->grants[$key] ??= ['anon' => ['select'], 'authenticated' => ['select']];
+        $this->catalog->grants[$key] ??= array_map(fn ($rights) => array_values(array_intersect($rights, ['select'])), $this->catalog->defaultRights($schema));
     }
 
     private const EXTENSIONS = ['pgcrypto', 'uuid-ossp', 'pg_cron', 'pg_net', 'moddatetime', 'citext', 'pgjwt', 'plpgsql', 'supabase_vault', 'pg_stat_statements', 'pg_graphql', 'vector', 'pgmq', 'http'];
@@ -2267,7 +2373,7 @@ final class Applier
             }
             $this->after('drop table if exists '.Db::quote($aside));
         }
-        unset($this->catalog->tables[$key], $this->catalog->policies[$key], $this->catalog->grants[$key], $this->catalog->triggers[$key]);
+        unset($this->catalog->tables[$key], $this->catalog->policies[$key], $this->catalog->grants[$key], $this->catalog->columnGrants[$key], $this->catalog->triggers[$key]);
         $this->catalog->publication = array_values(array_diff($this->catalog->publication, [$key]));
         $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => ! str_ends_with($item['name'], " on {$key}")));
     }

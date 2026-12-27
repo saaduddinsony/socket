@@ -13,6 +13,8 @@ final class Caller
         public readonly array $claims = [],
         /** Values that current_setting() and realtime.topic() read */
         public readonly array $settings = [],
+        /** What set_config() changed while this request runs */
+        public readonly \ArrayObject $live = new \ArrayObject,
     ) {}
 
     public static function service(): self
@@ -39,6 +41,6 @@ final class Caller
 
     public function with(array $settings): self
     {
-        return new self($this->role, $this->claims, $settings + $this->settings);
+        return new self($this->role, $this->claims, $settings + $this->settings, $this->live);
     }
 }

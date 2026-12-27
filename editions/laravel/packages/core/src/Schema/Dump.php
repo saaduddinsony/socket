@@ -132,11 +132,22 @@ final class Dump
             "create function auth.uid() returns uuid language sql stable as 'select null::uuid'", "create function auth.role() returns text language sql stable as 'select null::text'", "create function auth.email() returns text language sql stable as 'select null::text'", "create function auth.jwt() returns jsonb language sql stable as 'select null::jsonb'",
             "create function storage.foldername(name text) returns text[] language sql immutable as 'select null::text[]'", "create function storage.filename(name text) returns text language sql immutable as 'select null::text'", "create function storage.extension(name text) returns text language sql immutable as 'select null::text'", "create function realtime.topic() returns text language sql stable as 'select null::text'",
             'create schema if not exists supabase_functions', "create function supabase_functions.http_request() returns trigger language plpgsql as 'begin return new; end'", 'create publication supabase_realtime'];
-        $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'public', ...$this->catalog->schemas]));
+        $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'supabase_migrations', 'public', ...$this->catalog->schemas]));
         $statements = array_map(fn ($part) => trim($part), \Socket\Core\Sql\Lexer::statements($this->sql(array_values(array_diff($schemas, ['socket'])), true)));
         $last = array_map(function (string $key) {
             return 'alter publication supabase_realtime add table '.self::name(...explode('.', $key, 2));
         }, $this->catalog->publication);
+
+        $callers = array_diff($this->catalog->defaultCallers('public'), ['public']);
+        foreach ($this->catalog->defaultRights('public') as $role => $rights) {
+            $start = 'alter default privileges for role postgres in schema public grant';
+            if ($rights !== []) {
+                array_push($last, "{$start} ".implode(', ', $rights)." on tables to {$role}", "{$start} usage, select on sequences to {$role}");
+            }
+            if (in_array($role, $callers, true)) {
+                $last[] = "{$start} execute on functions to {$role}";
+            }
+        }
 
         return [...$first, ...array_values(array_filter($statements)), ...$last];
     }
@@ -233,6 +244,11 @@ final class Dump
             foreach ($this->catalog->grants[$key] ?? [] as $role => $rights) {
                 if ($rights !== []) {
                     $sql[] = 'grant '.implode(', ', $rights)." on {$name} to {$role};";
+                }
+            }
+            foreach ($this->catalog->columnGrants[$key] ?? [] as $role => $rights) {
+                foreach ($rights as $right => $columns) {
+                    $sql[] = "grant {$right} (".self::list($columns).") on {$name} to {$role};";
                 }
             }
             if ($table['comment'] !== null) {
