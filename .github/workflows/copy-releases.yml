@@ -1,0 +1,63 @@
+name: Copy releases from another repository
+
+# For the day Socket moves to a repository of its own. Git carries commits,
+# branches and tags to a new repository, but not GitHub releases, and the
+# Update button and the installers read releases. This copies every release of
+# the old repository here, file for file, and checks each file's checksum, so
+# that servers find exactly what they found before. It skips releases that are
+# already here, so it is safe to run twice.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'The repository to copy from, as owner/name. It must be public.'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ inputs.source }}
+      TARGET: ${{ github.repository }}
+    steps:
+      - name: Copy each release, oldest first
+        run: |
+          set -euo pipefail
+          case "$SOURCE" in
+            "$TARGET") echo "The source is this repository. Nothing to copy."; exit 1 ;;
+            */*) ;;
+            *) echo "The source must look like owner/name."; exit 1 ;;
+          esac
+          gh api "repos/${SOURCE}/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not)] | sort_by(.published_at) | .[].tag_name' > tags.txt
+          test -s tags.txt || { echo "No releases found in ${SOURCE}."; exit 1; }
+          newest=$(gh api "repos/${SOURCE}/releases/latest" --jq .tag_name)
+          while read -r tag; do
+            if gh release view "$tag" --repo "$TARGET" >/dev/null 2>&1; then
+              echo "${tag}: already here, skipped."
+              continue
+            fi
+            rm -rf from to && mkdir from to
+            gh release download "$tag" --repo "$SOURCE" --dir from
+            gh api "repos/${SOURCE}/releases/tags/${tag}" --jq '.body // ""' > notes.md
+            title=$(gh api "repos/${SOURCE}/releases/tags/${tag}" --jq '.name // .tag_name')
+            pre=$(gh api "repos/${SOURCE}/releases/tags/${tag}" --jq .prerelease)
+            args=(--repo "$TARGET" --title "$title" --notes-file notes.md --latest=false)
+            [ "$pre" = "true" ] && args+=(--prerelease)
+            # The tag came over with the code. A release must never invent one.
+            gh release create "$tag" --verify-tag "${args[@]}" from/*
+            gh release download "$tag" --repo "$TARGET" --dir to
+            (cd from && sha256sum -- * | sort) > from.sum
+            (cd to && sha256sum -- * | sort) > to.sum
+            diff from.sum to.sum || { echo "${tag}: a copied file differs from the original."; exit 1; }
+            echo "${tag}: copied, $(wc -l < to.sum) files, checksums equal."
+          done < tags.txt
+          # Servers ask for "the latest release". Make it the same one as before.
+          gh release edit "$newest" --repo "$TARGET" --latest
+          echo "Latest release here: $(gh api "repos/${TARGET}/releases/latest" --jq .tag_name) (was ${newest} in ${SOURCE})."

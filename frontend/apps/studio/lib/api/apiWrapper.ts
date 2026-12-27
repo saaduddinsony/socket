@@ -4,7 +4,12 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { IS_PLATFORM } from '../constants'
 import { apiAuthenticate } from './apiAuthenticate'
 import { isResponseOk } from './isResponseOk'
-import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './self-hosted/metadata'
+import {
+  getProjectStack,
+  isProjectStackPaused,
+  ProjectRemovedError,
+  resolveProjectRef,
+} from './self-hosted/metadata'
 import { runWithProjectStack } from './self-hosted/project-stack'
 import { ResponseError, ResponseFailure } from '@/types'
 
@@ -44,6 +49,11 @@ async function apiWrapper(
     }
 
     // Self-hosted: everything the handler calls talks to the stack of the project in the address
+    // The address carries the project ID people see, which can change. Everything behind this
+    // point works with the internal ID, which cannot.
+    if (!IS_PLATFORM && typeof req.query?.ref === 'string' && req.query.ref !== 'default') {
+      req.query.ref = await resolveProjectRef(req.query.ref)
+    }
     const ref = !IS_PLATFORM && typeof req.query?.ref === 'string' ? req.query.ref : undefined
     if (ref && ref !== 'default') {
       const stack = await getProjectStack(ref)

@@ -47,7 +47,7 @@ export const KeyboardShortcut = ({ keys, variant = 'pill', className }: Keyboard
         'inline-flex whitespace-nowrap shrink-0',
         variant === 'pill'
           ? 'items-center text-[11px] leading-none -tracking-[0.05em] text-foreground-light bg-surface-200 dark:bg-surface-100 rounded px-[5px] py-[3px]'
-          : 'items-baseline text-[11px] leading-[inherit] text-foreground/40',
+          : 'items-baseline text-[11px] leading-[inherit] text-current opacity-50',
         className
       )}
     >

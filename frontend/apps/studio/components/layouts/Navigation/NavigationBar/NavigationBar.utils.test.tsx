@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  AI_SECTION_KEYS,
+  generateAIRoutes,
   generateOtherRoutes,
   generateProductRoutes,
   generateSettingsRoutes,
   generateToolRoutes,
+  isAISection,
 } from './NavigationBar.utils'
 import type { Project } from '@/data/projects/project-detail-query'
 
@@ -46,12 +49,12 @@ describe('generateProductRoutes', () => {
       edgeFunctions: true,
       realtime: true,
     })
-    expect(keys(routes)).toEqual(['database', 'auth', 'storage', 'functions', 'realtime'])
+    expect(keys(routes)).toEqual(['database', 'auth', 'storage', 'realtime'])
   })
 
   it('includes all product routes by default (features default to true)', () => {
     const routes = generateProductRoutes(REF, activeProject)
-    expect(keys(routes)).toEqual(['database', 'auth', 'storage', 'functions', 'realtime'])
+    expect(keys(routes)).toEqual(['database', 'auth', 'storage', 'realtime'])
   })
 
   it('excludes auth when auth feature is disabled', () => {
@@ -101,60 +104,34 @@ describe('generateProductRoutes', () => {
 })
 
 describe('generateOtherRoutes', () => {
-  it('never includes advisors, logs, or integrations — no backend in either build', () => {
-    // Bucket-2 (C3.3 follow-up): every pages/project/[ref]/{advisors,logs,integrations}/** route
-    // is a dead RedirectToProject stub in both prod and OSS, and neither
-    // infra/helm/project-stack nor templates/supabase-project runs a backend for them. The
-    // stubs are retained (not deleted — live code still links into them; see
-    // nav-no-cloud-only-corpses.spec.ts) but never emitted in the nav, regardless of isPlatform.
-    const onPlatform = generateOtherRoutes(REF, activeProject, { isPlatform: true })
-    const offPlatform = generateOtherRoutes(REF, activeProject, { isPlatform: false })
-    for (const routes of [onPlatform, offPlatform]) {
-      expect(keys(routes)).not.toContain('advisors')
-      expect(keys(routes)).not.toContain('logs')
-      expect(keys(routes)).not.toContain('integrations')
+  it('lists Observability and Integrations, and never the removed Advisors or Logs', () => {
+    for (const isPlatform of [true, false]) {
+      const routes = generateOtherRoutes(REF, activeProject, { isPlatform })
+      expect(keys(routes)).toEqual(['observability', 'integrations'])
     }
-  })
-
-  it('excludes observability on platform when reports are enabled', () => {
-    // Observability was deliberately hidden from nav in both prod and OSS
-    // (commits a74fec7d4, 202275cff) — a real dashboard exists at
-    // pages/project/[ref]/observability/index.tsx, but it stays nav-unlinked;
-    // see nav-no-cloud-only-corpses.spec.ts.
-    const routes = generateOtherRoutes(REF, activeProject, {
-      isPlatform: true,
-      showReports: true,
-    })
-    expect(keys(routes)).not.toContain('observability')
-  })
-
-  it('excludes observability on platform when reports are disabled', () => {
-    const routes = generateOtherRoutes(REF, activeProject, {
-      isPlatform: true,
-      showReports: false,
-    })
-    expect(keys(routes)).not.toContain('observability')
-  })
-
-  it('excludes observability in self-hosted mode even when reports are enabled', () => {
-    const routes = generateOtherRoutes(REF, activeProject, {
-      isPlatform: false,
-      showReports: true,
-    })
-    expect(keys(routes)).not.toContain('observability')
-  })
-
-  it('excludes observability in self-hosted mode when reports are disabled', () => {
-    const routes = generateOtherRoutes(REF, activeProject, {
-      isPlatform: false,
-      showReports: false,
-    })
-    expect(keys(routes)).not.toContain('observability')
   })
 
   it('does not include API Docs nav item', () => {
     const routes = generateOtherRoutes(REF, activeProject, { isPlatform: true })
     expect(keys(routes)).not.toContain('api')
+  })
+})
+
+describe('generateAIRoutes', () => {
+  it('is one sidebar entry for the six AI pages', () => {
+    const routes = generateAIRoutes(REF, activeProject)
+    expect(keys(routes)).toEqual(['ai'])
+    expect(routes[0].link).toBe(`/project/${REF}/agents`)
+  })
+
+  it('points at the project home while the project is being set up', () => {
+    expect(generateAIRoutes(REF, buildingProject)[0].link).toBe(`/project/${REF}`)
+  })
+
+  it('recognises every AI page as part of the section, and nothing else', () => {
+    for (const key of AI_SECTION_KEYS) expect(isAISection(key)).toBe(true)
+    expect(isAISection('database')).toBe(false)
+    expect(isAISection(undefined)).toBe(false)
   })
 })
 
@@ -175,5 +152,17 @@ describe('generateSettingsRoutes', () => {
     const routes = generateSettingsRoutes(undefined, undefined, { isPlatform: true })
     const settingsRoute = routes.find((r) => r.key === 'settings')
     expect(settingsRoute?.link).toBe(undefined)
+  })
+
+  it('opens the API docs of this project, not an outside page', () => {
+    const routes = generateSettingsRoutes(REF, activeProject, { isPlatform: false })
+    const docs = routes.find((r) => r.key === 'api-docs')
+    expect(docs?.link).toBe(`/project/${REF}/integrations/data_api/docs`)
+    expect(docs?.linkElement).toBeUndefined()
+  })
+
+  it('leaves Infrastructure to the settings menu', () => {
+    const routes = generateSettingsRoutes(REF, activeProject, { isPlatform: false })
+    expect(keys(routes)).toEqual(['api-docs', 'settings'])
   })
 })

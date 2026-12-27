@@ -28,6 +28,9 @@ For a project created later, which has its own database, Auth, Data API and stor
 https://your-domain/projects/<ref>/socket/v1/...
 ```
 
+`<ref>` is the project ID shown under Project Settings, General. The ID can be changed there;
+the IDs a project had before keep working, so an app does not break when a project gets a new one.
+
 Send a key of that project as `apikey`, or as `Authorization: Bearer <key>`. A key of one
 project is refused by every other project.
 

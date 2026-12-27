@@ -317,7 +317,7 @@ const SourcesListPage: NextPageWithLayout = () => {
         {/* Header - centered */}
         <div className="px-6 py-6 border-b border-muted shrink-0">
           <div className="max-w-5xl mx-auto">
-            <h1 className="text-2xl font-semibold text-foreground mb-2">Sources</h1>
+            <h1 className="heading-title mb-2">Sources</h1>
             <p className="text-foreground-light">Upload and manage document sources for this project</p>
           </div>
         </div>
@@ -335,12 +335,12 @@ const SourcesListPage: NextPageWithLayout = () => {
 
         {/* Table section - centered with toolbar directly above */}
         <div ref={tableContainerRef} className="flex-1 overflow-auto" onScroll={handleScroll}>
-          <div className="max-w-5xl mx-auto px-6 py-6">
+          <div className="max-w-5xl mx-auto box-content px-6 py-6">
             {/* Toolbar - directly above table */}
-            <div className="flex items-center justify-between gap-4 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
               <div className="flex items-center gap-2">
                 {/* Search */}
-                <div className="relative w-64">
+                <div className="relative w-64 max-w-full min-w-0 shrink">
                   <Search
                     size={14}
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted"

@@ -60,6 +60,26 @@ untested; the pins are validated together.
 - **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
   through the gateway landed on a connection Studio was closing.
 
+**Project helper** · **[config]** **[image]**
+
+- **Changed: the helper that controls Docker has a secret of its own.** Studio used to
+  show it a token made from the JWT secret. That secret can be read by anyone who may run
+  SQL on the default database (the dashboard's SQL editor, the service key), and the
+  database can send web requests, so they could have stopped or deleted the stacks of
+  other projects or started an update. The helper now writes a random secret into a new
+  volume (`default_helper-secret`) that only Studio also mounts, and takes nothing else.
+  Take the new `docker-compose.yml` together with the image; `docker compose up -d`
+  creates the volume. A server that keeps an older compose file keeps the old token and
+  the helper says so in its log.
+
+**Studio** · **[image]**
+
+- **Changed: tables imported from a remote MySQL server belong to the service role only.**
+  Importing used to give `anon` and `authenticated` full rights on the imported tables,
+  which have no row security. New imports no longer do, and the next sync of an existing
+  connector takes those rights away. To offer such a table to app users, publish a view
+  or a function of your own with the checks you need.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,
@@ -76,6 +96,27 @@ untested; the pins are validated together.
   to them. The update also starts Realtime again, which writes its settings afresh from
   the server's own values. Take the new `volumes/api/kong.yml` and `docker-compose.yml`
   together and run `docker compose up -d`.
+- **Changed: the list of tables and functions takes the service key only.** The address
+  `/rest/v1/` itself (and `/projects/<ref>/rest/v1/`) answers with a description of every
+  table, column and function the caller's role can use. It now answers 403 to the anon
+  key and to signed-in users. Reading and writing tables (`/rest/v1/<table>`, `/rpc/...`)
+  is unchanged, and client libraries do not ask for this address. A tool that builds
+  types or documents from it must use the service key.
+- **Added: failed password sign-ins of app users are limited.** The gateway counts wrong
+  passwords at `/auth/v1/token?grant_type=password`, for the default project and for
+  projects with their own stack. After 10 failures from one address for one account in 15
+  minutes it answers 429 with `Retry-After`, without asking Auth; an account stops at 50
+  failures from all addresses, and an address at 200 for all accounts. A sign-in that
+  works clears the count for that address and account. `SOCKET_SIGNIN_MAX_FAILURES` in
+  `.env` changes the first number (the other two follow at 5 and 20 times), `0` turns the
+  limit off. Behind a proxy the gateway takes the address the proxy saw (the last entry of
+  `X-Forwarded-For`); behind a second proxy or a CDN every visitor shares that address, so
+  the limit per account is the one that still tells people apart. Counts live in the
+  gateway's memory and start at zero when it restarts.
+- **Changed: new passwords of app users need 8 characters** (`GOTRUE_PASSWORD_MIN_LENGTH`,
+  was 6). This applies when a user signs up or changes a password. Existing users keep
+  signing in with the password they have; Auth adds a `weak_password` note to the answer.
+  A value saved under Authentication in the dashboard, or set in `.env`, still wins.
 - **Changed: files from Storage cannot run scripts in a browser.** Every Storage answer
   now carries `Content-Security-Policy: script-src 'none'; form-action 'none';
   object-src 'none'; base-uri 'none'` and `X-Content-Type-Options: nosniff`, for the

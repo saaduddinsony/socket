@@ -1,0 +1,38 @@
+Socket
+Copyright 2026 The Socket Authors
+
+Socket is licensed under the Apache License, Version 2.0. The full text is in
+the LICENSE file at the root of this repository.
+
+Socket is a derivative work. It started from, and still contains, software
+developed by the projects below. Their copyright and licence notices are kept
+where they came with the code, and nothing here changes them.
+
+Powabase
+  Copyright (c) Powabase AI
+  https://github.com/powabase-ai/powabase
+  Licensed under the Apache License, Version 2.0.
+  Socket began as a copy of the Powabase self-hosted stack and its dashboard,
+  Powabase Studio, taken while they were published under the Apache License,
+  Version 2.0. Socket has changed them since: organizations and projects with
+  their own stacks, updates from the dashboard, backups, a new design, and more.
+  The AI service image that Socket runs (ghcr.io/powabase-ai/powabase-ai) is
+  Powabase's work and is used at a version published under the Apache License,
+  Version 2.0.
+
+Supabase
+  Copyright (c) Supabase, Inc.
+  https://github.com/supabase/supabase
+  Licensed under the Apache License, Version 2.0.
+  The dashboard in frontend/ descends from Supabase Studio, by way of Powabase
+  Studio. See frontend/apps/studio/NOTICE. Socket also runs unmodified
+  open-source services published by Supabase and its community, among them
+  Auth (GoTrue), Storage, Realtime, postgres-meta and the Supabase Postgres
+  image, each under its own licence.
+
+Socket also runs PostgreSQL, PostgREST, Kong, Redis and imgproxy as unmodified
+container images. Each belongs to its own authors and carries its own licence.
+
+Socket is an independent project. It is not affiliated with, sponsored by or
+endorsed by Supabase, Inc. or Powabase AI. "Supabase" and "Powabase" are names
+of their owners and are used here only to say where the code comes from.

@@ -14,9 +14,14 @@ import { withAuth } from '@/hooks/misc/withAuth'
 export const SettingsProductMenu = () => {
   const router = useRouter()
 
-  const page = router.pathname.includes('billing')
-    ? router.pathname.split('/')[5]
-    : router.pathname.split('/')[4]
+  // Infrastructure keeps its old address outside /settings, so its menu key
+  // is the third path segment, not the fourth.
+  const page =
+    router.pathname === '/project/[ref]/infrastructure'
+      ? 'infrastructure'
+      : router.pathname.includes('billing')
+        ? router.pathname.split('/')[5]
+        : router.pathname.split('/')[4]
 
   const menu = useGenerateSettingsMenu()
 

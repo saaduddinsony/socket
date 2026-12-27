@@ -22,7 +22,9 @@ export const DeleteProjectPanel = () => {
 
   // Self-hosted: the default project is the server's own database, which also holds the
   // list of organizations and projects. The server refuses to delete it, so do not offer it.
-  if (!IS_PLATFORM && project.ref === 'default') {
+  // `internal_ref` is the ID that never changes. The one in the address can be renamed.
+  const internalRef = (project as { internal_ref?: string }).internal_ref ?? project.ref
+  if (!IS_PLATFORM && internalRef === 'default') {
     return (
       <PageSection id="delete-project">
         <PageSectionMeta>

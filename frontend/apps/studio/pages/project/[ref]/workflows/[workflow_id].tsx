@@ -750,7 +750,7 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
 
 WorkflowEditorPage.getLayout = (page) => (
   <DefaultLayout>
-    <AILayout title="Workflow Editor">{page}</AILayout>
+    <AILayout title="Workflow Editor" hideMenu>{page}</AILayout>
   </DefaultLayout>
 )
 
