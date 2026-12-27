@@ -81,7 +81,7 @@ export const RestoreHereDialog = ({
             <li>
               {withoutFiles
                 ? 'Uploaded files are not part of this. They stay in the S3 bucket as they are now, and files that were deleted since do not come back.'
-                : 'Uploaded files that were deleted since come back. Files uploaded since stay on the server.'}
+                : 'Uploaded files and analytics tables that were deleted since come back. Files uploaded since stay on the server.'}
             </li>
             <li>
               The data as it is now is kept for {undoDays} days. Until then{' '}

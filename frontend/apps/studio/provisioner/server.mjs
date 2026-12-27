@@ -60,6 +60,7 @@ import {
   STORAGE_MOVE_STARTS,
   STORAGE_PREPARE_SQL,
 } from './spec.mjs'
+import { setAsideName, storageUpgrade } from './storage-upgrade.mjs'
 
 const PORT = Number(process.env.PROVISIONER_PORT || 3002)
 const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
@@ -89,6 +90,7 @@ const serviceJobs = new Map()
 /** Moving a project's own containers to the versions and settings of the installed release */
 /** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
 const updateJobs = new Map()
+const storageJobs = new Map()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -181,6 +183,9 @@ async function removeContainers(ref) {
       allow: [404],
     })
   }
+  await docker('DELETE', `/containers/${setAsideName(names.storage)}?force=true`, undefined, {
+    allow: [404],
+  })
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
   }
@@ -438,6 +443,76 @@ async function createProject(input) {
     for (const volume of [...createdVolumes, ...allServiceVolumes(ref)]) {
       await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404, 409] }).catch(() => {})
     }
+  }
+}
+
+/**
+ * Makes sure no replaced Storage container is left over. When the helper stopped in the
+ * middle of a replacement, the project gets back the container it had.
+ */
+async function tidyStorage(name) {
+  const aside = setAsideName(name)
+  if (!(await inspectContainer(aside))) return
+  const current = await inspectContainer(name)
+  if (current?.State?.Running && current.State.Health?.Status === 'healthy') {
+    await docker('DELETE', `/containers/${aside}?force=true`, undefined, { allow: [404] })
+    return
+  }
+  await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/${aside}/rename?name=${name}`)
+  await docker('POST', `/containers/${name}/start`, undefined, { allow: [304] })
+}
+
+async function planStorageUpgrade(ref) {
+  const { base, network } = await baseStack()
+  const existing = await inspectContainer(projectNames(ref).storage)
+  if (!existing) throw new HttpError(404, `Project ${ref} has no storage container`)
+  return { plan: storageUpgrade({ existing, base: base.storage, network }), existing }
+}
+
+/**
+ * Starts the Storage service of an older project the way a new project gets it. Its files,
+ * keys, settings and database stay. The container it had is only set aside until the new
+ * one answers, and it comes back if that never happens.
+ */
+async function upgradeStorage(ref, plan) {
+  const job = { state: 'running', step: 'Preparing the database' }
+  storageJobs.set(ref, job)
+  const { db, storage: name } = projectNames(ref)
+  try {
+    await prepareForStorage(db)
+    job.step = 'Starting Storage again'
+    try {
+      await docker('POST', `/containers/${name}/stop?t=20`, undefined, { allow: [304] })
+      await docker('POST', `/containers/${name}/rename?name=${setAsideName(name)}`)
+      await docker('POST', `/containers/create?name=${name}`, plan.body)
+      for (const network of plan.networks) {
+        await docker('POST', `/networks/${encodeURIComponent(network)}/connect`, {
+          Container: name,
+        })
+      }
+      await docker('POST', `/containers/${name}/start`)
+      await waitHealthy(name, 120)
+    } catch (error) {
+      if (await inspectContainer(setAsideName(name))) {
+        await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+        await docker('POST', `/containers/${setAsideName(name)}/rename?name=${name}`)
+      }
+      await docker('POST', `/containers/${name}/start`, undefined, { allow: [304] })
+      await waitHealthy(name, 120)
+      throw new Error(`${error.message}. The project runs with the Storage service it had.`)
+    }
+    await docker('DELETE', `/containers/${setAsideName(name)}?force=true`, undefined, {
+      allow: [404],
+    })
+    // The gateway looks up addresses every 10 seconds, and the new container may have another
+    job.step = 'Waiting for the gateway'
+    await sleep(11_000)
+    job.state = 'done'
+    job.step = 'Ready'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
   }
 }
 
@@ -1322,7 +1397,7 @@ async function route(request) {
   if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
     const body = await readBody(request)
     if (
-      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+      [jobs, serviceJobs, updateJobs, storageJobs].some((running) => running.get(ref)?.state === 'running')
     ) {
       throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
     }
@@ -1340,7 +1415,7 @@ async function route(request) {
   if (method === 'POST' && parts[2] === 'update' && parts.length === 3) {
     const body = await readBody(request)
     if (
-      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+      [jobs, serviceJobs, updateJobs, storageJobs].some((running) => running.get(ref)?.state === 'running')
     ) {
       throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
     }
@@ -1356,19 +1431,55 @@ async function route(request) {
     void updateStack({ ...body, ref })
     return [202, { ref, started: true, changes: plan.map(({ role, reason, from, to }) => ({ role, reason, from, to })) }]
   }
+  if (['stop', 'start'].includes(parts[2]) && storageJobs.get(ref)?.state === 'running') {
+    throw new HttpError(
+      409,
+      'The Storage service of this project is starting again. Try again in a minute.'
+    )
+  }
   if (method === 'GET' && parts.length === 3 && parts[2] === 'secrets')
     return [200, await projectSecrets(ref)]
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
     return [200, (await setRunning(ref, true), { ref, running: true })]
+  if (parts[2] === 'storage-upgrade' && parts.length === 3) {
+    const running = storageJobs.get(ref)?.state === 'running'
+    if (method === 'GET') {
+      const needed = running || (await planStorageUpgrade(ref)).plan !== null
+      return [200, { ref, needed, job: storageJobs.get(ref) ?? null }]
+    }
+    if (method === 'POST') {
+      const busy =
+        running ||
+        jobs.get(ref)?.state === 'running' ||
+        (await inspectContainer(backupJobName(PREFIX, ref)))?.State?.Running
+      if (busy) {
+        throw new HttpError(409, 'Another job of this project is running. Try again when it is done.')
+      }
+      await tidyStorage(projectNames(ref).storage)
+      const { plan, existing } = await planStorageUpgrade(ref)
+      if (!plan) return [200, { ref, needed: false, job: null }]
+      if (!existing.State.Running) {
+        throw new HttpError(409, 'This project is paused. Resume it first.')
+      }
+      void upgradeStorage(ref, plan)
+      return [202, { ref, needed: true, job: storageJobs.get(ref) ?? null }]
+    }
+  }
   if (method === 'DELETE' && parts.length === 2) {
     if (jobs.get(ref)?.state === 'running')
       throw new HttpError(409, `Project ${ref} is still being created`)
+    if (storageJobs.get(ref)?.state === 'running')
+      throw new HttpError(
+        409,
+        'The Storage service of this project is starting again. Try again in a minute.'
+      )
     await removeProject(ref, url.searchParams.get('data') === 'delete')
     jobs.delete(ref)
     serviceJobs.delete(ref)
     updateJobs.delete(ref)
+    storageJobs.delete(ref)
     return [200, { ref, removed: true }]
   }
   throw new HttpError(404, 'Not found')
@@ -1448,5 +1559,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   startProvisioner()
   startLogCollector()
   console.log(`Socket project helper listening on ${PORT}`)
+  existingProjectRefs()
+    .then((refs) => Promise.all(refs.map((ref) => tidyStorage(projectNames(ref).storage))))
+    .catch((error) => console.log(`Storage containers were not checked: ${error.message}`))
   refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }

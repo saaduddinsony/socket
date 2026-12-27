@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream'
 
 import { startPgTool, toSchemaPattern } from '../pg-tools'
 import { currentStack } from '../project-stack'
-import { executeQuery } from '../query'
+import { executeProjectSql } from '../project-role'
 import {
   isReservedSchema,
   neutralType,
@@ -28,7 +28,7 @@ export const SEED_ROWS_PER_TABLE = 5000
 export const SEED_BYTES_TOTAL = 4 * 1024 * 1024
 
 async function rows<T>(query: string, parameters?: unknown[]): Promise<T[]> {
-  const { data, error } = await executeQuery<T>({ query, parameters, readOnly: true })
+  const { data, error } = await executeProjectSql<T>({ query, parameters, readOnly: true })
   if (error) throw error
   return data ?? []
 }
