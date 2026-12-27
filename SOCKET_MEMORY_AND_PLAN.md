@@ -43,7 +43,7 @@
 - **Native AI, RAG & Visual Workflows**:
   - Integrated Sources, RAG Knowledge Bases (`pgvector`, hybrid dense + sparse vectors, GraphIndex), Autonomous AI Agents, Orchestrations, and Runs.
   - StackAI/Opal-inspired infinite canvas **Workflows** (draggable Bencho expandable action cards, multiple Webhook/Response nodes, `Cmd+K` pill search).
-  - **Project Copilot** (draggable physics avatar ball with surface collisions, Gemini-inspired speech-to-text chat tray, page-aware tutorial engine).
+  - **Project Copilot** (draggable physics avatar ball with surface collisions, Gemini-inspired speech-to-text chat tray, page-aware tutorial engine). Since 0.28.0 it answers with the project's own model, looks things up with the role of the person who asks, and runs a change only on a press: `lib/api/self-hosted/copilot/`, `docs/project-copilot.md`.
 - **Full 10-Page Self-Hosted Observability Suite** (unlocked where Supabase hides Product reports, API Gateway, Database Connections, and Custom Reports in self-hosted mode):
   - Overview (`index.tsx`)
   - Database (`database.tsx` — CPU, memory, database connections, disk speed, database size and disk space, measured once a minute, with hover values and a period picker from 60 minutes to 7 days)
@@ -107,7 +107,7 @@
 7. `personal_access_tokens`
 8. `copilot_sessions`
 9. `copilot_messages`
-10. `copilot_settings`
+10. `copilot_settings`, `copilot_changes`
 11. `branches`
 12. `remote_storage_gateways`
 13. `remote_mysql_servers`

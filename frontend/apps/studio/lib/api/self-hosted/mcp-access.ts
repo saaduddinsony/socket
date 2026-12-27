@@ -6,6 +6,7 @@
 import { bearerToken, grantAllows, verifyAccessToken } from './access-tokens'
 import { hasValidDashboardCredentials, safeEqual } from './dashboard-auth'
 import { callerAddresses, guardedLogin } from './login-guard'
+import type { Caller } from './management/login-role'
 import {
   getProjectStack,
   getSocketProjectByRef,
@@ -17,7 +18,7 @@ import { ACCESS_TOKEN_SHAPE } from './oauth/store'
 import { firstKeyRole, hasOwnStack, type ProjectStack } from './project-stack'
 
 export type McpAccess =
-  | { ok: true; ref: string; stack: ProjectStack; readOnly: boolean }
+  | { ok: true; ref: string; stack: ProjectStack; readOnly: boolean; caller: Caller }
   | { ok: false; status: 401 | 403 | 404 | 503; message: string }
 
 const NO_KEY =
@@ -114,6 +115,7 @@ export async function resolveMcpAccess({
       ref,
       stack,
       readOnly: !(readOnly === false && connection.mayWrite),
+      caller: { app: connection.connectionId },
     }
 
   const wantsWrite = readOnly === false
@@ -126,5 +128,11 @@ export async function resolveMcpAccess({
     }
   }
 
-  return { ok: true, ref, stack, readOnly: !wantsWrite }
+  return {
+    ok: true,
+    ref,
+    stack,
+    readOnly: !wantsWrite,
+    caller: grant ? { token: grant.id } : 'key',
+  }
 }

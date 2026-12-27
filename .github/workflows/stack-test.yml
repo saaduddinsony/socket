@@ -142,6 +142,13 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/ai.sh
 
+      # The same stand-in. What a change does to the database is real.
+      - name: Ask Project Copilot, and press Run on what it proposes
+        if: ${{ !cancelled() }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/copilot.sh
+
       - name: Let an agent run programs, and send programs that try to get out
         if: ${{ !cancelled() }}
         env:

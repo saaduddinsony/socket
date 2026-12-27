@@ -166,6 +166,15 @@ code=$(curl -sS -o "$work/types" -w '%{http_code}' -H "Authorization: Bearer $to
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   -d '{"query":"create table public.stack_check_refused (id int)"}' "$base/v1/projects/$cli_ref/database/query")
 [ "$code" = 400 ] || fail "a read-only token's write answered $code, expected 400"
+read_sql() {
+  curl -sS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d "{\"query\":\"$1\"}" "$base/v1/projects/$cli_ref/database/query"
+}
+login=$(read_sql 'select 1; select session_user as name' | json 'd[0]["name"]')
+[[ "$login" == cli_login_* ]] || fail "a read-only token ran its SQL as $login"
+read_sql 'begin read write; create extension if not exists tcn; commit' >/dev/null
+code=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select count(*) from pg_extension where extname = 'tcn'")
+[ "$code" = 0 ] || fail "a read-only token added an extension"
 mcp() {
   curl -sS -o "$work/mcp" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -179,6 +188,8 @@ answer=$(studio DELETE "/api/platform/profile/access-tokens/$token_id")
 [ "$(status_of "$answer")" = 200 ] || fail "deleting the token answered $(status_of "$answer")"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects")
 [ "$code" = 401 ] || fail "a deleted token still answered $code"
+code=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select count(*) from pg_roles where rolname = '$login'")
+[ "$code" = 0 ] || fail "the database login of a deleted token is still there"
 echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
 
 step "Logs: what the services wrote can be read in the dashboard, without keys in it"

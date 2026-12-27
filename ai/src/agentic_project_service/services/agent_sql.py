@@ -758,7 +758,6 @@ def _drop_role(conn: Connection, role: str) -> None:
     if conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).first():
         # Taking a login's rights away needs the rights of that login. The service made it, and
         # is no superuser, so it has to give itself those first. The grant goes with the role.
-        # By name: Supabase's Postgres does not take CURRENT_USER here.
         me = conn.execute(text("SELECT current_user")).scalar_one()
         _ddl(conn, f"GRANT {_ident(role)} TO {_ident(me)}")
         _ddl(conn, f"DROP OWNED BY {_ident(role)}")

@@ -10,6 +10,14 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.5
+
+Changed:
+
+- The operator's `FIRECRAWL_API_KEY` is sent only to Firecrawl's own address. A project that points
+  `FIRECRAWL_API_BASE` at another Firecrawl gives that one its own key in `FIRECRAWL_API_KEY_SELF`
+  under Project Settings; the operator's key is never sent there. `services/firecrawl.py`.
+
 ## 0.15.0-socket.4
 
 New:
@@ -20,6 +28,11 @@ New:
   pictures for a model, a reranker's own address and a changed `FIRECRAWL_API_BASE`. Only `http`
   and `https`, only public addresses, with a limit on size and time.
 - `SOCKET_AGENT_PRIVATE_ADDRESSES=on` adds the operator's private network.
+- `GET /api/copilot/assistant/models` and `POST /api/copilot/assistant/step`, for Project
+  Copilot in Socket's dashboard: one call of a model with the project's own provider key, as
+  server-sent events. The dashboard keeps the conversation and runs the tools, because only it
+  knows who asks and what that person may do. Service role only. An error names its kind and
+  never repeats the provider's text, which can hold a key.
 
 ## 0.15.0-socket.3
 

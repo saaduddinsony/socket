@@ -245,6 +245,9 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/functions/[ref]/secrets', 'D', 'D'],
 
   // --- AI: sources, knowledge bases, agents, workflows, and the Copilot, which runs SQL ----
+  // Which model Project Copilot uses, and whether rows may go to the provider of that model
+  ['project', '/api/platform/project-api/[ref]/project-copilot/settings', 'D', 'A'],
+  ['project', '/api/platform/project-api/[ref]/project-copilot/columns', 'D', 'A'],
   ['project', '/api/platform/project-api/[ref]/[...]', 'D', 'D'],
 
   // --- The older addresses --------------------------------------------------------------

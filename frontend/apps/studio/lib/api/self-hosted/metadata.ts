@@ -322,6 +322,30 @@ export async function ensureMetadataSchema(): Promise<void> {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    -- Whose chat it is, what Project Copilot proposed, and whether it may read rows, or could
+    -- when it wrote an answer
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS saw_rows BOOLEAN;
+    ALTER TABLE _socket_metadata.copilot_sessions ADD COLUMN IF NOT EXISTS member TEXT;
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS read_rows BOOLEAN NOT NULL DEFAULT FALSE;
+    -- Columns that an administrator keeps from it, and how often one was added
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_columns JSONB NOT NULL DEFAULT '[]';
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS kept_version INTEGER;
+    CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_changes (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES _socket_metadata.copilot_sessions(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      project_ref TEXT NOT NULL,
+      member TEXT NOT NULL,
+      sealed TEXT NOT NULL,
+      removes BOOLEAN NOT NULL DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'waiting',
+      sealed_result TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decided_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS copilot_changes_session_idx ON _socket_metadata.copilot_changes (session_id);
+
     INSERT INTO _socket_metadata.copilot_settings (project_ref, warn_on_delete)
     VALUES ('default', TRUE)
     ON CONFLICT (project_ref) DO NOTHING;
@@ -1838,11 +1862,13 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   // Loaded here, because those files need this one
   const { deleteFunctionsOf } = await import('./functions/store')
   const { deleteSavedContentOf } = await import('./saved-content')
+  const { deleteCopilotOf } = await import('./copilot/store')
   const forget = {
     functions: () => deleteFunctionsOf(ref),
     settings: () => deleteProjectSettingsOf(ref),
     'signing keys': async () => dropSigning(ref),
     reports: () => deleteSavedContentOf(ref),
+    'chats with Copilot': () => deleteCopilotOf(ref),
     'MySQL connections': async () => {
       const { error } = await executeQuery({
         query: `DELETE FROM _socket_metadata.remote_mysql_servers WHERE project_ref = $1`,
@@ -2627,129 +2653,6 @@ export async function updateSocketUserProfile(updates: {
  */
 export async function getSocketAuditLogs(): Promise<any[]> {
   return []
-}
-
-export async function getOrCreateCopilotSession(
-  ref: string = 'default'
-): Promise<{ id: string; created_at: string }> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{ id: string; created_at: string }>({
-    query: `SELECT id, created_at FROM _socket_metadata.copilot_sessions WHERE project_ref = $1 ORDER BY updated_at DESC LIMIT 1`,
-    parameters: [ref],
-  })
-
-  if (data && data.length > 0) {
-    return data[0]
-  }
-
-  const newId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
-  await executeQuery({
-    query: `INSERT INTO _socket_metadata.copilot_sessions (id, project_ref) VALUES ($1, $2)`,
-    parameters: [newId, ref],
-  })
-
-  return { id: newId, created_at: new Date().toISOString() }
-}
-
-/** A chat belongs to a project. Everything below asks for both. */
-export async function deleteCopilotSession(ref: string, sessionId: string): Promise<boolean> {
-  await ensureMetadataSchema()
-  await executeQuery({
-    query: `DELETE FROM _socket_metadata.copilot_sessions WHERE id = $1 AND project_ref = $2`,
-    parameters: [sessionId, ref],
-  })
-  return true
-}
-
-export async function getCopilotMessages(ref: string, sessionId: string): Promise<any[]> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{
-    id: string
-    role: string
-    content: string
-    guide_event: any
-    created_at: string
-  }>({
-    query: `
-      SELECT m.id, m.role, m.content, m.guide_event, m.created_at
-      FROM _socket_metadata.copilot_messages m
-      JOIN _socket_metadata.copilot_sessions s ON s.id = m.session_id AND s.project_ref = $2
-      WHERE m.session_id = $1 ORDER BY m.created_at ASC`,
-    parameters: [sessionId, ref],
-  })
-  return data ?? []
-}
-
-/** @returns false when the project has no such chat */
-export async function saveCopilotMessage(
-  ref: string,
-  sessionId: string,
-  message: { id: string; role: string; content: string; guide_event?: any }
-): Promise<boolean> {
-  await ensureMetadataSchema()
-  const { data, error } = await executeQuery<{ id: string }>({
-    query: `
-      WITH chat AS (
-        UPDATE _socket_metadata.copilot_sessions SET updated_at = NOW()
-        WHERE id = $2 AND project_ref = $6 RETURNING id
-      )
-      INSERT INTO _socket_metadata.copilot_messages AS m (id, session_id, role, content, guide_event)
-      SELECT $1, chat.id, $3, $4, $5 FROM chat
-      ON CONFLICT (id) DO UPDATE SET content = $4 WHERE m.session_id = $2
-      RETURNING id
-    `,
-    parameters: [
-      message.id,
-      sessionId,
-      message.role,
-      message.content,
-      JSON.stringify(message.guide_event ?? null),
-      ref,
-    ],
-  })
-  if (error) throw error
-  return !!data?.length
-}
-
-export async function getCopilotSettings(
-  ref: string = 'default'
-): Promise<{ warn_on_delete: boolean; model: string }> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{
-    warn_on_delete: boolean
-    model: string
-  }>({
-    query: `SELECT warn_on_delete, model FROM _socket_metadata.copilot_settings WHERE project_ref = $1 LIMIT 1`,
-    parameters: [ref],
-  })
-
-  if (data && data.length > 0) {
-    return {
-      warn_on_delete: data[0].warn_on_delete ?? true,
-      model: data[0].model ?? 'auto',
-    }
-  }
-
-  return { warn_on_delete: true, model: 'auto' }
-}
-
-export async function updateCopilotSettings(
-  ref: string = 'default',
-  settings: { warn_on_delete?: boolean; model?: string }
-): Promise<boolean> {
-  await ensureMetadataSchema()
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.copilot_settings (project_ref, warn_on_delete, model, updated_at)
-      VALUES ($1, coalesce($2, true), coalesce($3, 'auto'), NOW())
-      ON CONFLICT (project_ref) DO UPDATE
-      SET warn_on_delete = coalesce($2, _socket_metadata.copilot_settings.warn_on_delete),
-          model = coalesce($3, _socket_metadata.copilot_settings.model),
-          updated_at = NOW()
-    `,
-    parameters: [ref, settings.warn_on_delete ?? null, settings.model ?? null],
-  })
-  return true
 }
 
 export interface SocketBranch {

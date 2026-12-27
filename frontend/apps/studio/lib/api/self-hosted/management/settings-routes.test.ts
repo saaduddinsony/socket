@@ -36,6 +36,7 @@ vi.mock('../migrations', () => ({
 }))
 vi.mock('../util', () => ({ pgMetaHeaders: () => ({}) }))
 vi.mock('./login-role', () => ({ createLoginRole: vi.fn() }))
+vi.mock('../read-only-sql', () => ({ executeReadOnlySql: vi.fn() }))
 vi.mock('../project-settings', async (original) => ({
   ...(await original<typeof import('../project-settings')>()),
   ensureProjectSettingsTable: vi.fn(),
@@ -443,7 +444,8 @@ describe('Auth and storage', () => {
     expect(mocks.settings.has('default/storage')).toBe(false)
     // Image resizing is a service of its own there
     expect(
-      (await call('PATCH', address, { features: { imageTransformation: { enabled: true } } })).status
+      (await call('PATCH', address, { features: { imageTransformation: { enabled: true } } }))
+        .status
     ).toBe(409)
     expect(
       (

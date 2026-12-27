@@ -20,6 +20,7 @@ from psycopg.types.json import Json, Jsonb
 from sqlalchemy.exc import DBAPIError
 
 from ..services import agent_sql, code_runner, outbound
+from ..services.firecrawl import FirecrawlNotConfigured, firecrawl_target
 from ..services.agent_sql import AgentSqlRejected
 from ..services.external_api import parse_retry_after
 from ..services.llm_call import with_llm_key
@@ -1318,9 +1319,10 @@ def web_scrape_handler(arguments, context):
         }
         return json.dumps(result, default=str)[:max_chars]
 
-    api_key = os.environ.get("FIRECRAWL_API_KEY", "")
-    if not api_key:
-        logger.error("FIRECRAWL_API_KEY missing from pod env — platform misconfiguration")
+    try:
+        firecrawl_base, api_key = firecrawl_target()
+    except FirecrawlNotConfigured as e:
+        logger.error("Firecrawl not configured: %s", e)
         return json.dumps(
             {
                 "error": "Web scraping is currently unavailable. Please try again later.",
@@ -1338,7 +1340,6 @@ def web_scrape_handler(arguments, context):
         )
 
     max_chars = get_setting("WEB_SCRAPE_MAX_CHARS") or 200000
-    firecrawl_base = get_setting("FIRECRAWL_API_BASE").rstrip("/")
 
     # Build Firecrawl request payload
     payload = {"url": url, "formats": formats, "onlyMainContent": only_main_content}
