@@ -219,3 +219,27 @@ describe('one host the server owner named may be private', () => {
     ).rejects.toThrow(UnsafeAddressError)
   })
 })
+
+describe('posting a form to a public address', () => {
+  it('POSTs and returns the JSON answer', async () => {
+    const { transport, calls } = fakeTransport({ body: '{"access_token":"x"}' })
+    const out = await (await import('./safe-fetch')).fetchPublicJsonPost(
+      'https://id.example.com/token',
+      { grant_type: 'authorization_code', code: 'abc' },
+      { resolver, transport, headers: { authorization: 'Basic zzz' } }
+    )
+    expect(out).toEqual({ access_token: 'x' })
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].headers['content-type']).toBe('application/x-www-form-urlencoded')
+    expect(calls[0].headers.authorization).toBe('Basic zzz')
+    expect(calls[0].servername).toBe('id.example.com')
+  })
+
+  it('applies the same guard: a private address is refused', async () => {
+    const privateResolver = async () => [{ address: '10.0.0.5', family: 4 }]
+    const post = (await import('./safe-fetch')).fetchPublicJsonPost
+    await expect(
+      post('https://id.example.com/token', { a: 'b' }, { resolver: privateResolver })
+    ).rejects.toThrow(UnsafeAddressError)
+  })
+})
