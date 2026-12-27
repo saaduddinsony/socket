@@ -362,11 +362,11 @@ async function copyDatabase({
   const groundwork = buildPlan({ base: only(fresh), source: only(wanted), target: only(fresh) })
   if (groundwork.sql) await runWithProjectStack(branchStack, () => runSqlScript(groundwork.sql))
 
-  const pipeInto = async (args: string[]) => {
+  const pipeInto = async (args: string[], asOwner = false) => {
     const dump = runWithProjectStack(parentStack, () => startPgTool('pg_dump', args))
     dump.process.stdin?.end()
     await runWithProjectStack(branchStack, () =>
-      restoreSql(dump.process.stdout as Readable, dump.done)
+      restoreSql(dump.process.stdout as Readable, dump.done, { asOwner })
     )
   }
 
@@ -383,12 +383,16 @@ async function copyDatabase({
 
   const schemas = userSchemas(wanted)
   if (schemas.length === 0) return
-  await pipeInto([
-    ...(withData ? [] : ['--schema-only']),
-    ...schemas.map((schema) => `--schema=${toSchemaPattern(schema)}`),
-    '--no-publications',
-    '--no-subscriptions',
-  ])
+  // As the owner of the project: a table's checks and columns can call functions a person wrote
+  await pipeInto(
+    [
+      ...(withData ? [] : ['--schema-only']),
+      ...schemas.map((schema) => `--schema=${toSchemaPattern(schema)}`),
+      '--no-publications',
+      '--no-subscriptions',
+    ],
+    true
+  )
 }
 
 async function copyAuthSettings(parentRef: string, branchRef: string) {

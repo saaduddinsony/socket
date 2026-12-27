@@ -172,7 +172,7 @@ export async function restoreSql(
   // psql commits when its input ends, so its input may only end after the source
   // succeeded. A source that dies half way must not leave half the data behind.
   const feed = (async () => {
-    await pipeline(source, new SqlRestoreFilter(), stdin, { end: false })
+    await pipeline(source, new SqlRestoreFilter(asOwner), stdin, { end: false })
     await sourceDone.catch((error) => {
       sourceError = error
       throw error
