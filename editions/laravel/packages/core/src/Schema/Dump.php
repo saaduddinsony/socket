@@ -1,0 +1,226 @@
+<?php
+
+namespace Socket\Core\Schema;
+
+use Socket\Core\Db\Db;
+
+/** Writes what a project holds as Postgres SQL, so that it can move to any other Socket install. */
+final class Dump
+{
+    public function __construct(private Catalog $catalog) {}
+
+    public static function name(string $schema, string $name): string
+    {
+        return self::id($schema).'.'.self::id($name);
+    }
+
+    public static function id(string $name): string
+    {
+        return preg_match('/^[a-z_][a-z0-9_]*$/', $name) && ! in_array($name, ['user', 'order', 'table', 'group', 'select', 'default', 'all', 'end', 'desc', 'asc', 'check', 'column', 'constraint', 'limit', 'offset', 'primary', 'references', 'to', 'when', 'where', 'unique', 'grant', 'from', 'for', 'do', 'in', 'is', 'as', 'on', 'or', 'and', 'not', 'null', 'true', 'false', 'both', 'case', 'cast', 'create', 'distinct', 'else', 'except', 'foreign', 'having', 'into', 'leading', 'only', 'placing', 'returning', 'some', 'then', 'trailing', 'union', 'using', 'variadic', 'window', 'with', 'array', 'analyse', 'analyze', 'any', 'collate', 'current_date', 'current_role', 'current_time', 'current_timestamp', 'current_user', 'deferrable', 'fetch', 'initially', 'intersect', 'lateral', 'localtime', 'localtimestamp', 'session_user', 'symmetric', 'asymmetric'], true)
+            ? $name : Db::quote($name);
+    }
+
+    public static function text(string $value): string
+    {
+        return "'".str_replace("'", "''", $value)."'";
+    }
+
+    /** @param list<string> $names */
+    private static function list(array $names): string
+    {
+        return implode(', ', array_map(self::id(...), $names));
+    }
+
+    private function type(string $type): string
+    {
+        $list = str_ends_with($type, '[]');
+        $element = $list ? substr($type, 0, -2) : $type;
+        if ($this->catalog->enumOf($element) !== null) {
+            [$schema, $name] = str_contains($element, '.') ? explode('.', $element, 2) : ['public', $element];
+
+            return self::name($schema, $name).($list ? '[]' : '');
+        }
+
+        return $type;
+    }
+
+    public function column(array $column): string
+    {
+        $sql = self::id($column['name']).' '.$this->type($column['type']);
+        if ($column['generated'] !== null) {
+            return $sql." generated always as ({$column['generated']}) stored";
+        }
+        if ($column['identity'] !== null) {
+            $sql .= " generated {$column['identity']} as identity";
+        } elseif ($column['default'] !== null) {
+            $sql .= " default {$column['default']}";
+        }
+
+        return $sql.($column['nullable'] ? '' : ' not null');
+    }
+
+    public function table(array $table): string
+    {
+        if ($table['kind'] === 'view') {
+            return 'create '.(empty($table['materialized']) ? '' : 'materialized ').'view '.self::name($table['schema'], $table['name']).' as '.rtrim($table['sql'], "; \n").';';
+        }
+        $lines = array_map(fn ($column) => '  '.$this->column($column), array_values($table['columns']));
+        if ($table['pk'] !== []) {
+            $lines[] = '  constraint '.self::id("{$table['name']}_pkey").' primary key ('.self::list($table['pk']).')';
+        }
+        foreach ($table['unique'] as $unique) {
+            $lines[] = '  constraint '.self::id($unique['name']).' unique ('.self::list($unique['columns']).')';
+        }
+        foreach ($table['checks'] as $check) {
+            $lines[] = '  constraint '.self::id($check['name']).' '.self::check($check);
+        }
+
+        return 'create table '.self::name($table['schema'], $table['name'])." (\n".implode(",\n", $lines)."\n);";
+    }
+
+    public static function check(array $check): string
+    {
+        return "CHECK ({$check['expr']})";
+    }
+
+    public static function foreign(array $foreign): string
+    {
+        return 'foreign key ('.self::list($foreign['columns']).') references '.self::name(...$foreign['ref']).' ('.self::list($foreign['refcols']).')'
+            .($foreign['update'] === 'no action' ? '' : " on update {$foreign['update']}").($foreign['delete'] === 'no action' ? '' : " on delete {$foreign['delete']}");
+    }
+
+    public static function index(array $table, array $index): string
+    {
+        $columns = array_map(fn ($column) => ($column['name'] !== null ? self::id($column['name']) : "({$column['expr']})").(empty($column['class']) ? '' : " {$column['class']}").($column['desc'] ? ' desc' : ''), $index['columns']);
+
+        return 'create '.($index['unique'] ? 'unique ' : '').'index '.self::id($index['name']).' on '.self::name($table['schema'], $table['name'])." using {$index['method']} (".implode(', ', $columns).')'
+            .(empty($index['include']) ? '' : ' include ('.self::list($index['include']).')').($index['where'] === null ? '' : " where ({$index['where']})");
+    }
+
+    public static function policy(array $table, array $policy): string
+    {
+        return 'create policy '.self::id($policy['name']).' on '.self::name($table['schema'], $table['name'])."\n  as ".($policy['permissive'] ? 'permissive' : 'restrictive')." for {$policy['action']} to "
+            .($policy['roles'] === [] ? 'public' : self::list($policy['roles']))
+            .($policy['using'] === null ? '' : "\n  using ({$policy['using']})").($policy['check'] === null ? '' : "\n  with check ({$policy['check']})").';';
+    }
+
+    public static function arguments(array $function, bool $defaults = false): string
+    {
+        return implode(', ', array_map(fn ($arg) => ($arg['mode'] === 'in' ? '' : "{$arg['mode']} ").($arg['name'] === null ? '' : self::id($arg['name']).' ').$arg['type'].($defaults && $arg['default'] !== null ? " default {$arg['default']}" : ''), $function['args']));
+    }
+
+    /** @param list<string> $schemas */
+    public function sql(array $schemas): string
+    {
+        $sql = [];
+        foreach ($schemas as $schema) {
+            $sql[] = 'create schema if not exists '.self::id($schema).';';
+            $sql[] = 'grant usage on schema '.self::id($schema).' to anon, authenticated, service_role;';
+        }
+        $in = fn (string $key) => in_array(explode('.', $key, 2)[0], $schemas, true);
+        foreach ($this->sorted($this->catalog->enums) as $key => $values) {
+            if ($in($key)) {
+                $sql[] = 'create type '.self::name(...explode('.', $key, 2)).' as enum ('.implode(', ', array_map(self::text(...), $values)).');';
+            }
+        }
+        foreach ($this->sorted($this->catalog->sequences) as $key => $start) {
+            if ($in($key)) {
+                $sql[] = 'create sequence '.self::name(...explode('.', $key, 2))." start with {$start};";
+            }
+        }
+        $functions = [];
+        foreach ($this->sorted($this->catalog->functions) as $key => $overloads) {
+            foreach ($in($key) ? $overloads : [] as $function) {
+                $text = rtrim($function['sql'], "; \n").';';
+                if (! in_array('public', $function['grants'], true)) {
+                    $name = self::name($function['schema'], $function['name']).'('.implode(', ', array_map(fn ($arg) => $arg['type'], array_filter($function['args'], fn ($arg) => $arg['mode'] !== 'out'))).')';
+                    $text .= "\nrevoke execute on function {$name} from public, anon, authenticated;";
+                    $roles = array_intersect(['anon', 'authenticated'], $function['grants']);
+                    $text .= $roles === [] ? '' : "\ngrant execute on function {$name} to ".implode(', ', $roles).';';
+                }
+                $functions[] = $text;
+            }
+        }
+        $tables = array_filter($this->sorted($this->catalog->tables), fn ($table) => in_array($table['schema'], $schemas, true) && $table['kind'] === 'table');
+        // The body of a function may name a table that comes later
+        if ($functions !== []) {
+            $sql[] = 'set check_function_bodies = off;';
+        }
+        $after = array_filter($functions, fn ($text) => preg_match('/returns\s+(setof\s+)?(?:"?\w+"?\.)?"?('.implode('|', array_map(fn ($table) => preg_quote($table['name'], '/'), $tables) ?: ['\0']).')"?\b/i', $text));
+        array_push($sql, ...array_diff($functions, $after));
+        foreach ($tables as $table) {
+            $sql[] = $this->table($table);
+        }
+        array_push($sql, ...$after);
+        foreach ($tables as $table) {
+            foreach ($table['indexes'] as $index) {
+                $sql[] = self::index($table, $index).';';
+            }
+        }
+        foreach ($tables as $table) {
+            foreach ($table['fks'] as $foreign) {
+                $sql[] = 'alter table '.self::name($table['schema'], $table['name']).' add constraint '.self::id($foreign['name']).' '.self::foreign($foreign).';';
+            }
+        }
+        // Views may stand on each other, so they come in the order they were made
+        foreach ($this->catalog->tables as $table) {
+            if ($table['kind'] === 'view' && in_array($table['schema'], $schemas, true)) {
+                $sql[] = $this->table($table);
+            }
+        }
+        foreach ($this->sorted($this->catalog->tables) as $key => $table) {
+            if (! in_array($table['schema'], $schemas, true)) {
+                continue;
+            }
+            $name = self::name($table['schema'], $table['name']);
+            if ($table['kind'] === 'table') {
+                // Here a table is always closed until a policy opens it
+                $sql[] = "alter table {$name} enable row level security;";
+            }
+            $sql[] = "revoke all on {$name} from anon, authenticated;";
+            $sql[] = "grant all on {$name} to service_role;";
+            foreach ($this->catalog->grants[$key] ?? [] as $role => $rights) {
+                if ($rights !== []) {
+                    $sql[] = 'grant '.implode(', ', $rights)." on {$name} to {$role};";
+                }
+            }
+            if ($table['comment'] !== null) {
+                $sql[] = "comment on {$table['kind']} {$name} is ".self::text($table['comment']).';';
+            }
+            foreach ($table['columns'] as $column) {
+                if (($column['comment'] ?? null) !== null) {
+                    $sql[] = "comment on column {$name}.".self::id($column['name']).' is '.self::text($column['comment']).';';
+                }
+            }
+        }
+        foreach ($this->sorted($this->catalog->policies) as $key => $policies) {
+            foreach ($in($key) ? $this->byName($policies) : [] as $policy) {
+                $sql[] = self::policy($this->catalog->tables[$key], $policy);
+            }
+        }
+        foreach ($this->sorted($this->catalog->triggers) as $key => $triggers) {
+            foreach ($this->byName($triggers) as $trigger) {
+                if ($in($key) || $in($trigger['function'][0] ?? 'public')) {
+                    $sql[] = rtrim($trigger['sql'], "; \n").';';
+                }
+            }
+        }
+
+        return implode("\n\n", $sql)."\n";
+    }
+
+    /** @return list<array> */
+    public function byName(array $items): array
+    {
+        usort($items, fn ($a, $b) => strcmp($a['name'], $b['name']));
+
+        return $items;
+    }
+
+    public function sorted(array $items): array
+    {
+        ksort($items, SORT_STRING);
+
+        return $items;
+    }
+}

@@ -230,6 +230,20 @@ final class Values
         return self::readArray($text, $position);
     }
 
+    /** A list as Postgres writes it: {a,"b c",NULL} */
+    public static function arrayText(array $items): string
+    {
+        return '{'.implode(',', array_map(function (mixed $item): string {
+            return match (true) {
+                $item === null => 'NULL',
+                is_bool($item) => $item ? 't' : 'f',
+                is_int($item) => (string) $item,
+                is_array($item) => self::arrayText($item),
+                default => '"'.addcslashes(is_string($item) ? $item : Json::encode($item), '"\\').'"',
+            };
+        }, $items)).'}';
+    }
+
     private static function readArray(string $text, int &$i): ?array
     {
         $items = [];

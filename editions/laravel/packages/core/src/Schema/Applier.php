@@ -47,6 +47,9 @@ final class Applier
 
     private string $journal;
 
+    /** @var list<array> what each query of the script gave */
+    private array $results = [];
+
     public function __construct(private Project $project)
     {
         $this->db = $project->db;
@@ -66,6 +69,14 @@ final class Applier
         return $this->nodes($nodes, $dry, $system);
     }
 
+    /** @return array{results:list<array>,notes:list<string>} rows as the database holds them, with their types */
+    public function script(string $sql, bool $dry = false): array
+    {
+        $done = $this->sql($sql, $dry);
+
+        return ['results' => $this->results] + $done;
+    }
+
     /** @param list<array|\Closure(self):void> $steps */
     public function nodes(array $steps, bool $dry = false, bool $system = false): array
     {
@@ -82,7 +93,7 @@ final class Applier
             $this->project->useCatalog($this->catalog);
             $this->dry = $dry;
             $this->system = $system;
-            $this->made = $this->saved = [];
+            $this->made = $this->saved = $this->results = [];
             $stored = count($this->catalog->stored);
             $changesRows = $changesTables = false;
             foreach ($steps as $step) {
@@ -288,7 +299,7 @@ final class Applier
 
             return;
         }
-        (new Script($this->owner()))->run($node);
+        $this->results[] = (new Script($this->owner()))->run($node);
     }
 
     private function compileOnly(array $query): void

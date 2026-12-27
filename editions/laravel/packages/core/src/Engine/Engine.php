@@ -1,0 +1,53 @@
+<?php
+
+namespace Socket\Core\Engine;
+
+use Socket\Core\Caller;
+
+/**
+ * The database a project lives in. The APIs write their queries in Postgres SQL and hand them
+ * over here. Postgres runs them as they are. On MySQL they are translated, with the access rules
+ * of the caller built in.
+ */
+interface Engine
+{
+    /** Runs a query and gives each value as JSON text. @param list<string> $names the columns, in order @return list<array<string,string>> */
+    public function cells(Caller $caller, string $sql, array $names): array;
+
+    /** Runs one statement and gives plain PHP values. @return array{rows:list<array<string,mixed>>,cols:array<string,string>,count:int} */
+    public function run(Caller $caller, string $sql): array;
+
+    /**
+     * Adds rows that came as JSON.
+     *
+     * @param  list<array<string,mixed>>  $rows  decoded JSON
+     * @param  ?array{columns:?list<string>,update:bool}  $conflict
+     * @param  bool  $defaults  a column a row leaves out gets its default instead of null
+     * @return list<array> a key for each row that was written
+     */
+    public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults): array;
+
+    /** Changes the rows that match. @param string $where a condition on the alias "t", or '' @return list<array> their keys */
+    public function update(Caller $caller, array $table, string $where, array $values): array;
+
+    /** @param ?\Closure(list<array>):void $first sees the keys while the rows are still there @return int how many are gone */
+    public function delete(Caller $caller, array $table, string $where, ?\Closure $first = null): int;
+
+    /** A condition that picks rows by the keys that insert() and update() gave */
+    public function byKeys(array $table, array $keys, string $alias): string;
+
+    /** All of the work, or none of it. With $readonly the database refuses to change anything. */
+    public function transaction(callable $work, bool $readonly = false): mixed;
+
+    /** Runs a script of the owner's, changes to the schema included. @return array{results:list<array>,notes:list<string>} */
+    public function script(string $sql, bool $dry = false): array;
+
+    /** Looks at the schema again, when it may have changed behind Socket's back */
+    public function refresh(): bool;
+
+    /** Puts rows in as the owner, with their own ids. @param list<array<string,mixed>> $rows values as the database holds them @return int how many are new */
+    public function load(array $table, array $rows, bool $skip): int;
+
+    /** Runs a script and then the work, both or neither. Foreign keys are not checked while rows arrive. */
+    public function build(string $sql, bool $dry, \Closure $rows): void;
+}

@@ -16,6 +16,8 @@ final class Project
 {
     private ?Catalog $catalog = null;
 
+    private ?Engine\Engine $engine = null;
+
     /**
      * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,url:string,site_url?:string,data_dir:string}  $config
      * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage
@@ -26,6 +28,11 @@ final class Project
         public array $settings = [],
         public readonly ?Host $host = null,
     ) {}
+
+    public function engine(): Engine\Engine
+    {
+        return $this->engine ??= $this->db->mysql ? new Engine\MySqlEngine($this) : new Engine\PostgresEngine($this);
+    }
 
     public function ref(): string
     {

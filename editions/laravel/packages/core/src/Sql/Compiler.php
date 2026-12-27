@@ -46,6 +46,9 @@ final class Compiler
         return $this->now ??= \Socket\Core\Support\Time::now();
     }
 
+    /** Lets Socket's own queries name a row that has no primary key */
+    public bool $rowNumbers = false;
+
     public function setNow(string $now): void
     {
         $this->now = $now;
@@ -255,6 +258,9 @@ final class Compiler
         for ($at = $scope; $at !== null; $at = $at->parent) {
             if ($table !== null) {
                 $source = $at->tables[$table] ?? null;
+                if ($name === Catalog::ROWID && $this->rowNumbers && $source !== null) {
+                    return new X($source['sql'].'.'.Db::quote($name), 'bigint');
+                }
                 if ($source !== null && isset($source['cols'][$name])) {
                     return $this->columnOf($source, $name);
                 }
@@ -497,7 +503,7 @@ final class Compiler
                 $this->isJson($l, $op);
                 $key = $this->as($r, 'text')->sql;
 
-                return new X("(json_contains_path({$l->sql}, 'one', concat('$.', json_quote({$key}))) or (json_type({$l->sql}) = 'ARRAY' and json_contains({$l->sql}, json_quote({$key}))))", 'boolean', $constant);
+                return new X("(json_contains_path({$l->sql}, 'one', concat('$.', json_quote({$key}))) or ({$this->bin("json_type({$l->sql})")} = 'ARRAY' and json_contains({$l->sql}, json_quote({$key}))))", 'boolean', $constant);
             case '?|':
             case '?&':
                 $this->isJson($l, $op);
@@ -569,13 +575,13 @@ final class Compiler
         $value = "json_extract({$json}, {$path})";
         $plain = $this->bin("json_unquote({$value})");
 
-        return new X("(case when json_type({$value}) = 'NULL' then null else {$plain} end)", 'text', $constant);
+        return new X("(case when {$this->bin("json_type({$value})")} = 'NULL' then null else {$plain} end)", 'text', $constant);
     }
 
     /** Text that MySQL's JSON functions give, compared the way every other text is */
-    private function bin(string $sql): string
+    public function bin(string $sql): string
     {
-        return "({$sql} collate {$this->db->collation})";
+        return "(convert({$sql} using utf8mb4) collate {$this->db->collation})";
     }
 
     private function add(string $op, X $l, X $r): X
@@ -1019,14 +1025,14 @@ final class Compiler
                 'num' => "cast(round({$sql}) as signed)",
                 'bool' => $sql,
                 'text' => "(case when {$sql} regexp '^[[:space:]]*[-+]?[0-9]{1,18}[[:space:]]*$' then cast({$sql} as signed) end)",
-                'json' => "(case when json_type({$sql}) in ('INTEGER', 'UNSIGNED INTEGER') then cast(json_unquote({$sql}) as signed) when json_type({$sql}) in ('DOUBLE', 'DECIMAL') then cast(round(json_unquote({$sql})) as signed) end)",
+                'json' => "(case when {$this->bin("json_type({$sql})")} in ('INTEGER', 'UNSIGNED INTEGER') then cast(json_unquote({$sql}) as signed) when {$this->bin("json_type({$sql})")} in ('DOUBLE', 'DECIMAL') then cast(round(json_unquote({$sql})) as signed) end)",
                 'interval' => throw SqlError::unsupported('Turning an interval into a number'),
                 default => null,
             },
             $to === 'num' => match ($from) {
                 'int' => Types::base($type) === 'numeric' ? "cast({$sql} as decimal(65,20))" : "({$sql} + 0e0)",
                 'text' => "(case when {$sql} regexp '^[[:space:]]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?[[:space:]]*$' then cast({$sql} as decimal(65,20)) end)",
-                'json' => "(case when json_type({$sql}) in ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL') then cast(json_unquote({$sql}) as decimal(65,20)) end)",
+                'json' => "(case when {$this->bin("json_type({$sql})")} in ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL') then cast(json_unquote({$sql}) as decimal(65,20)) end)",
                 default => null,
             },
             $to === 'bool' => match ($from) {
@@ -1184,7 +1190,7 @@ final class Compiler
             default => throw SqlError::unsupported("Writing a value of type {$x->type} as JSON"),
         };
 
-        return "coalesce({$sql}, 'null')";
+        return "coalesce({$this->bin($sql)}, 'null')";
     }
 
     // ------------------------------------------------------------------ queries

@@ -51,6 +51,7 @@ final class Builtins
         if ($function === null) {
             throw new SqlError("function {$node['name']} does not exist with these arguments", '42883');
         }
+        $this->mayCall($function);
         if (($function['off'] ?? null) !== null) {
             throw new Unsupported("The function {$node['name']} is kept but does not run here: {$function['off']}");
         }
@@ -83,6 +84,14 @@ final class Builtins
         }
 
         return ($this->c->callFunction)($function, $values);
+    }
+
+    private function mayCall(array $function): void
+    {
+        $caller = $this->c->caller;
+        if ($this->c->enforce && ! $caller->isService() && array_intersect([$caller->role, 'public'], $function['grants'] ?? []) === []) {
+            throw new SqlError("permission denied for function {$function['name']}", '42501');
+        }
     }
 
     public static function pick(array $overloads, int $given, array $named = []): ?array
@@ -485,7 +494,7 @@ final class Builtins
                 return $make('json_array('.implode(', ', array_map($c->jsonOf(...), $a)).')', 'jsonb');
             case 'json_typeof':
             case 'jsonb_typeof':
-                return $make("(case json_type({$a[0]->sql}) when 'OBJECT' then 'object' when 'ARRAY' then 'array' when 'STRING' then 'string' when 'BOOLEAN' then 'boolean' when 'NULL' then 'null' else 'number' end)", 'text');
+                return $make("(case {$c->bin("json_type({$a[0]->sql})")} when 'OBJECT' then 'object' when 'ARRAY' then 'array' when 'STRING' then 'string' when 'BOOLEAN' then 'boolean' when 'NULL' then 'null' else 'number' end)", 'text');
             case 'jsonb_set':
                 $path = $c->binds->add('$'.implode('', array_map($c->pathStep(...), $c->steps($a[1]))));
 
@@ -551,7 +560,9 @@ final class Builtins
             case 'phraseto_tsquery':
                 $source = $a[$n - 1];
 
-                return new X($c->as($source, 'text')->sql, $name === 'to_tsvector' ? 'tsvector' : $name, $constant);
+                $language = $n > 1 ? strtolower((string) $a[0]->literal) : 'english';
+
+                return new X($c->as($source, 'text')->sql, $name === 'to_tsvector' ? 'tsvector' : "{$name} {$language}", $constant, literal: $source->literal);
             case 'has_table_privilege':
             case 'has_schema_privilege':
                 throw SqlError::unsupported("{$name}()");
@@ -685,13 +696,112 @@ final class Builtins
 
     // ------------------------------------------------------------------ text search
 
-    /** Every word of the question must be in the text. Socket has no stemming on MySQL. */
+    private const SMALL_WORDS = ['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'with'];
+
+    /**
+     * Text search. MySQL has no word stems of Postgres's kind, so a word is looked for by its
+     * beginning, without the usual English endings.
+     */
     public static function textSearch(Compiler $c, X $l, X $r): X
     {
-        if ($r->literal === null && ! str_contains($r->type, 'tsquery')) {
-            throw SqlError::unsupported('This text search');
+        [$kind, $language] = array_pad(explode(' ', $r->type, 2), 2, 'english');
+        if ($r->type === 'unknown') {
+            $kind = 'to_tsquery';
         }
-        throw SqlError::unsupported('Text search with @@ in SQL. The text search filters of the Data API work');
+        $text = $r->literal;
+        if ($text === null || ! in_array($kind, ['to_tsquery', 'plainto_tsquery', 'phraseto_tsquery', 'websearch_to_tsquery'], true)) {
+            throw SqlError::unsupported('A text search for words that come from the database');
+        }
+        $source = $l->type === 'tsvector' ? $l->sql : $c->as($l, 'text')->sql;
+        $has = function (string $word) use ($c, $source, $language): ?string {
+            $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($word), -1, PREG_SPLIT_NO_EMPTY);
+            if ($language === 'english') {
+                $words = array_values(array_diff($words, self::SMALL_WORDS));
+                $words = array_map(fn ($one) => mb_strlen($one) > 4 ? preg_replace('/(ies|ing|ed|es|s|y|e)$/u', '', $one) : (mb_strlen($one) > 3 ? preg_replace('/s$/u', '', $one) : $one), $words);
+            }
+            if ($words === []) {
+                return null;
+            }
+            $end = $language === 'english' ? '[[:alnum:]]*' : '';
+
+            return "(lower({$source}) regexp ".$c->binds->add('(^|[^[:alnum:]])'.implode("{$end}[^[:alnum:]]+", $words).($end === '' ? '($|[^[:alnum:]])' : '')).')';
+        };
+        $join = fn (array $tests, string $with) => ($tests = array_filter($tests, fn ($test) => $test !== null)) === [] ? null : '('.implode(" {$with} ", $tests).')';
+        if ($kind === 'plainto_tsquery') {
+            $sql = $join(array_map($has, preg_split('/\s+/', $text, -1, PREG_SPLIT_NO_EMPTY)), 'and');
+        } elseif ($kind === 'phraseto_tsquery') {
+            $sql = $has($text);
+        } elseif ($kind === 'websearch_to_tsquery') {
+            preg_match_all('/(-?)"([^"]*)"|(-?)(\S+)/', $text, $found, PREG_SET_ORDER);
+            $groups = [[]];
+            foreach ($found as $match) {
+                $word = $match[4] ?? $match[2];
+                if (strtolower($word) === 'or' && isset($match[4])) {
+                    $groups[] = [];
+
+                    continue;
+                }
+                $test = $has($word);
+                $not = ($match[1] ?? '') === '-' || ($match[3] ?? '') === '-';
+                $groups[count($groups) - 1][] = $test === null ? null : ($not ? "(not {$test})" : $test);
+            }
+            $sql = $join(array_map(fn ($tests) => $join($tests, 'and'), $groups), 'or');
+        } else {
+            preg_match_all("/'(?:[^']|'')*'(?::[*A-D]+)?|<->|<\\d+>|[&|!()]|[^\\s&|!()<]+/", $text, $found);
+            $tokens = $found[0];
+            $at = 0;
+            $one = $all = $any = null;
+            $one = function () use (&$tokens, &$at, &$any, $has, &$one): ?string {
+                $token = $tokens[$at++] ?? throw new SqlError('syntax error in tsquery', '42601');
+                if ($token === '!') {
+                    $test = $one();
+
+                    return $test === null ? null : "(not {$test})";
+                }
+                if ($token === '(') {
+                    $test = $any();
+                    if (($tokens[$at++] ?? '') !== ')') {
+                        throw new SqlError('syntax error in tsquery', '42601');
+                    }
+
+                    return $test;
+                }
+                if (in_array($token, ['&', '|', ')'], true) || str_starts_with($token, '<')) {
+                    throw new SqlError('syntax error in tsquery', '42601');
+                }
+                while (preg_match('/^<(-|\d+)>$/', $tokens[$at] ?? '')) {
+                    $token .= ' '.($tokens[$at + 1] ?? '');
+                    $at += 2;
+                }
+
+                return $has(preg_replace('/:[*A-Da-d]+(?=\s|$)/', '', str_replace("'", '', $token)));
+            };
+            $all = function () use (&$tokens, &$at, &$one, $join): ?string {
+                $tests = [$one()];
+                while (($tokens[$at] ?? '') === '&') {
+                    $at++;
+                    $tests[] = $one();
+                }
+
+                return $join($tests, 'and');
+            };
+            $any = function () use (&$tokens, &$at, &$all, $join): ?string {
+                $tests = [$all()];
+                while (($tokens[$at] ?? '') === '|') {
+                    $at++;
+                    $tests[] = $all();
+                }
+
+                return $join($tests, 'or');
+            };
+            $sql = $tokens === [] ? null : $any();
+            if ($at < count($tokens)) {
+                throw new SqlError("syntax error in tsquery: \"{$text}\"", '42601');
+            }
+        }
+
+        // A question of small words only finds nothing, as in Postgres
+        return new X($sql ?? 'false', 'boolean', $l->constant);
     }
 
     // ------------------------------------------------------------------ functions that give rows
@@ -743,6 +853,7 @@ final class Builtins
     {
         $args = array_map(fn ($arg) => $this->c->expr($arg, $scope), $call['args']);
         $function = self::pick($overloads, count($args), array_keys($call['named'] ?? [])) ?? throw new SqlError("function {$call['name']} does not exist with these arguments", '42883');
+        $this->mayCall($function);
         if (($function['off'] ?? null) !== null) {
             throw new Unsupported("The function {$call['name']} is kept but does not run here: {$function['off']}");
         }

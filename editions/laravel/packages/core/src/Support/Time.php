@@ -47,7 +47,8 @@ final class Time
         if ($value === null) {
             return null;
         }
-        $text = str_replace(' ', 'T', $value);
+        // Postgres adds the zone, which is always UTC here
+        $text = preg_replace('/\+00$/', '', str_replace(' ', 'T', $value));
         if (str_contains($text, '.')) {
             $text = rtrim(rtrim($text, '0'), '.');
         }
