@@ -168,8 +168,16 @@ print(json.dumps({"message": "use code_execute " + json.dumps(call)}))
 PY
 # A browser asks for compressed answers. A compressed stream would keep the question back
 # until the run is over, so the dashboard has to pass a run on as it is.
+# A run without a provider key ends before it streams, so there is a made-up key for this one.
+sql() { docker exec -i default-db psql -U postgres -v ON_ERROR_STOP=1 -qAt; }
+made_up=$(docker exec default-project-api python -c "
+from agentic_project_service.services.encryption import encrypt_api_key
+print(encrypt_api_key('made-up'))")
+[ "$(sql <<<"select count(*) from ai.ai_provider_keys where provider = 'openai'")" = 0 ] || fail "the project has a provider key already"
+sql <<<"insert into ai.ai_provider_keys (provider, api_key_encrypted) values ('openai', '$made_up')" || fail "storing a made-up key"
 curl -sS -N -m 20 -o /dev/null -D "$work/headers" -b "$jar" -H "Origin: $base" -H 'Accept-Encoding: gzip, br' -H 'Content-Type: application/json' \
   -d '{"message":"hello"}' "$base/api/platform/project-api/default/agents/$agent/run/stream" || true
+sql <<<"delete from ai.ai_provider_keys where provider = 'openai'"
 grep -qi '^content-type: text/event-stream' "$work/headers" || fail "the dashboard does not stream a run: $(cat "$work/headers")"
 ! grep -qi '^content-encoding' "$work/headers" || fail "the dashboard compresses a run, so a question would not show"
 echo "the dashboard passes a run on as it happens"
