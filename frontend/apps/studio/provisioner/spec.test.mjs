@@ -739,3 +739,68 @@ describe('network bans', () => {
     expect(merged).not.toContain('not an ip')
   })
 })
+
+describe('network bans on the first project', () => {
+  const BASE = `_format_version: '2.1'
+
+consumers:
+  - username: anon
+    keyauth_credentials:
+      - key: default-anon
+
+acls:
+  - consumer: anon
+    group: anon
+
+services:
+  - name: rest-v1
+    url: http://rest:3000
+    routes:
+      - name: rest-v1-route
+        paths:
+          - /rest/v1
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '*'
+  - name: dashboard
+    url: http://studio:3000
+    routes:
+      - name: dashboard-route
+        paths:
+          - /
+
+plugins:
+  - name: post-function
+    config:
+      access: []
+`
+
+  it('attaches ip-restriction to the default public services, not the dashboard', () => {
+    const merged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.5'] })
+    expect(merged).toContain('  - name: ip-restriction\n    service: rest-v1')
+    expect(merged).not.toContain('service: dashboard')
+    expect(merged).toContain("- '203.0.113.5'")
+  })
+
+  it('covers the IPv4-mapped form, so a ::ffff client is caught', () => {
+    const merged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.5'] })
+    expect(merged).toContain("- '::ffff:203.0.113.5/128'")
+    // a range keeps its prefix, mapped into the v6 space
+    const ranged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.0/24'] })
+    expect(ranged).toContain("- '::ffff:203.0.113.0/120'")
+  })
+
+  it('adds nothing when the default project has no bans', () => {
+    expect(mergeKongConfig(BASE, [], { networkBans: [] })).not.toContain('ip-restriction')
+    expect(mergeKongConfig(BASE, [])).toBe(BASE)
+  })
+
+  it('maps the IPv4 form for a non-default project too', () => {
+    const merged = mergeKongConfig(KONG, [
+      { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey, networkBans: ['203.0.113.5'] },
+    ])
+    expect(merged).toContain("- '::ffff:203.0.113.5/128'")
+  })
+})

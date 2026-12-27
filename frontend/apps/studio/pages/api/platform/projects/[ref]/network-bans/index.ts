@@ -7,8 +7,10 @@ import { atLeast, ROLE } from '@/lib/api/self-hosted/team/roles'
 import { TeamError } from '@/lib/api/self-hosted/team/team-error'
 import { IS_PLATFORM } from '@/lib/constants'
 
+// The addresses Kong is told to trust as proxies (the same variable the gateway reads). Banning
+// one of these would turn away the proxy itself, so the validator refuses them.
 const trustedProxies = () =>
-  (process.env.SOCKET_TRUSTED_PROXIES ?? '')
+  (process.env.SOCKET_TRUSTED_IPS ?? process.env.SOCKET_TRUSTED_PROXIES ?? '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean)
@@ -41,7 +43,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     if (req.method === 'GET') {
-      return res.status(200).json({ banned: await listBans(ref) })
+      return res.status(200).json({
+        banned: await listBans(ref),
+        // Shown in the dashboard so the limits are clear.
+        coverage:
+          "A ban blocks this project's own public API only — REST, auth, storage, functions and Realtime. " +
+          'It never blocks the dashboard, /mcp or the management API, so a mistaken ban can always be undone here.',
+      })
     }
 
     if (req.method === 'POST') {

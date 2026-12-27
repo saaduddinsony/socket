@@ -249,6 +249,27 @@ export function readCorsOrigin(baseYaml) {
 // A plausible IPv4/IPv6 address or CIDR. Studio validates before storing; this is a second guard
 // so a malformed value can never be written into the gateway's configuration.
 const CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/
+const V4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(\/(\d{1,2}))?$/
+
+/**
+ * The deny list to give Kong: the valid entries, and for each IPv4 one its IPv4-mapped IPv6 form
+ * too (::ffff:a.b.c.d). On a dual-stack listener an IPv4 client arrives as ::ffff:a.b.c.d, so
+ * without the mapped form the ban would miss it.
+ * @param {string[] | undefined} cidrs
+ */
+function expandDeny(cidrs) {
+  const out = []
+  for (const value of cidrs ?? []) {
+    if (typeof value !== 'string' || !CIDR.test(value)) continue
+    out.push(value)
+    const m = V4.exec(value)
+    if (m) {
+      const prefix = m[3] === undefined ? 32 : Number(m[3])
+      out.push(`::ffff:${m[1]}/${96 + prefix}`)
+    }
+  }
+  return out
+}
 
 /**
  * The ip-restriction plugin that turns a banned address away, or null when a project has no bans.
@@ -257,20 +278,74 @@ const CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/
  * @param {string[] | undefined} cidrs
  */
 function ipRestriction(cidrs) {
-  const safe = (cidrs ?? []).filter((value) => typeof value === 'string' && CIDR.test(value))
-  if (!safe.length) return null
+  const deny = expandDeny(cidrs)
+  if (!deny.length) return null
   return `      - name: ip-restriction
         config:
           status: 403
           message: ${quote('Your network is not allowed to reach this project.')}
           deny:
-${list('            ', safe)}`
+${list('            ', deny)}`
+}
+
+// The base gateway file serves the first (default) project directly, under fixed service names.
+// A ban on that project is enforced by attaching ip-restriction to those services — its public
+// API only. The dashboard, /mcp, pg-meta and the internal join/compute routes are never covered,
+// so a mistaken ban can always be undone from the dashboard.
+const DEFAULT_BAN_EXCLUDE = new Set([
+  'dashboard',
+  'mcp',
+  'mcp-oauth-discovery',
+  'meta',
+  'compute-workers',
+  'socket-link',
+  'post-function',
+])
+
+/** The names of the base file's services that a default-project ban should cover. */
+export function defaultPublicServices(baseYaml) {
+  const names = []
+  for (const block of baseYaml.split(/\n(?=  - name: )/)) {
+    const nm = /- name: (\S+)/.exec(block)
+    if (!nm || DEFAULT_BAN_EXCLUDE.has(nm[1])) continue
+    // Only real services (a route with a path), never the global post-function.
+    if (/\n\s*routes:/.test(block) && /paths:/.test(block)) names.push(nm[1])
+  }
+  return names
+}
+
+/**
+ * Top-level, service-scoped ip-restriction entries for the first project's public services, to
+ * be merged under the base file's `plugins:`. Empty when the default project has no bans.
+ */
+function defaultBanPlugins(baseYaml, cidrs) {
+  const deny = expandDeny(cidrs)
+  if (!deny.length) return ''
+  const denyLines = list('          ', deny)
+  return defaultPublicServices(baseYaml)
+    .map(
+      (service) => `  - name: ip-restriction
+    service: ${service}
+    config:
+      status: 403
+      message: ${quote('Your network is not allowed to reach this project.')}
+      deny:
+${denyLines}`
+    )
+    .join('\n')
 }
 
 export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
   const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
   const defaultLegacy = defaults.legacy !== false
-  if (!projects.length && !copies.length && !defaultKeys.length && defaultLegacy) return baseYaml
+  if (
+    !projects.length &&
+    !copies.length &&
+    !defaultKeys.length &&
+    defaultLegacy &&
+    !(defaults.networkBans ?? []).length
+  )
+    return baseYaml
   const origin = readCorsOrigin(baseYaml)
   const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
@@ -442,6 +517,15 @@ ${groups.map((kind) => `            - ${group(kind)}`).join('\n')}`,
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
     // A function, so that a dollar sign in the new text is not read as a replacement pattern
     if (items.length) merged = merged.replace(pattern, () => `${key}:\n${items.join('\n')}`)
+  }
+
+  // The first project's routes live in the base file, so its bans are enforced by attaching
+  // ip-restriction to those services, under the top-level plugins section.
+  const defaultPlugins = defaultBanPlugins(baseYaml, defaults.networkBans)
+  if (defaultPlugins) {
+    const pattern = /^plugins:[ \t]*$/m
+    if (!pattern.test(merged)) throw new Error('The gateway configuration has no "plugins:" section')
+    merged = merged.replace(pattern, () => `plugins:\n${defaultPlugins}`)
   }
   return merged
 }

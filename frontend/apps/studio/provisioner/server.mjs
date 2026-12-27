@@ -1329,10 +1329,11 @@ async function applyGateway(projects, defaults = {}, copies = []) {
   // still has them
   const first = projects[0] ?? copies[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
-  const plain = !first && !defaultKeys.length && defaults.legacy !== false
+  const defaultBans = Array.isArray(defaults.networkBans) ? defaults.networkBans : []
+  const plain = !first && !defaultKeys.length && !defaultBans.length && defaults.legacy !== false
   const hash = crypto
     .createHash('sha256')
-    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false, copies]))
+    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false, defaultBans, copies]))
     .digest('hex')
   if (hash === appliedHash) {
     // The gateway forgets project routes and dashboard keys when it restarts
@@ -1344,8 +1345,10 @@ async function applyGateway(projects, defaults = {}, copies = []) {
         : null
     if (probe) {
       const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/${probe}`])
-      if (check.exitCode === 0) return { applied: false }
-    } else {
+      if (check.exitCode === 0 && !defaultBans.length) return { applied: false }
+      // With default-project bans there is no cheap probe for the ip-restriction plugins, and a
+      // gateway restart drops them, so re-apply rather than trust the hash.
+    } else if (!defaultBans.length) {
       // Only "first keys turned off": the gateway reads that from kong.env on its own start
       return { applied: false }
     }

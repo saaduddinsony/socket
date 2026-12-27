@@ -1735,7 +1735,8 @@ async function sendToGateway(projects: SocketProject[]) {
     SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
   })
   await callProvisioner('POST', '/gateway', {
-    default: defaults,
+    // The first project's routes are in the base gateway file, so its bans travel with the defaults.
+    default: { ...defaults, networkBans: bans.get('default') ?? [] },
     projects: projects
       .filter((project) => !project.removed_at)
       .map((project) => ({
