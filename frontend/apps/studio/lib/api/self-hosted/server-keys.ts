@@ -28,6 +28,8 @@ type KeyFile = {
 
 /** Where the copy of the key in the database is. Every module with records of its own runs this. */
 export const SERVER_KEYS_TABLE = `
+  -- One at a time: several requests can be the first after a start
+  SELECT pg_advisory_xact_lock(hashtext('_socket_metadata'));
   CREATE SCHEMA IF NOT EXISTS _socket_metadata;
   CREATE TABLE IF NOT EXISTS _socket_metadata.server_keys (
     id TEXT PRIMARY KEY,

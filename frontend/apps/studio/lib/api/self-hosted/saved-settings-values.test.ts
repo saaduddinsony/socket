@@ -36,7 +36,7 @@ describe('secrets among the saved settings', () => {
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', 'an-encryption-key-of-its-own')
     expect(openSecret(old, 'a')).toBe('s3-secret')
 
-    const fresh = sealSecret('other')
+    const fresh = sealSecret('other', 'a')
     vi.stubEnv('SOCKET_ENCRYPTION_KEY', '')
     expect(openSecret(fresh, 'a')).toBeUndefined()
   })
