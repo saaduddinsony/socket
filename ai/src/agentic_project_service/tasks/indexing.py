@@ -606,6 +606,10 @@ def get_page_texts_from_derivative(
         try:
             page_texts = list(pool.map(_download, paths))
         except Exception as e:
+            # Socket: without the page texts every chunk loses its pages, for good
+            # and in silence. When Storage is only busy, index again later.
+            if isinstance(e, StorageError) and e.may_pass:
+                raise
             logger.warning("Failed to download page texts in parallel: %s", e)
             return None
 
@@ -683,6 +687,8 @@ def get_text_derivative_content(storage: SupabaseStorage, source: dict) -> str |
                         content_bytes = storage.download_from_path(storage_path)
                         return content_bytes.decode("utf-8")
                     except Exception as e:
+                        if isinstance(e, StorageError) and e.may_pass:
+                            raise
                         logger.warning(f"Failed to download {deriv_type} derivative: {e}")
 
     return None

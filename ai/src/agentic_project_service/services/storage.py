@@ -8,12 +8,26 @@ import hashlib
 import logging
 import os
 import re
+import time
 from urllib.parse import quote
 
 from anyascii import anyascii
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# Socket: Storage refuses a download for a moment when it is busy or restarting.
+# Waits between the tries, in seconds; a longer wait it asks for is cut to the last.
+DOWNLOAD_WAITS = (0.3, 1.0, 3.0)
+BUSY_STATUSES = frozenset({429, 502, 503, 504})
+
+
+def _wait_before_retry(attempt: int, response: httpx.Response | None) -> None:
+    wait = DOWNLOAD_WAITS[attempt]
+    asked = response.headers.get("retry-after", "") if response is not None else ""
+    if asked.isdigit():
+        wait = min(max(wait, float(asked)), DOWNLOAD_WAITS[-1])
+    time.sleep(wait)
 
 
 def _reported_status(response: httpx.Response) -> int:
@@ -62,6 +76,12 @@ class StorageError(Exception):
             response.status_code,
             reported_status=_reported_status(response),
         )
+
+    @property
+    def may_pass(self) -> bool:
+        """Whether the same request can work a little later."""
+        status = self.reported_status
+        return status is None or status == 429 or status >= 500
 
 
 def _object_url_path(bucket_id: str, path: str = "") -> str:
@@ -141,6 +161,21 @@ class SupabaseStorage:
         except httpx.RequestError as e:
             logger.error(f"Storage request failed: {e}")
             raise StorageError(f"Storage request failed: {e}") from e
+
+    def _get(self, path: str) -> httpx.Response:
+        """A GET that tries again while Storage is busy."""
+        for attempt in range(len(DOWNLOAD_WAITS) + 1):
+            last = attempt == len(DOWNLOAD_WAITS)
+            response = None
+            try:
+                response = self._request("GET", path)
+                if last or response.status_code not in BUSY_STATUSES:
+                    return response
+            except StorageError:
+                if last:
+                    raise
+            _wait_before_retry(attempt, response)
+        raise AssertionError("unreachable")
 
     def list_buckets(self) -> list[dict]:
         """List all buckets."""
@@ -267,7 +302,7 @@ class SupabaseStorage:
     def download(self, bucket_id: str, path: str) -> bytes:
         """Download a file from storage."""
         path = path.lstrip("/")
-        response = self._request("GET", f"/object/{_object_url_path(bucket_id, path)}")
+        response = self._get(f"/object/{_object_url_path(bucket_id, path)}")
 
         if response.status_code == 404:
             raise StorageError(f"File not found: {bucket_id}/{path}", 404)
@@ -294,8 +329,16 @@ class SupabaseStorage:
         parts = storage_path.split("/", 1)
         if len(parts) != 2:
             raise StorageError(f"Invalid storage path: {storage_path}")
-        stream = self.stream_download(parts[0], parts[1], chunk_size)
-        next(stream)  # content-length sentinel; also raises on a bad status
+        for attempt in range(len(DOWNLOAD_WAITS) + 1):
+            stream = self.stream_download(parts[0], parts[1], chunk_size)
+            try:
+                next(stream)  # content-length sentinel; also raises on a bad status
+                break
+            except StorageError as error:
+                busy = error.status_code is None or error.status_code in BUSY_STATUSES
+                if not busy or attempt == len(DOWNLOAD_WAITS):
+                    raise
+            _wait_before_retry(attempt, None)
         written = 0
         for chunk in stream:
             fileobj.write(chunk)
