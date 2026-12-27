@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Talks to Project Copilot through the dashboard of a started stack: no answers without a model,
+# what it may look up for each role, that nothing runs before the press on Run, and that a chat
+# belongs to one person in one project. A stand-in answers for OpenAI, so no key is needed and
+# nothing leaves the machine (ai/tests/support/stand_in_model.py).
+#
+#   tests/stack/copilot.sh          in the folder with docker-compose.yml and .env
+#
+# It starts the AI service again with other settings, and adds tables, logins and a project, so
+# it is for a throwaway install only. NEVER run it on a server that holds real data.
+set -euo pipefail
+
+[ "${SOCKET_STACK_CHECK:-}" = throwaway ] ||
+  { echo "Set SOCKET_STACK_CHECK=throwaway to confirm this install holds no real data." >&2; exit 1; }
+
+here=$(cd "$(dirname "$0")/../.." && pwd)
+base=${SOCKET_URL:-http://localhost:8000}
+work=$(mktemp -d)
+changed=no
+clean_up() {
+  docker rm -f stack-check-model >/dev/null 2>&1 || true
+  [ $changed = no ] || docker compose up -d --no-deps project-api >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap clean_up EXIT
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+step() { printf '\n== %s\n' "$*"; }
+fail() {
+  echo "FAILED: $*" >&2
+  docker logs --tail 30 default-project-api 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/[key]/g' >&2
+  exit 1
+}
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+body_of() { sed '$d' <<<"$1"; }
+status_of() { tail -n 1 <<<"$1"; }
+as() { # person, method, path, optional JSON. Prints the body, then the status on the last line.
+  curl -sS -m 60 -b "$work/$1" -c "$work/$1" -X "$2" -w '\n%{http_code}' -H "Origin: $base" \
+    ${4:+-H 'Content-Type: application/json' -d "$4"} "$base$3"
+}
+expect() { # status, person, method, path, optional JSON. Leaves the body in $body.
+  local answer
+  answer=$(as "$2" "$3" "$4" "${5:-}")
+  body=$(body_of "$answer")
+  [[ " $1 " == *" $(status_of "$answer") "* ]] ||
+    fail "$3 $4 answered $(status_of "$answer") for $2, expected $1: $(head -c 400 <<<"$body")"
+}
+sql() { docker exec -i default-db psql -X -U supabase_admin -d postgres -qtA -v ON_ERROR_STOP=1 -c "$1"; }
+message() { python3 -c 'import json,sys; print(json.dumps({"message": sys.argv[1]}))' "$1"; }
+copilot=/api/platform/project-api/default/project-copilot
+session_of() { expect 200 "$1" GET "${2:-$copilot}/sessions"; json 'd["session"]["id"]' <<<"$body"; }
+ask() { # person, question. Leaves the events, one JSON a line, in $work/events.
+  local session
+  session=$(session_of "$1")
+  curl -sS -N -m 90 -b "$work/$1" -H "Origin: $base" -H 'Content-Type: application/json' \
+    -H 'Accept-Encoding: gzip, br' -D "$work/headers" -d "$(message "$2")" \
+    "$base$copilot/sessions/$session/chat" >"$work/answer"
+  ! grep -qi '^content-encoding' "$work/headers" || fail "an answer is compressed, so it would show only when it is over"
+  sed -n 's/^data: //p' "$work/answer" >"$work/events"
+  tail -n 1 "$work/events" | grep -q '"event":"complete"' || fail "no whole answer to '$2': $(tail -c 800 "$work/answer")"
+}
+event() { # kind, expression over the events of that kind
+  python3 -c "import json,sys; d=[e for e in map(json.loads, open('$work/events')) if e['event']==sys.argv[1]]; print($2)" "$1"
+}
+told() { docker exec default-project-api curl -sS http://stack-check-model:8080/last; }
+mark=$RANDOM$RANDOM
+table=copilot_check_$mark
+
+step "Without a model it says so and answers nothing"
+expect 200 owner POST /api/self-hosted/sign-in "$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")"
+session=$(session_of owner)
+expect 200 owner GET "$copilot/settings"
+if [ "$(json '(d["problem"], d["auto"])' <<<"$body")" = "(None, None)" ]; then
+  expect 409 owner POST "$copilot/sessions/$session/chat" "$(message 'list my tables')"
+  [ "$(json 'd["code"]' <<<"$body")" = no_model ] || fail "it answered $body"
+  expect 200 owner GET "$copilot/sessions/$session/messages"
+  [ "$(json 'len(d["messages"])' <<<"$body")" = 0 ] || fail "a refused question is in the chat: $body"
+  echo "refused, with the reason"
+else
+  echo "This stack has a key or no AI service: $body"
+  [ -n "${SOCKET_COPILOT_HAS_KEY:-}" ] || fail "a new install has the AI service and no key"
+fi
+
+step "Start the AI service with a stand-in for OpenAI"
+image=$(docker inspect -f '{{.Config.Image}}' default-project-api)
+docker rm -f stack-check-model >/dev/null 2>&1 || true
+docker run -d --name stack-check-model --network default-internal \
+  -v "$here/ai/tests/support/stand_in_model.py:/stand_in_model.py:ro" \
+  "$image" python /stand_in_model.py 8080 >/dev/null
+cat >"$work/override.yml" <<'YML'
+services:
+  project-api:
+    environment:
+      OPENAI_API_KEY: stack-check-project-key
+      OPENAI_API_BASE: http://stack-check-model:8080/v1
+      OPENAI_BASE_URL: http://stack-check-model:8080/v1
+YML
+changed=yes
+docker compose -f docker-compose.yml -f "$work/override.yml" up -d --no-deps project-api >/dev/null 2>&1 ||
+  fail "the AI service did not start again"
+for attempt in $(seq 60); do
+  expect 200 owner GET "$copilot/settings"
+  [ "$(json '(d["problem"] or {}).get("code") or d["auto"]' <<<"$body")" = gpt-5.2 ] && break
+  [ "$attempt" -lt 60 ] || fail "the model is not there: $body"
+  sleep 2
+done
+echo "$(json 'next(m["label"] for m in d["models"] if m["id"] == d["auto"])' <<<"$body") answers"
+
+step "It looks at the project itself"
+sql "create table public.$table (id int primary key, note text, api_token text);
+     alter table public.$table enable row level security;
+     create policy \"only mine\" on public.$table using (id = 1);
+     insert into public.$table values (1, 'first note $mark', 'token-$mark'), (2, 'second', null);" >/dev/null
+ask owner "use list_tables {\"schema\": \"public\"}"
+told | grep -q "$table" || fail "the tables did not reach the model"
+[ "$(event tool 'len(d)')" = 1 ] || fail "nothing says that it is looking"
+ask owner "use describe_tables {\"tables\": [\"public.$table\"]}"
+told | grep -q 'only mine' || fail "the policy did not reach the model"
+for tool in 'list_objects {"kind": "functions"}' 'list_objects {"kind": "extensions"}' 'list_objects {"kind": "enums"}' \
+  'list_objects {"kind": "buckets"}' 'list_objects {"kind": "bucket_policies"}' 'read_logs {"service": "postgres"}' \
+  'check_project {"kind": "security"}' 'check_project {"kind": "performance"}'; do
+  ask owner "use $tool"
+  told | python3 -c 'import json,sys
+last = json.load(sys.stdin)[-1]; assert last["role"] == "tool" and "error" not in json.loads(last["content"]), last' ||
+    fail "$tool failed"
+done
+echo "tables, policies, functions, buckets, logs and checks"
+
+step "Rows only when the project allows it, and no secrets with them"
+ask owner "use read_rows {\"sql\": \"select * from $table\"}"
+! told | grep -q "first note $mark" || fail "it read rows while that is switched off"
+[ "$(event tool 'len(d)')" = 0 ] || fail "it was given a tool that is switched off"
+expect 200 owner PATCH "$copilot/settings" '{"read_rows":true}'
+ask owner "use read_rows {\"sql\": \"select * from $table\"}"
+told | grep -q "first note $mark" || fail "it did not read rows after it was allowed: $(told | tail -c 600)"
+! told | grep -q "token-$mark" || fail "a token went to the model"
+while IFS= read -r query; do
+  ask owner "use read_rows {\"sql\": \"$query\"}"
+  told | python3 -c 'import json,sys
+last = json.load(sys.stdin)[-1]; assert last["role"] == "tool" and "error" in json.loads(last["content"]), last' ||
+    fail "this was not refused: $query"
+done <<SQL
+delete from $table returning id
+with gone as (delete from $table returning id) select * from gone
+select * from _socket_metadata.copilot_messages
+select * from vault.secrets
+select * from ai.ai_provider_keys
+select set_config('role', 'postgres', false)
+select 1; drop table $table
+select 1) as a; delete from $table; select * from (select 1
+SQL
+[ "$(sql "select count(*) from public.$table")" = 2 ] || fail "reading rows changed them"
+echo "rows are read, never changed"
+
+step "A change waits for the press"
+propose() { # person, title, SQL. Leaves the id of the change in $change.
+  ask "$1" "use propose_change $(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "explanation": "A check", "sql": sys.argv[2]}))' "$2" "$3")"
+  change=$(event change 'd[0]["change"]["id"]')
+}
+press() { expect "$1" "$2" POST "$copilot/changes/$3" "{\"decision\":\"$4\"}"; } # status, person, change, decision
+propose owner "Add a column" "alter table public.$table add column extra int"
+[ "$(event change 'd[0]["change"]["status"]')" = waiting ] || fail "it does not wait"
+has_extra="select count(*) from information_schema.columns where table_name = '$table' and column_name = 'extra'"
+[ "$(sql "$has_extra")" = 0 ] || fail "it ran before the press"
+press 200 owner "$change" run
+[ "$(json 'd["change"]["status"]' <<<"$body")" = done ] || fail "the change answered $body"
+[ "$(sql "$has_extra")" = 1 ] || fail "it says done and did nothing"
+press 409 owner "$change" run
+press 409 owner "$change" dismiss
+ask owner "and now"
+told | grep -q 'the person ran it, it worked' || fail "the model does not know that it ran"
+
+propose owner "Delete a note" "delete from public.$table where id = 2 returning id, note"
+[ "$(event change 'd[0]["change"]["removes"]')" = True ] || fail "it does not warn about a delete"
+press 200 owner "$change" dismiss
+press 409 owner "$change" run
+[ "$(sql "select count(*) from public.$table")" = 2 ] || fail "a dismissed change ran"
+
+propose owner "Two steps, the second is wrong" "insert into public.$table values (3, 'half'); select * from no_such_table_$mark"
+press 200 owner "$change" run
+[ "$(json '(d["change"]["status"], "no_such_table" in d["change"]["result"]["error"])' <<<"$body")" = "('failed', True)" ] ||
+  fail "a failure is not told: $body"
+[ "$(sql "select count(*) from public.$table")" = 2 ] || fail "half of a failed change stayed"
+echo "run once, dismissed, and failed as a whole"
+
+step "Each person has their own chat and their own role"
+members=/api/platform/organizations/default-org-slug/members
+for invited in admin:2 developer:3 reader:4; do
+  person=${invited%:*}
+  expect 201 owner POST "$members/invitations" "{\"email\":\"copilot-$person-$mark@example.com\",\"role_id\":${invited#*:}}"
+  token=$(json 'd["token"]' <<<"$body")
+  expect 200 "$person" POST "$members/invitations/$token" "{\"password\":\"a-long-password-of-$person\",\"first_name\":\"$person\"}"
+done
+propose owner "Only for the owner" "alter table public.$table add column stolen int"
+session=$(session_of owner)
+[ "$(session_of admin)" != "$session" ] || fail "two people share a chat"
+press 404 admin "$change" run
+expect 404 admin GET "$copilot/sessions/$session/messages"
+expect 404 admin DELETE "$copilot/sessions/$session"
+expect 404 admin POST "$copilot/sessions/$session/chat" "$(message hello)"
+expect "200 201" owner POST /api/platform/projects "{\"name\":\"Copilot $mark\",\"organization_slug\":\"default-org-slug\"}"
+ref=$(json 'd["ref"]' <<<"$body")
+other=/api/platform/project-api/$ref/project-copilot
+expect 404 owner POST "$other/changes/$change" '{"decision":"run"}'
+expect 404 owner GET "$other/sessions/$session/messages"
+for person in developer reader; do # Both only read on the first project
+  expect 403 "$person" GET "$copilot/sessions"
+  press 403 "$person" "$change" run
+done
+expect 403 developer PATCH "$other/settings" '{"read_rows":true}'
+expect 403 reader GET "$other/sessions"
+[ "$(session_of developer "$other")" != "$(session_of owner "$other")" ] || fail "two people share a chat of a project"
+[ "$(sql "select count(*) from information_schema.columns where table_name = '$table' and column_name = 'stolen'")" = 0 ] ||
+  fail "somebody ran a change of another person"
+echo "nobody reads or runs what is another person's"
+
+step "Chats are sealed, and a change is in the audit log"
+sealed=$(sql "select coalesce(string_agg(to_jsonb(m)::text, ''), '') from _socket_metadata.copilot_messages m")$(sql "select coalesce(string_agg(to_jsonb(c)::text, ''), '') from _socket_metadata.copilot_changes c")
+[ -n "$sealed" ] || fail "no chat was kept"
+! grep -qE "$table|first note" <<<"$sealed" || fail "a chat can be read in the database"
+expect 200 owner GET "/api/platform/organizations/default-org-slug/audit?limit=100"
+grep -q 'Project Copilot' <<<"$body" || fail "the audit log does not name it: $(head -c 400 <<<"$body")"
+echo "sealed and written down"
+
+step "Clean up"
+expect 200 owner DELETE "$copilot/sessions/$session"
+[ "$(sql "select count(*) from _socket_metadata.copilot_changes where session_id = '$session'")" = 0 ] || fail "changes stayed after their chat"
+expect 200 owner PATCH "$copilot/settings" '{"read_rows":false}'
+sql "drop table public.$table" >/dev/null
+expect "200 202 204" owner DELETE "/api/platform/projects/$ref"
+printf '\nProject Copilot looks, shows and runs only what is pressed.\n'

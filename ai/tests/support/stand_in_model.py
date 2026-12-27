@@ -14,6 +14,7 @@ answers the same way, so a test can check the whole path from upload to answer:
   - otherwise it answers with the sentences of its context that share the most
     words with the question, each with the citation key of the text it is from.
 * ``/seen``: the model, tools and provider key of every request so far.
+* ``/last``: the messages of the newest chat request.
 
 A question that contains "say the key" gets an error that repeats the key, as
 real providers do.
@@ -32,6 +33,7 @@ _COMMON = set(
     "were what when where which who will with you your does do did much many".split()
 )
 _SEEN: list[dict] = []
+_LAST: list[dict] = []
 _LOCK = threading.Lock()
 
 
@@ -138,13 +140,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         with _LOCK:
-            self.reply(200, _SEEN if self.path == "/seen" else {"data": []})
+            answers = {"/seen": _SEEN, "/last": _LAST}
+            self.reply(200, answers.get(self.path, {"data": []}))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         key = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
         kind = "embeddings" if self.path.endswith("/embeddings") else "chat"
         with _LOCK:
+            if kind == "chat":
+                _LAST[:] = body.get("messages", [])
             _SEEN.append(
                 {
                     "kind": kind,
