@@ -489,7 +489,7 @@ final class Postgres
     public function remove(\Socket\Core\Project $project): void
     {
         $this->db->run('drop publication if exists supabase_realtime');
-        foreach ([...array_diff($project->catalog()->ownSchemas(), ['public', 'extensions']), ...self::KEPT, 'supabase_migrations'] as $schema) {
+        foreach ([...array_diff($project->catalog()->ownSchemas(), ['public', 'extensions']), ...self::KEPT, 'supabase_migrations', ...(empty($project->catalog()->extensions['pgmq']['stands_in']) ? [] : ['pgmq'])] as $schema) {
             $this->db->run('drop schema if exists '.Db::quote($schema).' cascade');
         }
         // The schema "public" may belong to somebody else
@@ -497,6 +497,13 @@ final class Postgres
             if ($table['schema'] === 'public') {
                 $this->db->run('drop '.($table['kind'] === 'table' ? 'table' : (empty($table['materialized']) ? 'view' : 'materialized view')).' if exists '.Dump::name('public', $table['name']).' cascade');
             }
+        }
+        // By what the catalog of Postgres says, since these can come from an extension too
+        foreach ($this->db->column("select 'drop routine if exists ' || o.oid::regprocedure || ' cascade' from pg_proc as o join pg_namespace as n on n.oid = o.pronamespace where n.nspname = 'public' and pg_has_role(o.proowner, 'member') and ".self::NO_EXTENSION."
+            union all select 'drop sequence if exists ' || o.oid::regclass || ' cascade' from pg_class as o join pg_namespace as n on n.oid = o.relnamespace where n.nspname = 'public' and o.relkind = 'S' and pg_has_role(o.relowner, 'member') and ".self::NO_EXTENSION."
+            union all select 'drop type if exists ' || o.oid::regtype || ' cascade' from pg_type as o join pg_namespace as n on n.oid = o.typnamespace left join pg_class as r on r.oid = o.typrelid
+                where n.nspname = 'public' and (o.typtype in ('e', 'd') or (o.typtype = 'c' and r.relkind = 'c')) and pg_has_role(o.typowner, 'member') and ".self::NO_EXTENSION) as $drop) {
+            $this->db->raw($drop);
         }
     }
 }

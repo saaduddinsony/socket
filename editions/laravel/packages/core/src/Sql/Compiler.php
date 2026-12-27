@@ -619,7 +619,7 @@ final class Compiler
         return "(convert({$sql} using utf8mb4) collate {$this->db->collation})";
     }
 
-    private function add(string $op, X $l, X $r): X
+    public function add(string $op, X $l, X $r): X
     {
         $constant = $l->constant && $r->constant;
         if ($l->type === 'unknown' && $r->interval === null && in_array($r->kind(), ['ts', 'tstz', 'date'], true)) {
@@ -1672,7 +1672,7 @@ final class Compiler
                     'ts', 'tstz' => "cast({$sql} as datetime(6))",
                     'date' => "cast({$sql} as date)",
                     'json', 'array' => $value === null ? 'null' : $this->jsonValue($sql),
-                    'text', 'uuid', 'other' => $value === null ? $sql : "cast({$sql} as char)",
+                    'text', 'uuid', 'other' => "cast({$sql} as char character set utf8mb4)",
                     default => $sql,
                 }).' as '.Db::quote($name);
             }, $names));

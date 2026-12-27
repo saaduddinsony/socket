@@ -2,6 +2,7 @@
 
 namespace Socket\Core\Dashboard;
 
+use Socket\Core\Backup\Backups;
 use Socket\Core\Contract\Bundle;
 use Socket\Core\Data\Own;
 use Socket\Core\Db\DbError;
@@ -55,7 +56,7 @@ final class ProjectApi
                 'auth' => $this->auth($method, $path),
                 'storage' => $this->storage($method, $path),
                 'functions' => $this->functions($method, $path),
-                'database' => $method === 'GET' && $path === '/backups' ? Reply::json(['region' => 'local', 'walg_enabled' => false, 'pitr_enabled' => false, 'backups' => [], 'physical_backup_data' => new \stdClass]) : null,
+                'database' => preg_match('#^/backups(/.*)?$#', $path, $m) ? (new Backups($this->project))->answer($method, $m[1] ?? '', $this->body, $this->who->atLeast(Who::ADMINISTRATOR), $request) : null,
                 'props' => $path === '/api' ? Reply::json($this->props()) : Reply::json(['project' => $this->describe()]),
                 'v1' => $this->management($method, $path),
                 default => null,

@@ -23,4 +23,7 @@ if ($driver === 'mysql') {
     foreach ($db->query("select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $function) {
         $db->exec("drop routine if exists {$function} cascade");
     }
+    foreach ($db->query("select t.oid::regtype from pg_type t join pg_namespace n on n.oid = t.typnamespace left join pg_class c on c.oid = t.typrelid where n.nspname = 'public' and (t.typtype in ('e', 'd') or c.relkind = 'c')")->fetchAll(PDO::FETCH_COLUMN) as $type) {
+        $db->exec("drop type if exists {$type} cascade");
+    }
 }

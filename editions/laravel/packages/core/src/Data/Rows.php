@@ -323,7 +323,7 @@ final class Rows
         $this->db->run('insert into '.Db::quote($table['phys'])." ({$list}) values ({$marks})", array_values($row));
         $key = [];
         foreach (Catalog::key($table) as $column) {
-            $key[$column] = $row[$column] ?? (int) $this->db->pdo->lastInsertId();
+            $key[$column] = $row[$column] ?? $this->db->lastId();
         }
 
         return $key;
@@ -357,7 +357,7 @@ final class Rows
                 $this->db->run('insert into '.Db::quote($table['phys']).' ('.implode(', ', array_map(Db::quote(...), $names)).') values '
                     .implode(', ', array_fill(0, count($group), $line)), $params);
                 // The ids of one statement follow each other
-                $first = (int) $this->db->pdo->lastInsertId();
+                $first = $this->db->lastId();
                 foreach ($group as $index => $row) {
                     $key = [];
                     foreach (Catalog::key($table) as $column) {
