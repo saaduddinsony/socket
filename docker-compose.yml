@@ -685,12 +685,65 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Prepares the database for Storage: makes the two schemas that vector and
+  # analytics buckets keep their tables in, owned by Storage's own database user,
+  # which may not make schemas itself. Safe to run again on every start. It always
+  # ends without an error: a failure here must never keep Storage from starting.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "15"
+    entrypoint: ["sh", "-c"]
+    # The same statements as STORAGE_PREPARE_SQL in the project helper (spec.mjs)
+    command:
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions' || echo "storage-prepare: FAILED: vector extension"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: vector buckets"
+        psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin' || echo "storage-prepare: FAILED: analytics buckets"
+        exit 0
+
+  # Hands Storage the catalog that analytics buckets need: one file from the Studio
+  # image, copied into a small volume on every start, so it is always the one of this
+  # release. Storage loads it into its own process (see its command).
+  storage-catalog:
+    container_name: default-storage-catalog
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.10.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
+    restart: "no"
+    user: root
+    network_mode: none
+    volumes:
+      - default_storage-catalog:/out
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cp /app/apps/studio/provisioner/iceberg-catalog.mjs /out/next.mjs && mv /out/next.mjs /out/iceberg-catalog.mjs || echo "storage-catalog: FAILED: analytics buckets stay as they were"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
     restart: unless-stopped
+    # Loads the catalog of analytics buckets first. It answers on the loopback address of
+    # this container only. Without the file, Storage starts with analytics buckets off.
+    command:
+      - node
+      - --import
+      - "data:text/javascript,await import('file:///opt/socket/iceberg-catalog.mjs').catch((e)=>{process.env.ICEBERG_ENABLED='false';console.error('analytics buckets are off:',e.message)})"
+      - dist/start/server.js
     volumes:
       - storage-data:/var/lib/storage
+      - default_storage-catalog:/opt/socket:ro
     healthcheck:
       test:
         [
@@ -714,6 +767,10 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
+      storage-catalog:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -731,6 +788,25 @@ services:
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
+      # Vector buckets: kept in this project's own Postgres, schema storage_vectors.
+      # storage-prepare makes the schema, so a failure there cannot stop Storage.
+      VECTOR_ENABLED: "true"
+      VECTOR_BUCKET_PROVIDER: pgvector
+      VECTOR_DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?options=-c%20search_path%3Dstorage,extensions,public
+      VECTOR_DATABASE_CREATE: "false"
+      VECTOR_STORE_MIGRATIONS_ENABLED: "false"
+      VECTOR_MAX_BUCKETS: 100
+      VECTOR_MAX_INDEXES: 100
+      # Analytics buckets: Apache Iceberg tables, as files in the storage-data volume.
+      # The catalog sets its own address and secret when it starts.
+      ICEBERG_ENABLED: "true"
+      ICEBERG_S3_DELETE_ENABLED: "true"
+      ICEBERG_MAX_CATALOGS: 100
+      ICEBERG_MAX_NAMESPACES: 100
+      ICEBERG_MAX_TABLES: 1000
+      SOCKET_CATALOG_IN_STORAGE: "true"
+      # Restarts Storage with the catalog of the release it came with
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.10.0}
 
   imgproxy:
     container_name: default-imgproxy
@@ -1097,6 +1173,8 @@ volumes:
   default_studio-snippets:
   default_db-backups:
   default_auth-config:
+  # Holds one program file, written again on every start. Nothing to back up.
+  default_storage-catalog:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
   # helper writes a new one when the volume is empty.
   default_helper-secret:

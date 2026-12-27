@@ -59,7 +59,7 @@ jobs:
 
       - name: Pull every other image for this machine
         run: |
-          docker compose config --services | grep -vxE 'studio|provisioner' | xargs docker compose pull --quiet
+          docker compose config --services | grep -vxE 'studio|provisioner|storage-catalog' | xargs docker compose pull --quiet
 
       - name: Start the stack
         run: docker compose up -d --quiet-pull

@@ -86,6 +86,22 @@ function networking(network, name) {
 }
 
 /**
+ * What a database needs before Storage starts on it, run as supabase_admin. Vector and
+ * analytics buckets keep their tables in schemas of their own, and Storage's database user
+ * may not make schemas itself. Every statement can run again, and a failure of one must
+ * never keep Storage from starting. The service storage-prepare in docker-compose.yml runs
+ * the same statements for the default project.
+ */
+export const STORAGE_PREPARE_SQL = [
+  'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions',
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin',
+  'CREATE SCHEMA IF NOT EXISTS storage_catalog AUTHORIZATION supabase_storage_admin',
+]
+
+/** Where Storage finds the catalog of analytics buckets, in a volume all projects share. */
+const CATALOG_FOLDER = '/opt/socket'
+
+/**
  * @param {object} input
  * @param {string} input.ref
  * @param {{db: object, auth: object, rest: object, storage: object}} input.base  `docker inspect` of the default containers
@@ -188,11 +204,22 @@ export function buildProjectContainers({
   // project never inherits the default project's secret from the copied settings.
   storageEnv.set('AUTH_JWT_SECRET', jwtSecret)
   storageEnv.set('DATABASE_URL', dbUrl('supabase_storage_admin'))
+  // Vector buckets live in the project's own database. Never the default project's: without
+  // an address of its own the feature is left out.
+  const vectorUrl = storageEnv.get('VECTOR_DATABASE_URL')
+  if (vectorUrl) {
+    const options = vectorUrl.includes('?') ? vectorUrl.slice(vectorUrl.indexOf('?')) : ''
+    storageEnv.set('VECTOR_DATABASE_URL', dbUrl('supabase_storage_admin') + options)
+  }
   // The image resizer reads the default project's files only
   storageEnv.set('ENABLE_IMAGE_TRANSFORMATION', 'false')
   const storagePath = storageEnv.get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
+  const catalog = (base.storage.Mounts || []).find((mount) => mount.Destination === CATALOG_FOLDER)
   const storage = common('storage', base.storage, storageEnv, {
-    Binds: [`${names.storageData}:${storagePath}`],
+    Binds: [
+      `${names.storageData}:${storagePath}`,
+      ...(catalog?.Name ? [`${catalog.Name}:${CATALOG_FOLDER}:ro`] : []),
+    ],
   })
 
   return [db, auth, rest, storage]

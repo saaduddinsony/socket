@@ -21,7 +21,7 @@ def test_no_latest_and_no_unpinned():
     for name, svc in _services().items():
         image = svc.get("image", "")
         assert image, f"service {name} has no image"
-        if name in ("studio", "provisioner"):
+        if name in ("studio", "provisioner", "storage-catalog"):
             # Released from this repository under the number in version.txt, so the compose
             # file and the image always match. A server that already holds an older image
             # under `latest` would keep it.
