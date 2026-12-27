@@ -1,323 +1,347 @@
-import { useParams } from 'common'
+import { useQueryClient } from "@tanstack/react-query";
+import { useParams } from "common";
 import {
-  Brain,
-  Play,
-  RotateCcw,
-  Sparkles,
-  TriangleAlert,
-  X,
-  Bot,
   ArrowUp,
-  Plus,
-  Search,
-  Database,
-  Layers,
+  Bot,
+  Lightbulb,
   Mic,
   MicOff,
-} from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-
-import { Button, cn } from 'ui'
-import { useSessionAccessTokenQuery } from '@/data/auth/session-access-token-query'
+  Play,
+  RotateCcw,
+  Square,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
-  CopilotPaymentRequiredError,
-  CopilotRequestFailedError,
-  CopilotServiceUnavailableError,
-  CopilotTurnInProgressError,
+  Button,
+  cn,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "ui";
+
+import { ChangeCard } from "./ChangeCard";
+import { CopilotAvatarSlot } from "./CopilotAvatarSlot";
+import { CopilotReply } from "./CopilotReply";
+import { ProjectCopilotWelcomeBody } from "./ProjectCopilotWelcome";
+import { getSequence } from "@/components/interfaces/AI/GuideBubbles/guide-sequences";
+import { SIDEBAR_KEYS } from "@/components/layouts/ProjectLayout/LayoutSidebar/LayoutSidebarProvider";
+import { useSessionAccessTokenQuery } from "@/data/auth/session-access-token-query";
+import { useCopilotSettingsQuery } from "@/data/project-copilot/copilot-settings-query";
+import {
   hasAiAuth,
-  projectCopilotApi,
-  streamProjectCopilotChat,
+  type ProjectCopilotChange,
   type ProjectCopilotMessage,
-} from '@/lib/ai-api'
-import { daysFromNow, dayWord } from '@/lib/credits/format'
-import { useTrack } from '@/lib/telemetry/track'
-import { getSequence } from '@/components/interfaces/AI/GuideBubbles/guide-sequences'
-import { MarkdownText } from '@/components/interfaces/AI/Shared/MarkdownText'
-import { guideEngineState } from '@/state/guide-engine-state'
-import { SIDEBAR_KEYS } from '@/components/layouts/ProjectLayout/LayoutSidebar/LayoutSidebarProvider'
-import { useSidebarManagerSnapshot } from '@/state/sidebar-manager-state'
+  projectCopilotApi,
+  ProjectCopilotError,
+  streamProjectCopilotChat,
+} from "@/lib/ai-api";
+import { guideEngineState } from "@/state/guide-engine-state";
+import { useSidebarManagerSnapshot } from "@/state/sidebar-manager-state";
 
-import { docsNoticeCopy, isDocsNotice } from './docs-notice-copy'
-import { looksLikeGuideLaunchClaim } from './launch-claim'
-import { ProjectCopilotWelcomeBody } from './ProjectCopilotWelcome'
-import { CopilotAvatarSlot } from './CopilotAvatarSlot'
+/** Why the last question has no whole answer. `code` says what the person can do about it. */
+type TurnNotice = { code: string; message: string };
 
-/** Inline notice shown for a pre-stream turn failure (402/409/503/other). */
-interface TurnNotice {
-  kind: 'out_of_credits' | 'busy' | 'unavailable' | 'failed'
-  message: string
-}
+const NEEDS_KEY = ["no_model", "no_key_for_model", "key_refused"];
+const NEEDS_MODEL = ["unknown_model", "model_not_found"];
 
-function formatOutOfCreditsNotice(err: CopilotPaymentRequiredError): string {
-  if (err.renews_at) {
-    const dateOnly = err.renews_at.split('T')[0]
-    const days = daysFromNow(err.renews_at)
-    return days !== null
-      ? `Out of credits. Resets on ${dateOnly} (in ${days} ${dayWord(days)}).`
-      : `Out of credits. Resets on ${dateOnly}.`
-  }
-  return 'Out of credits.'
-}
+const SUGGESTIONS = [
+  "Which tables can anyone read?",
+  "Explain how my tables belong together",
+  "What went wrong in the last hour?",
+  "Which indexes am I missing?",
+];
+
+const inPanel = (
+  message: ProjectCopilotMessage,
+  change: ProjectCopilotChange,
+) =>
+  message.changes.some(({ id }) => id === change.id)
+    ? {
+        ...message,
+        changes: message.changes.map((old) =>
+          old.id === change.id ? change : old,
+        ),
+      }
+    : message;
 
 /**
  * The persistent Project Copilot chat panel (registered as a sidebar, so it
  * stays mounted across tab navigation).
  */
 export const ProjectCopilotPanel = () => {
-  const { ref } = useParams()
-  const { data: token } = useSessionAccessTokenQuery()
-  const { closeSidebar } = useSidebarManagerSnapshot()
-  const track = useTrack()
+  const { ref } = useParams();
+  const { data: token } = useSessionAccessTokenQuery();
+  const { closeSidebar } = useSidebarManagerSnapshot();
+  const queryClient = useQueryClient();
+  const { data: settings } = useCopilotSettingsQuery({ projectRef: ref });
 
-  const [sessionId, setSessionId] = useState<string | null>(null)
-  const [messages, setMessages] = useState<ProjectCopilotMessage[]>([])
-  const [input, setInput] = useState('')
-  const [isStreaming, setIsStreaming] = useState(false)
-  const [statusTool, setStatusTool] = useState<string>('')
-  const [isResetting, setIsResetting] = useState(false)
-  const [showToolsMenu, setShowToolsMenu] = useState(false)
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ProjectCopilotMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [statusTool, setStatusTool] = useState<string>("");
+  const [isResetting, setIsResetting] = useState(false);
+  /** The answer that is being written, before it is saved */
+  const [live, setLive] = useState<{
+    text: string;
+    changes: ProjectCopilotChange[];
+  } | null>(null);
 
   // Bootstrap (session get-or-create + history load)
-  const [bootstrapError, setBootstrapError] = useState(false)
-  const [retryTick, setRetryTick] = useState(0)
-  const [docsNotice, setDocsNotice] = useState<string | null>(null)
-  const [turnNotice, setTurnNotice] = useState<TurnNotice | null>(null)
-  const [reasoning, setReasoning] = useState('')
-  const abortRef = useRef<AbortController | null>(null)
-  const endRef = useRef<HTMLDivElement>(null)
-  const mountedRef = useRef(true)
-  const sawTriggerGuideRef = useRef(false)
-  const sessionIdRef = useRef<string | null>(null)
+  const [bootstrapError, setBootstrapError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const [turnNotice, setTurnNotice] = useState<TurnNotice | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const sessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    sessionIdRef.current = sessionId
-  }, [sessionId])
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
 
-  const prevRefRef = useRef<string | undefined>(undefined)
+  const prevRefRef = useRef<string | undefined>(undefined);
 
   // Ensure a session exists, then load its history. Compatible with both cloud & self-hosted
   useEffect(() => {
-    let cancelled = false
-    if (!hasAiAuth(token) || !ref) return
+    let cancelled = false;
+    if (!hasAiAuth(token) || !ref) return;
     if (prevRefRef.current !== undefined && prevRefRef.current !== ref) {
-      abortRef.current?.abort()
-      abortRef.current = null
-      sessionIdRef.current = null
-      setSessionId(null)
-      setMessages([])
-      setIsStreaming(false)
-      setDocsNotice(null)
-      setTurnNotice(null)
+      abortRef.current?.abort();
+      abortRef.current = null;
+      sessionIdRef.current = null;
+      setSessionId(null);
+      setMessages([]);
+      setIsStreaming(false);
+      setLive(null);
+      setTurnNotice(null);
     }
-    prevRefRef.current = ref
-    setBootstrapError(false)
-    ;(async () => {
-      const authToken = token || ''
-      const existing = await projectCopilotApi.getSession(authToken, ref)
-      let sid = existing.session?.id ?? null
-      if (!sid) {
-        sid = (await projectCopilotApi.createSession(authToken, ref)).id
-      }
-      if (cancelled) return
-      const { messages } = await projectCopilotApi.getMessages(authToken, ref, sid)
-      if (cancelled) return
-      setSessionId(sid)
-      setMessages(messages)
+    prevRefRef.current = ref;
+    setBootstrapError(false);
+    (async () => {
+      const authToken = token || "";
+      const sid = (await projectCopilotApi.getSession(authToken, ref)).session
+        .id;
+      if (cancelled) return;
+      const { messages } = await projectCopilotApi.getMessages(
+        authToken,
+        ref,
+        sid,
+      );
+      if (cancelled) return;
+      setSessionId(sid);
+      setMessages(messages);
     })().catch((err) => {
-      if (cancelled) return
-      console.error('[project-copilot] session bootstrap failed', err)
-      setBootstrapError(true)
-    })
+      if (cancelled) return;
+      console.error("[project-copilot] session bootstrap failed", err);
+      setBootstrapError(true);
+    });
     return () => {
-      cancelled = true
-    }
-  }, [token, ref, retryTick])
+      cancelled = true;
+    };
+  }, [token, ref, retryTick]);
 
   useEffect(
     () => () => {
-      mountedRef.current = false
-      abortRef.current?.abort()
+      mountedRef.current = false;
+      abortRef.current?.abort();
     },
-    []
-  )
+    [],
+  );
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, statusTool, reasoning])
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, statusTool, live]);
 
   // =========================================================
   // Speech-to-Text (Web Speech API, Gemini-style hands-free)
   // =========================================================
-  const [isListening, setIsListening] = useState(false)
-  const [speechError, setSpeechError] = useState<string | null>(null)
-  const recognitionRef = useRef<any>(null)
-  const inputBaseRef = useRef<string>('')
+  const [isListening, setIsListening] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const inputBaseRef = useRef<string>("");
 
   const stopListening = useCallback(() => {
     if (recognitionRef.current) {
       try {
-        recognitionRef.current.stop()
+        recognitionRef.current.stop();
       } catch {
         // ignore
       }
-      recognitionRef.current = null
+      recognitionRef.current = null;
     }
-    setIsListening(false)
-  }, [])
+    setIsListening(false);
+  }, []);
 
   const startListening = useCallback(() => {
-    setSpeechError(null)
+    setSpeechError(null);
     const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setSpeechError('Speech recognition is not supported in this browser. Please use Chrome, Safari, or Edge.')
-      return
+      setSpeechError(
+        "Speech recognition is not supported in this browser. Please use Chrome, Safari, or Edge.",
+      );
+      return;
     }
 
     try {
-      const recognition = new SpeechRecognition()
-      recognition.continuous = true
-      recognition.interimResults = true
-      recognition.lang = 'en-US'
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || "en-US";
 
       // Prepend previous input if user already typed something
-      inputBaseRef.current = input ? (input.endsWith(' ') ? input : `${input} `) : ''
+      inputBaseRef.current = input
+        ? input.endsWith(" ")
+          ? input
+          : `${input} `
+        : "";
 
       recognition.onstart = () => {
-        setIsListening(true)
-        setSpeechError(null)
-      }
+        setIsListening(true);
+        setSpeechError(null);
+      };
 
       recognition.onresult = (event: any) => {
-        let interimTranscript = ''
-        let finalTranscript = ''
+        let interimTranscript = "";
+        let finalTranscript = "";
 
         for (let i = 0; i < event.results.length; ++i) {
           if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript + ' '
+            finalTranscript += event.results[i][0].transcript + " ";
           } else {
-            interimTranscript += event.results[i][0].transcript
+            interimTranscript += event.results[i][0].transcript;
           }
         }
 
-        const combined = (finalTranscript + interimTranscript).trim()
+        const combined = (finalTranscript + interimTranscript).trim();
         if (combined) {
-          setInput(inputBaseRef.current + combined)
+          setInput(inputBaseRef.current + combined);
         }
-      }
+      };
 
       recognition.onerror = (event: any) => {
-        console.warn('Speech recognition error:', event.error)
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setSpeechError('Microphone permission denied. Please allow microphone access.')
-          setIsListening(false)
-        } else if (event.error === 'no-speech') {
+        console.warn("Speech recognition error:", event.error);
+        if (
+          event.error === "not-allowed" ||
+          event.error === "service-not-allowed"
+        ) {
+          setSpeechError(
+            "Microphone permission denied. Please allow microphone access.",
+          );
+          setIsListening(false);
+        } else if (event.error === "no-speech") {
           // Allow pause
         } else {
-          setIsListening(false)
+          setIsListening(false);
         }
-      }
+      };
 
       recognition.onend = () => {
-        setIsListening(false)
-      }
+        setIsListening(false);
+      };
 
-      recognitionRef.current = recognition
-      recognition.start()
+      recognitionRef.current = recognition;
+      recognition.start();
     } catch (err) {
-      console.error('Failed to start speech recognition:', err)
-      setSpeechError('Could not initialize microphone.')
-      setIsListening(false)
+      console.error("Failed to start speech recognition:", err);
+      setSpeechError("Could not initialize microphone.");
+      setIsListening(false);
     }
-  }, [input])
+  }, [input]);
 
   const toggleListening = useCallback(() => {
     if (isListening) {
-      stopListening()
+      stopListening();
     } else {
-      startListening()
+      startListening();
     }
-  }, [isListening, startListening, stopListening])
+  }, [isListening, startListening, stopListening]);
 
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
         try {
-          recognitionRef.current.stop()
+          recognitionRef.current.stop();
         } catch {
           // ignore
         }
       }
-    }
-  }, [])
+    };
+  }, []);
 
   const handleReset = useCallback(async () => {
-    stopListening()
-    if (!hasAiAuth(token) || !ref || isResetting) return
-    setIsResetting(true)
-    abortRef.current?.abort()
-    guideEngineState.finish()
-    const current = sessionIdRef.current
-    sessionIdRef.current = null
-    setSessionId(null)
-    setMessages([])
-    setInput('')
-    setStatusTool('')
-    setReasoning('')
-    setDocsNotice(null)
-    setTurnNotice(null)
-    setIsStreaming(false)
+    stopListening();
+    if (!hasAiAuth(token) || !ref || isResetting) return;
+    setIsResetting(true);
+    abortRef.current?.abort();
+    guideEngineState.finish();
+    const current = sessionIdRef.current;
+    sessionIdRef.current = null;
+    setSessionId(null);
+    setMessages([]);
+    setInput("");
+    setStatusTool("");
+    setLive(null);
+    setTurnNotice(null);
+    setIsStreaming(false);
     try {
-      const authToken = token || ''
-      if (current) await projectCopilotApi.deleteSession(authToken, ref, current)
-      const created = await projectCopilotApi.createSession(authToken, ref)
-      if (!mountedRef.current) return
-      sessionIdRef.current = created.id
-      setSessionId(created.id)
+      const authToken = token || "";
+      if (current)
+        await projectCopilotApi.deleteSession(authToken, ref, current);
+      const { session } = await projectCopilotApi.getSession(authToken, ref);
+      if (!mountedRef.current) return;
+      sessionIdRef.current = session.id;
+      setSessionId(session.id);
     } catch (err) {
       if (mountedRef.current) {
-        console.error('[project-copilot] reset failed', err)
-        setBootstrapError(true)
+        console.error("[project-copilot] reset failed", err);
+        setBootstrapError(true);
       }
     } finally {
-      if (mountedRef.current) setIsResetting(false)
+      if (mountedRef.current) setIsResetting(false);
     }
-  }, [token, ref, isResetting, stopListening])
+  }, [token, ref, isResetting, stopListening]);
 
   const send = useCallback(
     async (text: string) => {
-      stopListening()
-      const message = text.trim()
-      if (!message || isStreaming || !hasAiAuth(token) || !ref || !sessionId) return
-      const turnSessionId = sessionId
-      const authToken = token || ''
+      stopListening();
+      const message = text.trim();
+      if (!message || isStreaming || !hasAiAuth(token) || !ref || !sessionId)
+        return;
+      const turnSessionId = sessionId;
+      const authToken = token || "";
+      const isCurrent = () =>
+        mountedRef.current && sessionIdRef.current === turnSessionId;
 
-      setInput('')
-      setIsStreaming(true)
-      setStatusTool('')
-      setReasoning('')
-      setDocsNotice(null)
-      setTurnNotice(null)
-      setShowToolsMenu(false)
-      sawTriggerGuideRef.current = false
+      setInput("");
+      setIsStreaming(true);
+      setStatusTool("");
+      setTurnNotice(null);
+      setLive({ text: "", changes: [] });
 
-      const optimisticUserId = `optimistic-${crypto.randomUUID()}`
-      setMessages((prev: ProjectCopilotMessage[]) => [
-        ...prev,
-        {
-          id: optimisticUserId,
-          session_id: turnSessionId,
-          role: 'user',
-          content: message,
-          guide_event: null,
-          created_at: new Date().toISOString(),
-        },
-      ])
+      const question: ProjectCopilotMessage = {
+        id: `asked-${crypto.randomUUID()}`,
+        session_id: turnSessionId,
+        role: "user",
+        content: message,
+        guide_event: null,
+        created_at: new Date().toISOString(),
+        changes: [],
+      };
+      setMessages((prev) => [...prev, question]);
 
-      const controller = new AbortController()
-      abortRef.current = controller
-      let threwMessage: string | null = null
-      let completedContent: string | null = null
+      const controller = new AbortController();
+      abortRef.current = controller;
+      // Kept here too, because it stays on the screen when the person presses Stop
+      const answer = { text: "", changes: [] as ProjectCopilotChange[] };
+      let reload = true;
 
       try {
         await streamProjectCopilotChat(
@@ -326,111 +350,163 @@ export const ProjectCopilotPanel = () => {
           turnSessionId,
           { message },
           (event) => {
-            if (event.event === 'tool_call') {
-              setStatusTool(
-                event.tool_call.name === 'search_docs'
-                  ? 'Searching the docs…'
-                  : `Using ${event.tool_call.name}…`
-              )
-            } else if (event.event === 'reasoning_delta') {
-              setReasoning((prev: string) => prev + event.delta)
-            } else if (event.event === 'trigger_guide') {
-              sawTriggerGuideRef.current = true
-              if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-                const seq = getSequence(event.sequence_id)
-                if (seq) {
-                  guideEngineState.start(event.sequence_id, 'copilot')
-                } else {
-                  track('guide_launch_missing', {
-                    sequence_id: event.sequence_id,
-                    reason: 'unknown_sequence_id',
-                    chatId: turnSessionId,
-                  })
-                }
-              }
-            } else if (event.event === 'notice') {
-              if (
-                isDocsNotice(event.kind) &&
-                mountedRef.current &&
-                sessionIdRef.current === turnSessionId
-              ) {
-                setDocsNotice(event.kind)
-              }
-            } else if (event.event === 'complete') {
-              completedContent = event.content
-            } else if (event.event === 'error') {
-              threwMessage = event.error
+            if (!isCurrent()) return;
+            if (event.event === "delta") {
+              answer.text += event.text;
+              setStatusTool("");
+              setLive({ ...answer });
+            } else if (event.event === "tool") {
+              setStatusTool(event.label);
+            } else if (event.event === "change") {
+              answer.changes = [...answer.changes, event.change];
+              setLive({ ...answer });
+            } else if (
+              event.event === "trigger_guide" &&
+              getSequence(event.sequence_id)
+            ) {
+              guideEngineState.start(event.sequence_id, "copilot");
             }
           },
-          { signal: controller.signal }
-        )
-      } catch (err) {
-        const stillCurrentAfterCatch = mountedRef.current && sessionIdRef.current === turnSessionId
-        if ((err as Error).name === 'AbortError') {
-          // Intentional cancel (unmount)
-        } else if (
-          err instanceof CopilotPaymentRequiredError ||
-          err instanceof CopilotTurnInProgressError ||
-          err instanceof CopilotServiceUnavailableError ||
-          err instanceof CopilotRequestFailedError
-        ) {
-          if (stillCurrentAfterCatch) {
-            if (err instanceof CopilotPaymentRequiredError) {
-              setTurnNotice({
-                kind: 'out_of_credits',
-                message: formatOutOfCreditsNotice(err),
-              })
-            } else if (err instanceof CopilotTurnInProgressError) {
-              setTurnNotice({
-                kind: 'busy',
-                message: 'A turn is already in progress. Please wait for it to finish.',
-              })
-            } else if (err instanceof CopilotServiceUnavailableError) {
-              setTurnNotice({
-                kind: 'unavailable',
-                message: 'Copilot is temporarily unavailable. Please try again in a moment.',
-              })
-            } else {
-              setTurnNotice({
-                kind: 'failed',
-                message: 'Could not send message. Please try again.',
-              })
-            }
-          }
+          { signal: controller.signal },
+        );
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (controller.signal.aborted) {
+          // Stopped by the person. The server saves the same a moment later.
+          reload = false;
+          setMessages((prev) => [
+            ...prev,
+            {
+              ...question,
+              id: `stopped-${question.id}`,
+              role: "assistant",
+              content: answer.text.trim(),
+              changes: answer.changes,
+            },
+          ]);
         } else {
-          threwMessage = (err as Error).message || 'Request failed'
+          const {
+            code,
+            message: reason,
+            asked,
+          } = error instanceof ProjectCopilotError
+            ? error
+            : {
+                code: "failed",
+                message: (error as Error).message,
+                asked: false,
+              };
+          setTurnNotice({ code, message: reason });
+          if (!asked) {
+            // It never reached the chat, so the person gets the question back
+            reload = false;
+            setMessages((prev) => prev.filter(({ id }) => id !== question.id));
+            setInput((typed) => typed || message);
+          }
         }
       } finally {
-        if (mountedRef.current) {
-          setStatusTool('')
-          setReasoning('')
-          setIsStreaming(false)
-        }
-        abortRef.current = null
-
-        // Reload persisted messages
-        if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-          try {
-            const { messages } = await projectCopilotApi.getMessages(authToken, ref, turnSessionId)
-            if (mountedRef.current && sessionIdRef.current === turnSessionId) {
-              setMessages(messages)
+        if (isCurrent()) {
+          if (reload) {
+            const saved = await projectCopilotApi
+              .getMessages(authToken, ref, turnSessionId)
+              .catch(() => null);
+            if (isCurrent()) {
+              setMessages(
+                (prev) =>
+                  saved?.messages ?? [
+                    ...prev,
+                    {
+                      ...question,
+                      id: `answer-${question.id}`,
+                      role: "assistant",
+                      content: answer.text,
+                      changes: answer.changes,
+                    },
+                  ],
+              );
             }
-          } catch {
-            // Keep optimistic message
+          }
+          if (isCurrent()) {
+            setLive(null);
+            setStatusTool("");
+            setIsStreaming(false);
+            abortRef.current = null;
           }
         }
       }
     },
-    [isStreaming, token, ref, sessionId, track]
-  )
+    [isStreaming, token, ref, sessionId, stopListening],
+  );
+
+  const decide = useCallback(
+    async (change: ProjectCopilotChange, decision: "run" | "dismiss") => {
+      if (!ref) return;
+      const show = (now: ProjectCopilotChange) =>
+        setMessages((prev) => prev.map((message) => inPanel(message, now)));
+      try {
+        const { change: decided } = await projectCopilotApi.decide(
+          token || "",
+          ref,
+          change.id,
+          decision,
+        );
+        show(decided);
+        if (decision === "run") {
+          // The pages beside the panel show the database as it was before
+          void queryClient.invalidateQueries({ queryKey: ["projects", ref] });
+        }
+      } catch (error) {
+        toast.error((error as Error).message);
+        // Somebody may have decided in another window, so show what is true now
+        const current = sessionIdRef.current;
+        if (!current) return;
+        const saved = await projectCopilotApi
+          .getMessages(token || "", ref, current)
+          .catch(() => null);
+        if (saved && mountedRef.current && sessionIdRef.current === current) {
+          setMessages(saved.messages);
+        }
+      }
+    },
+    [ref, token, queryClient],
+  );
+
+  const model =
+    settings?.model === "auto"
+      ? settings.auto
+      : settings?.models.find(
+          ({ id, available }) => id === settings.model && available,
+        )?.id;
+  const modelLabel =
+    settings?.models.find(({ id }) => id === model)?.label ??
+    (settings ? "No model" : "");
+  /** Known before the first question: it would only be refused */
+  const setup: TurnNotice | null =
+    settings?.problem ??
+    (settings && !model
+      ? {
+          code: "no_model",
+          message:
+            settings.model === "auto"
+              ? "Copilot needs an AI model. Add the key of an AI provider to this project first."
+              : "The model that was chosen for Copilot has no key in this project.",
+        }
+      : null);
+  const notice = turnNotice ?? setup;
 
   return (
-    <div className="flex flex-col h-full bg-studio" role="complementary" aria-label="Project Copilot">
+    <div
+      className="flex flex-col h-full bg-studio"
+      role="complementary"
+      aria-label="Project Copilot"
+    >
       {/* Header with single InteractiveCopilotAvatar on top left */}
       <div className="flex items-center justify-between px-4 h-12 border-b border-default flex-shrink-0">
         <div className="flex items-center gap-x-2.5">
           <CopilotAvatarSlot />
-          <h2 className="text-sm font-semibold text-foreground">Project Copilot</h2>
+          <h2 className="text-sm font-semibold text-foreground">
+            Project Copilot
+          </h2>
         </div>
         <div className="flex items-center gap-x-0.5">
           <Button
@@ -455,7 +531,8 @@ export const ProjectCopilotPanel = () => {
       </div>
 
       <p className="px-4 py-1.5 text-xs text-foreground-lighter border-b border-default flex-shrink-0">
-        Chats are visible to everyone in this project — don’t paste secrets or API keys.
+        This chat is yours. What Copilot looks up goes to the provider of its AI
+        model.
       </p>
 
       {/* Main Chat Body */}
@@ -466,9 +543,13 @@ export const ProjectCopilotPanel = () => {
             role="alert"
           >
             <div className="flex items-start gap-x-1.5">
-              <TriangleAlert size={14} className="mt-0.5 flex-shrink-0 text-warning-600" />
+              <TriangleAlert
+                size={14}
+                className="mt-0.5 flex-shrink-0 text-warning-600"
+              />
               <p className="text-xs text-warning-600">
-                Could not connect to Project Copilot. Check your connection or try again.
+                Could not connect to Project Copilot. Check your connection or
+                try again.
               </p>
             </div>
             <div className="self-end">
@@ -485,25 +566,27 @@ export const ProjectCopilotPanel = () => {
         )}
 
         <div className="flex flex-col gap-y-4" aria-live="polite">
-          {messages.length === 0 && !bootstrapError && (
-            <ProjectCopilotWelcomeBody onPromptClick={(prompt: string) => void send(prompt)} />
+          {messages.length === 0 && !live && !bootstrapError && (
+            <ProjectCopilotWelcomeBody
+              onStartGuide={(id) => guideEngineState.start(id, "welcome")}
+            />
           )}
 
           {messages.map((m: ProjectCopilotMessage) => {
             const seq =
               m.guide_event?.sequence_id !== undefined
                 ? getSequence(m.guide_event.sequence_id)
-                : undefined
+                : undefined;
             return (
               <div
                 key={m.id}
                 className={
-                  m.role === 'user'
-                    ? 'self-end max-w-[85%] bg-surface-300 rounded-2xl px-3.5 py-2.5 text-foreground shadow-2xs'
-                    : 'self-start max-w-[95%]'
+                  m.role === "user"
+                    ? "self-end max-w-[85%] bg-surface-300 rounded-2xl px-3.5 py-2.5 text-foreground shadow-2xs"
+                    : "self-start w-full"
                 }
               >
-                {m.role === 'user' ? (
+                {m.role === "user" ? (
                   <p className="text-xs text-foreground whitespace-pre-wrap break-words leading-relaxed">
                     {m.content}
                   </p>
@@ -512,8 +595,21 @@ export const ProjectCopilotPanel = () => {
                     <div className="w-5 h-5 rounded-md bg-foreground text-background flex items-center justify-center shrink-0 shadow-2xs mt-0.5">
                       <Bot size={11} />
                     </div>
-                    <div className="flex-1">
-                      <MarkdownText className="text-xs text-foreground leading-relaxed" children={m.content} />
+                    <div className="flex min-w-0 flex-1 flex-col gap-y-2.5">
+                      {m.content && <CopilotReply>{m.content}</CopilotReply>}
+                      {m.changes.map((change) => (
+                        <ChangeCard
+                          key={change.id}
+                          change={change}
+                          canDecide={!isStreaming}
+                          onDecide={decide}
+                          onAskForFix={() =>
+                            void send(
+                              `"${change.title}" failed. Look why, and show me a corrected change.`,
+                            )
+                          }
+                        />
+                      ))}
                     </div>
                   </div>
                 )}
@@ -523,54 +619,87 @@ export const ProjectCopilotPanel = () => {
                     size="tiny"
                     className="mt-2 ml-7"
                     icon={<Play size={12} />}
-                    onClick={() => guideEngineState.start(seq.id, 'replay')}
+                    onClick={() => guideEngineState.start(seq.id, "replay")}
                   >
                     Replay: {seq.title}
                   </Button>
                 )}
               </div>
-            )
+            );
           })}
         </div>
 
-        {/* Streaming / Thinking status line */}
-        {isStreaming && (
-          <div className="self-start w-full flex flex-col gap-y-1.5" aria-live="off">
-            {reasoning && (
-              <div className="flex flex-col gap-y-1 rounded-xl border border-default bg-surface-100 px-3 py-2">
-                <div className="flex items-center gap-x-1.5 text-xs font-medium text-foreground-lighter">
-                  <Brain size={12} />
-                  Thinking
-                </div>
-                <p className="text-xs text-foreground-light whitespace-pre-wrap break-words">
-                  {reasoning}
-                </p>
+        {live && (
+          <div
+            className="self-start w-full flex flex-col gap-y-2.5"
+            aria-live="off"
+          >
+            {live.text && (
+              <div className="pl-7">
+                <CopilotReply>{live.text}</CopilotReply>
               </div>
             )}
+            {live.changes.map((change) => (
+              <div key={change.id} className="pl-7">
+                <ChangeCard
+                  change={change}
+                  canDecide={false}
+                  onDecide={decide}
+                  onAskForFix={() => undefined}
+                />
+              </div>
+            ))}
             <div className="flex items-center gap-x-2">
-              <Bot size={13} className="text-brand-500 animate-pulse" />
-              <p className="text-xs text-foreground-lighter">{statusTool || 'Thinking…'}</p>
+              <Bot
+                size={13}
+                className="text-brand-500 animate-pulse"
+                aria-hidden
+              />
+              <p className="text-xs text-foreground-lighter">
+                {statusTool || (live.text ? "Writing…" : "Thinking…")}
+              </p>
             </div>
           </div>
         )}
 
-        {docsNotice && !isStreaming && (
+        {notice && !isStreaming && (
           <div
-            className="self-start max-w-[95%] flex items-start gap-x-1.5 rounded-xl border border-warning-500 bg-warning-200 px-3 py-2"
+            className="self-start w-full flex flex-col gap-y-2 rounded-md border border-warning-500 bg-warning-200 px-3 py-2.5"
             role="status"
           >
-            <TriangleAlert size={13} className="mt-0.5 flex-shrink-0 text-warning-600" />
-            <p className="text-xs text-warning-600">{docsNoticeCopy(docsNotice)}</p>
-          </div>
-        )}
-
-        {turnNotice && !isStreaming && (
-          <div
-            className="self-start max-w-[95%] flex items-start gap-x-1.5 rounded-xl border border-warning-500 bg-warning-200 px-3 py-2"
-            role="status"
-          >
-            <TriangleAlert size={13} className="mt-0.5 flex-shrink-0 text-warning-600" />
-            <p className="text-xs text-warning-600">{turnNotice.message}</p>
+            <div className="flex items-start gap-x-1.5">
+              <TriangleAlert
+                size={13}
+                className="mt-0.5 flex-shrink-0 text-warning-600"
+              />
+              <p className="text-xs text-warning-600 break-words min-w-0">
+                {notice.message}
+              </p>
+            </div>
+            {NEEDS_KEY.includes(notice.code) && (
+              <Button
+                asChild
+                type="default"
+                size="tiny"
+                className="self-start ml-5"
+              >
+                <Link href={`/project/${ref}/settings/llm-keys`}>
+                  Open LLM provider keys
+                </Link>
+              </Button>
+            )}
+            {NEEDS_MODEL.includes(notice.code) && (
+              <Button
+                asChild
+                type="default"
+                size="tiny"
+                className="self-start ml-5"
+              >
+                <Link href={`/project/${ref}/settings/copilot`}>
+                  Choose another model
+                </Link>
+              </Button>
+            )}
           </div>
         )}
         <div ref={endRef} />
@@ -582,36 +711,42 @@ export const ProjectCopilotPanel = () => {
       <div className="p-3 border-t border-default/40 bg-surface-100/30 flex-shrink-0">
         <form
           className={cn(
-            'relative rounded-[22px] border bg-white dark:bg-[#191a1d] shadow-[0_4px_20px_rgba(0,0,0,0.06)] transition-all p-2.5 space-y-2',
+            "relative rounded-[22px] border bg-white dark:bg-[#191a1d] shadow-[0_4px_20px_rgba(0,0,0,0.06)] transition-all p-2.5 space-y-2",
             isListening
-              ? 'border-red-500/50 ring-2 ring-red-500/20'
-              : 'border-neutral-200 dark:border-neutral-800 focus-within:ring-2 focus-within:ring-brand-500/25 focus-within:border-brand-500/80'
+              ? "border-red-500/50 ring-2 ring-red-500/20"
+              : "border-neutral-200 dark:border-neutral-800 focus-within:ring-2 focus-within:ring-brand-500/25 focus-within:border-brand-500/80",
           )}
           onSubmit={(e: React.FormEvent<HTMLFormElement>) => {
-            e.preventDefault()
-            void send(input)
+            e.preventDefault();
+            void send(input);
           }}
         >
           {/* Text input area */}
           <textarea
             aria-label="Message Project Copilot"
             value={input}
-            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setInput(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
+              setInput(e.target.value)
+            }
             onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void send(input)
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void send(input);
               }
             }}
-            rows={input.split('\n').length > 2 ? Math.min(5, input.split('\n').length) : 2}
+            rows={
+              input.split("\n").length > 2
+                ? Math.min(5, input.split("\n").length)
+                : 2
+            }
             placeholder={
               isListening
-                ? 'Listening… Speak whatever you like hands-free…'
+                ? "Listening… Speak whatever you like hands-free…"
                 : sessionId
-                ? 'Ask Copilot or type @ for tools…'
-                : isResetting
-                ? 'Connecting…'
-                : 'Ask Copilot anything…'
+                  ? "Ask about your project, or say what to change…"
+                  : isResetting
+                    ? "Connecting…"
+                    : "Ask Copilot anything…"
             }
             className="w-full resize-none bg-transparent px-1.5 text-xs text-foreground placeholder:text-foreground-lighter/60 focus:outline-none leading-relaxed"
             disabled={isStreaming}
@@ -624,7 +759,9 @@ export const ProjectCopilotPanel = () => {
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
               </span>
-              <span className="font-medium tracking-tight">Listening hands-free… Speak now</span>
+              <span className="font-medium tracking-tight">
+                Listening hands-free… Speak now
+              </span>
               {/* Animated audio equalizer wave */}
               <div className="flex items-center gap-0.5 ml-auto">
                 <span className="w-0.5 h-2.5 bg-red-500 rounded-full animate-[pulse_0.5s_ease-in-out_infinite]" />
@@ -644,78 +781,57 @@ export const ProjectCopilotPanel = () => {
 
           {/* Bottom Controls Row inside Tray */}
           <div className="flex items-center justify-between pt-1">
-            {/* Left: Tools popup button */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowToolsMenu((v: boolean) => !v)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-200 hover:bg-surface-300 text-foreground-lighter hover:text-foreground text-[11px] font-medium transition shadow-2xs"
-              >
-                <Plus
-                  size={12}
-                  className={`transition-transform duration-150 ${showToolsMenu ? 'rotate-45' : ''}`}
-                />
-                <span>Tools</span>
-              </button>
-
-              {/* Gemini-style Tools popup */}
-              {showToolsMenu && (
-                <div className="absolute bottom-9 left-0 w-48 rounded-2xl bg-white dark:bg-[#1a1b1e] border border-neutral-200/90 dark:border-neutral-800 shadow-2xl p-1.5 z-30 space-y-0.5 animate-in fade-in duration-150 select-none">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInput((prev: string) => (prev ? `${prev} @docs ` : '@docs '))
-                      setShowToolsMenu(false)
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground rounded-xl hover:bg-surface-200 transition text-left"
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="text"
+                  size="tiny"
+                  icon={<Lightbulb size={13} />}
+                  disabled={isStreaming || !sessionId}
+                >
+                  Ideas
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-64">
+                {SUGGESTIONS.map((suggestion) => (
+                  <DropdownMenuItem
+                    key={suggestion}
+                    onSelect={() => void send(suggestion)}
                   >
-                    <Search size={13} className="text-brand-500" />
-                    <span>Search Docs</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInput((prev: string) => (prev ? `${prev} @database ` : '@database '))
-                      setShowToolsMenu(false)
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground rounded-xl hover:bg-surface-200 transition text-left"
-                  >
-                    <Database size={13} className="text-emerald-500" />
-                    <span>Query Database</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInput((prev: string) => (prev ? `${prev} @workflow ` : '@workflow '))
-                      setShowToolsMenu(false)
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-foreground rounded-xl hover:bg-surface-200 transition text-left"
-                  >
-                    <Layers size={13} className="text-violet-500" />
-                    <span>Workflow Canvas</span>
-                  </button>
-                </div>
-              )}
-            </div>
+                    {suggestion}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             {/* Right: Model Tag + Speech-to-Text Mic Button + Send Button */}
             <div className="flex items-center gap-1.5">
-              <span className="text-[10px] text-foreground-lighter px-2 py-0.5 rounded-full bg-surface-200/70 border border-default/40 font-medium select-none">
-                Copilot Pro
-              </span>
+              {modelLabel && (
+                <Link
+                  href={`/project/${ref}/settings/copilot`}
+                  title="The AI model that answers. Open its settings."
+                  className="max-w-[130px] truncate text-xs text-foreground-lighter hover:text-foreground px-1.5 py-0.5 rounded"
+                >
+                  {modelLabel}
+                </Link>
+              )}
 
               {/* Gemini-inspired Speech-to-Text Microphone Button */}
               <button
                 type="button"
                 onClick={toggleListening}
                 disabled={isStreaming}
-                title={isListening ? 'Stop listening' : 'Speech to text (hands-free)'}
-                aria-label={isListening ? 'Stop listening' : 'Speech to text (hands-free)'}
+                title={
+                  isListening ? "Stop listening" : "Speech to text (hands-free)"
+                }
+                aria-label={
+                  isListening ? "Stop listening" : "Speech to text (hands-free)"
+                }
                 className={cn(
-                  'w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-95 shadow-xs',
+                  "w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-95 shadow-xs",
                   isListening
-                    ? 'bg-red-500 text-white shadow-red-500/30 animate-pulse'
-                    : 'bg-surface-200 hover:bg-surface-300 text-foreground-lighter hover:text-foreground'
+                    ? "bg-red-500 text-white shadow-red-500/30 animate-pulse"
+                    : "bg-surface-200 hover:bg-surface-300 text-foreground-lighter hover:text-foreground",
                 )}
               >
                 {isListening ? (
@@ -725,22 +841,33 @@ export const ProjectCopilotPanel = () => {
                 )}
               </button>
 
-              <button
-                type="submit"
-                disabled={!input.trim() || isStreaming}
-                aria-label="Send Message"
-                className="w-7 h-7 rounded-full bg-foreground text-background hover:opacity-90 active:scale-95 flex items-center justify-center transition disabled:opacity-30 disabled:cursor-not-allowed shadow-xs"
-              >
-                <ArrowUp size={14} strokeWidth={2.5} />
-              </button>
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={() => abortRef.current?.abort()}
+                  aria-label="Stop the answer"
+                  className="w-7 h-7 rounded-full bg-foreground text-background hover:opacity-90 active:scale-95 flex items-center justify-center transition shadow-xs"
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim() || !sessionId}
+                  aria-label="Send message"
+                  className="w-7 h-7 rounded-full bg-foreground text-background hover:opacity-90 active:scale-95 flex items-center justify-center transition disabled:opacity-30 disabled:cursor-not-allowed shadow-xs"
+                >
+                  <ArrowUp size={14} strokeWidth={2.5} />
+                </button>
+              )}
             </div>
           </div>
         </form>
 
-        <p className="text-[10px] text-foreground-lighter/70 text-center mt-2 select-none">
-          Project Copilot is AI and can make mistakes. Verify critical actions.
+        <p className="text-xs text-foreground-lighter text-center mt-2 select-none">
+          Copilot can make mistakes. It changes nothing until you press Run.
         </p>
       </div>
     </div>
-  )
-}
+  );
+};

@@ -158,17 +158,18 @@ export class CopilotServiceUnavailableError extends Error {
 }
 
 /**
- * Any other non-OK pre-stream copilot response (500 when the user-message
- * INSERT throws pre-commit, 429, gateway 502/504 during fleet rolls, …).
- * Typed so the panel's recovery gate keeps the optimistic user bubble instead
- * of the generic-Error path's history reload silently wiping it.
+ * Project Copilot refused a question, or an answer broke off. The server says why, in words for
+ * the person; `code` tells the panel what they can do about it.
  */
-export class CopilotRequestFailedError extends Error {
-  status: number
-  constructor(status: number) {
-    super('Something went wrong — your message was not sent. Please try again.')
-    this.name = 'CopilotRequestFailedError'
-    this.status = status
+export class ProjectCopilotError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    /** Whether the question reached the chat. If not, the person gets it back to send again. */
+    readonly asked = false
+  ) {
+    super(message)
+    this.name = 'ProjectCopilotError'
   }
 }
 
@@ -1628,10 +1629,9 @@ export async function streamCopilotChat(
   }
 }
 
-// ── Project Copilot (onboarding) ──────────────────────────────────────
-// Project-scoped onboarding/guidance copilot. Mirrors the workflow copilot
-// above, but is keyed by project (one resumable session) and can emit a
-// `trigger_guide` event telling the UI to launch a guide-bubble walkthrough.
+// ── Project Copilot ───────────────────────────────────────────────────
+// The assistant beside every page. It belongs to one person and one project. It reads with that
+// person's role, and shows each change before anything runs.
 
 export interface ProjectCopilotSession {
   id: string
@@ -1639,117 +1639,149 @@ export interface ProjectCopilotSession {
   updated_at: string
 }
 
+/** SQL that Copilot wrote. It runs only when the person presses Run. */
+export interface ProjectCopilotChange {
+  id: string
+  message_id: string
+  title: string
+  explanation: string
+  sql: string
+  /** Something is gone or open to more people afterwards */
+  removes: boolean
+  status: 'waiting' | 'running' | 'done' | 'failed' | 'dismissed'
+  /** What the database answered */
+  result: {
+    rowCount?: number
+    rows?: Record<string, unknown>[]
+    error?: string
+    unsure?: boolean
+  } | null
+  created_at: string
+  decided_at: string | null
+}
+
 export interface ProjectCopilotMessage {
   id: string
   session_id: string
-  role: 'user' | 'assistant' | 'system'
+  role: 'user' | 'assistant'
   content: string
   guide_event: { sequence_id: string } | null
   created_at: string
+  changes: ProjectCopilotChange[]
+}
+
+export interface ProjectCopilotSettings {
+  /** 'auto' or the id of a model */
+  model: string
+  read_rows: boolean
+  models: { id: string; label: string; available: boolean }[]
+  /** What 'auto' stands for now. Null when no provider has a key. */
+  auto: string | null
+  /** Why the models could not be asked for */
+  problem: { code: string; message: string } | null
 }
 
 export type ProjectCopilotStreamEvent =
-  | { event: 'tool_call'; tool_call: { name: string; arguments: Record<string, unknown> } }
-  | { event: 'reasoning_delta'; step: number | null; delta: string }
+  | { event: 'delta'; text: string }
+  | { event: 'tool'; label: string }
+  | { event: 'change'; change: ProjectCopilotChange }
   | { event: 'trigger_guide'; sequence_id: string }
-  | { event: 'notice'; kind: string }
-  | { event: 'complete'; message_id: string; content: string }
-  | { event: 'error'; error: string }
+  | { event: 'complete'; message_id: string; content: string; model: string }
+  | { event: 'error'; code: string; error: string }
 
 export const projectCopilotApi = {
   getSession: (token: string, ref: string) =>
-    projectApi<{ session: ProjectCopilotSession | null }>(
-      token, ref, '/project-copilot/sessions'
-    ),
-
-  createSession: (token: string, ref: string) =>
-    projectApi<{ id: string }>(
-      token, ref, '/project-copilot/sessions',
-      { method: 'POST', body: {} }
-    ),
+    projectApi<{ session: ProjectCopilotSession }>(token, ref, '/project-copilot/sessions'),
 
   deleteSession: (token: string, ref: string, sessionId: string) =>
-    projectApi<void>(
-      token, ref, `/project-copilot/sessions/${sessionId}`,
-      { method: 'DELETE' }
-    ),
+    projectApi<{ success: true }>(token, ref, `/project-copilot/sessions/${sessionId}`, {
+      method: 'DELETE',
+    }),
 
   getMessages: (token: string, ref: string, sessionId: string) =>
     projectApi<{ messages: ProjectCopilotMessage[] }>(
-      token, ref, `/project-copilot/sessions/${sessionId}/messages`
+      token,
+      ref,
+      `/project-copilot/sessions/${sessionId}/messages`
+    ),
+
+  decide: (token: string, ref: string, changeId: string, decision: 'run' | 'dismiss') =>
+    projectApi<{ change: ProjectCopilotChange }>(
+      token,
+      ref,
+      `/project-copilot/changes/${changeId}`,
+      { method: 'POST', body: { decision } }
+    ),
+
+  getSettings: (token: string, ref: string) =>
+    projectApi<ProjectCopilotSettings>(token, ref, '/project-copilot/settings'),
+
+  saveSettings: (
+    token: string,
+    ref: string,
+    settings: Partial<Pick<ProjectCopilotSettings, 'model' | 'read_rows'>>
+  ) =>
+    projectApi<Pick<ProjectCopilotSettings, 'model' | 'read_rows'>>(
+      token,
+      ref,
+      '/project-copilot/settings',
+      { method: 'PATCH', body: settings }
     ),
 }
 
+/**
+ * Sends one question and reports the answer while it is written. Throws a ProjectCopilotError
+ * when there is none, also when it breaks off on the way.
+ */
 export async function streamProjectCopilotChat(
   token: string,
   ref: string,
   sessionId: string,
   body: { message: string },
-  onEvent: (event: ProjectCopilotStreamEvent) => void,
-  options?: { signal?: AbortSignal },
+  onEvent: (event: Exclude<ProjectCopilotStreamEvent, { event: 'error' }>) => void,
+  options?: { signal?: AbortSignal }
 ): Promise<void> {
-  const response = await fetch(
-    projectApiUrl(ref, `/project-copilot/sessions/${sessionId}/chat`),
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...aiAuthHeader(token),
-      },
-      body: JSON.stringify(body),
-      signal: options?.signal,
-    }
-  )
-  if (response.status === 401) {
-    throw new SessionExpiredError()
-  }
-  if (response.status === 402) {
-    const data = await response.json().catch(() => ({}))
-    throw new CopilotPaymentRequiredError(data as CopilotPaymentRequiredPayload)
-  }
-  if (response.status === 409) {
-    throw new CopilotTurnInProgressError()
-  }
-  if (response.status === 503) {
-    // Often fronted by a gateway that returns an HTML error page, not JSON —
-    // don't attempt to read `.error` off an empty/unparseable body.
-    throw new CopilotServiceUnavailableError()
-  }
+  const response = await fetch(projectApiUrl(ref, `/project-copilot/sessions/${sessionId}/chat`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...aiAuthHeader(token) },
+    body: JSON.stringify(body),
+    signal: options?.signal,
+  })
+  if (response.status === 401) throw new SessionExpiredError()
   if (!response.ok) {
-    // Every other pre-stream non-OK fails before anything is persisted
-    // server-side — throw typed so the panel keeps the optimistic user bubble
-    // instead of reloading history over it.
-    throw new CopilotRequestFailedError(response.status)
+    // A gateway in front answers with a page instead of JSON
+    const data = (await response.json().catch(() => ({}))) as { message?: string; code?: string }
+    throw new ProjectCopilotError(
+      data.message || 'Socket did not answer. Try again in a moment.',
+      data.code || 'failed'
+    )
   }
   const reader = response.body?.getReader()
   if (!reader) throw new Error('No response body')
   const decoder = new TextDecoder()
   let buffer = ''
-  const handle = (raw: string) => {
-    if (!raw || raw === '[DONE]') return
-    try {
-      onEvent(JSON.parse(raw) as ProjectCopilotStreamEvent)
-    } catch (err) {
-      // A malformed SSE frame shouldn't kill the stream, but don't drop it
-      // silently — a truncated terminal `error` frame would otherwise hide the
-      // real failure behind a generic "no reply".
-      console.warn('[project-copilot] dropping unparseable SSE frame', raw, err)
-    }
+  let complete = false
+  const handle = (part: string) => {
+    if (!part.startsWith('data: ')) return
+    const event = JSON.parse(part.slice(6)) as ProjectCopilotStreamEvent
+    if (event.event === 'error') throw new ProjectCopilotError(event.error, event.code, true)
+    if (event.event === 'complete') complete = true
+    onEvent(event)
   }
   try {
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        if (line.startsWith('data: ')) handle(line.slice(6).trim())
-      }
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() ?? ''
+      parts.forEach(handle)
     }
-    if (buffer.trim().startsWith('data: ')) handle(buffer.trim().slice(6).trim())
   } finally {
     reader.releaseLock()
+  }
+  if (!complete) {
+    throw new ProjectCopilotError('The connection broke before the answer was complete.', 'cut_off', true)
   }
 }
 
