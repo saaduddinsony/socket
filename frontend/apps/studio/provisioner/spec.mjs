@@ -4,6 +4,8 @@
 // names, secrets and volumes. Copying keeps a project on the same versions and
 // settings as the server it runs on, whatever release that server was installed from.
 
+import { assertMajor, imageOf, majorOf, movedVolumes } from './postgres.mjs'
+
 export const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 
 export function assertProjectRef(ref) {
@@ -58,10 +60,14 @@ export function projectResource(ref, suffix) {
 export const PROJECT_ROLES = ['db', 'auth', 'rest', 'storage']
 const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData']
 
+/** The volumes a new project gets. */
 export function projectVolumes(ref) {
   const names = projectNames(ref)
   return VOLUME_KEYS.map((key) => names[key])
 }
+
+/** Every volume a project's database, storage or an earlier version of its database can have. */
+export const allProjectVolumes = (ref) => [...projectVolumes(ref), ...movedVolumes(ref)]
 
 export function envToMap(env = []) {
   const map = new Map()
@@ -99,6 +105,8 @@ export function networking(network, name) {
  * @param {{jwtSecret: string, anonKey: string, serviceKey: string, dbPassword: string}} input.secrets
  * @param {string} input.apiExternalUrl  the public address of the default API
  * @param {number} [input.dbMemoryMb]
+ * @param {number} [input.postgres]  the major version of its database; the default project's when left out
+ * @param {{data: string, config: string}} [input.dbVolumes]  where its database is, when it is not where a new project has it
  * @returns {{role: string, name: string, body: object}[]}  in the order they must start
  */
 export function buildProjectContainers({
@@ -108,6 +116,8 @@ export function buildProjectContainers({
   secrets,
   apiExternalUrl,
   dbMemoryMb = 512,
+  postgres,
+  dbVolumes,
 }) {
   const names = projectNames(ref)
   const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
@@ -143,6 +153,8 @@ export function buildProjectContainers({
   dbEnv.set('PGPASSWORD', dbPassword)
   dbEnv.set('POSTGRES_PASSWORD', dbPassword)
   dbEnv.set('JWT_SECRET', jwtSecret)
+  // Only the default database service needs it, see postgres.mjs
+  dbEnv.delete('SOCKET_DOOR')
   const scripts = (base.db.Mounts || [])
     .filter(
       (mount) =>
@@ -155,11 +167,16 @@ export function buildProjectContainers({
   const db = common('db', base.db, dbEnv, {
     Binds: [
       ...scripts,
-      `${names.dbData}:/var/lib/postgresql/data`,
-      `${names.dbConfig}:/etc/postgresql-custom`,
+      `${dbVolumes?.data ?? names.dbData}:/var/lib/postgresql/data`,
+      `${dbVolumes?.config ?? names.dbConfig}:/etc/postgresql-custom`,
     ],
     Memory: Math.round(dbMemoryMb) * 1024 * 1024,
   })
+  // A project keeps its own version of Postgres, whatever the default project runs
+  if (postgres !== undefined && assertMajor(postgres) !== majorOf(base.db.Config.Image)) {
+    db.body.Image = imageOf(postgres, base.db.Config.Image)
+  }
+  db.body.Entrypoint = ['docker-entrypoint.sh']
 
   const authEnv = envToMap(base.auth.Config.Env)
   const defaultPublicUrl = authEnv.get('API_EXTERNAL_URL') || ''

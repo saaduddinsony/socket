@@ -644,7 +644,7 @@ describe('going back to a minute', () => {
     const on = walSettings(original, true)
     expect(on).toContain('# a comment\nhot_standby = off\n')
     expect(on).toContain('archive_mode = on')
-    expect(on).toContain("archive_command = '/etc/postgresql-custom/socket-wal/archive.sh %p'")
+    expect(on).toContain("/etc/postgresql-custom/socket-wal/archive.sh %p'")
     // Written twice, it is there once
     expect(walSettings(on, true)).toBe(on)
     const off = walSettings(on, false)

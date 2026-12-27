@@ -119,7 +119,20 @@ export function filterToc(toc) {
     / (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public /
   const cron =
     / EXTENSION - pg_cron | COMMENT - EXTENSION pg_cron | (ACL|COMMENT) - SCHEMA cron | (DEFAULT ACL|ACL|COMMENT|POLICY|ROW SECURITY|TABLE DATA|SEQUENCE SET) cron /
-  const lines = toc.split('\n').filter((line) => !skip.test(line))
+  // The permissions of a message queue whose table is not in the backup, which backups made
+  // before Socket kept queues have. Restoring those needs the queue, so it is made again, empty.
+  const queue = / (ACL|SEQUENCE SET) pgmq (?:TABLE |SEQUENCE )?([qa]_[a-z0-9_]+?)(_msg_id_seq)? /
+  const queueTables = new Set(
+    [...toc.matchAll(/ TABLE pgmq ([qa]_[a-z0-9_]+) /g)].map(([, name]) => name)
+  )
+  const emptyQueues = new Set()
+  const lines = toc.split('\n').filter((line) => {
+    if (skip.test(line)) return false
+    const [, , name] = queue.exec(line) ?? []
+    if (!name || queueTables.has(name)) return true
+    emptyQueues.add(name.slice(2))
+    return false
+  })
   const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
   const isLate = (line) => hasCron && !line.startsWith(';') && cron.test(line)
   return {
@@ -127,6 +140,10 @@ export function filterToc(toc) {
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
+    /** The Postgres version the backup is from, or null when it does not say */
+    major: Number(/^;\s+Dumped from database version: (\d+)/m.exec(toc)?.[1]) || null,
+    extensions: [...toc.matchAll(/ EXTENSION - (\S+) *$/gm)].map(([, name]) => name),
+    emptyQueues: [...emptyQueues],
   }
 }
 
@@ -226,6 +243,12 @@ export function jobIsAlive(job, now, staleAfterMs = 90_000) {
 /** Inside the database's settings volume, which is the only place both it and the worker see. */
 export const WAL_FOLDER = 'socket-wal'
 export const WAL_FOLDER_IN_DB = `/etc/postgresql-custom/${WAL_FOLDER}`
+/**
+ * Shell text that runs WAL-G: the image's own, or the copy Socket put into the folder. The
+ * copy comes with its libraries, because the image may be of another kind of Linux.
+ */
+export const walgCommand = (folder = WAL_FOLDER_IN_DB) =>
+  `$(command -v wal-g || echo ${folder}/bin/lib/loader --library-path ${folder}/bin/lib ${folder}/bin/wal-g)`
 const BLOCK_BEGIN = '# socket-pitr begin (written by Socket, do not edit)'
 const BLOCK_END = '# socket-pitr end'
 
@@ -245,7 +268,8 @@ export function walSettings(text, enabled) {
     ? [
         BLOCK_BEGIN,
         'archive_mode = on',
-        `archive_command = '${WAL_FOLDER_IN_DB}/archive.sh %p'`,
+        // Before the script is there, as after a move, the pieces wait
+        `archive_command = 'test -x ${WAL_FOLDER_IN_DB}/archive.sh && ${WAL_FOLDER_IN_DB}/archive.sh %p'`,
         'archive_timeout = 60',
         BLOCK_END,
       ]
@@ -273,7 +297,7 @@ if [ "\${used:-0}" -ge "$MAX_KB" ] || [ "\${free:-0}" -le "$MIN_FREE_KB" ]; then
   date -u +%Y-%m-%dT%H:%M:%SZ > "$D/gap"
   exit 0
 fi
-WALG_FILE_PREFIX="$D/archive" /usr/local/bin/wal-g wal-push "$1" >> "$D/push.log" 2>&1
+WALG_FILE_PREFIX="$D/archive" ${walgCommand()} wal-push "$1" >> "$D/push.log" 2>&1
 code=$?
 # The log of this command itself may not grow without end either
 [ "$(stat -c %s "$D/push.log" 2>/dev/null || echo 0)" -gt 1048576 ] && : > "$D/push.log"

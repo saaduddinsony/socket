@@ -231,7 +231,9 @@ services:
   # Backups land next to Studio's, in the ai folder of the backups volume; the newest 5 stay.
   ai-backup:
     container_name: default-ai-backup
-    image: supabase/postgres:15.8.1.085
+    # For its Postgres 17 tools, which read a database of 15 and of 17
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.13.0}
+    pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
     healthcheck:
@@ -1263,6 +1265,7 @@ services:
       SOCKET_NEW_DATABASE: ${SOCKET_NEW_DATABASE:-}
       # The older app to continue with, when the server holds more than one
       SOCKET_ADOPT_FROM: ${SOCKET_ADOPT_FROM:-}
+      SOCKET_POSTGRES: ${SOCKET_POSTGRES:-}
     volumes:
       # Where Docker keeps its volumes on the server. Rootless Docker and a moved
       # data folder keep them elsewhere: set SOCKET_DOCKER_VOLUMES_DIR in .env.
@@ -1374,7 +1377,36 @@ services:
             say('install-guard: copied ' + volume)
 
 
+        def check_version(data):
+            # Postgres cannot open the files of another major version. Say so here, in words,
+            # instead of a database that restarts for ever.
+            wanted = os.environ.get('SOCKET_POSTGRES', '').strip() or '15'
+            try:
+                with open(os.path.join(data, 'PG_VERSION')) as f:
+                    found = f.read().strip()
+            except OSError:
+                return
+            if found == wanted or not found:
+                return
+            if os.path.exists(os.path.join(data, 'socket-moved-to')):
+                stop(
+                    'The database of this server already moved to Postgres 17 from the dashboard.',
+                    'Remove SOCKET_POSTGRES=' + wanted + ' from the settings of this app and deploy again.',
+                )
+            if found == '15':
+                stop(
+                    'The database of this server is Postgres 15, and SOCKET_POSTGRES asks for ' + wanted + '.',
+                    'Remove SOCKET_POSTGRES from the settings of this app and deploy again. To move to',
+                    'Postgres 17 with all data, open Database > Postgres version in the dashboard.',
+                )
+            stop(
+                'The database of this server is Postgres ' + found + '. Set SOCKET_POSTGRES=' + found,
+                'in the settings of this app and deploy again.',
+            )
+
+
         def main():
+            check_version('/new/db-data')
             project = os.environ.get('SOCKET_PROJECT_NAME', '').strip()
             if not project:
                 return
@@ -1432,6 +1464,7 @@ services:
                 )
 
             app = candidates[0]
+            check_version(old_path(app, 'db-data'))
             need = sum(size_of(old_path(app, volume)) for volume in VOLUMES if os.path.isdir(old_path(app, volume)))
             free = shutil.disk_usage('/new/db-data').free
             if free < need * 1.1 + 200 * 1024 * 1024:
@@ -1470,8 +1503,24 @@ services:
 
   db:
     container_name: default-db
-    image: supabase/postgres:15.8.1.085
+    # Postgres 17 with SOCKET_POSTGRES=17, which .env.example sets for a new server, and 15
+    # without it. An existing server moves to 17 from the dashboard (Database > Postgres
+    # version) and never sets this by hand: 17 cannot open the files of 15.
+    image: supabase/postgres:${SOCKET_POSTGRES:-15.8.1.085}${SOCKET_POSTGRES:+.6.1.136}
     restart: unless-stopped
+    # Starts Postgres as always. Once this server's database has moved to Postgres 17, the
+    # file socket-moved-to is in the data volume, and the new database runs in a container
+    # that the project helper looks after. This service then passes every connection on to
+    # it, so the name `db`, the port and every setting of the other services stay as they
+    # are, whatever redeploys this file. The old data is not opened again.
+    entrypoint:
+      - bash
+      - -c
+      - |
+        moved=/var/lib/postgresql/data/socket-moved-to
+        [ -s "$$moved" ] || exec docker-entrypoint.sh "$$@"
+        exec python3 -u -c "$$SOCKET_DOOR" "$$moved"
+      - socket-db
     depends_on:
       install-guard:
         condition: service_completed_successfully
@@ -1504,6 +1553,102 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXP: ${JWT_EXPIRY}
+      # What runs in place of Postgres 15 after the move: it copies bytes between the caller
+      # and the new database and keeps nothing. About 6 MB of memory.
+      SOCKET_DOOR: |
+        import json, os, selectors, signal, socket, sys
+        with open(sys.argv[1]) as f:
+            target = json.load(f)
+        host, port = target['host'], int(target.get('port', 5432))
+        for sign in (signal.SIGINT, signal.SIGTERM): signal.signal(sign, lambda *_: os._exit(0))
+        SIZE, LIMIT = 65536, 1 << 20
+        sel = selectors.DefaultSelector()
+
+        class End:
+            __slots__ = ('sock', 'peer', 'out', 'eof', 'events', 'ready')
+
+        def watch(end):
+            want = 0
+            if not end.eof and end.ready and len(end.peer.out) < LIMIT: want |= selectors.EVENT_READ
+            if end.out or not end.ready: want |= selectors.EVENT_WRITE
+            if want == end.events: return
+            if not end.events: sel.register(end.sock, want, end)
+            elif not want: sel.unregister(end.sock)
+            else: sel.modify(end.sock, want, end)
+            end.events = want
+
+        def drop(end):
+            for one in (end, end.peer):
+                if one.sock is None: continue
+                if one.events: sel.unregister(one.sock); one.events = 0
+                one.sock.close(); one.sock = None
+
+        def flush(end):
+            if end.out and end.ready:
+                try: sent = end.sock.send(end.out)
+                except BlockingIOError: return
+                del end.out[:sent]
+            if not end.out and end.peer.eof and end.ready:
+                # Everything the other side had to say has arrived
+                if end.eof: return drop(end)
+                end.sock.shutdown(socket.SHUT_WR)
+
+        def accept(listener):
+            try: client, _ = listener.accept()
+            except OSError: return
+            server = None
+            try:
+                server = socket.socket(); server.setblocking(False); client.setblocking(False)
+                for one in (client, server):
+                    if one.family == socket.AF_INET:
+                        one.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        one.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                server.connect_ex((socket.gethostbyname(host), port))
+            except OSError as error:
+                client.close()
+                if server: server.close()
+                return
+            a, b = End(), End()
+            a.sock, a.peer, a.ready = client, b, True
+            b.sock, b.peer, b.ready = server, a, False
+            for one in (a, b): one.out, one.eof, one.events = bytearray(), False, 0
+            watch(a); watch(b)
+
+        def step(end, mask):
+            if mask & selectors.EVENT_WRITE:
+                if not end.ready:
+                    if end.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR): return drop(end)
+                    end.ready = True
+                flush(end)
+            if mask & selectors.EVENT_READ:
+                try: data = end.sock.recv(SIZE)
+                except BlockingIOError: data = None
+                if data:
+                    peer = end.peer
+                    # straight through when nothing waits: the usual case
+                    if peer.ready and not peer.out:
+                        try: sent = peer.sock.send(data)
+                        except BlockingIOError: sent = 0
+                        if sent < len(data): peer.out += data[sent:]
+                    else: peer.out += data
+                elif data is not None:
+                    end.eof = True
+                    flush(end.peer)
+            if end.sock is not None: watch(end)
+            if end.peer.sock is not None: watch(end.peer)
+
+        tcp = socket.socket(); tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); tcp.bind(('0.0.0.0', 5432)); tcp.listen(256)
+        path = '/var/run/postgresql/.s.PGSQL.5432'
+        if os.path.exists(path): os.unlink(path)
+        unix = socket.socket(socket.AF_UNIX); unix.bind(path); os.chmod(path, 0o777); unix.listen(64)
+        for one in (tcp, unix): one.setblocking(False); sel.register(one, selectors.EVENT_READ, None)
+        print('This server\'s database is Postgres', target.get('major', 17), 'in', host + ', passing connections on', flush=True)
+        while True:
+            for key, mask in sel.select():
+                if key.data is None: accept(key.fileobj)
+                elif key.data.sock is not None:
+                    try: step(key.data, mask)
+                    except OSError: drop(key.data)
     command:
       [
         "postgres",
