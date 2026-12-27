@@ -26,12 +26,11 @@ const metadata = vi.hoisted(() => ({
 }))
 vi.mock('./metadata', () => metadata)
 const backups = vi.hoisted(() => ({
-  getBackupStatus: vi.fn(
-    async (): Promise<any> => ({ enabled: true, running: false, job: null })
-  ),
+  getBackupStatus: vi.fn(async (): Promise<any> => ({ enabled: true, running: false, job: null })),
   createBackup: step('backup', { name: 'socket-20261226T120000Z-manual.dump' }),
   copyBackupInto: step('fill', undefined),
   deleteBackup: step('delete backup', undefined),
+  postgresMajorOf: vi.fn(async () => 15),
 }))
 vi.mock('./backups', () => backups)
 vi.mock('./auth-config', () => ({ copyAuthConfig: step('auth', true) }))
@@ -65,9 +64,11 @@ beforeEach(() => {
   backups.getBackupStatus.mockResolvedValue({ enabled: true, running: false, job: null })
   metadata.getSocketProjectByRef.mockImplementation(
     async (ref: string) =>
-      ({ abcdefghij: shop, newproject: copied, default: { ...shop, ref: 'default', stack_kind: null } })[
-        ref
-      ] ?? null
+      ({
+        abcdefghij: shop,
+        newproject: copied,
+        default: { ...shop, ref: 'default', stack_kind: null },
+      })[ref] ?? null
   )
   executeQuery.mockImplementation(async ({ query, parameters = [] }: any) => {
     if (/INSERT INTO _socket_metadata.project_copies/.test(query)) {
@@ -110,6 +111,8 @@ describe('copying a project', () => {
     expect(metadata.createSocketProject).toHaveBeenCalledWith({
       name: 'Shop copy',
       organizationId: 7,
+      // The version of the project it is made of, not the newest one
+      postgres: 15,
     })
     expect(backups.createBackup).toHaveBeenCalledWith('manual', { offsite: false })
     // A project of its own has nothing of the server in its database
@@ -118,7 +121,9 @@ describe('copying a project', () => {
     expect(metadata.setSocketProjectServices).toHaveBeenCalledWith('newproject', { ai: true })
     expect(await getProjectCopy(shop.ref)).toMatchObject({ state: 'done', notes: [] })
     // Schedules arrive switched off
-    const functions = executeQuery.mock.calls.find(([{ query }]) => /function_schedules/.test(query))
+    const functions = executeQuery.mock.calls.find(([{ query }]) =>
+      /function_schedules/.test(query)
+    )
     expect(functions![0].query).toMatch(/SELECT \$2, slug, cron, body, FALSE/)
   })
 
@@ -129,6 +134,7 @@ describe('copying a project', () => {
     expect(metadata.createSocketProject).toHaveBeenCalledWith({
       name: 'Trial',
       organizationSlug: 'acme',
+      postgres: 15,
     })
     expect(metadata.setSocketProjectServices).not.toHaveBeenCalled()
   })
@@ -186,7 +192,14 @@ describe('copying a project', () => {
   })
 
   it('says so when Socket was restarted in the middle', async () => {
-    row = { id: 'x', source_ref: 'otherproject', target_ref: 'newproject', name: 'Trial', state: 'running', step: 'data' }
+    row = {
+      id: 'x',
+      source_ref: 'otherproject',
+      target_ref: 'newproject',
+      name: 'Trial',
+      state: 'running',
+      step: 'data',
+    }
     await failAbandonedCopies()
     expect(row).toMatchObject({ state: 'failed', error: expect.stringContaining('restarted') })
   })

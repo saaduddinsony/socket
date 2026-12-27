@@ -101,6 +101,7 @@ describe('the list of backups', () => {
     await put(newest, 'dump of today')
     await put(newest.replace('.dump', '.json'), {
       files: { included: true, count: 3, bytes: 300 },
+      database: { postgres: 17 },
       offsite: { state: 'failed', error: 'The storage answered 403' },
     })
     // Made by a version that knew the database only
@@ -123,8 +124,16 @@ describe('the list of backups', () => {
         offsite: false,
         offsiteError: 'The storage answered 403',
         files: { count: 3, bytes: 300 },
+        postgres: 17,
       },
-      expect.objectContaining({ name: old, local: true, offsite: true, files: null }),
+      // Backups that do not say which version they are from are from before there was a choice
+      expect.objectContaining({
+        name: old,
+        local: true,
+        offsite: true,
+        files: null,
+        postgres: 15,
+      }),
       expect.objectContaining({ name: remoteOnly, local: false, offsite: true, sizeBytes: 0 }),
     ])
   })
@@ -262,9 +271,9 @@ describe('starting work', () => {
 
   it('restores into a new project once that project runs', async () => {
     await put(nameOf(1), 'x')
-    const created: string[] = []
-    await restoreToNewProject(nameOf(1), 'Copy', async (name) => {
-      created.push(name)
+    const created: unknown[] = []
+    await restoreToNewProject(nameOf(1), 'Copy', async (name, postgres) => {
+      created.push([name, postgres])
       expect((await getBackupStatus()).newProject).toMatchObject({
         name: 'Copy',
         state: 'creating',
@@ -277,7 +286,8 @@ describe('starting work', () => {
         state: 'done',
       })
     )
-    expect(created).toEqual(['Copy'])
+    // On the version the backup is from: a newer project could read it, an older one not
+    expect(created).toEqual([['Copy', 15]])
     expect(jobsStarted()).toEqual([
       {
         type: 'restore',
