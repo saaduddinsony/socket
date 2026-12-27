@@ -67,21 +67,32 @@ answer=$(studio GET /api/platform/projects)
 
 step "The default project's API answers with its key"
 anon=$(env_value ANON_KEY)
-for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket; do
+service=$(env_value SERVICE_ROLE_KEY)
+for path in /auth/v1/settings /storage/v1/bucket; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base$path")
   [ "$code" = 200 ] || fail "$path answered $code"
   echo "$path 200"
 done
+# The root of the Data API lists every table and function: for the service key only
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/")
+[ "$code" = 200 ] || fail "/rest/v1/ answered $code with the service key"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/")
+[ "$code" = 403 ] || fail "/rest/v1/ answered $code with the public key, expected 403"
+echo "/rest/v1/ 200 with the service key, 403 with the public key"
 
 step "Create a project with a stack of its own"
 answer=$(studio POST /api/platform/projects '{"name":"Stack check","organization_slug":"default-org-slug"}')
 case $(status_of "$answer") in 200 | 201) ;; *) fail "create answered $(status_of "$answer"): $(body_of "$answer")" ;; esac
+# The project ID follows the name and can change. Containers, volumes and backups are
+# named after the internal ID, which never changes.
 ref=$(body_of "$answer" | json "d['ref']")
-[[ $ref =~ ^[a-z]{20}$ ]] || fail "unexpected project ID: $ref"
+internal=$(body_of "$answer" | json "d.get('internal_ref') or d['ref']")
+[[ $ref == stack-check* ]] || fail "unexpected project ID: $ref"
+[[ $internal =~ ^[a-z]{20}$ ]] || fail "unexpected internal project ID: $internal"
 for attempt in $(seq 60); do
   state=$(body_of "$(studio GET "/api/platform/projects/$ref/status")" | json "d.get('status')" || true)
   [ "$state" = ACTIVE_HEALTHY ] && break
-  [ "$attempt" -lt 60 ] || { docker ps -a --filter "name=socket-$ref"; fail "project is $state after 5 minutes"; }
+  [ "$attempt" -lt 60 ] || { docker ps -a --filter "name=socket-$internal"; fail "project is $state after 5 minutes"; }
   sleep 5
 done
 echo "project $ref is ready"
@@ -151,7 +162,7 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
 [ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
-./restore-backup.sh --project "$ref" "$backup" --yes
+./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
   [ "$(status_of "$answer")" = 200 ] && break
@@ -178,7 +189,7 @@ for attempt in $(seq 60); do
 done
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
-  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $anon" -H "Authorization: Bearer $anon" "$base/rest/v1/" || true)
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
@@ -197,7 +208,7 @@ for attempt in $(seq 40); do
   sleep 3
 done
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$ref")")" = 200 ] || fail "delete failed"
-[ -z "$(docker ps -q --filter "name=socket-$ref")" ] || fail "containers of the deleted project still run"
+[ -z "$(docker ps -q --filter "name=socket-$internal")" ] || fail "containers of the deleted project still run"
 echo "paused, resumed with its data, deleted"
 
 printf '\nAll checks passed on %s.\n' "$(uname -m)"

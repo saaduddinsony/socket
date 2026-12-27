@@ -1,3 +1,4 @@
+import { useBreakpoint } from 'common'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { ReactNode, useState, useEffect } from 'react'
 
@@ -46,6 +47,8 @@ export function ResizableLayout({
 }: ResizableLayoutProps) {
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed)
   const leftPanelRef = usePanelRef()
+  // A side panel a fifth of a phone screen wide cannot be read: stack the two instead.
+  const isNarrow = useBreakpoint('md')
 
   useEffect(() => {
     if (defaultCollapsed && leftPanelRef.current) {
@@ -57,6 +60,22 @@ export function ResizableLayout({
 
   if (!leftPanel) {
     return <div className="h-full w-full">{children}</div>
+  }
+
+  if (isNarrow) {
+    return (
+      <div className="h-full w-full flex flex-col">
+        <div className="shrink-0 max-h-[45%] flex flex-col bg-surface-100 border-b border-default">
+          {leftPanelTitle && (
+            <div className="flex items-center h-10 px-4 border-b border-default shrink-0">
+              <h3 className="text-sm font-medium text-foreground">{leftPanelTitle}</h3>
+            </div>
+          )}
+          <div className="flex-1 min-h-0 overflow-y-auto">{leftPanel}</div>
+        </div>
+        <div className="flex-1 min-h-0 w-full flex flex-col">{children}</div>
+      </div>
+    )
   }
 
   function handleCollapse() {
@@ -150,7 +169,7 @@ export function ResizableLayout({
             <ChevronRight size={16} />
           </button>
         )}
-        <div className="h-full w-full flex flex-col bg-background">{children}</div>
+        <div className="h-full w-full flex flex-col">{children}</div>
       </ResizablePanel>
     </ResizablePanelGroup>
   )

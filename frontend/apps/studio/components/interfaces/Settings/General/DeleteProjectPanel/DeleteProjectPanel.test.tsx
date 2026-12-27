@@ -41,4 +41,12 @@ describe('DeleteProjectPanel', () => {
     expect(screen.getByText(/The default project cannot be deleted/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Delete project/i })).not.toBeInTheDocument()
   })
+
+  it('knows the default project under any ID it was given', () => {
+    project = { ref: 'main-app', internal_ref: 'default' }
+    render(<DeleteProjectPanel />)
+
+    expect(screen.getByText(/The default project cannot be deleted/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Delete project/i })).not.toBeInTheDocument()
+  })
 })

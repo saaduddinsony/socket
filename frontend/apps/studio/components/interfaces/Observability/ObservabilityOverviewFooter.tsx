@@ -14,7 +14,7 @@ export const ObservabilityOverviewFooter = () => {
         >
           View our troubleshooting guides
         </Link>{' '}
-        for solutions to common Powabase issues.{' '}
+        for solutions to common Socket issues.{' '}
       </p>
     </div>
   )

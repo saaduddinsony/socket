@@ -4,13 +4,17 @@ import apiWrapper from '@/lib/api/apiWrapper'
 import {
   deleteSocketProject,
   getSocketProjectByRef,
+  InvalidProjectIdError,
+  ProjectIdTakenError,
   updateSocketProject,
+  withPublicProjectId,
 } from '@/lib/api/self-hosted/metadata'
 import { DEFAULT_PROJECT, PROJECT_REST_URL } from '@/lib/constants/api'
 import {
   hasOwnStack,
   projectContainerHost,
   stackEnv,
+  stackOfProject,
   stackRestUrl,
 } from '@/lib/api/self-hosted/project-stack'
 
@@ -28,7 +32,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return handleDelete(req, res)
     default:
       res.setHeader('Allow', ['GET', 'PATCH', 'DELETE'])
-      res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
+      res.status(405).json({
+        data: null,
+        error: { message: `Method ${method} Not Allowed` },
+      })
   }
 }
 
@@ -54,7 +61,7 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
     const serviceKey = project.service_role_key || stackEnv().SUPABASE_SERVICE_KEY || ''
 
     // The database password stays on the server
-    const { db_password: _dbPassword, ...publicProject } = project
+    const { db_password: _dbPassword, ...publicProject } = withPublicProjectId(project)
     const ownStack = hasOwnStack(project)
 
     const response = {
@@ -90,22 +97,41 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
 
 const handlePatch = async (req: NextApiRequest, res: NextApiResponse) => {
   const ref = req.query.ref as string
-  const { name } = req.body || {}
+  const { name, ref: nextId } = req.body || {}
+  const hasName = typeof name === 'string' && !!name.trim()
+  const hasId = typeof nextId === 'string' && !!nextId.trim()
 
-  if (!name || typeof name !== 'string') {
+  if (name !== undefined && !hasName) {
     return res.status(400).json({ error: { message: 'Project name is required' } })
+  }
+  if (!hasName && !hasId) {
+    return res.status(400).json({
+      error: { message: 'Send a project name, a project ID or both' },
+    })
   }
 
   try {
-    const { db_password: _dbPassword, ...updated } = await updateSocketProject(ref, { name })
+    const project = await updateSocketProject(ref, {
+      name: hasName ? name : undefined,
+      slug: hasId ? nextId.trim() : undefined,
+    })
+    const { db_password: _dbPassword, ...updated } = withPublicProjectId(project)
     return res.status(200).json({
       ...DEFAULT_PROJECT,
       ...updated,
       connectionString: '',
-      restUrl: stackRestUrl(),
+      // The address as it is after this change, not as the request found it
+      restUrl: stackRestUrl(hasOwnStack(project) ? stackOfProject(project) : undefined),
     })
   } catch (error: any) {
-    return res.status(500).json({ error: { message: error.message || 'Failed to update project' } })
+    const status =
+      error instanceof InvalidProjectIdError
+        ? 400
+        : error instanceof ProjectIdTakenError
+          ? 409
+          : 500
+    const message = error.message || 'Failed to update project'
+    return res.status(status).json({ message, error: { message } })
   }
 }
 
@@ -120,6 +146,8 @@ const handleDelete = async (req: NextApiRequest, res: NextApiResponse) => {
     await deleteSocketProject(ref)
     return res.status(200).json({ success: true })
   } catch (error: any) {
-    return res.status(500).json({ error: { message: error.message || 'Failed to delete project' } })
+    return res.status(500).json({
+      error: { message: error.message || 'Failed to delete project' },
+    })
   }
 }

@@ -32,7 +32,7 @@ export const ServerMetricsPage = ({ title, description, children }: ServerMetric
     <div className="flex flex-col gap-6 px-5 py-6 mx-auto w-full max-w-7xl">
       <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl">{title}</h1>
+          <h1 className="heading-title">{title}</h1>
           <p className="text-sm text-foreground-light mt-1">{description}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

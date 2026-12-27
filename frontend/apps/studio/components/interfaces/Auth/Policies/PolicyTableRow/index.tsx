@@ -117,7 +117,7 @@ const PolicyTableRowComponent = ({
           className="border-0 border-y rounded-none min-h-12 flex items-center"
         >
           <p className="text-foreground-light">
-            No data will be selectable via Powabase APIs as this schema is not exposed.
+            No data will be selectable via the Socket APIs as this schema is not exposed.
           </p>
         </Admonition>
       )}

@@ -32,6 +32,12 @@ export const useGenerateSettingsMenu = () => {
           url: `/project/${ref}/settings/compute-and-disk`,
           items: [],
         },
+        {
+          name: 'Infrastructure',
+          key: 'infrastructure',
+          url: `/project/${ref}/infrastructure`,
+          items: [],
+        },
       ],
     },
     {
@@ -68,7 +74,7 @@ export const useGenerateSettingsMenu = () => {
           items: [],
         },
         {
-          name: 'Workflow Copilot',
+          name: 'Project Copilot',
           key: 'copilot',
           url: `/project/${ref}/settings/copilot`,
           items: [],

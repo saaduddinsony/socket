@@ -269,7 +269,7 @@ const LLMProviderKeysPage: NextPageWithLayout = () => {
             <Loader2 className="text-foreground-muted animate-spin" size={24} />
           </div>
         ) : keys.length === 0 ? (
-          <div className="border-default bg-surface-100 rounded-md border p-8 text-center">
+          <div className="border-default bg-surface-100 rounded-[24px] border p-8 text-center">
             <Key className="text-foreground-muted mx-auto mb-3" size={32} />
             <p className="text-foreground-light text-sm">
               No keys yet. Add one to enable agents.

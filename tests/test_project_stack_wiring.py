@@ -41,8 +41,12 @@ def test_helper_gets_nothing_beyond_the_docker_socket():
     assert "no-new-privileges:true" in helper
     assert re.search(r"^\s+read_only: true", helper, re.M)
     assert "privileged" not in helper
-    # The socket is its only mount
-    assert len(re.findall(r"^\s+- \S+:\S+", helper.split("volumes:")[1], re.M)) == 1
+    # The socket and the volume that holds its own secret are its only mounts
+    mounts = re.findall(r"^\s+- (\S+:\S+)", helper.split("volumes:")[1], re.M)
+    assert mounts == [
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "default_helper-secret:/run/socket-helper",
+    ]
 
 
 def test_operator_can_set_the_project_limit():

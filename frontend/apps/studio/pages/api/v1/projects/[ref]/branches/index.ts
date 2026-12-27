@@ -2,7 +2,11 @@ import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { BranchError, createStackBranch } from '@/lib/api/self-hosted/branching/branches'
-import { getSocketBranchByIdOrRef, getSocketBranches } from '@/lib/api/self-hosted/metadata'
+import {
+  getSocketBranchByIdOrRef,
+  getSocketBranches,
+  publicIdOfProjectRef,
+} from '@/lib/api/self-hosted/metadata'
 import { ProvisionerError } from '@/lib/api/self-hosted/project-stack'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -17,7 +21,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return handlePost(req, res)
     default:
       res.setHeader('Allow', ['GET', 'POST'])
-      res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
+      res.status(405).json({
+        data: null,
+        error: { message: `Method ${method} Not Allowed` },
+      })
   }
 }
 
@@ -25,7 +32,18 @@ const handleGet = async (req: NextApiRequest, res: NextApiResponse) => {
   const ref = req.query.ref as string
   try {
     const branches = await getSocketBranches(ref)
-    return res.status(200).json(branches)
+    // The dashboard knows the project by the ID in its address, which people can change
+    const publicId = await publicIdOfProjectRef(ref)
+    const shown = (id: unknown) => (id === ref ? publicId : id)
+    return res.status(200).json(
+      publicId === ref
+        ? branches
+        : branches.map((branch: Record<string, unknown>) => ({
+            ...branch,
+            project_ref: shown(branch.project_ref),
+            parent_project_ref: shown(branch.parent_project_ref),
+          }))
+    )
   } catch (error: any) {
     return res.status(500).json({ error: { message: error.message || 'Failed to list branches' } })
   }

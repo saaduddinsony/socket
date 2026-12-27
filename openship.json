@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openship.io/openship.schema.json",
+  "display": {
+    "name": "Socket"
+  },
+  "composePath": "deploy/openship/docker-compose.yml"
+}

@@ -147,7 +147,7 @@ const DatabaseImportExportPage: NextPageWithLayout = () => {
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-6 border-b border-default">
           <div>
             <h1 className="text-2xl font-semibold text-foreground tracking-tight m-0">
-              Database Import & Export / Migrations
+              Database Import & Export
             </h1>
             <p className="text-sm text-foreground-lighter mt-1 m-0">
               Restore a database file, copy a Supabase, Powabase or MySQL database into this
