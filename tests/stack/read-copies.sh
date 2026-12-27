@@ -134,10 +134,10 @@ echo "-- what a project on a joined server has, and what it says it has not"
 storage() { # method, path, json: with the project's own key
   curl -sS -m 30 -X "$1" "$base/projects/$ref/storage/v1$2" -H "apikey: $key" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d "$3"
 }
-storage POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
-storage POST /vector/CreateIndex '{"vectorBucketName":"embeddings","indexName":"docs","dataType":"float32","dimension":3,"distanceMetric":"cosine"}' >/dev/null
-storage POST /vector/PutVectors '{"vectorBucketName":"embeddings","indexName":"docs","vectors":[{"key":"near","data":{"float32":[1,0,0]}},{"key":"far","data":{"float32":[0,1,0]}}]}' >/dev/null
-found=$(storage POST /vector/QueryVectors '{"vectorBucketName":"embeddings","indexName":"docs","queryVector":{"float32":[1,0.1,0]},"topK":1}')
+storage POST /vector/CreateVectorBucket '{"vectorBucketName":"far-away"}' >/dev/null
+storage POST /vector/CreateIndex '{"vectorBucketName":"far-away","indexName":"docs","dataType":"float32","dimension":3,"distanceMetric":"cosine"}' >/dev/null
+storage POST /vector/PutVectors '{"vectorBucketName":"far-away","indexName":"docs","vectors":[{"key":"near","data":{"float32":[1,0,0]}},{"key":"far","data":{"float32":[0,1,0]}}]}' >/dev/null
+found=$(storage POST /vector/QueryVectors '{"vectorBucketName":"far-away","indexName":"docs","queryVector":{"float32":[1,0.1,0]},"topK":1}')
 [[ $found == *'"near"'* && $found != *'"far"'* ]] || fail "a vector bucket on a joined server answered: $found"
 answer=$(studio GET "/api/platform/projects/$ref/services")
 [ "$(body_of "$answer" | json "(d['onJoinedServer'], any(s['available'] or s['enabled'] for s in d['services']), d['outdated'])")" = "(True, False, [])" ] ||
@@ -189,6 +189,8 @@ old=$(body_of "$(studio GET "$versions?path=folder/file.bin")" | json "next(v['v
 code=$(curl -sS -b "$SOCKET_JAR" -o "$SOCKET_WORK/old.bin" -w '%{http_code}' "$base$versions/download?path=folder/file.bin&versionId=$old")
 [ "$code" = 200 ] && cmp "$SOCKET_WORK/old.bin" "$SOCKET_WORK/file.bin" || fail "the old version of the file differs after the restore ($code)"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$home")")" = 200 ] || fail "deleting the new project failed"
+curl -sS -f -o /dev/null -X PUT "$base/projects/$ref/storage/v1/object/files/folder/file.bin" -H "apikey: $key" -H "Authorization: Bearer $key" \
+  -H 'Content-Type: application/octet-stream' --data-binary "@$SOCKET_WORK/file.bin" || fail "putting the file back failed"
 echo "row, file and its old version of 5 MB are the same"
 
 echo "-- the pooler of a project on a joined server"
