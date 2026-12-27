@@ -10,7 +10,7 @@ Keys keep working exactly as before. An access token or the service role key in 
 
 ## What you need
 
-- **Socket 0.12.3 or newer.** Older versions gave a connected app more rights in the database
+- **Socket 0.14.0 or newer.** Older versions gave a connected app more rights in the database
   than this page says. Update before you connect an app or hand out a token. The version is
   under Settings, Updates.
 - A dashboard login (`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD`), which every install has.
