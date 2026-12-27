@@ -431,7 +431,11 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
 
   // Self-hosted: a project with a stack of its own does not borrow the default project's data
   const stackProject = selectedProject as
-    | { stack_kind?: string; services?: Record<string, boolean> | null }
+    | {
+        stack_kind?: string
+        services?: Record<string, boolean> | null
+        server_id?: string | null
+      }
     | undefined
   const heldBack =
     stackProject?.stack_kind === 'stack'
@@ -444,6 +448,7 @@ const ContentWrapper = ({ isLoading, isBlocking = true, children }: ContentWrapp
         serviceLabel={heldBack.serviceLabel}
         projectRef={selectedProject.ref}
         projectName={selectedProject.name}
+        onJoinedServer={!!stackProject?.server_id}
       />
     )
   }

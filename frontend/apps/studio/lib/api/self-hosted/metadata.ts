@@ -1380,7 +1380,9 @@ export async function createSocketProject({
 
   // A new project starts with the services that cost next to nothing, where this server
   // has them. The heavy one, AI, waits for its switch.
-  const offered = await listOfferedServices().catch(() => [])
+  const server = remoteServerOf({ server_id: serverId })
+  // Not on a joined server: these services are on the main one
+  const offered = server ? [] : await listOfferedServices().catch(() => [])
   const services = Object.fromEntries(
     offered.map((service) => [
       service.name,
@@ -1388,15 +1390,13 @@ export async function createSocketProject({
     ])
   )
 
-  const server = remoteServerOf({ server_id: serverId })
   const request = {
     ref,
     apiExternalUrl: defaultStack().publicUrl,
     dbMemoryMb,
     secrets: { jwtSecret, anonKey, serviceKey: serviceRoleKey, dbPassword },
-    // An older helper does not know services and ignores them; the next sync sets them.
-    // A joined server runs only the project itself.
-    ...(offered.length && !server ? { services } : {}),
+    // An older helper does not know services and ignores them; the next sync sets them
+    ...(offered.length ? { services } : {}),
   }
   // Ask the helper first: when it refuses, no project is listed that does not exist
   if (server) {
@@ -1438,7 +1438,7 @@ export async function createSocketProject({
       storeProjectSecret(ref, 'db_password', dbPassword),
       branchOf ?? null,
       projectSlug,
-      offered.length && !server ? JSON.stringify(services) : null,
+      offered.length ? JSON.stringify(services) : null,
       region,
       server,
     ],
@@ -1740,9 +1740,6 @@ export async function syncProjectStacks(): Promise<void> {
 // Optional services of a project: Realtime, image resizing, AI
 // ---------------------------------------------------------------------------
 
-const JOINED_SERVER_ONLY_CORE =
-  'This project runs on a joined server, where Socket runs only its database, Auth, Data API and Storage for now.'
-
 /** A service at or below this idle memory use is switched on without being asked for. */
 const LIGHT_SERVICE_MB = 50
 
@@ -1753,8 +1750,6 @@ export type OfferedService = {
   memoryMb: number
   available: boolean
   missing: string[]
-  /** Why this project cannot have it, when the reason is the project and not the server */
-  reason?: string
 }
 
 export type ProjectServiceState = OfferedService & {
@@ -1769,6 +1764,8 @@ export type ProjectServices = {
   ref: string
   /** false: the default project, or an older project that shares the default database */
   ownStack: boolean
+  /** The project runs on a joined server, where these services cannot be switched on */
+  onJoinedServer?: boolean
   services: ProjectServiceState[]
   job: HelperJob | null
   /** The parts of this project that run an older version than the server: db, auth, rest, storage */
@@ -1891,6 +1888,15 @@ async function readServiceNotes(ref: string): Promise<Record<string, string>> {
   return data?.[0]?.services_note ?? {}
 }
 
+/** The helper of this server would start the containers of a project on another one here. */
+function assertOnThisServer(project: SocketProject) {
+  if (!remoteServerOf(project)) return
+  throw new ProvisionerError(
+    409,
+    'This project runs on another server. Its services can be changed only for projects on the main server.'
+  )
+}
+
 /** The switches of a project with what actually runs. */
 export async function getSocketProjectServices(ref: string): Promise<ProjectServices> {
   const project = await getSocketProjectByRef(ref)
@@ -1915,13 +1921,8 @@ export async function getSocketProjectServices(ref: string): Promise<ProjectServ
     return {
       ref,
       ownStack: true,
-      services: offered.map((service) => ({
-        ...service,
-        available: false,
-        reason: JOINED_SERVER_ONLY_CORE,
-        enabled: false,
-        state: 'off',
-      })),
+      onJoinedServer: true,
+      services: offered.map((service) => ({ ...service, enabled: false, available: false, state: 'off' })),
       job: null,
       outdated: [],
       updateJob: null,
@@ -1965,8 +1966,7 @@ export async function updateSocketProjectStack(ref: string): Promise<ProjectServ
       'This project is part of the server itself and is updated together with Socket'
     )
   }
-  // The helper of this server would start the project's containers here
-  if (remoteServerOf(project)) throw new ProvisionerError(409, JOINED_SERVER_ONLY_CORE)
+  assertOnThisServer(project)
   const services = project.services ?? {}
   try {
     await runWithProjectStack(stackOfProject(project), () => createBackup('manual'))
@@ -2000,7 +2000,7 @@ export async function setSocketProjectServices(
       'The services of this project are part of the server itself and cannot be switched here'
     )
   }
-  if (remoteServerOf(project)) throw new ProvisionerError(409, JOINED_SERVER_ONLY_CORE)
+  assertOnThisServer(project)
   const offered = await listOfferedServices()
   if (!offered.length) {
     throw new ProvisionerError(

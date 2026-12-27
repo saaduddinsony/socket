@@ -451,8 +451,9 @@ async function* liveFiles() {
 async function bringRemoteFiles() {
   const rows = await sql(
     `select json_build_object('bucket', bucket_id, 'name', name, 'version', version,
-       'size', (metadata->>'size')::bigint)
-     from storage.objects where version is not null and metadata is not null`
+       'size', (metadata->>'size')::bigint, 'old', to_jsonb(o)->>'archived_at' is not null)
+     from storage.objects o where version is not null and metadata is not null
+       and coalesce(to_jsonb(o)->>'is_delete_marker', 'false') = 'false'`
   )
   const { unknown } = await mirrorFiles({
     base: REMOTE_STORAGE,

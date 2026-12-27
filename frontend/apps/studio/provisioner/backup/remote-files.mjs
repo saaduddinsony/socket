@@ -30,8 +30,9 @@ export function fileTarget(root, { bucket, name, version }) {
   return target.startsWith(root + path.sep) ? { relative, target } : null
 }
 
-export const objectUrl = (base, { bucket, name }) =>
-  `${base.replace(/\/+$/, '')}/object/${encodeURIComponent(bucket)}/${name.split('/').map(encodeURIComponent).join('/')}`
+/** An old version is asked for by its ID. Without that, Storage answers with the current one. */
+export const objectUrl = (base, { bucket, name, version, old }) =>
+  `${base.replace(/\/+$/, '')}/object/${encodeURIComponent(bucket)}/${name.split('/').map(encodeURIComponent).join('/')}${old ? `?versionId=${encodeURIComponent(version)}` : ''}`
 
 async function removeOthers(root, wanted, relative = '') {
   const entries = await readdir(path.join(root, relative), { withFileTypes: true }).catch(() => [])
@@ -59,7 +60,7 @@ async function removeOthers(root, wanted, relative = '') {
  * @param {string} input.base   address of the project's Storage service
  * @param {string} input.key    its service key
  * @param {string} input.root   the folder laid out like the volume
- * @param {{bucket: string, name: string, version: string, size: number | null}[]} input.files
+ * @param {{bucket: string, name: string, version: string, size: number | null, old?: boolean}[]} input.files
  * @param {(bytes: number) => Promise<void>} [input.assertRoom]  throws when that much does not fit
  * @returns {Promise<{fetched: number, unknown: string[]}>}
  */

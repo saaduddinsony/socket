@@ -1231,6 +1231,42 @@ echo "table, user, 5 MB file and backup work through the link"
 step "Read copies, and backups and the pooler of the project on the joined server"
 SOCKET_JAR=$jar SOCKET_WORK=$work "$(dirname "$0")/read-copies.sh" "$ref" "$internal" "$server"
 
+step "Newer features with a project on a joined server"
+answer=$(studio PATCH "/api/platform/projects/$ref/services" '{"services":{"ai":true}}')
+[ "$(status_of "$answer")" = 409 ] || fail "switching on AI for a project on a joined server answered $(status_of "$answer"): $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter "name=socket-$internal-ai")" ] || fail "a service of the project was started on this server"
+storage_json POST /vector/CreateVectorBucket '{"vectorBucketName":"embeddings"}' >/dev/null
+answer=$(project POST /storage/v1/iceberg/bucket -H 'Content-Type: application/json' -d '{"name":"lake"}')
+[ "$(status_of "$answer")" -ge 400 ] || fail "an analytics bucket was made on a joined server"
+versions=/api/platform/storage/$ref/buckets/files
+answer=$(studio PATCH "$versions/versions" '{"on":true}')
+[ "$(status_of "$answer")" = 200 ] || fail "keeping old versions answered $(status_of "$answer"): $(body_of "$answer")"
+wait_until_idle
+answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check brought here"}')
+[ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  answer=$(studio GET "/api/platform/projects/$ref/copy")
+  state=$(body_of "$answer" | json "d['copy']['state']" || true)
+  [ "$state" = done ] && break
+  [ "$state" != failed ] && [ "$attempt" -lt 100 ] || fail "the copy is $state: $(body_of "$answer")"
+  sleep 3
+done
+copied=$(body_of "$answer" | json "d['copy']['targetId']")
+copied_internal=$(body_of "$answer" | json "d['copy']['targetRef']")
+copied_key=$(body_of "$(studio GET "/api/platform/projects/$copied/connection")" | json "d['service_role_key']")
+[ -z "$(docker ps -q --filter "name=socket-$copied_internal-relay")" ] || fail "the copy was not made on the main server"
+for attempt in $(seq 20); do
+  code=$(curl -sS -H "apikey: $copied_key" -H "Authorization: Bearer $copied_key" -o "$work/back.bin" -w '%{http_code}' \
+    "$base/projects/$copied/storage/v1/object/files/folder/file.bin" || true)
+  [ "$code" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "reading the stored file from the copy answered $code"
+  sleep 3
+done
+cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the copy"
+[ "$(docker exec "socket-$copied_internal-db" psql -U postgres -Atc 'select body from notes where id = 1')" = "far away" ] || fail "the row is not in the copy"
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
+echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
+
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")
 [ "$(status_of "$answer")" = 409 ] || fail "removing a server that runs a project answered $(status_of "$answer")"
