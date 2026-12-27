@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -12,7 +15,7 @@ import {
 } from './cluster'
 // The service's own copies: Studio and the service must agree
 // @ts-expect-error plain JavaScript without types
-import { controlToken } from '../../../cluster/hub.mjs'
+import { ownToken } from '../../../cluster/hub.mjs'
 // @ts-expect-error plain JavaScript without types
 import { deriveKey, formatJoinToken, parseJoinToken } from '../../../cluster/link.mjs'
 
@@ -20,13 +23,20 @@ const token = formatJoinToken('srv_0123456789ab', deriveKey(Buffer.alloc(32, 3),
 const image = 'ghcr.io/owner/studio:1.2.3'
 
 describe('control token', () => {
-  it('is the one the cluster service expects', () => {
-    expect(clusterControlToken('secret', 'password')).toBe(controlToken('secret', 'password'))
-    expect(clusterControlToken('secret')).toBe(controlToken('secret'))
-  })
-
-  it('cannot be worked out from the JWT secret alone', () => {
-    expect(clusterControlToken('secret', 'password')).not.toBe(clusterControlToken('secret', ''))
+  it('is the one the cluster service wrote, and nothing Studio could work out', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cluster-token-'))
+    const file = path.join(dir, 'token')
+    expect(clusterControlToken(file)).toBeNull()
+    const made = ownToken(file)
+    expect(made).toMatch(/^[a-f0-9]{64}$/)
+    expect(clusterControlToken(file)).toBe(made)
+    // The service keeps its token over a restart
+    expect(ownToken(file)).toBe(made)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    fs.writeFileSync(file, 'not a token')
+    expect(clusterControlToken(file)).toBeNull()
+    expect(clusterControlToken(undefined)).toBeNull()
+    fs.rmSync(dir, { recursive: true, force: true })
   })
 })
 

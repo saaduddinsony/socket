@@ -197,6 +197,12 @@ export class ClusterState {
    * Uses up the join token and returns the server's own key. Called once the server has
    * proven it holds the token. A second call for the same token fails.
    */
+  /** The key a waiting server gets when its join is finished. Nothing changes yet. */
+  nextLinkKey(id) {
+    if (!this.joinKey(id)) throw new StateError(409, 'This join token was already used or has run out.')
+    const server = this.servers.get(id)
+    return deriveKey(this.master, 'link', server.id, server.linkCounter + 1)
+  }
   claim(id) {
     if (!this.joinKey(id)) throw new StateError(409, 'This join token was already used or has run out.')
     const server = this.servers.get(id)

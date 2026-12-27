@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { cpuPercent, parseMeminfo } from './host.mjs'
+import { cleanStatus } from './hub.mjs'
 import {
   deriveKey,
   formatJoinToken,
@@ -13,6 +14,7 @@ import { linkAddress, needsJoin } from './node.mjs'
 import {
   assertVersion,
   imageRepository,
+  isOlder,
   ownEnv,
   readableError,
   replacementBody,
@@ -238,5 +240,41 @@ describe('health readings', () => {
       available: 2000000 * 1024,
     })
     expect(parseMeminfo('nothing')).toEqual({ total: null, available: null })
+  })
+})
+
+describe('what the main server may ask of a joined server', () => {
+  it('does not take a server back to an older version', () => {
+    expect(isOlder('0.9.1', '0.9.2')).toBe(true)
+    expect(isOlder('0.9.9', '0.10.0')).toBe(true)
+    expect(isOlder('1.0.0', '0.99.99')).toBe(false)
+    expect(isOlder('0.9.2', '0.9.2')).toBe(false)
+    // A server that does not know its own version can still be given one
+    expect(isOlder('0.9.2', '')).toBe(false)
+  })
+})
+
+describe('what a joined server says about itself', () => {
+  it('is cut down to the known fields and their types', () => {
+    const cleaned = cleanStatus({
+      version: '<script>alert(1)</script>',
+      hostname: 'h'.repeat(5000),
+      os: { toString: 'x' },
+      arch: 'arm64',
+      cpu: { cores: '8', usagePercent: 12.5, load1: Infinity },
+      memory: { total: 1024, available: 'lots', extra: 'x'.repeat(1000) },
+      disk: null,
+      somethingElse: 'x'.repeat(100000),
+    })
+    expect(cleaned.version).toBe('')
+    expect(cleaned.hostname).toHaveLength(100)
+    expect(cleaned.os).toBeNull()
+    expect(cleaned.arch).toBe('arm64')
+    expect(cleaned.cpu).toEqual({ cores: null, usagePercent: 12.5, load1: null })
+    expect(cleaned.memory).toEqual({ total: 1024, available: null })
+    expect(cleaned.disk).toEqual({ total: null, available: null })
+    expect(Object.keys(cleaned)).not.toContain('somethingElse')
+    expect(cleanStatus(null).cpu.cores).toBeNull()
+    expect(cleanStatus({ version: '1.2.3' }).version).toBe('1.2.3')
   })
 })

@@ -236,8 +236,13 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
 done
-answer=$(studio GET "/api/platform/projects/$ref/status")
-[ "$(status_of "$answer")" = 200 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
+# The restore restarts the services Studio reads through; give them a moment to answer
+for attempt in $(seq 12); do
+  answer=$(studio GET "/api/platform/projects/$ref/status")
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 12 ] || fail "the project is missing after the default restore ($(status_of "$answer"))"
+  sleep 5
+done
 echo "default project restored; the new project is still listed"
 
 step "Pause, resume and delete the project"

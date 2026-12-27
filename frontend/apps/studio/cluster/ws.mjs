@@ -115,8 +115,8 @@ export class FrameParser {
  * Turns an upgraded socket into a stream of the bytes inside the binary messages.
  * `client` says which side we are: a client masks what it sends and a server does not.
  */
-export function webSocketStream(socket, { client, head }) {
-  const parser = new FrameParser({ expectMasked: !client })
+export function webSocketStream(socket, { client, head, maxBytes = MAX_MESSAGE_BYTES }) {
+  const parser = new FrameParser({ expectMasked: !client, maxBytes })
   let closed = false
 
   const send = (opcode, payload) => {
@@ -179,6 +179,10 @@ export function webSocketStream(socket, { client, head }) {
   })
   socket.on('error', (error) => stream.destroy(error))
   if (head && head.length) onData(head)
+  /** Raises the largest message accepted, once the other side has proven who it is. */
+  stream.allowBytes = (bytes) => {
+    parser.maxBytes = bytes
+  }
   return stream
 }
 
@@ -186,7 +190,7 @@ export function webSocketStream(socket, { client, head }) {
  * Server side: answers the upgrade request and returns the byte stream. Returns null,
  * after refusing, when the request is not a WebSocket request.
  */
-export function acceptWebSocket(request, socket, head) {
+export function acceptWebSocket(request, socket, head, { maxBytes } = {}) {
   const key = request.headers['sec-websocket-key']
   const wanted =
     request.method === 'GET' &&
@@ -205,7 +209,7 @@ export function acceptWebSocket(request, socket, head) {
       `Sec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`
   )
   socket.setNoDelay(true)
-  return webSocketStream(socket, { client: false, head })
+  return webSocketStream(socket, { client: false, head, maxBytes })
 }
 
 /** Client side: connects to an http(s) or ws(s) address and resolves with the byte stream. */

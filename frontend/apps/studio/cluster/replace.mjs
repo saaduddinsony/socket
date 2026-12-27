@@ -14,6 +14,17 @@ export function assertVersion(value) {
   return value
 }
 
+/** Whether version `a` is lower than version `b`. A version that cannot be read is not older. */
+export function isOlder(a, b) {
+  if (!VERSION.test(String(a)) || !VERSION.test(String(b))) return false
+  const left = a.split('.').map(Number)
+  const right = b.split('.').map(Number)
+  for (let at = 0; at < 3; at += 1) {
+    if (left[at] !== right[at]) return left[at] < right[at]
+  }
+  return false
+}
+
 /** "registry:5000/owner/name:1.2.3" gives "registry:5000/owner/name". */
 export function imageRepository(image) {
   const withoutDigest = String(image).split('@')[0]
@@ -111,6 +122,14 @@ async function pull(docker, dockerRaw, repository, version) {
 export async function startReplacement({ docker, dockerRaw, inspectContainer, self, version, current }) {
   assertVersion(version)
   if (version === current) return { version, already: true }
+  // An older version has holes that were closed since. Nobody on the other end of the link
+  // may take this server back to one; going back is done by hand on this server.
+  if (isOlder(version, current)) {
+    throw Object.assign(
+      new Error(`This server runs ${current} and does not move back to ${version}. To go back, start its socket-node container from the older image by hand.`),
+      { status: 409 }
+    )
+  }
   const me = await inspectContainer(self)
   if (!me)
     throw Object.assign(

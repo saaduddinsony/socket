@@ -57,7 +57,19 @@ server again. **Connect again** gives a new command for a server that lost its v
   `socket-cluster` Docker volume. They are not in the database.
 - A joined server answers two requests: report health, and move to a version number. It
   never runs text it is sent as a command, and it only ever pulls the image it already runs.
-- The service that accepts links has no access to Docker and none to the database.
+- The service that accepts links has no access to Docker and none to the database. The
+  dashboard talks to it with a random token of its own, kept in a small volume, and not
+  with anything that can be read from the database.
+- A joined server does not move back to an older version when asked. Going back is done
+  by hand on that server.
+
+Good to know:
+
+- The join command, with its token, stays in the new server's shell history and in
+  `docker inspect socket-node`. The token is spent the first time it is used and runs out
+  after 30 minutes, so what stays behind opens nothing.
+- An update names a version number, not the exact content of an image. The joined server
+  trusts the image registry for that, as the main server does.
 
 What stays true: the main server directs the joined servers, and the agent on a joined
 server holds Docker's socket. Whoever takes over the main server controls the joined

@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
-import { controlToken, createHub } from './hub.mjs'
+import { createHub } from './hub.mjs'
 import { JOIN_PREFIX, NODE_PREFIX, parseJoinToken, secureAsNode } from './link.mjs'
 import { readIdentity, runAgent } from './node.mjs'
 import { ClusterState } from './state.mjs'
@@ -55,7 +55,7 @@ const until = async (check, what, ms = 25000) => {
 async function startHub({ dir = temporaryDir(), version = '', now } = {}) {
   const state = new ClusterState(dir, now ? { now } : undefined)
   const hub = createHub({ state, version, pollMs: 200, log: () => {} })
-  const token = controlToken('jwt-secret', 'dashboard-password')
+  const token = 'a'.repeat(64)
   const running = hub.start({ linkPort: 0, controlPort: 0, token, host: '127.0.0.1' })
   await Promise.all([once(running.linkServer, 'listening'), once(running.controlServer, 'listening')])
   cleanups.push(() => running.close())
@@ -236,7 +236,7 @@ describe('the two doors', () => {
   it('lets only Studio use the control door', async () => {
     const main = await startHub()
     expect((await main.call('GET', '/servers', undefined, 'wrong')).status).toBe(401)
-    expect((await main.call('GET', '/servers', undefined, controlToken('jwt-secret', 'other'))).status).toBe(401)
+    expect((await main.call('GET', '/servers', undefined, 'b'.repeat(64))).status).toBe(401)
     expect((await main.call('GET', '/servers')).status).toBe(200)
     expect((await main.call('GET', '/nothing')).status).toBe(404)
   })
@@ -252,7 +252,7 @@ describe('the two doors', () => {
           })
           .on('error', reject)
       })
-    const token = controlToken('jwt-secret', 'dashboard-password')
+    const token = 'a'.repeat(64)
     expect(await get('/servers', { Authorization: `Bearer ${token}` })).toBe(404)
     expect(await get('/link')).toBe(404)
     await expect(connectWebSocket(`http://127.0.0.1:${main.linkPort}/servers`)).rejects.toThrow(/404/)

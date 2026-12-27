@@ -56,9 +56,25 @@ def test_gateway_routes_only_the_link_door():
     assert "3004" not in kong
     route = kong[kong.index("- name: socket-link") : kong.index("# Studio dashboard - catch-all")]
     assert "/socket-link/v1$" in route
-    assert "rate-limiting" in route
+    # One address for everybody behind a proxy: a limit here would shut servers out
+    assert "rate-limiting" not in route
     studio = _service_block(_compose_text(), "studio")
     assert "SOCKET_CLUSTER_URL: http://default-cluster:3004" in studio
+
+
+def test_cluster_token_is_its_own_and_not_from_other_secrets():
+    compose = _compose_text()
+    cluster = _service_block(compose, "cluster")
+    studio = _service_block(compose, "studio")
+    # Other services can learn these two, so the cluster service must not depend on them
+    assert "JWT_SECRET" not in cluster
+    assert "DASHBOARD_PASSWORD" not in cluster
+    assert "- cluster-token:/app/cluster-token\n" in cluster
+    assert "- cluster-token:/app/cluster-token:ro" in studio
+    # Studio never sees the keys of the links
+    assert "cluster-data" not in studio
+    for block in (cluster, studio):
+        assert "SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token" in block
 
 
 def test_joined_servers_run_the_release_this_compose_file_belongs_to():

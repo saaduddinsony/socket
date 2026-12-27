@@ -5,7 +5,6 @@
  * server list. Studio asks it over the internal network and adds this server, the main
  * one, to the list with its own readings. Nothing about joined servers is in the database.
  */
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 
@@ -70,12 +69,18 @@ export class ClusterError extends Error {
 
 export const MAIN_SERVER_ID = 'main'
 
-/** The same value the cluster service works out, see controlToken() in cluster/hub.mjs. */
-export function clusterControlToken(jwtSecret: string, dashboardPassword = '') {
-  return crypto
-    .createHash('sha256')
-    .update(`socket-cluster-control:${jwtSecret}:${dashboardPassword}`)
-    .digest('hex')
+/**
+ * The token the cluster service made for Studio, read from the volume both mount
+ * (Studio read-only). Null while that service has not started for the first time.
+ */
+export function clusterControlToken(file = process.env.SOCKET_CLUSTER_TOKEN_FILE): string | null {
+  if (!file) return null
+  try {
+    const token = fs.readFileSync(file, 'utf8').trim()
+    return /^[a-f0-9]{64}$/.test(token) ? token : null
+  } catch {
+    return null
+  }
 }
 
 export const clusterConfigured = () => !!process.env.SOCKET_CLUSTER_URL
@@ -86,19 +91,20 @@ export async function callCluster<T = unknown>(
   body?: unknown
 ): Promise<T> {
   const url = process.env.SOCKET_CLUSTER_URL
-  const secret = process.env.AUTH_JWT_SECRET
-  if (!url || !secret) {
+  if (!url || !process.env.SOCKET_CLUSTER_TOKEN_FILE) {
     throw new ClusterError(
       503,
       'This server cannot take joined servers yet. Update Socket to the current release, which adds the service for it.'
     )
   }
+  const token = clusterControlToken()
+  if (!token) throw new ClusterError(503, 'The service that links servers is not running.')
   let response: Response
   try {
     response = await fetch(`${url.replace(/\/+$/, '')}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${clusterControlToken(secret, process.env.DASHBOARD_PASSWORD ?? '')}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),

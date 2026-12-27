@@ -9,7 +9,9 @@
 // secret and the server list in its volume (state.mjs).
 
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 
 import {
   JOIN_PREFIX,
@@ -20,23 +22,67 @@ import {
   requestsOver,
   secureAsHub,
 } from './link.mjs'
+import { isOlder } from './replace.mjs'
 import { ClusterState, StateError } from './state.mjs'
-import { acceptWebSocket } from './ws.mjs'
+import { acceptWebSocket, MAX_MESSAGE_BYTES } from './ws.mjs'
 
 const VERSION = /^\d+\.\d+\.\d+$/
 const POLL_MS = 10000
 /** Links being opened that have not proven a key yet. More than this is not our servers. */
 const MAX_UNPROVEN = 64
+const UNPROVEN_MESSAGE_BYTES = 65536
 const UPDATE_RETRY_MS = 60 * 60 * 1000
 /** The swap waits 15 seconds for the new agent to stay up; after this it has not worked. */
 const UPDATE_SETTLE_MS = 90 * 1000
 
-/** What Studio shows this service to be allowed in. Not derivable from the database alone. */
-export function controlToken(jwtSecret, dashboardPassword = '') {
-  return crypto
-    .createHash('sha256')
-    .update(`socket-cluster-control:${jwtSecret}:${dashboardPassword}`)
-    .digest('hex')
+/**
+ * What Studio shows this service to be allowed in: random, made here on first start and
+ * kept in a small volume that Studio mounts read-only. It is not worked out from the JWT
+ * secret or the dashboard password, both of which other parts of the stack can learn.
+ */
+export function ownToken(file) {
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim()
+    if (/^[a-f0-9]{64}$/.test(saved)) return saved
+  } catch {
+    // Not made yet
+  }
+  const token = crypto.randomBytes(32).toString('hex')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(`${file}.tmp`, token, { mode: 0o600 })
+  fs.renameSync(`${file}.tmp`, file)
+  return token
+}
+
+const text = (value, max) => (typeof value === 'string' && value ? value.slice(0, max) : null)
+const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+
+/**
+ * What a joined server says about itself, cut down to the fields the dashboard shows and
+ * to their types. A broken or hostile server cannot hand the dashboard anything else.
+ */
+export function cleanStatus(body) {
+  const from = body && typeof body === 'object' ? body : {}
+  const pair = (value) => ({ total: number(value?.total), available: number(value?.available) })
+  return {
+    protocol: number(from.protocol),
+    version: typeof from.version === 'string' && VERSION.test(from.version) ? from.version : '',
+    hostname: text(from.hostname, 100),
+    os: text(from.os, 100),
+    kernel: text(from.kernel, 100),
+    arch: text(from.arch, 20),
+    docker: text(from.docker, 40),
+    containersRunning: number(from.containersRunning),
+    cpu: {
+      cores: number(from.cpu?.cores),
+      usagePercent: number(from.cpu?.usagePercent),
+      load1: number(from.cpu?.load1),
+    },
+    memory: pair(from.memory),
+    disk: pair(from.disk),
+    uptimeSeconds: number(from.uptimeSeconds),
+    at: text(from.at, 40),
+  }
 }
 
 function sameToken(given, expected) {
@@ -71,11 +117,11 @@ export function createHub({
     if (!entry) return
     try {
       const [answer, delayMs] = await Promise.all([
-        linkRequest(entry.session, 'GET', '/status'),
+        linkRequest(entry.session, 'GET', '/status', undefined, { maxBytes: 16384 }),
         linkPing(entry.session),
       ])
       if (answer.status !== 200) throw new Error(`status ${answer.status}`)
-      entry.status = answer.body
+      entry.status = cleanStatus(answer.body)
       entry.delayMs = delayMs
       entry.failures = 0
       state.seen(id)
@@ -94,7 +140,8 @@ export function createHub({
   async function followVersion(id) {
     const entry = live.get(id)
     const theirs = entry?.status?.version
-    if (!entry || !VERSION.test(version) || !theirs || theirs === version) {
+    // A server that is ahead stays there: it would refuse to go back, and rightly
+    if (!entry || !VERSION.test(version) || !theirs || theirs === version || isOlder(version, theirs)) {
       if (theirs === version) updates.delete(id)
       return
     }
@@ -119,9 +166,24 @@ export function createHub({
     }
   }
 
+  /** Servers whose join is being finished: a token is good for one of them at a time. */
+  const joining = new Set()
+
   async function finishJoin(id, socket) {
+    if (joining.has(id)) return socket.destroy()
+    joining.add(id)
+    try {
+      await finishJoinOnce(id, socket)
+    } finally {
+      joining.delete(id)
+    }
+  }
+
+  async function finishJoinOnce(id, socket) {
     const server = state.get(id)
-    const key = state.claim(id)
+    // The token is used up only once the server has said it saved its key. A connection
+    // that breaks before that leaves the token good for another try.
+    const key = state.nextLinkKey(id)
     const session = requestsOver(socket)
     try {
       const answer = await linkRequest(session, 'POST', '/joined', {
@@ -131,9 +193,10 @@ export function createHub({
         protocol: LINK_PROTOCOL,
       })
       if (answer.status !== 200) throw new Error(`the server answered ${answer.status}`)
+      state.claim(id)
       log(`${server.name} (${id}) joined`)
     } catch (error) {
-      log(`${server.name} (${id}) used its token but did not take its key: ${error.message}`)
+      log(`${server.name} (${id}) did not take its key, its token still works: ${error.message}`)
     } finally {
       session.close()
       setTimeout(() => socket.destroy(), 1000)
@@ -176,7 +239,8 @@ export function createHub({
       return
     }
     socket.on('error', () => {})
-    const stream = acceptWebSocket(request, socket, head)
+    // Until a key is proven, a message is no larger than a TLS record needs
+    const stream = acceptWebSocket(request, socket, head, { maxBytes: UNPROVEN_MESSAGE_BYTES })
     if (!stream) return
     stream.on('error', () => {})
     unproven += 1
@@ -192,6 +256,7 @@ export function createHub({
         return null
       })
       settle()
+      stream.allowBytes(MAX_MESSAGE_BYTES)
       if (identity.startsWith(JOIN_PREFIX)) await finishJoin(identity.slice(JOIN_PREFIX.length), secured)
       else adopt(identity.slice(NODE_PREFIX.length), secured)
     } catch {
@@ -336,8 +401,6 @@ export function createHub({
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  const jwtSecret = process.env.JWT_SECRET
-  if (!jwtSecret) throw new Error('JWT_SECRET is not set')
   const state = new ClusterState(process.env.SOCKET_CLUSTER_DATA || '/app/cluster-data')
   const hub = createHub({ state })
   const linkPort = Number(process.env.SOCKET_CLUSTER_LINK_PORT || 3003)
@@ -345,7 +408,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const running = hub.start({
     linkPort,
     controlPort,
-    token: controlToken(jwtSecret, process.env.DASHBOARD_PASSWORD || ''),
+    token: ownToken(process.env.SOCKET_CLUSTER_TOKEN_FILE || '/app/cluster-token/token'),
   })
   process.on('SIGTERM', () => {
     running.close()
