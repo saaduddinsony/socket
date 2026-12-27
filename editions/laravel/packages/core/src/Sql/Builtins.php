@@ -1026,7 +1026,8 @@ final class Builtins
         if (($function['off'] ?? null) !== null) {
             throw new Unsupported("The function {$call['name']} is kept but does not run here: {$function['off']}");
         }
-        if ($function['language'] !== 'sql') {
+        $body = $function['language'] === 'sql' ? self::onlyReads($function['body']) : null;
+        if ($body === null) {
             return $this->ownRows($function, $args, $call, $item, $alias, $scope);
         }
         $inside = new Scope;
@@ -1044,7 +1045,7 @@ final class Builtins
         $before = $this->c->enforce;
         $this->c->enforce = $before && ! $function['definer'];
         try {
-            $query = $this->c->select(Parser::statement(trim($function['body'])), $inside);
+            $query = $this->c->select($body, $inside);
         } finally {
             $this->c->enforce = $before;
         }
@@ -1064,6 +1065,22 @@ final class Builtins
         $this->c->claim($scope, $alias)->table($alias, $columns);
 
         return "({$sql}) as ".Db::quote($alias);
+    }
+
+    /** The query that a function in SQL is, or null when it is more than one or changes something */
+    private static function onlyReads(string $body): ?array
+    {
+        if (count(Lexer::statements($body)) !== 1) {
+            return null;
+        }
+        $query = Parser::statement(trim($body));
+        foreach ([$query, ...array_column($query['with'] ?? [], 'q')] as $part) {
+            if (! in_array($part['k'], ['select', 'set', 'values'], true) || isset($part['lock'])) {
+                return null;
+            }
+        }
+
+        return $query;
     }
 
     /** Rows of a function that runs step by step: it runs first, and its rows are put into the query */

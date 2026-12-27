@@ -151,6 +151,9 @@ final class Runner
         if ($row !== null) {
             $rows = array_map(fn ($item) => array_combine(array_keys($row), array_values($item)), count($types) === count($row) ? $rows : throw new SqlError("return type mismatch in function {$function['name']}", '42P13'));
             $types = $row;
+        } elseif ($function['setof']) {
+            $rows = array_map(fn ($item) => [$function['name'] => $this->convert(reset($item), reset($types), $function['returns'])], $rows);
+            $types = [$function['name'] => $function['returns']];
         }
         if ($function['setof']) {
             return ['value' => null, 'type' => $function['returns'], 'rows' => $rows, 'types' => $types];
@@ -747,7 +750,7 @@ final class Runner
         $this->rowCount = $count;
         $this->frames[0]['found'] = ['type' => 'boolean', 'value' => $count > 0 ? 1 : 0];
         if ($into === null) {
-            if (! $step['perform'] && $node['k'] === 'select') {
+            if (! $step['perform'] && ($node['k'] ?? '') === 'select') {
                 throw new SqlError('query has no destination for result data', '42601', hint: 'If you want to discard the results of a SELECT, use PERFORM instead.');
             }
 
@@ -757,7 +760,7 @@ final class Runner
         if ($strict && count($rows) !== 1) {
             throw $rows === [] ? new SqlError('query returned no rows', 'P0002') : new SqlError('query returned more than one row', 'P0003');
         }
-        if (! $strict && $node['k'] !== 'select' && count($rows) > 1) {
+        if (! $strict && ($node['k'] ?? 'select') !== 'select' && count($rows) > 1) {
             throw new SqlError('query returned more than one row', 'P0003', hint: 'Make sure the query returns a single row, or use LIMIT 1.');
         }
         $row = $rows[0] ?? null;

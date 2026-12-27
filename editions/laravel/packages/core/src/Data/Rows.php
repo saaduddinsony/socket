@@ -15,6 +15,7 @@ use Socket\Core\Sql\Parser;
 use Socket\Core\Sql\Scope;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Sql\Types;
+use Socket\Core\Sql\Unsupported;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
@@ -158,9 +159,10 @@ final class Rows
      * @param  list<array<string,mixed>>  $rows
      * @param  ?array{columns:?list<string>,set:null|'all'|\Closure}  $conflict  set null leaves the row that is there alone
      * @param  bool  $anyId  an id that the database should give out may be given (an import)
+     * @param  bool  $shown  the rows are given back, so they must be ones that the caller may see
      * @return list<array{key:array,did:string}>
      */
-    public function insert(array $table, array $rows, ?array $conflict = null, bool $anyId = false): array
+    public function insert(array $table, array $rows, ?array $conflict = null, bool $anyId = false, bool $shown = false): array
     {
         $given = array_keys(array_replace([], ...array_values($rows)));
         $this->mayOrFail($table, 'insert', $given);
@@ -177,7 +179,12 @@ final class Rows
             }
         }
 
-        return $this->db->transaction(function () use ($table, $rows, $conflict) {
+        if ($conflict !== null) {
+            // To look for a row with the same values is to read
+            $conflict['shown'] = $shown = $shown || $conflict['columns'] !== null;
+        }
+
+        return $this->db->transaction(function () use ($table, $rows, $conflict, $shown) {
             $this->fireStatement($table, 'before', 'insert');
             $before = $this->triggers($table, 'before', 'insert', 'row') !== [];
             $after = $this->triggers($table, 'after', 'insert', 'row') !== [];
@@ -191,6 +198,9 @@ final class Rows
                 }
             }
             $this->checkRows($table, 'insert', array_column(array_filter($done, fn ($item) => $item['did'] === 'insert'), 'key'));
+            if ($shown) {
+                $this->mustSee($table, array_column(array_filter($done, fn ($item) => $item['did'] !== 'skip'), 'key'));
+            }
             $this->fireStatement($table, 'after', 'insert');
 
             return $done;
@@ -244,8 +254,54 @@ final class Rows
         return ['key' => $key, 'did' => 'insert'];
     }
 
+    /**
+     * A row that meets one that is there is not written, but it must be one the caller may write.
+     * Otherwise the answer would tell what is in rows that they cannot see.
+     */
+    private function mayWrite(array $table, array $row, string $action = 'insert'): bool
+    {
+        if (! $this->enforced()) {
+            return true;
+        }
+        $scope = new Scope;
+        $types = array_map(fn ($column) => $column['type'], $table['columns']);
+        $scope->vars[$table['name']] = ['type' => 'record', 'record' => $row, 'types' => $types];
+        $inside = new Scope($scope);
+        foreach ($types as $name => $type) {
+            $inside->vars[$name] = ['type' => $type, 'value' => $row[$name] ?? null];
+        }
+        $may = false;
+        foreach ($this->project->catalog()->policiesFor($this->key($table), $action, $this->caller->role) as $policy) {
+            $text = $action === 'insert' ? $policy['check'] ?? $policy['using'] : $policy['using'];
+            if ($text === null) {
+                continue;
+            }
+            try {
+                $holds = (bool) $this->evaluateNode(Parser::expression($text), 'boolean', $inside);
+            } catch (Unsupported) {
+                $holds = false;
+            }
+            if (! ($policy['permissive'] ?? true)) {
+                if (! $holds) {
+                    return false;
+                }
+            } else {
+                $may = $may || $holds;
+            }
+        }
+
+        return $may;
+    }
+
     private function onConflict(array $table, array $row, array $key, array $conflict): array
     {
+        if (! $this->mayWrite($table, $row) || $conflict['shown'] && ! $this->mayWrite($table, $row, 'select')) {
+            throw new SqlError("new row violates row-level security policy for table \"{$table['name']}\"", '42501');
+        }
+        if ($conflict['set'] !== null && $this->enforced() && ($this->matching($table, [$key], 'update') === [] || $this->matching($table, [$key], 'select') === [])) {
+            // Before anything about the row that is there can be learned
+            throw new SqlError("new row violates row-level security policy (USING expression) for table \"{$table['name']}\"", '42501');
+        }
         if ($conflict['set'] === null) {
             return ['key' => $key, 'did' => 'skip'];
         }
@@ -451,17 +507,20 @@ final class Rows
      * @param  array<string,mixed>|\Closure(array):array  $set  values, or a function from the old row to values
      * @return list<array> the keys of the rows that changed
      */
-    public function update(array $table, ?\Closure $where, array|\Closure $set, string $tail = ''): array
+    public function update(array $table, ?\Closure $where, array|\Closure $set, string $tail = '', bool $shown = false): array
     {
         $this->mayOrFail($table, 'update', is_array($set) ? array_keys($set) : null);
         if (is_array($set)) {
             $this->settable($table, $set);
         }
 
-        return $this->db->transaction(function () use ($table, $where, $set, $tail) {
+        return $this->db->transaction(function () use ($table, $where, $set, $tail, $shown) {
             $this->fireStatement($table, 'before', 'update');
-            $keys = $this->lockKeys($table, 'update', $where, $tail);
+            $keys = $this->lockKeys($table, 'update', $where, $tail, $shown);
             $changed = $this->updateKeys($table, $keys, $set);
+            if ($shown) {
+                $this->mustSee($table, $changed);
+            }
             $this->fireStatement($table, 'after', 'update');
 
             return $changed;
@@ -469,17 +528,20 @@ final class Rows
     }
 
     /** Changes rows whose new values are already worked out. @param list<array{0:array,1:array}> $changes key and values */
-    public function apply(array $table, array $changes): array
+    public function apply(array $table, array $changes, bool $shown = false): array
     {
         $this->mayOrFail($table, 'update');
 
-        return $this->db->transaction(function () use ($table, $changes) {
+        return $this->db->transaction(function () use ($table, $changes, $shown) {
             $this->fireStatement($table, 'before', 'update');
             $done = [];
             foreach ($changes as [$key, $set]) {
                 $this->mayOrFail($table, 'update', array_keys($set));
                 $this->settable($table, $set);
                 array_push($done, ...$this->updateKeys($table, [$key], $set));
+            }
+            if ($shown) {
+                $this->mustSee($table, $done);
             }
             $this->fireStatement($table, 'after', 'update');
 
@@ -497,15 +559,15 @@ final class Rows
         }
     }
 
-    /** The rows a change will touch: the ones that match and that the caller may read and change */
-    private function lockKeys(array $table, string $action, ?\Closure $where, string $tail = ''): array
+    /** The rows a change will touch: the ones that match and that the caller may change, and read where the change looks at them */
+    private function lockKeys(array $table, string $action, ?\Closure $where, string $tail, bool $shown): array
     {
         $compiler = $this->compiler();
         $scope = $compiler->rowScope($table, 't', asked: true);
         $conditions = array_filter([
             $where === null ? null : $where($compiler, $scope, 't'),
             $compiler->policy($table, $action, 't'),
-            $compiler->policy($table, 'select', 't'),
+            $shown ? $compiler->policy($table, 'select', 't') : null,
         ], fn ($condition) => $condition !== null);
         $list = implode(', ', array_map(fn ($column) => 't.'.Db::quote($column), Catalog::key($table)));
         [$sql, $params] = $compiler->binds->finish("select {$list} from ".Db::quote($table['phys']).' as t'
@@ -599,13 +661,13 @@ final class Rows
      * @param  ?\Closure(list<array>):void  $first  sees the keys while the rows are still there
      * @return list<array> the keys of the rows that are gone
      */
-    public function delete(array $table, ?\Closure $where, ?\Closure $first = null, string $tail = ''): array
+    public function delete(array $table, ?\Closure $where, ?\Closure $first = null, string $tail = '', bool $shown = false): array
     {
         $this->mayOrFail($table, 'delete');
 
-        return $this->db->transaction(function () use ($table, $where, $first, $tail) {
+        return $this->db->transaction(function () use ($table, $where, $first, $tail, $shown) {
             $this->fireStatement($table, 'before', 'delete');
-            $keys = $this->lockKeys($table, 'delete', $where, $tail);
+            $keys = $this->lockKeys($table, 'delete', $where, $tail, $shown);
             $before = $this->triggers($table, 'before', 'delete', 'row') !== [];
             $watch = $this->triggers($table, 'after', 'delete', 'row') !== [] || $this->watched($table);
             $olds = [];
@@ -691,6 +753,14 @@ final class Rows
         }
 
         return $found;
+    }
+
+    /** Rows that a change gives back, or was told to look for, must still be ones that the caller may see */
+    private function mustSee(array $table, array $keys): void
+    {
+        if ($keys !== [] && $this->enforced() && count($this->matching($table, $keys, 'select')) !== count(array_unique(array_map(serialize(...), $keys)))) {
+            throw new SqlError("new row violates row-level security policy for table \"{$table['name']}\"", '42501');
+        }
     }
 
     /** Rows that were just written must be rows the caller may write. If not, nothing is kept. */

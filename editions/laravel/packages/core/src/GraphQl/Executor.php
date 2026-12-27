@@ -570,7 +570,7 @@ final class Executor
             } elseif ($name === 'nodeId' && ! isset($columns['nodeId'])) {
                 if (array_key_exists('eq', $value)) {
                     $keys = $value['eq'] === null ? null : $this->keys($value['eq'], $table);
-                    $tests[] = $keys === null ? 'false' : $this->named($keys, $alias);
+                    $tests[] = $keys === null ? 'null::boolean' : $this->named($keys, $alias);
                 }
             } else {
                 foreach ($value as $test => $against) {
@@ -585,15 +585,15 @@ final class Executor
     private static function test(string $sql, string $test, mixed $value, bool $array): string
     {
         if ($value === null) {
-            // As in SQL: nothing equals null, so nothing is changed or shown by mistake
-            return 'false';
+            // As in SQL: whether something equals null is not known, and "not" does not make it known
+            return 'null::boolean';
         }
         if ($test === 'is') {
             return "({$sql} is ".($value === 'NULL' ? 'null' : 'not null').')';
         }
         $text = fn (mixed $one) => Literal::text(is_string($one) ? $one : Json::encode($one));
         if ($test === 'in') {
-            return $value === [] ? 'false' : "({$sql} in (".implode(', ', array_map($text, array_filter($value, fn ($one) => $one !== null)) ?: ['null']).'))';
+            return $value === [] ? 'false' : "({$sql} in (".implode(', ', array_map(fn ($one) => $one === null ? 'null' : $text($one), $value)).'))';
         }
         if ($array) {
             return "({$sql} ".['eq' => '=', 'contains' => '@>', 'containedBy' => '<@', 'overlaps' => '&&'][$test].' '.Literal::text(Values::arrayText($value)).')';

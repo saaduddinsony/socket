@@ -479,14 +479,39 @@ class Parser
         return $this->parsePrimary();
     }
 
-    protected function startsQuery(): bool
+    /** @param int $ahead how many brackets belong to the place itself, as in ( select ... ) */
+    protected function startsQuery(int $ahead = 0): bool
     {
-        $ahead = 0;
+        // ((select 1) union select 2) is a query, and ((select 1) + 1) is a value
         while ($this->isOp('(', $ahead)) {
+            $after = $this->tokens[($this->closing()[$this->at + $ahead] ?? count($this->tokens) - 2) + 1] ?? ['end', ''];
+            if ($after[1] !== ')' && ! ($after[0] === 'id' && in_array($after[1], ['union', 'intersect', 'except', 'order', 'limit', 'offset', 'fetch', 'for'], true)) && $after[0] !== 'end') {
+                return false;
+            }
             $ahead++;
         }
 
         return $this->isWord('select', $ahead) || $this->isWord('with', $ahead) || $this->isWord('values', $ahead);
+    }
+
+    /** @var ?array<int,int> */
+    private ?array $closing = null;
+
+    /** @return array<int,int> where each bracket that opens is closed */
+    private function closing(): array
+    {
+        if ($this->closing === null) {
+            $this->closing = $open = [];
+            foreach ($this->tokens as $index => [$kind, $text]) {
+                if ($kind === 'op' && $text === '(') {
+                    $open[] = $index;
+                } elseif ($kind === 'op' && $text === ')' && $open !== []) {
+                    $this->closing[array_pop($open)] = $index;
+                }
+            }
+        }
+
+        return $this->closing;
     }
 
     private function parsePrimary(): array
@@ -507,7 +532,7 @@ class Parser
                 return ['k' => 'param', 'n' => (int) $token[1]];
             case 'op':
                 if ($token[1] === '(') {
-                    if ($this->startsQuery()) {
+                    if ($this->startsQuery(1)) {
                         $this->at++;
                         $query = $this->parseQuery();
                         $this->expectOp(')');
@@ -1083,7 +1108,7 @@ class Parser
     {
         $lateral = $this->takeWord('lateral');
         if ($this->isOp('(')) {
-            if ($this->startsQuery()) {
+            if ($this->startsQuery(1)) {
                 $this->at++;
                 $query = $this->parseQuery();
                 $this->expectOp(')');
@@ -1209,7 +1234,7 @@ class Parser
         [$schema, $name] = $this->parseQualified();
         $as = $this->takeWord('as') ? $this->parseName() : null;
         $columns = null;
-        if ($this->isOp('(') && ! $this->startsQuery()) {
+        if ($this->isOp('(') && ! $this->startsQuery(1)) {
             $columns = $this->parseNames();
         }
         if ($this->takeWord('overriding')) {

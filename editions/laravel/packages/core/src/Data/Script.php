@@ -210,7 +210,7 @@ final class Script
             $conflict = ['columns' => $columns, 'set' => $node['conflict']['set'] === null ? null
                 : fn (array $row, array $key) => $this->conflictValues($node, $table, $row, $key, $scope)];
         }
-        $done = $this->rows->insert($table, $rows, $conflict, true);
+        $done = $this->rows->insert($table, $rows, $conflict, true, $node['returning'] !== null);
         $keys = array_column(array_filter($done, fn ($item) => $item['did'] !== 'skip'), 'key');
 
         return $this->answer($node, $table, $keys, $scope);
@@ -268,9 +268,33 @@ final class Script
             // A row that several rows of FROM match is changed once
             $changes[$id] ??= [$key, array_combine($names, array_map(fn ($i) => $this->fit($row["s{$i}"], $table['columns'][$names[$i]]['type']), array_keys($names)))];
         }
-        $keys = $this->rows->apply($table, array_values($changes));
+        $keys = $this->rows->apply($table, array_values($changes), self::looks($node));
 
         return $this->answer($node, $table, $keys, $outer);
+    }
+
+    /** Whether a change looks at the rows that are there, which takes the right to see them */
+    private static function looks(array $node): bool
+    {
+        return $node['returning'] !== null || $node['from'] !== [] || self::reads([$node['where'], $node['set'] ?? null]);
+    }
+
+    /** Whether an expression looks at a column */
+    private static function reads(mixed $node): bool
+    {
+        if (! is_array($node)) {
+            return false;
+        }
+        if (in_array($node['k'] ?? null, ['col', 'star', 'expand'], true)) {
+            return true;
+        }
+        foreach ($node as $part) {
+            if (self::reads($part)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function fit(mixed $value, string $type): mixed
@@ -286,7 +310,7 @@ final class Script
         $rows = $this->matching($compiler, $scope, $node, $table, $from, $alias, 'delete', []);
         $keys = array_values(array_map(fn ($row) => $this->keyOf($table, $row), $rows));
         if ($keys === []) {
-            return ['rows' => [], 'cols' => [], 'count' => 0];
+            return $this->answer($node, $table, [], $outer);
         }
         $answer = null;
         $gone = 0;
@@ -330,7 +354,7 @@ final class Script
         $where = array_filter([
             $node['where'] === null ? null : $compiler->condition($node['where'], $scope),
             $compiler->policy($table, $action, $alias),
-            $compiler->policy($table, 'select', $alias),
+            self::looks($node) ? $compiler->policy($table, 'select', $alias) : null,
         ], fn ($condition) => $condition !== null);
         [$sql, $params] = $compiler->binds->finish('select '.implode(', ', $list).' from '.implode(', ', $from)
             .($where === [] ? '' : ' where '.implode(' and ', $where)).($this->rows->db->inTransaction() ? ' for update' : ''));

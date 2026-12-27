@@ -360,7 +360,7 @@ final class Reader
             case 'in':
                 $values = Grammar::values($value);
 
-                return $values === [] ? 'false' : "({$left} in (".implode(', ', array_map($text, $values)).'))';
+                return $values === [] ? "({$left} = any('{}'))" : "({$left} in (".implode(', ', array_map($text, $values)).'))';
             case 'is':
                 $what = strtolower($value);
                 if (! in_array($what, ['null', 'not_null', 'true', 'false', 'unknown'], true)) {
