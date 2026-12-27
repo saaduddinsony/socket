@@ -8,7 +8,7 @@ import {
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const { id, bucket, prefix } = req.query
+  const { id, ref, bucket, prefix } = req.query
   const gatewayId = parseInt(Array.isArray(id) ? id[0] : id || '', 10)
   const bucketName = (Array.isArray(bucket) ? bucket[0] : bucket) || 'default'
   const prefixStr = Array.isArray(prefix) ? prefix[0] : prefix || ''
@@ -19,7 +19,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (req.method === 'GET') {
     try {
-      const files = await listRemoteGatewayFiles(gatewayId, bucketName, prefixStr)
+      const files = await listRemoteGatewayFiles(ref as string, gatewayId, bucketName, prefixStr)
       return res.status(200).json(files)
     } catch (err: any) {
       return res.status(500).json({ error: { message: err.message || 'Failed to list files' } })
@@ -32,7 +32,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       if (!key) {
         return res.status(400).json({ error: { message: 'key is required' } })
       }
-      await deleteRemoteGatewayFile(gatewayId, bucketName, key)
+      await deleteRemoteGatewayFile(ref as string, gatewayId, bucketName, key)
       return res.status(200).json({ success: true, message: 'File deleted' })
     } catch (err: any) {
       return res.status(500).json({ error: { message: err.message || 'Failed to delete file' } })

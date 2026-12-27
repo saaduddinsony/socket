@@ -33,11 +33,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   const userMsgId = `msg_user_${Date.now()}`
-  await saveCopilotMessage(sId, {
+  const saved = await saveCopilotMessage(projectRef, sId, {
     id: userMsgId,
     role: 'user',
     content: message,
   })
+  if (!saved) return res.status(404).json({ error: { message: 'Chat not found' } })
 
   // Set SSE response headers
   res.writeHead(200, {
@@ -81,7 +82,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.write('data: [DONE]\n\n')
     res.end()
 
-    await saveCopilotMessage(sId, {
+    await saveCopilotMessage(projectRef, sId, {
       id: assistantMsgId,
       role: 'assistant',
       content: reply,

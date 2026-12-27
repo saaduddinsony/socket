@@ -5,7 +5,7 @@ import { deleteSocketComputeNode } from '@/lib/api/self-hosted/metadata'
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const { id } = req.query
+  const { id, ref } = req.query
   const nodeId = parseInt(Array.isArray(id) ? id[0] : id || '', 10)
 
   if (isNaN(nodeId)) {
@@ -14,7 +14,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (req.method === 'DELETE') {
     try {
-      await deleteSocketComputeNode(nodeId)
+      if (!(await deleteSocketComputeNode(ref as string, nodeId))) {
+        return res.status(404).json({ error: { message: 'Compute node not found' } })
+      }
       return res.status(200).json({ success: true, message: 'Compute node disconnected' })
     } catch (err: any) {
       return res.status(500).json({ error: { message: err.message || 'Failed to delete node' } })

@@ -61,6 +61,17 @@ untested; the pins are validated together.
   automatic backup started in the same moment.
 - **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
 - **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
+**Saved queries belong to a project** · **[image]**
+
+- **Changed: every project has its own saved queries and folders** in the SQL Editor. A branch
+  works with the queries of its project.
+- **Queries from before** move to the first project by themselves on a server that has no other
+  project. On a server with several, nothing says where a query belongs, so they stay where they
+  are, and the owners of the server get a note in the SQL Editor to put them into a project. No
+  query is deleted.
+- **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
+  made in. A worker takes the tasks of its own project. One that did the tasks of several
+  projects has to be connected in each of them.
 
 **Postgres 17** · **[config]** · **[image]**
 

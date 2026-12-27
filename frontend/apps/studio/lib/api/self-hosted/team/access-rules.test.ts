@@ -98,7 +98,9 @@ describe('what a read-only member can reach', () => {
 
   it('is sent without secrets: every such route goes through apiWrapper', () => {
     for (const { file } of readable) {
-      expect(readFileSync(file, 'utf8'), file).toMatch(/apiWrapper|functionsRoute|versionsRoute/)
+      expect(readFileSync(file, 'utf8'), file).toMatch(
+        /apiWrapper|functionsRoute|versionsRoute|savedQueriesRoute/
+      )
     }
   })
 
@@ -177,6 +179,14 @@ describe('a project that shares its database with Socket itself', () => {
   it('does not take the owner of another organization for an administrator of the server', () => {
     for (const id of ['oldkind', 'old-kind']) {
       expect(may('outsider', 'POST', `/api/platform/pg-meta/${id}/query`).allowed).toBe(false)
+    }
+  })
+
+  it('shows saved queries without a project to the owners of the server only', () => {
+    for (const method of ['GET', 'POST']) {
+      const need = needOf(method, '/api/platform/projects/own/content/unassigned')
+      const allowed = (id: string) => decide(callerOf(directory, id)!, need, directory).allowed
+      expect(['owner', 'admin', 'dev', 'outsider'].map(allowed)).toEqual([true, false, false, false])
     }
   })
 
