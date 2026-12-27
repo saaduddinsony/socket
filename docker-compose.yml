@@ -177,7 +177,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "8"
+      KONG_CONFIG_REVISION: "9"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}

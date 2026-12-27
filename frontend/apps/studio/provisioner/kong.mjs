@@ -117,9 +117,21 @@ function service(ref, name, url, path, plugins) {
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
-          - /projects/${ref}${path}
+          - ${path.endsWith('$') ? quote(`/projects/${ref}${path}`) : `/projects/${ref}${path}`}
     plugins:
 ${plugins.join('\n')}`
+}
+
+/** Lets only the service key of the project through. */
+function serviceKeyOnly(ref) {
+  return `      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - p_${ref}_admin`
 }
 
 /** The cross-origin setting the default routes were started with. */
@@ -178,6 +190,11 @@ export function mergeKongConfig(baseYaml, projects) {
         '/auth/v1',
         [authCors, keyAuth(ref), signInGuard].filter(Boolean)
       ),
+      // The list of every table, column and function: for the service key only
+      service(ref, 'rest-root', `http://${names.rest}:3000`, '/rest/v1/?$', [
+        restCors,
+        serviceKeyOnly(ref),
+      ]),
       service(ref, 'rest', `http://${names.rest}:3000`, '/rest/v1', [restCors, keyAuth(ref)]),
       // Storage checks the token itself, as it does for the default project
       service(ref, 'storage', `http://${names.storage}:5000`, '/storage/v1', [
@@ -195,7 +212,8 @@ export function mergeKongConfig(baseYaml, projects) {
   ]) {
     const pattern = new RegExp(`^${key}:[ \\t]*$`, 'm')
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
-    merged = merged.replace(pattern, `${key}:\n${items.join('\n')}`)
+    // A function, so that a dollar sign in the new text is not read as a replacement pattern
+    merged = merged.replace(pattern, () => `${key}:\n${items.join('\n')}`)
   }
   return merged
 }

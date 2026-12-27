@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { requires } from '../src/capabilities.mjs'
 import { anonClient, call, createUser, deleteUser, serviceClient } from '../src/clients.mjs'
+import { serviceKey } from '../src/env.mjs'
 
 const anon = anonClient()
 const service = serviceClient()
@@ -443,5 +444,20 @@ describe('rest: functions', () => {
     const { error, status } = await anon.rpc('conf_no_such_function')
     expect(status).toBe(404)
     expect(error.code).toBe('PGRST202')
+  })
+})
+
+describe('rest: the description of the API', () => {
+  test('the list of tables and functions needs the service key', async () => {
+    const user = await createUser('describe')
+    try {
+      expect((await call('/rest/v1/')).status).toBe(403)
+      expect((await call('/rest/v1/', { token: user.session.access_token })).status).toBe(403)
+      const answer = await call('/rest/v1/', { key: serviceKey })
+      expect(answer.status).toBe(200)
+      expect(typeof answer.json.paths).toBe('object')
+    } finally {
+      await deleteUser(user.id)
+    }
   })
 })

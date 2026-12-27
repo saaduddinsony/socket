@@ -195,6 +195,57 @@ services:
             - admin
 
   # REST (PostgREST) service routes
+  # The address /rest/v1/ itself answers with the list of every table, column and function
+  # that the caller's role can use. Apps never ask for it, so only the service key gets
+  # it. The backslash keeps the shell that reads this file from taking the end-of-path
+  # sign for a variable.
+  - name: rest-v1-root
+    url: http://rest:3000
+    routes:
+      - name: rest-v1-root-route
+        paths:
+          - '/rest/v1/?\$'
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '${CORS_ALLOW_ORIGIN}'
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Requested-With
+            - apikey
+            - x-supabase-api-version
+            - x-client-info
+            - accept-profile
+            - content-profile
+            - prefer
+            - Range
+          exposed_headers:
+            - Content-Length
+            - Content-Range
+            - Content-Profile
+          credentials: true
+          max_age: 3600
+      - name: key-auth
+        config:
+          hide_credentials: true
+      - name: acl
+        config:
+          hide_groups_header: true
+          allow:
+            - admin
+
+  # Storage service routes
+
   - name: rest-v1
     url: http://rest:3000
     routes:

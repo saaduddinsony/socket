@@ -271,6 +271,17 @@ describe('mergeKongConfig', () => {
     expect(mergeKongConfig(KONG, [project])).not.toContain('socket_signin_keys')
   })
 
+  it('gives the list of tables and functions of a project to its service key only', () => {
+    const merged = mergeKongConfig(KONG, [project])
+    const root = merged.slice(
+      merged.indexOf('- name: p-acmeshop-rest-root\n'),
+      merged.indexOf('- name: p-acmeshop-rest\n')
+    )
+    expect(root).toContain("          - '/projects/acmeshop/rest/v1/?$'\n")
+    expect(root).toContain('            - p_acmeshop_admin')
+    expect(root).not.toContain('p_acmeshop_anon')
+  })
+
   it('tells browsers not to run scripts in files from a project', () => {
     const merged = mergeKongConfig(KONG, [project])
     const storage = merged.slice(merged.indexOf('- name: p-acmeshop-storage'))

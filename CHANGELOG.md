@@ -58,6 +58,12 @@ untested; the pins are validated together.
   to them. The update also starts Realtime again, which writes its settings afresh from
   the server's own values. Take the new `volumes/api/kong.yml` and `docker-compose.yml`
   together and run `docker compose up -d`.
+- **Changed: the list of tables and functions takes the service key only.** The address
+  `/rest/v1/` itself (and `/projects/<ref>/rest/v1/`) answers with a description of every
+  table, column and function the caller's role can use. It now answers 403 to the anon
+  key and to signed-in users. Reading and writing tables (`/rest/v1/<table>`, `/rpc/...`)
+  is unchanged, and client libraries do not ask for this address. A tool that builds
+  types or documents from it must use the service key.
 - **Added: failed password sign-ins of app users are limited.** The gateway counts wrong
   passwords at `/auth/v1/token?grant_type=password`, for the default project and for
   projects with their own stack. After 10 failures from one address for one account in 15
