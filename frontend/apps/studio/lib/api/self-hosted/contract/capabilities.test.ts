@@ -88,6 +88,29 @@ describe('the capabilities document', () => {
     expect(status({ ...facts, extensions: ['pg_cron'] }, 'database.cron')).toBe('native')
   })
 
+  it('says of a project on a joined server what only the main server has', () => {
+    const joined = {
+      ...facts,
+      ownStack: true,
+      onJoinedServer: true,
+      functionsUp: false,
+      analyticsBuckets: false,
+    }
+    for (const id of [
+      'realtime.broadcast',
+      'storage.image_transform',
+      'storage.analytics_buckets',
+      'functions.typescript',
+      'backups.point_in_time',
+    ]) {
+      const feature = buildCapabilities(joined).features[id]
+      expect(feature.status, id).toBe('unavailable')
+      expect(feature.note, id).toMatch(/runs on another/)
+    }
+    expect(status(joined, 'storage.vector_buckets')).toBe('native')
+    expect(buildCapabilities(joined).features['backups.restore'].note).toMatch(/main server/)
+  })
+
   it('offers Realtime and image resizing to a project with its own stack while their switch is on', () => {
     const own = { ...facts, ref: 'acmeshop', ownStack: true }
     expect(buildCapabilities(own).project.ref).toBe('acmeshop')
