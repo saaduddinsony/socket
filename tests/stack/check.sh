@@ -207,6 +207,11 @@ cmp "$work/file.bin" "$work/back.bin" || fail "the file read back differs from t
 echo "300 KB uploaded and read back unchanged"
 
 step "Vectors and analytics tables, with the project's own key only"
+graphql_answers() {
+  answer=$(project POST /graphql/v1 -H 'Content-Type: application/json' -d '{"query":"{__typename}"}')
+  [ "$(body_of "$answer" | json "d['data']['__typename']")" = Query ] || fail "GraphQL answered $(body_of "$answer") $1"
+}
+graphql_answers "in a new project"
 storage_json() { # method, path below /storage/v1, optional JSON. Prints the body, fails on an error.
   local answer attempt
   # A restore starts Storage again, often at another address in the network. Each worker of
@@ -313,6 +318,7 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the stored file changed during the restore"
 [ "$(nearest_vectors)" = "near far" ] || fail "the deleted vector did not come back: $(nearest_vectors)"
 [ "$(analytics_table)" = id ] || fail "the deleted analytics table did not come back"
+graphql_answers "after the restore"
 echo "row, table list, user, vectors and the deleted analytics table are as they were at the backup"
 
 step "Restore the same backup from the dashboard, then undo it"
@@ -357,6 +363,7 @@ fetch_file
 cmp "$work/file.bin" "$work/back.bin" || fail "the deleted file did not come back unchanged"
 [ "$(storage_json GET /iceberg/v1/lake/namespaces | json "d['namespaces']")" = "[['app']]" ] ||
   fail "the analytics bucket is not as it was at the backup"
+graphql_answers "after the dashboard restore"
 # Its files are needed again by the undo
 drop_analytics_table
 answer=$(studio GET "/api/platform/database/$ref/backups")
