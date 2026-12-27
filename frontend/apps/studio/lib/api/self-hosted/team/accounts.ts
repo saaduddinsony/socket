@@ -12,6 +12,7 @@ import {
   isRetiredRecord,
   readSecret,
   recordIsGenuine,
+  recordsAreBeingProtected,
   recordsAreProtected,
   retireRecords,
   signRecord,
@@ -72,7 +73,7 @@ export const isEmail = (value: unknown): value is string =>
 /** Rows that this server wrote. What someone else put into the table is nobody's login. */
 const believed = (rows: Account[]) =>
   rows
-    .filter(accountIsGenuine)
+    .filter((row) => accountIsGenuine(row))
     .map((row) => ({ ...row, is_server_login: row.id === SERVER_LOGIN_ID }))
 
 /** The account that signs in with this email address or username, if there is one. */
@@ -95,15 +96,27 @@ export async function getAccount(id: string): Promise<Account | null> {
 
 export class DamagedServerLoginError extends Error {}
 
-/** Refuses when the row is gone or was changed: it says whether a second step is asked for. */
+export const DAMAGED_SERVER_LOGIN =
+  'The record of this login is not the one Socket last saved. On the server, run ./reset-dashboard-login.sh --two-step-off server, then sign in again. It changes nothing but this login.'
+export const SERVER_LOGIN_COMES_BACK =
+  'A backup was restored, and this login is being prepared. Try again in a minute.'
+
+/**
+ * Refuses when the row is gone or was changed: it says whether a second step is asked for, and
+ * a session of a login that is not believed would open nothing.
+ */
 export async function getServerLoginAccount(): Promise<Account | null> {
   const account = await getAccount(SERVER_LOGIN_ID)
-  if (!account && recordsAreProtected(2)) {
-    throw new DamagedServerLoginError(
-      "The record of this login was changed outside Socket. On the server, run ./reset-dashboard-login.sh --two-step-off server, then sign in again."
-    )
+  if (account) return account
+  if (recordsAreBeingProtected()) {
+    const [row] = await query<{ id: string }>({
+      query: `SELECT gotrue_id AS id FROM _socket_metadata.dashboard_users WHERE gotrue_id = $1`,
+      parameters: [SERVER_LOGIN_ID],
+    })
+    if (row) throw new DamagedServerLoginError(SERVER_LOGIN_COMES_BACK)
   }
-  return account
+  if (recordsAreProtected(2)) throw new DamagedServerLoginError(DAMAGED_SERVER_LOGIN)
+  return null
 }
 
 type Changes = {
@@ -134,7 +147,11 @@ async function saveAccount(id: string, changes: Changes): Promise<Account> {
     const account = await getAccount(id)
     if (!account) throw new TeamError(404, 'This login no longer exists')
 
-    const parameters: unknown[] = [id, account.signature ?? null, signAccount({ ...account, ...changes })]
+    const parameters: unknown[] = [
+      id,
+      account.signature ?? null,
+      signAccount({ ...account, ...changes }),
+    ]
     const sets = (Object.keys(changes) as (keyof Changes)[]).map((column) => {
       const value = changes[column]
       parameters.push(column === 'recovery_codes' ? JSON.stringify(value) : value)
@@ -594,10 +611,7 @@ function openInvitation(row: Invitation): Invitation | null {
 
 /** Makes the link and ends an open one for the same person. */
 async function saveInvitation(
-  invitation: Pick<
-    Invitation,
-    'organization_id' | 'invited_email' | 'role_id' | 'resets_password'
-  >,
+  invitation: Pick<Invitation, 'organization_id' | 'invited_email' | 'role_id' | 'resets_password'>,
   invitedBy: string,
   days: number
 ): Promise<Invitation> {

@@ -10,12 +10,13 @@ import {
   currentDatabaseMark,
   ensureServerKeys,
   forgetServerKeysForTests,
+  isRestoredDatabase,
   markRecordsProtected,
   recordsAreProtected,
   retireRecords,
 } from '../server-keys'
 import { buildDirectory, callerOf, roleIn } from './directory'
-import { signAccount, signMember, signProjectPlace } from './records'
+import { isRestoredServerLogin, signAccount, signMember, signProjectPlace } from './records'
 import { ROLE, SERVER_LOGIN_ID } from './roles'
 
 let dir: string
@@ -155,5 +156,45 @@ describe('rows about people of an older version', () => {
 
     markRecordsProtected(currentDatabaseMark())
     expect(read({ users: [row] }).users.has('ann')).toBe(false)
+  })
+})
+
+describe('after a restore that brings a login back as it was before a change', () => {
+  beforeEach(() => markRecordsProtected(currentDatabaseMark()))
+
+  it("knows the server's own login again, so that somebody can still sign in", () => {
+    const server = account(SERVER_LOGIN_ID)
+    expect(isRestoredServerLogin(server)).toBe(false)
+    retireRecords([server.signature])
+    expect(read({ users: [server] }).users.size).toBe(0)
+    expect(isRestoredServerLogin(server)).toBe(true)
+  })
+
+  it('does not take a changed row for it, and leaves other people out', () => {
+    const server = account(SERVER_LOGIN_ID, { totp_enabled_at: '2027-01-01' })
+    const ada = account('ada')
+    retireRecords([server.signature, ada.signature])
+    expect(isRestoredServerLogin(server)).toBe(true)
+    expect(isRestoredServerLogin({ ...server, totp_enabled_at: null })).toBe(false)
+    expect(isRestoredServerLogin({ ...server, signature: null })).toBe(false)
+    expect(isRestoredServerLogin(ada)).toBe(false)
+  })
+
+  it('knows it when the key it was signed with is lost, unless a code was asked for', async () => {
+    const server = account(SERVER_LOGIN_ID)
+    const withTwoStep = account(SERVER_LOGIN_ID, { totp_enabled_at: '2027-01-01' })
+    const ada = account('ada')
+    fs.rmSync(path.join(dir, 'server-keys.json'))
+    forgetServerKeysForTests()
+    await ensureServerKeys()
+    expect(isRestoredServerLogin(server)).toBe(true)
+    expect(isRestoredServerLogin(withTwoStep)).toBe(false)
+    expect(isRestoredServerLogin(ada)).toBe(false)
+  })
+
+  it('tells a restored database from one that never was', () => {
+    expect(isRestoredDatabase(currentDatabaseMark())).toBe(false)
+    fs.writeFileSync(path.join(dir, 'database-replaced'), '')
+    expect(isRestoredDatabase(currentDatabaseMark())).toBe(true)
   })
 })
