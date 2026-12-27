@@ -5,6 +5,7 @@ import type { z } from 'zod'
 
 import { ensureMetadataSchema } from './metadata'
 import { runWithDefaultStack } from './project-stack'
+import { executeProjectSql } from './project-role'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { databaseMark } from './server-keys'
 import { PgMetaDatabaseError } from './types'
@@ -200,12 +201,13 @@ export type CellResult = {
 
 /**
  * Runs one query on the database of the current project. Without `allowChanges` it runs as
- * the read-only database user, so running a whole notebook again can never change data.
+ * the read-only database user, so running a whole notebook again can never change data. With
+ * it, as the owner of the project.
  */
 export async function runCell(sql: unknown, allowChanges: boolean): Promise<CellResult> {
   if (typeof sql !== 'string' || !sql.trim()) throw new NotebookError(400, 'This cell is empty')
   const started = Date.now()
-  const { data, error } = await executeProjectQuery<Record<string, unknown>>({
+  const { data, error } = await executeProjectSql<Record<string, unknown>>({
     query: withRowLimit(sql, MAX_ROWS + 1),
     readOnly: !allowChanges,
   })
