@@ -41,6 +41,14 @@ untested; the pins are validated together.
   project's database first, and a version that does not start is taken back.
 - **Kept apart:** image resizers are on a network of their own that no database is on, and
   each project's AI queue asks for a password.
+**Project home** · **[image]**
+
+- **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
+  small dots on a pale or dark ball with a soft edge. The globe faces the server and swings
+  slowly to both sides of it; it stays where you leave it once you turn or zoom it, and
+  Space stops it. It does not move by itself when your device asks for less motion. A line
+  is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
+  longer part of Studio, and the globe no longer needs WebGL.
 
 **Stack** · **[config]** **[image]**
 
