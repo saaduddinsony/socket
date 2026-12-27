@@ -71,7 +71,6 @@ import {
   parseBackupName,
   parseFullCopies,
   pickFullCopy,
-  queuesSql,
   quietLibraries,
   rolesSql,
   setClause,
