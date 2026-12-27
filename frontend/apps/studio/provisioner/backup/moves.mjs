@@ -1173,6 +1173,13 @@ export function createMoves(tools) {
         await remove(names.address)
         await create(names.address, body)
       }
+      if (ref === 'default') {
+        // Socket's own records in it are older than the last ones it sealed, so it looks at
+        // them again when it sees this file (see restore-backup.sh)
+        const file = path.join(backupsRoot, 'database-replaced')
+        await writeFile(file, `${new Date().toISOString()}\n`)
+        await ownAs(backupsRoot, file)
+      }
       await release(record)
       await waitReady(names.address, 300)
       await status.done('switch')

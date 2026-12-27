@@ -19,6 +19,12 @@ begin
 
     grant execute on function pg_catalog.pg_reload_conf() to postgres with grant option;
 
+    -- Its arguments changed, so the permission in the backup did not find it
+    if to_regprocedure('extensions.pg_stat_statements_reset(oid, oid, bigint, boolean)') is not null then
+      grant execute on function extensions.pg_stat_statements_reset(oid, oid, bigint, boolean)
+        to postgres with grant option;
+    end if;
+
     if to_regprocedure('pgbouncer.get_auth(text)') is not null then
       alter function pgbouncer.get_auth(text) set search_path = '';
     end if;

@@ -307,11 +307,7 @@ async function afterRestore(parts, dumpPath) {
     lines.push(eachPermission(await entriesAsSql(dumpPath, parts.ofExtension)))
   }
   lines.push(await scriptText('./after-restore.sql'))
-  if (parts.hasGraphql) {
-    lines.push(
-      'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
-    )
-  }
+  lines.push(parts.graphql)
   // Backups from before Socket kept queues name them and do not hold their messages
   for (const queue of parts.emptyQueues) {
     lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)

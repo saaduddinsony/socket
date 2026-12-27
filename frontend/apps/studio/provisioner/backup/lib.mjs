@@ -161,6 +161,8 @@ export function filterToc(toc) {
     toc: lines.filter((line) => !isLate(line)).join('\n'),
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
+    /** What a restore ends with for GraphQL, or nothing without it */
+    graphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)) ? graphqlTail(toc) : '',
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
     /** The Postgres version the backup is from, or null when it does not say */
     major: Number(/^;\s+Dumped from database version: (\d+)/m.exec(toc)?.[1]) || null,
@@ -182,7 +184,7 @@ export const eachPermission = (text) =>
   String(text).replace(
     /^(GRANT|REVOKE) .* ON (FUNCTION|PROCEDURE) .*;$/gm,
     (statement) =>
-      `do $socket$ begin ${statement} exception when undefined_function or undefined_object then null; end $socket$;`
+      `do $socket$ begin ${statement} exception when undefined_function or undefined_object or invalid_schema_name then null; end $socket$;`
   )
 
 /** Schemas a project cannot run without. */
@@ -255,6 +257,23 @@ export function rolesSql({ roles, known, members, settings = [], database }) {
     lines.push(`${what} ${setClause(setting)};`)
   }
   return lines.join('\n')
+}
+
+/**
+ * What brings pg_graphql to work in a restored database. The extension makes its functions
+ * when it is created, and that has to be last. The right to use its public schema counts as
+ * part of the extension, so a backup leaves it out, unless a person changed it.
+ */
+export function graphqlTail(toc) {
+  const create =
+    'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
+  if (/ ACL - SCHEMA graphql_public /.test(toc)) return create
+  return `${create}
+do $$ begin
+  if to_regnamespace('graphql_public') is not null then
+    grant usage on schema graphql_public to anon, authenticated, service_role;
+  end if;
+end $$;`
 }
 
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */
