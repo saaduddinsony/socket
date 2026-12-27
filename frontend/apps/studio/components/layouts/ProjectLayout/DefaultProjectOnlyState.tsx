@@ -69,26 +69,32 @@ export const ServiceOffState = ({
   serviceLabel,
   projectRef,
   projectName,
+  onJoinedServer = false,
 }: {
   feature: string
   serviceLabel: string
   projectRef: string
   projectName?: string
+  /** The project runs on another server than this one, which has no switch for the service */
+  onJoinedServer?: boolean
 }) => (
   <div className="flex h-full w-full items-center justify-center p-6">
     <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-default bg-surface-100 p-8 text-center">
       <p className="text-sm font-medium text-foreground">
-        {feature === serviceLabel ? serviceLabel : `${feature}: ${serviceLabel}`} is switched off
-        for this project
+        {feature === serviceLabel ? serviceLabel : `${feature}: ${serviceLabel}`}{' '}
+        {onJoinedServer ? 'is for projects on the main server only' : 'is switched off for this project'}
       </p>
       <p className="text-sm text-foreground-light">
-        {projectName ? `"${projectName}"` : 'This project'} runs its own services, apart from
-        every other project, and each one takes memory on the server. Switch {serviceLabel} on in
-        the project settings to use this page.
+        {projectName ? `"${projectName}"` : 'This project'}{' '}
+        {onJoinedServer
+          ? 'runs on another server, with its database, Auth, Data API and files. To use this page, make a project on the main server.'
+          : `runs its own services, apart from every other project, and each one takes memory on the server. Switch ${serviceLabel} on in the project settings to use this page.`}
       </p>
-      <Button asChild type="default">
-        <Link href={`/project/${projectRef}/settings/general#services`}>Open the switches</Link>
-      </Button>
+      {!onJoinedServer && (
+        <Button asChild type="default">
+          <Link href={`/project/${projectRef}/settings/general#services`}>Open the switches</Link>
+        </Button>
+      )}
     </div>
   </div>
 )

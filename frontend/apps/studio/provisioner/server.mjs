@@ -11,6 +11,7 @@ import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
+import { tarOf } from '../cluster/projects.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertPoolerRef,
@@ -76,7 +77,9 @@ import {
   PROJECT_ROLES,
   readMoveLog,
   STORAGE_MOVE_STARTS,
+  STORAGE_INIT_FILE,
   STORAGE_PREPARE_SQL,
+  storageInitScript,
 } from './spec.mjs'
 import { setAsideName, storageUpgrade } from './storage-upgrade.mjs'
 
@@ -1444,6 +1447,50 @@ async function existingProjectRefs() {
   return projectRefsFromContainerNames((data ?? []).flatMap((container) => container.Names ?? []))
 }
 
+/**
+ * What a project on a joined server consists of. Nothing is started here: the joined server
+ * makes the containers, and its database gets what Storage needs as a start script.
+ */
+async function projectPlan(body) {
+  const ref = assertProjectRef(body.ref)
+  const { base } = await baseStack()
+  const containers = buildProjectContainers({ ...body, ref, base, network: 'unused', remote: true })
+  const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
+  if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
+    throw new HttpError(502, "The database's start scripts could not be read")
+  }
+  // One tar after the other, without the end mark of the first
+  const initFiles = Buffer.concat([
+    tarOf(STORAGE_INIT_FILE, storageInitScript()).subarray(0, -1024),
+    Buffer.from(packed.output.trim(), 'base64'),
+  ])
+  return { ref, containers, initFiles: initFiles.toString('base64') }
+}
+
+/** The container that stands in for a joined server's project on this server's network. */
+async function startRelay(body) {
+  const ref = assertProjectRef(body.ref)
+  const { network } = await baseStack()
+  // A relay takes the names of the project's containers on this network
+  const local = await inspectContainer(projectNames(ref).db)
+  if (local?.NetworkSettings?.Networks?.[network])
+    throw new HttpError(409, `Project ${ref} has a stack on this server`)
+  const self = await inspectContainer(SELF)
+  if (!self) throw new HttpError(503, 'This service could not find its own container')
+  const relay = buildRelayContainer({ ...body, ref, image: self.Image, network })
+  const existing = await inspectContainer(relay.name)
+  const same =
+    existing &&
+    relay.body.Env.every((entry) => (existing.Config.Env ?? []).includes(entry)) &&
+    existing.Image === self.Image
+  if (existing && !same) {
+    await docker('DELETE', `/containers/${relay.name}?force=true`, undefined, { allow: [404] })
+  }
+  if (!existing || !same) await docker('POST', `/containers/create?name=${relay.name}`, relay.body)
+  await docker('POST', `/containers/${relay.name}/start`, undefined, { allow: [304] })
+  return { ref, relay: relay.name }
+}
+
 async function route(request) {
   const url = new URL(request.url, 'http://provisioner')
   const parts = url.pathname.split('/').filter(Boolean)
@@ -1522,40 +1569,12 @@ async function route(request) {
   // A project on a joined server: this server only works out what its containers are, and
   // runs a small relay that stands in for them on this server's network.
   if (method === 'POST' && url.pathname === '/projects/plan') {
-    const body = await readBody(request)
-    const ref = assertProjectRef(body.ref)
-    const { base } = await baseStack()
-    const containers = buildProjectContainers({ ...body, ref, base, network: 'unused', remote: true })
-    const packed = await execIn(`${PREFIX}db`, initScriptsCommand())
-    if (packed.exitCode !== 0 || !/^[A-Za-z0-9+/=]+$/.test(packed.output.trim())) {
-      throw new HttpError(502, "The database's start scripts could not be read")
-    }
-    return [200, { ref, containers, initFiles: packed.output.trim() }]
+    return [200, await projectPlan(await readBody(request))]
   }
 
   if (parts[0] === 'relays') {
     if (method === 'POST' && parts.length === 1) {
-      const body = await readBody(request)
-      const ref = assertProjectRef(body.ref)
-      const { network } = await baseStack()
-      // A relay takes the names of the project's containers on this network
-      const local = await inspectContainer(projectNames(ref).db)
-      if (local?.NetworkSettings?.Networks?.[network])
-        throw new HttpError(409, `Project ${ref} has a stack on this server`)
-      const self = await inspectContainer(SELF)
-      if (!self) throw new HttpError(503, 'This service could not find its own container')
-      const relay = buildRelayContainer({ ...body, ref, image: self.Image, network })
-      const existing = await inspectContainer(relay.name)
-      const same =
-        existing &&
-        relay.body.Env.every((entry) => (existing.Config.Env ?? []).includes(entry)) &&
-        existing.Image === self.Image
-      if (existing && !same) {
-        await docker('DELETE', `/containers/${relay.name}?force=true`, undefined, { allow: [404] })
-      }
-      if (!existing || !same) await docker('POST', `/containers/create?name=${relay.name}`, relay.body)
-      await docker('POST', `/containers/${relay.name}/start`, undefined, { allow: [304] })
-      return [200, { ref, relay: relay.name }]
+      return [200, await startRelay(await readBody(request))]
     }
     if (method === 'DELETE' && parts.length === 2) {
       const ref = assertProjectRef(parts[1])

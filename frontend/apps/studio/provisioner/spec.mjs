@@ -311,20 +311,16 @@ export function envDifference(info, wanted) {
 export const SKIPPED_INIT_SCRIPTS = ['ai-schema.sql']
 
 /**
- * The command that packs the database's start scripts, for a project on a joined server.
- * This server cannot run prepareForStorage() there, so its statements come last among the
- * scripts. A failure of one does not stop the database from starting.
+ * STORAGE_PREPARE_SQL as a start script. On a joined server nobody runs it from outside before
+ * Storage starts. As with those statements, one that fails must not stop the database.
  */
+export const STORAGE_INIT_FILE = 'migrations/99-z-socket-storage.sql'
+export const storageInitScript = () => `\\set ON_ERROR_STOP off\n${STORAGE_PREPARE_SQL.map((sql) => `${sql};\n`).join('')}`
+
+/** The command that packs the database's start scripts, for a project on a joined server. */
 export function initScriptsCommand() {
   const skip = SKIPPED_INIT_SCRIPTS.map((name) => `--exclude=${name}`).join(' ')
-  const prepare = ['\\set ON_ERROR_STOP 0', ...STORAGE_PREPARE_SQL.map((sql) => `${sql};`)]
-  return [
-    'sh',
-    '-c',
-    `made=$(mktemp -d) && mkdir "$made/migrations" && printf '%s\\n' "$@" > "$made/migrations/zz-socket-storage.sql" && tar -c ${skip} -C /docker-entrypoint-initdb.d . -C "$made" ./migrations/zz-socket-storage.sql | base64 | tr -d '\\n'; rm -r "$made"`,
-    'sh',
-    ...prepare,
-  ]
+  return ['sh', '-c', `tar -c ${skip} -C /docker-entrypoint-initdb.d . | base64 | tr -d '\\n'`]
 }
 
 /** What the relay container of a project on a joined server looks like. */

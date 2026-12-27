@@ -14,7 +14,9 @@ import {
   projectNames,
   projectRefsFromContainerNames,
   projectVolumes,
+  STORAGE_INIT_FILE,
   STORAGE_PREPARE_SQL,
+  storageInitScript,
 } from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
@@ -613,6 +615,32 @@ describe('a plan for a joined server', () => {
       }
     }
     expect(JSON.stringify(containers)).not.toContain('/srv/socket')
+  })
+
+  it('runs Storage without the catalog of analytics buckets, which is on the main server', () => {
+    const storage = build({
+      remote: true,
+      network: 'unused',
+      base: {
+        ...base,
+        storage: {
+          ...base.storage,
+          Mounts: [
+            ...(base.storage.Mounts ?? []),
+            { Type: 'volume', Name: 'default_storage-catalog', Destination: '/opt/socket' },
+          ],
+        },
+      },
+    }).find((item) => item.role === 'storage')
+    expect(storage.body.HostConfig.Binds.join()).not.toContain('/opt/socket')
+    expect(storage.body.Env).toContain('ICEBERG_ENABLED=false')
+  })
+
+  it('prepares the database for Storage with statements that cannot stop its start', () => {
+    const [first, ...rest] = storageInitScript().trim().split('\n')
+    expect(first).toBe('\\set ON_ERROR_STOP off')
+    expect(rest).toEqual(STORAGE_PREPARE_SQL.map((sql) => `${sql};`))
+    expect(STORAGE_INIT_FILE).toMatch(/^migrations\/[^/]+\.sql$/)
   })
 
   it('is refused when a host folder is added to it', () => {

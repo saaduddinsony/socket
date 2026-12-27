@@ -121,7 +121,9 @@ export const ProjectServicesPanel = () => {
         <PageSectionSummary>
           <PageSectionTitle>Services</PageSectionTitle>
           <PageSectionDescription>
-            {ownStack
+            {data?.onJoinedServer
+              ? 'This project runs on another server, where it has its database, Auth, Data API and storage. The services below are available only for projects on the main server.'
+              : ownStack
               ? 'What this project runs beside its database, Auth, Data API and storage. Switch on what it uses, so that the server keeps memory free for the rest.'
               : 'The services of this project are part of the server itself and run as long as Socket does.'}
           </PageSectionDescription>
@@ -191,8 +193,9 @@ export const ProjectServicesPanel = () => {
                     <p className="text-xs text-foreground-lighter">
                       {service.available
                         ? `${memoryText(service.memoryMb)} for this project while it is on`
-                        : service.reason ??
-                          `Not available: this server's compose file has no ${service.missing.join(', ')} service`}
+                        : data.onJoinedServer
+                          ? 'Not available for a project on another server'
+                          : `Not available: this server's compose file has no ${service.missing.join(', ')} service`}
                     </p>
                     {service.heldBack === 'low_memory' && !service.enabled && (
                       <p className="text-xs text-warning">
@@ -201,7 +204,7 @@ export const ProjectServicesPanel = () => {
                       </p>
                     )}
                   </div>
-                  {ownStack && (
+                  {ownStack && !data.onJoinedServer && (
                     <div className="flex shrink-0 items-center gap-2">
                       {(changing || (working && service.enabled && state === 'Starting')) && (
                         <Loader2 className="animate-spin" size={16} strokeWidth={1.5} />

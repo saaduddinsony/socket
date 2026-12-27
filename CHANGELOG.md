@@ -90,6 +90,22 @@ untested; the pins are validated together.
 - **Fixed:** the second passage of one page went missing from what the model read, and a
   document lost its page numbers when Storage was busy while it was indexed.
 - See [docs/ai-runs.md](docs/ai-runs.md).
+**Several servers** · **[config]** **[image]**
+
+- **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
+  project's database on the same server or on a joined one. It has an address of its own that
+  only reads, and the page shows how far behind it is. Off until you make one. While a copy
+  is away the database keeps at most 1 GB of changes for it (`SOCKET_COPY_KEEP_MB`), then the
+  copy is given up and made anew, so it cannot fill the disk. The first project can have
+  copies on the main server only.
+- **Added: backups of a project on a joined server hold its uploaded files**, and can be
+  restored into a new project on the main server. Its connection pooler works too.
+- **Added: Issues tells you when a joined server is out of contact**, by alert too if you set
+  alerts up.
+- **Fixed: the project home and the globe show the server a project is on.** They named the
+  main server for every project.
+- Update the main server as usual. Joined servers follow by themselves, and a joined server
+  on the older version keeps its projects running until then. Guide: `docs/multi-server.md`.
 
 **Services for every project** · **[image]**
 
