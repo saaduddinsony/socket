@@ -1,280 +1,48 @@
 name: Stack test (x86 and ARM)
 
-# Starts the whole stack on a real x86 machine and a real ARM machine and does what a
-# client does on day one. Started by hand: it takes about an hour per machine. The short one
-# takes about 25 minutes, for a small change on top of a commit that passed the whole test.
+# This branch only: the code runner with programs that need too much memory
 on:
   workflow_dispatch:
-    inputs:
-      short:
-        description: 'Short: a new server with projects and people, and the move from the published release'
-        required: false
-        type: boolean
-        default: false
-      only_update:
-        description: 'Only the move from the published release'
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  stack:
-    # "new" is a server set up today. "moved" was set up before Postgres 17 and moves its
-    # databases from 15, which is what the update runs on afterwards.
-    if: ${{ !inputs.only_update }}
-    name: ${{ matrix.server == 'new' && 'Whole stack' || 'Move to Postgres 17' }} on ${{ matrix.arch }}
+  memory:
+    name: Memory of the code runner on ${{ matrix.arch }}, score ${{ matrix.score }}
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        server: ${{ fromJSON(inputs.short && '["new"]' || '["new", "moved"]') }}
+        score: ['0', '-1000']
+        turn: [1, 2]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 100
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Read the version
-        id: version
-        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
-
-      # The Studio of this commit, under the name docker-compose.yml asks for. Nothing
-      # is pushed.
-      - name: Build the Studio image for this machine
-        uses: docker/build-push-action@v6
-        with:
-          context: frontend
-          file: frontend/apps/studio/Dockerfile
-          target: production
-          load: true
-          tags: ghcr.io/saaduddinsony/powabase-studio:stack-test
-          build-args: |
-            NEXT_PUBLIC_IS_PLATFORM=false
-            NEXT_PUBLIC_SITE_URL=http://localhost:8000
-            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
-            SOCKET_VERSION=${{ steps.version.outputs.version }}
-
-      # The AI service of this commit, too: a tag that is not released yet exists nowhere
-      - name: Build the AI image for this machine
-        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
-
-      # Not part of the stack: a server gets it when someone switches it on
-      # The published one where these are its files, so that the check is of what servers get.
-      - name: Get the code runner for this machine
+      - uses: actions/checkout@v4
+      - name: Programs that need too much memory
+        env:
+          SCORE: ${{ matrix.score }}
         run: |
-          image="ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)"
-          if docker pull --quiet "$image" &&
-            [ "$(docker inspect -f '{{index .Config.Labels "socket.source"}}' "$image")" = "$(git rev-parse HEAD:code-runner)" ]; then
-            echo "published"
-          else
-            docker buildx build --load -t "$image" code-runner
-          fi
-
-      - name: Create .env with fresh secrets
-        run: |
-          cp .env.example .env
-          python3 -m pip install --quiet pyjwt cryptography
-          python3 gen-keys.py >/dev/null
-          # The image built above, which no registry has
-          printf 'SOCKET_STUDIO_VERSION=stack-test\nSOCKET_STUDIO_PULL=missing\n' >> .env
-          # The check sends changes to another database on this same machine
-          sed -i 's/^SOCKET_PIPELINES_PRIVATE_ADDRESSES=.*/SOCKET_PIPELINES_PRIVATE_ADDRESSES=on/' .env
-          # A read copy is given up after little, so that the check can wait for it
-          echo SOCKET_COPY_KEEP_MB=64 >> .env
-
-      - name: Leave out the setting that servers from before Postgres 17 do not have
-        if: matrix.server == 'moved'
-        run: sed -i '/^SOCKET_POSTGRES=/d' .env
-
-      - name: Pull every other image for this machine
-        run: |
-          docker compose config --services | grep -vxE 'studio|provisioner|storage-catalog|cluster|project-api|project-worker' | xargs docker compose pull --quiet
-
-      - name: Start the stack
-        run: docker compose up -d --quiet-pull
-
-      - name: Sign in, create a project, store a file, back up and restore
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/check.sh
-
-      - name: Use every way to sign in that the dashboard can switch on
-        if: ${{ !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/sign-in.sh
-
-      - name: Read everything a read-only login can see
-        if: ${{ !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/read-only.sh
-
-      - name: Sign in as people with each role, and try what each may not do
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/team.sh
-
-      - name: Check what used to work on the first project only
-        if: ${{ !cancelled() && !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/every-project.sh
-
-      # What apps may rely on, on the first project and on another one
-      - name: Run the contract tests
-        if: ${{ !cancelled() && !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/contract.sh
-
-      # A stand-in answers for the model provider, so no key is needed
-      # Also after a failure above, which says nothing about the AI service
-      - name: Let agents ask addresses on the internet
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: tests/stack/web-addresses.sh
-
-      - name: Ask about a PDF and check the page the answer names
-        if: ${{ !cancelled() }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/ai.sh
-
-      # The same stand-in. What a change does to the database is real.
-      - name: Ask Project Copilot, and press Run on what it proposes
-        if: ${{ !cancelled() }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/copilot.sh
-
-      - name: Let an agent run programs, and send programs that try to get out
-        if: ${{ !cancelled() }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: |
-          node --test code-runner/tests/parts.test.mjs
-          tests/stack/code.sh
-
-      - name: Move databases with real data from Postgres 15 to 17, and back
-        if: matrix.server == 'moved'
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/postgres-17.sh
-
-      - name: Move a project with a branch, a pipeline, a read copy and every service
-        if: matrix.server == 'moved'
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/postgres-17-around.sh
-
-      - name: Read everything a read-only login can see after the move
-        if: matrix.server == 'moved'
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/read-only.sh
-
-      # The same steps as the Update button, with this checkout as the release
-      - name: Install an update from the dashboard
-        if: ${{ !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/update.sh
-
-      # Against a throwaway S3 server, with the settings volume lost on the way
-      - name: Move the stored files to S3 and back
-        if: ${{ !inputs.short }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/outside-s3.sh
-
-      # The last one: it leaves the first project with other keys than .env has
-      - name: Replace the signing secrets while people are signed in
-        if: ${{ !cancelled() }}
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: tests/stack/signing-secret.sh
-
-      - name: Show what the services logged
-        if: failure()
-        run: |
-          docker ps -a --format '{{.Names}}: {{.Status}}'
-          for container in $(docker ps -a --format '{{.Names}}'); do
-            echo "::group::$container"
-            docker logs --tail 60 "$container" 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/[key]/g'
-            echo "::endgroup::"
+          image=ghcr.io/saaduddinsony/socket-code-runner:1.0.0
+          docker pull -q "$image"
+          sudo dmesg -w >kernel.log 2>&1 &
+          for n in 1 2 3; do
+            docker volume create "r$n" >/dev/null
+            docker run -d --name "r$n" --network none --restart unless-stopped -v "r$n:/run/code-runner" \
+              --read-only --ipc none --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+              --security-opt no-new-privileges:true --memory 896m --memory-swap 896m --cpus 1 --pids-limit 128 \
+              --oom-score-adj "$SCORE" -e CODE_RUNNER_PER_HOUR=10000 "$image" >/dev/null
           done
-
-  # What a server that is already running goes through: the newest published release with
-  # data in it, moved to this checkout
-  from-release:
-    name: Move the published release here (${{ matrix.way }}, ${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-            way: button
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            way: redeploy
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Get the published release
-        run: git fetch --depth 1 origin +refs/heads/stable:refs/remotes/origin/stable
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Read the version
-        id: version
-        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
-
-      # The Studio of this commit, under the name docker-compose.yml asks for. Nothing
-      # is pushed.
-      - name: Build the Studio image for this machine
-        uses: docker/build-push-action@v6
-        with:
-          context: frontend
-          file: frontend/apps/studio/Dockerfile
-          target: production
-          load: true
-          tags: ghcr.io/saaduddinsony/powabase-studio:stack-test
-          build-args: |
-            NEXT_PUBLIC_IS_PLATFORM=false
-            NEXT_PUBLIC_SITE_URL=http://localhost:8000
-            NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled
-            SOCKET_VERSION=${{ steps.version.outputs.version }}
-
-      # The AI service of this commit, too: a tag that is not released yet exists nowhere
-      - name: Build the AI image for this machine
-        run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
-
-      - name: Move it and look whether everything is still there
-        env:
-          SOCKET_STACK_CHECK: throwaway
-        run: |
-          python3 -m pip install --quiet pyjwt cryptography
-          tests/stack/from-release.sh ${{ matrix.way }}
-
-      - name: Show what the services logged
-        if: failure()
-        run: |
-          docker ps -a --format '{{.Names}}: {{.Status}}'
-          for container in $(docker ps -a --format '{{.Names}}'); do
-            echo "::group::$container"
-            docker logs --tail 60 "$container" 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/[key]/g'
-            echo "::endgroup::"
+          sleep 5
+          for n in 1 2 3; do
+            sudo python3 code-runner/tests/memory.py "$(docker volume inspect -f '{{.Mountpoint}}' "r$n")/runner.sock" 240 >"out$n" 2>&1 || true &
           done
+          wait $(jobs -p | tail -3)
+          cat out1 out2 out3
+          docker inspect -f '{{.Name}} restarts {{.RestartCount}} score {{.HostConfig.OomScoreAdj}}' r1 r2 r3
+          docker logs r1 2>&1 | grep -v '^javascript memory' | head
+          grep -c 'Killed process' kernel.log || true
+          echo '--- stopped by the kernel, and not a program:'
+          grep 'Killed process' kernel.log | grep -v 'oom_score_adj:1000' || true
+          grep -B70 'Killed process.*UID:0 ' kernel.log | tail -150 || true
