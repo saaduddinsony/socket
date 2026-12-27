@@ -10,6 +10,17 @@ import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from 
 import { mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
+  assertPoolerRef,
+  buildPoolerContainer,
+  normalizePoolerSettings,
+  POOLER_CERT_DIR,
+  POOLER_LABEL,
+  poolerNames,
+  poolerSettingsOf,
+  publishedPorts,
+} from './pooler.mjs'
+import { backupJobName, buildBackupJob, checkBackupJobRequest } from './backup/spec.mjs'
+import {
   assertBackupName,
   assertRepo,
   assertVersion,
@@ -18,6 +29,7 @@ import {
 } from './update-lib.mjs'
 import {
   assertProjectRef,
+  assertRestartableService,
   buildProjectContainers,
   maxProjects,
   projectRefsFromContainerNames,
@@ -85,6 +97,14 @@ async function volumeExists(name) {
 
 async function removeContainers(ref) {
   const names = projectNames(ref)
+  await docker(
+    'DELETE',
+    `/containers/${poolerNames(ref, PREFIX).container}?force=true`,
+    undefined,
+    {
+      allow: [404],
+    }
+  )
   // Clients first, the database last
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
@@ -162,6 +182,9 @@ async function projectStatus(ref) {
 async function setRunning(ref, running) {
   const names = projectNames(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
+  const pooler = poolerNames(ref, PREFIX).container
+  // A project without a pooler has none to stop or start
+  if (!running) await docker('POST', `/containers/${pooler}/stop`, undefined, { allow: [304, 404] })
   for (const role of order) {
     const { status } = await docker(
       'POST',
@@ -174,31 +197,197 @@ async function setRunning(ref, running) {
     if (status === 404) throw new HttpError(404, `Project ${ref} has no ${role} container`)
     if (running) await waitHealthy(names[role], role === 'db' ? 240 : 120)
   }
+  if (running) await docker('POST', `/containers/${pooler}/start`, undefined, { allow: [304, 404] })
 }
 
 async function removeProject(ref, withData) {
   await removeContainers(ref)
+  // What its last backup or restore left behind
+  await docker('DELETE', `/containers/${backupJobName(PREFIX, ref)}?force=true`, undefined, {
+    allow: [404],
+  })
   if (!withData) return
-  for (const volume of projectVolumes(ref)) {
+  for (const volume of [...projectVolumes(ref), poolerNames(ref, PREFIX).volume]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Connection pooler
+// ---------------------------------------------------------------------------
+
+async function poolerStatus(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (!info || !info.Config?.Labels?.[POOLER_LABEL]) {
+    return { ref, enabled: false, state: 'off', health: null, settings: null, published: null }
+  }
+  return {
+    ref,
+    enabled: true,
+    state: info.State.Status,
+    health: info.State.Health?.Status ?? null,
+    settings: poolerSettingsOf(info),
+    // What Docker really publishes, whatever the settings say
+    published: publishedPorts(info),
+    host: names.container,
+    memoryLimit: info.HostConfig.Memory || 0,
+  }
+}
+
+async function poolerParts(ref, settings) {
+  const names = poolerNames(ref, PREFIX)
+  const db = await inspectContainer(names.db)
+  if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
+  const networks = db.NetworkSettings?.Networks || {}
+  const networkName =
+    Object.keys(networks).find((name) => (networks[name].Aliases || []).includes('db')) ||
+    Object.keys(networks)[0]
+  if (!networkName) throw new HttpError(503, 'The network of the database was not found')
+  const { data: network } = await docker('GET', `/networks/${encodeURIComponent(networkName)}`)
+  const self = await inspectContainer(SELF)
+  if (!self) throw new HttpError(503, `The helper's own container (${SELF}) was not found`)
+  return buildPoolerContainer({
+    ref,
+    image: self.Image,
+    db,
+    networkName,
+    network,
+    settings,
+    defaultPrefix: PREFIX,
+  })
+}
+
+async function startPooler({ name, volume, body }, ref) {
+  if (!(await volumeExists(volume))) {
+    await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
+  }
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+  await waitHealthy(name, 60)
+}
+
+/**
+ * Turns the pooler on, or replaces it with one that has other settings. If the new one
+ * does not start (most often: a port that something else already uses), the one that
+ * ran before is put back, so a failed change never leaves a project without its pooler.
+ */
+async function applyPooler(ref, input) {
+  let settings
+  try {
+    settings = normalizePoolerSettings(input)
+  } catch (error) {
+    throw new HttpError(400, error.message)
+  }
+  const names = poolerNames(ref, PREFIX)
+  const before = await inspectContainer(names.container)
+  if (before && !before.Config?.Labels?.[POOLER_LABEL]) {
+    throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
+  }
+  const previous = before ? poolerSettingsOf(before) : null
+  const next = await poolerParts(ref, settings)
+  await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
+  try {
+    await startPooler(next, ref)
+  } catch (error) {
+    await docker('DELETE', `/containers/${names.container}?force=true`, undefined, {
+      allow: [404],
+    }).catch(() => {})
+    let restored = false
+    if (previous) {
+      // Never with more open than before: the old container's real ports decide
+      const ports = publishedPorts(before)
+      const safe = { ...previous, outside: previous.outside && ports.transaction !== null }
+      restored = await poolerParts(ref, safe)
+        .then((parts) => startPooler(parts, ref))
+        .then(() => true)
+        .catch(() => false)
+    }
+    const reason = /port is already allocated|address already in use/i.test(error.message)
+      ? 'One of the chosen ports is already in use on this server. Choose another port.'
+      : error.message
+    throw new HttpError(
+      409,
+      `The pooler did not start: ${reason}${previous ? (restored ? ' The earlier settings are back in place.' : ' The earlier pooler could not be started again either, so the pooler is off.') : ''}`
+    )
+  }
+  return poolerStatus(ref)
+}
+
+async function removePooler(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (info && !info.Config?.Labels?.[POOLER_LABEL]) {
+    throw new HttpError(409, `A container named ${names.container} exists and is not a pooler`)
+  }
+  await docker('DELETE', `/containers/${names.container}?force=true`, undefined, { allow: [404] })
+  // The certificate volume stays: clients that trust it keep working when the pooler returns
+  return poolerStatus(ref)
+}
+
+async function poolerCertificate(ref) {
+  const names = poolerNames(ref, PREFIX)
+  const info = await inspectContainer(names.container)
+  if (!info?.State?.Running) throw new HttpError(409, 'The pooler is not running')
+  const read = await execIn(names.container, ['cat', `${POOLER_CERT_DIR}/ca.crt`])
+  if (read.exitCode !== 0 || !read.output.includes('BEGIN CERTIFICATE')) {
+    throw new HttpError(502, 'The certificate could not be read')
+  }
+  return { ref, certificate: read.output }
+}
+
+/**
+ * After an update this helper runs from a new image. Poolers started from the old one are
+ * replaced, with the settings they had and with no more published than Docker shows now.
+ */
+async function refreshPoolers() {
+  const self = await inspectContainer(SELF)
+  if (!self) return
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.role=pooler'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  for (const item of data ?? []) {
+    const info = await inspectContainer(item.Id)
+    const ref = info?.Config?.Labels?.['socket.project']
+    const settings = poolerSettingsOf(info)
+    if (!info || !ref || !settings || info.Image === self.Image) continue
+    if (!info.State?.Running) continue
+    const ports = publishedPorts(info)
+    const outside = settings.outside && ports.transaction !== null && ports.session !== null
+    try {
+      await applyPooler(ref, { ...settings, outside })
+      console.log(`Pooler of project ${ref} moved to this version`)
+    } catch (error) {
+      console.log(`Pooler of project ${ref} could not be moved to this version: ${error.message}`)
+    }
   }
 }
 
 let appliedHash = null
 
-async function syncGateway(projects) {
+async function syncGateway(projects, defaults = {}) {
   const first = projects[0]
-  const hash = crypto.createHash('sha256').update(JSON.stringify(projects)).digest('hex')
+  const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
+  const plain = !first && !defaultKeys.length && defaults.legacy !== false
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([projects, defaultKeys, defaults.legacy !== false]))
+    .digest('hex')
   if (hash === appliedHash) {
-    // The gateway forgets project routes when it restarts
-    if (!first) return { applied: false }
-    const check = await execIn(KONG, [
-      'wget',
-      '-qO-',
-      `http://127.0.0.1:8001/services/p-${first.ref}-rest`,
-    ])
-    if (check.exitCode === 0) return { applied: false }
-  } else if (!first && appliedHash === null) {
+    // The gateway forgets project routes and dashboard keys when it restarts
+    if (plain) return { applied: false }
+    const probe = first
+      ? `services/p-${first.ref}-rest`
+      : defaultKeys.length
+        ? `consumers/socket_keys_${defaultKeys[0].role === 'service' ? 'service' : 'anon'}`
+        : null
+    if (probe) {
+      const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/${probe}`])
+      if (check.exitCode === 0) return { applied: false }
+    } else {
+      // Only "first keys turned off": the gateway reads that from kong.env on its own start
+      return { applied: false }
+    }
+  } else if (plain && appliedHash === null) {
     return { applied: false }
   }
 
@@ -206,7 +395,7 @@ async function syncGateway(projects) {
   if (base.exitCode !== 0 || !base.output.includes('services:')) {
     throw new HttpError(502, 'The gateway configuration could not be read')
   }
-  const encoded = Buffer.from(mergeKongConfig(base.output, projects)).toString('base64')
+  const encoded = Buffer.from(mergeKongConfig(base.output, projects, defaults)).toString('base64')
   const target = '/tmp/socket-kong.yml'
   await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
   for (let at = 0; at < encoded.length; at += 60000) {
@@ -316,6 +505,79 @@ async function startUpdate(version, backupName) {
   return { started: true, version }
 }
 
+/**
+ * Starts the backup worker for one project, in a container of its own with that project's
+ * volumes. A caller chooses what to do, for which project and with which backup: which
+ * volumes, database and passwords that means is read here, from the containers themselves.
+ */
+async function startBackupJob(input) {
+  const job = checkBackupJobRequest(input)
+  const name = backupJobName(PREFIX, job.ref)
+  const running = await inspectContainer(name)
+  if (running?.State?.Running) {
+    throw new HttpError(409, 'A backup or restore of this project is already running.')
+  }
+  // A restore and an undo replace the database under the server's list of projects
+  if (job.usesDocker) {
+    const updater = await inspectContainer(UPDATER)
+    if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
+  }
+
+  const roleNames = (ref) =>
+    ref === 'default'
+      ? Object.fromEntries(PROJECT_ROLES.map((role) => [role, `${PREFIX}${role}`]))
+      : projectNames(ref)
+  const inspectRoles = async (ref) => {
+    const found = {}
+    for (const role of ['db', 'storage']) {
+      found[role] = await inspectContainer(roleNames(ref)[role])
+    }
+    if (!found.db) throw new HttpError(404, `Project ${ref} has no database on this server`)
+    if (!found.db.State?.Running && job.type !== 'offsite-test' && job.type !== 'offsite-list') {
+      throw new HttpError(409, `The database of project ${ref} is not running. Resume the project first.`)
+    }
+    return found
+  }
+  const target = await inspectRoles(job.ref)
+  const source = job.fromRef && job.fromRef !== job.ref ? await inspectRoles(job.fromRef) : null
+  const self = await inspectContainer(SELF)
+  const studio = await inspectContainer(`${PREFIX}studio`)
+  if (!self || !studio) throw new HttpError(503, 'The Studio container was not found')
+  const { network } = await baseStack()
+
+  const body = buildBackupJob({ job, prefix: PREFIX, self, studio, target, source, network })
+  if (running) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+
+  // A worker that cannot even start says why at once, not through a status nobody wrote
+  await sleep(1200)
+  const started = await inspectContainer(name)
+  if (started && !started.State.Running && started.State.ExitCode !== 0) {
+    const { body: logs } = await dockerRaw('GET', `/containers/${name}/logs?stdout=true&stderr=true&tail=20`)
+    const lines = demux(logs).trim().split('\n')
+    throw new HttpError(502, lines.at(-1)?.replace(/^Failed: /, '') || 'The backup worker stopped at once')
+  }
+  return { started: true, type: job.type, ref: job.ref }
+}
+
+/** Whether a project's backup worker runs, and how it ended if it does not. */
+async function backupJobState(ref) {
+  const info = await inspectContainer(backupJobName(PREFIX, ref))
+  if (!info) return { running: false, exitCode: null }
+  if (info.State.Running) return { running: true, exitCode: null }
+  const { body: logs } = await dockerRaw(
+    'GET',
+    `/containers/${backupJobName(PREFIX, ref)}/logs?stdout=true&stderr=true&tail=20`
+  )
+  const last = demux(logs).trim().split('\n').at(-1) || ''
+  return {
+    running: false,
+    exitCode: info.State.ExitCode,
+    error: info.State.ExitCode === 0 ? null : last.replace(/^Failed: /, ''),
+  }
+}
+
 function readBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0
@@ -357,7 +619,8 @@ async function route(request) {
   if (method === 'POST' && url.pathname === '/gateway') {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
-    return [200, await syncGateway(body.projects)]
+    const defaults = body.default && typeof body.default === 'object' ? body.default : {}
+    return [200, await syncGateway(body.projects, defaults)]
   }
 
   if (url.pathname === '/update') {
@@ -370,6 +633,55 @@ async function route(request) {
         if (error instanceof HttpError || error instanceof DockerError) throw error
         throw new HttpError(400, error.message)
       }
+    }
+  }
+
+  // Starts one service of the default stack again, so that it reads its saved settings
+  if (method === 'POST' && parts[0] === 'services' && parts[2] === 'restart' && parts.length === 3) {
+    let service
+    try {
+      service = assertRestartableService(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    const container = `${PREFIX}${service}`
+    if (!(await inspectContainer(container)))
+      throw new HttpError(404, `The ${service} container (${container}) was not found`)
+    await docker('POST', `/containers/${encodeURIComponent(container)}/restart?t=10`)
+    return [200, { service, restarted: true }]
+  }
+
+  if (parts[0] === 'pooler' && parts.length >= 2) {
+    let ref
+    try {
+      ref = assertPoolerRef(parts[1])
+    } catch (error) {
+      throw new HttpError(400, error.message)
+    }
+    if (parts.length === 2) {
+      if (method === 'GET') return [200, await poolerStatus(ref)]
+      if (method === 'POST')
+        return [200, await applyPooler(ref, (await readBody(request)).settings)]
+      if (method === 'DELETE') return [200, await removePooler(ref)]
+    }
+    if (method === 'GET' && parts.length === 3 && parts[2] === 'certificate') {
+      return [200, await poolerCertificate(ref)]
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
+  if (parts[0] === 'backup-jobs') {
+    try {
+      if (method === 'POST' && parts.length === 1) {
+        return [202, await startBackupJob(await readBody(request))]
+      }
+      if (method === 'GET' && parts.length === 2) {
+        const ref = parts[1] === 'default' ? 'default' : assertProjectRef(parts[1])
+        return [200, await backupJobState(ref)]
+      }
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof DockerError) throw error
+      throw new HttpError(400, error.message)
     }
   }
 
@@ -452,4 +764,5 @@ export function startProvisioner({
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   startProvisioner()
   console.log(`Socket project helper listening on ${PORT}`)
+  refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }

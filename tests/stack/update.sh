@@ -80,6 +80,25 @@ docker exec default-db psql -U postgres -qtAc \
 
 step "Studio offers the release"
 sign_in || fail "sign-in failed"
+
+step "A saved setting and an API key that must still work afterwards"
+answer=$(studio PATCH /api/platform/projects/default/config/postgrest '{"max_rows":777}')
+[ "$(status_of "$answer")" = 200 ] || fail "saving a Data API setting answered $(status_of "$answer"): $(body_of "$answer")"
+answer=$(studio POST /api/v1/projects/default/api-keys "{\"type\":\"secret\",\"name\":\"update_check_$(date +%s)\"}")
+[ "$(status_of "$answer")" = 201 ] || fail "making an API key answered $(status_of "$answer"): $(body_of "$answer")"
+made=$(body_of "$answer" | json "d['api_key']")
+with_made() { curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $made" -H "Authorization: Bearer $made" "$base/rest/v1/" || true; }
+for attempt in $(seq 20); do
+  [ "$(with_made)" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "the new API key answered $(with_made) before the update"
+  sleep 2
+done
+step "A pooler that is on before the update"
+answer=$(studio PATCH /api/platform/database/default/pooling '{"enabled":true,"settings":{}}')
+[ "$(status_of "$answer")" = 200 ] || fail "turning the pooler on answered $(status_of "$answer"): $(body_of "$answer")"
+[ -z "$(docker port socket-default-pooler)" ] || fail "the pooler publishes a port"
+
+step "Studio still offers the release"
 answer=$(studio GET '/api/self-hosted/updates?refresh=true')
 [ "$(status_of "$answer")" = 200 ] || fail "update status answered $(status_of "$answer")"
 offered=$(body_of "$answer" | json "(d.get('latest') or {}).get('version')")
@@ -124,5 +143,28 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authori
 [ "$code" = 200 ] || fail "/rest/v1/ answered $code after the update"
 # An update keeps the networks a container had, so ask again after one
 "$(dirname "$0")/internal-only.sh" default-db
+sign_in || fail "sign-in failed after the update"
+answer=$(studio GET /api/platform/projects/default/config/postgrest)
+[ "$(body_of "$answer" | json "d['max_rows']")" = 777 ] || fail "the saved Data API setting is gone: $(body_of "$answer" | json "d['max_rows']")"
+rows=$(docker exec default-db psql -U postgres -qtAc \
+  "select count(*) from pg_db_role_setting s join pg_roles r on r.oid = s.setrole, unnest(s.setconfig) c where r.rolname = 'authenticator' and c = 'pgrst.db_max_rows=777'")
+[ "$rows" = 1 ] || fail "the Data API no longer has the saved setting"
+for attempt in $(seq 30); do
+  [ "$(with_made)" = 200 ] && break
+  [ "$attempt" -lt 30 ] || fail "the API key made before the update answered $(with_made)"
+  sleep 2
+done
+echo "the row, the saved setting and the API key made before the update are all there"
+# The pooler moves to the new version by itself, and an update opens no port
+for attempt in $(seq 30); do
+  [ "$(docker inspect -f '{{.Image}}' socket-default-pooler 2>/dev/null)" = "$(docker inspect -f '{{.Image}}' default-provisioner)" ] && break
+  [ "$attempt" -lt 30 ] || fail "the pooler still runs the old image"
+  sleep 3
+done
+[ -z "$(docker port socket-default-pooler)" ] || fail "the update opened a pooler port"
+got=$(docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" default-db \
+  psql "host=socket-default-pooler port=6543 user=postgres dbname=postgres connect_timeout=10" -qtAc 'select 1')
+[ "$got" = 1 ] || fail "no answer through the pooler after the update"
+echo "the pooler runs the new version, with no port published"
 
 printf '\nUpdate with the button works on %s.\n' "$(uname -m)"

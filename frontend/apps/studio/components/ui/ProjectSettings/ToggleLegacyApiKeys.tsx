@@ -14,6 +14,7 @@ import {
 } from 'ui'
 
 import Panel from '../Panel'
+import { IS_PLATFORM } from '@/lib/constants'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
 import { TextConfirmModal } from '@/components/ui/TextConfirmModalWrapper'
 import { useToggleLegacyAPIKeysMutation } from '@/data/api-keys/legacy-api-key-toggle-mutation'
@@ -39,14 +40,16 @@ export const ToggleLegacyApiKeysPanel = () => {
   const { data: legacyAPIKeysStatusData, isSuccess: isLegacyAPIKeysStatusSuccess } =
     useLegacyAPIKeysStatusQuery({ projectRef }, { enabled: canReadAPIKeys })
 
+  // Signing keys and connected OAuth apps exist on the hosted platform only
   const { data: legacyJWTSecret } = useLegacyJWTSigningKeyQuery(
     { projectRef },
-    { enabled: canReadAPIKeys }
+    { enabled: IS_PLATFORM && canReadAPIKeys }
   )
 
-  const { data: authorizedApps = [], isError: isAuthorizedAppsError } = useAuthorizedAppsQuery({
-    slug: org?.slug,
-  })
+  const { data: authorizedApps = [], isError: isAuthorizedAppsError } = useAuthorizedAppsQuery(
+    { slug: org?.slug },
+    { enabled: IS_PLATFORM }
+  )
 
   const { enabled: isLegacyKeysEnabled } = legacyAPIKeysStatusData || {}
 
@@ -98,7 +101,9 @@ export const ToggleLegacyApiKeysPanel = () => {
               </p>
               <p className="text-foreground-light text-sm">
                 {isLegacyKeysEnabled
-                  ? 'Make sure you are no longer using your legacy API keys before proceeding.'
+                  ? IS_PLATFORM
+                    ? 'Make sure you are no longer using your legacy API keys before proceeding.'
+                    : 'Make sure no app or server still uses the anon or service_role key. After this the API refuses both; the dashboard and the AI service keep working. You can turn them on again here.'
                   : 'We recommend you use the new API keys whenever possible, but re-enabling is an option.'}
               </p>
             </div>

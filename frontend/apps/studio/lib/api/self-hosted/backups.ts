@@ -1,48 +1,124 @@
-import { constants, createWriteStream, type Dirent } from 'node:fs'
-import {
-  access,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  statfs,
-  writeFile,
-} from 'node:fs/promises'
+import crypto from 'node:crypto'
+import { constants, type Dirent } from 'node:fs'
+import { access, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { pipeTool, startPgTool } from './pg-tools'
-import { currentStack } from './project-stack'
+import { callProvisioner, currentStack, provisionerConfigured } from './project-stack'
 import { executeQuery } from './query'
 
-// Everything here is about the database of the current request's project: the default
-// one, or the own database of a project that has a stack. Projects of the old kind are
-// schemas of the default database, so they share its backups.
+// Everything here is about the data of the current request's project: the default
+// one, or a project that has a stack of its own. Projects of the old kind are schemas
+// of the default database, so they share its backups.
+//
+// The work itself (reading the database and the uploaded files, the off-server copy,
+// a restore) is done by the backup worker, a container the project helper starts with
+// that project's volumes: see provisioner/backup/job.mjs. It writes what it does into
+// the backup folder, which Studio shares. So this module starts jobs and reads files.
 
 /** The refs Socket gives to projects with a stack of their own. Nothing else names a folder. */
 const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 const HOUR = 60 * 60 * 1000
-const DAY = 24 * HOUR
-/** Always leave this much of the disk to the database. */
-const MIN_FREE_BYTES = 1024 ** 3
-const BACKUP_NAME = /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual)\.dump$/
+const BACKUP_NAME =
+  /^socket-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-(scheduled|manual|moment)\.dump$/
 const LAST_ERROR_FILE = 'last-error.json'
+/** A worker that wrote nothing for this long has died. The same rule as provisioner/backup/lib.mjs. */
+const JOB_STALE_AFTER = 90_000
+const KEY_PREFIX = 'sbk1_'
 
-export type BackupKind = 'scheduled' | 'manual'
+/** `moment` is the copy that going back to a minute made of that minute. */
+export type BackupKind = 'scheduled' | 'manual' | 'moment'
 export type BackupFile = {
   name: string
   kind: BackupKind
   createdAt: string
+  /** Size of the database part. 0 for a backup that is only in the off-server storage. */
   sizeBytes: number
+  /** On this server */
+  local: boolean
+  /** In the off-server storage */
+  offsite: boolean
+  /** Why the off-server copy of a backup on this server is missing, when it failed */
+  offsiteError: string | null
+  /** Uploaded files in this backup. Null for a backup made before files were part of one. */
+  files: { count: number; bytes: number } | null
+}
+export type BackupJobStep = {
+  key: string
+  label: string
+  state: 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+  done?: number
+  total?: number
+  unit?: 'tables' | 'files' | 'bytes' | 'objects' | 'backups'
+  bytes?: number
+  /** How far the step is when the count alone would mislead */
+  percent?: number
+  note?: string
+}
+export type BackupJob = {
+  id: string
+  type: 'backup' | 'restore' | 'undo' | 'pitr-on'
+  state: 'running' | 'done' | 'failed'
+  backup: string | null
+  /** Set on a restore to a chosen minute */
+  moment?: string
+  startedAt: string
+  finishedAt: string | null
+  error: string | null
+  steps: BackupJobStep[]
+}
+export type RestoreRecord = {
+  at: string
+  backup: string
+  state: 'restored' | 'undone' | 'kept'
+  /** Until when the data from before the restore is kept */
+  undoUntil: string
+  canUndo: boolean
+  /** Set after a restore of a backup that another server made */
+  otherServer: { keysDiffer: boolean } | null
+}
+export type OffsiteStatus = {
+  configured: boolean
+  enabled: boolean
+  endpoint: string | null
+  bucket: string | null
+  region: string | null
+  prefix: string | null
+  accessKeyId: string | null
+  keyId: string | null
+  retentionDays: number
+}
+/** Going back to any minute: every change is saved, within a size limit. */
+export type PitrStatus = {
+  enabled: boolean
+  /** The earliest moment the project can go back to. Null while there is none. */
+  from: string | null
+  archiveBytes: number
+  maxBytes: number
+  days: number
+  /** When the space for saved changes ran out, if it did */
+  gapAt: string | null
+  error: string | null
+  checkedAt: string | null
 }
 export type BackupStatus = {
   enabled: boolean
   running: boolean
+  job: BackupJob | null
   intervalHours: number
   retentionDays: number
+  undoDays: number
   lastError: { message: string; at: string } | null
   backups: BackupFile[]
+  restore: RestoreRecord | null
+  /** A restore of one of this project's backups into a new project that is under way */
+  newProject: {
+    ref: string
+    name: string
+    state: 'creating' | 'restoring' | 'done' | 'failed'
+    error?: string
+  } | null
+  offsite: OffsiteStatus
+  pitr: PitrStatus
 }
 
 export class BackupUnavailableError extends Error {}
@@ -62,20 +138,33 @@ export function projectBackupDir(ref: string) {
   return path.join(base, 'projects', ref)
 }
 
+const currentRef = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
 /** The folder of the current project's backups. */
 const getBackupDir = () => {
   const stack = currentStack()
   return stack.kind === 'default' ? getBaseDir() : projectBackupDir(stack.ref)
 }
-/** One backup at a time per project. */
-const runningKey = () => (currentStack().kind === 'default' ? 'default' : currentStack().ref)
 /** 0 turns scheduled backups off. */
 const getIntervalHours = () => getNumber(process.env.SOCKET_BACKUP_INTERVAL_HOURS, 24)
 const getRetentionDays = () => Math.max(1, getNumber(process.env.SOCKET_BACKUP_RETENTION_DAYS, 7))
+const getOffsiteRetentionDays = () =>
+  Math.max(1, getNumber(process.env.SOCKET_BACKUP_OFFSITE_RETENTION_DAYS, 30))
+const getUndoDays = () => Math.max(1, getNumber(process.env.SOCKET_RESTORE_UNDO_DAYS, 3))
+const getPitrDays = () => Math.max(1, getNumber(process.env.SOCKET_PITR_DAYS, 7))
+const getPitrMaxGb = () => Math.max(0.1, getNumber(process.env.SOCKET_PITR_MAX_GB, 10))
 
 /** The route handlers and the scheduler are separate bundles, so share through globalThis. */
-const shared = globalThis as unknown as { __socketBackupsRunning?: Set<string> }
-const running = () => (shared.__socketBackupsRunning ??= new Set<string>())
+const shared = globalThis as unknown as {
+  __socketBackupsStarting?: Set<string>
+  __socketNewProjectRestores?: Map<string, NonNullable<BackupStatus['newProject']>>
+}
+const starting = () => (shared.__socketBackupsStarting ??= new Set<string>())
+const newProjectRestores = () => (shared.__socketNewProjectRestores ??= new Map())
+
+export function resetBackupsForTests() {
+  starting().clear()
+  newProjectRestores().clear()
+}
 
 async function isWritable(dir: string) {
   try {
@@ -85,6 +174,21 @@ async function isWritable(dir: string) {
     return false
   }
 }
+
+async function readJson<T>(file: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
+async function writeJson(file: string, value: unknown) {
+  await writeFile(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 })
+  await rename(`${file}.tmp`, file)
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export function parseBackupName(name: string): Pick<BackupFile, 'kind' | 'createdAt'> | null {
   const match = BACKUP_NAME.exec(name)
@@ -101,69 +205,201 @@ export function toBackupName(date: Date, kind: BackupKind) {
   return `socket-${stamp}-${kind}.dump`
 }
 
-/**
- * Scheduled backups past their retention, oldest first. Manual ones are kept
- * until someone removes them, and the newest backup is never up for deletion.
- */
-export function getExpiredBackups(backups: BackupFile[], retentionDays: number, now: Date) {
-  const newestFirst = [...backups].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  return newestFirst
-    .slice(1)
-    .filter(
-      (backup) =>
-        backup.kind === 'scheduled' &&
-        now.getTime() - new Date(backup.createdAt).getTime() > retentionDays * DAY
-    )
-    .reverse()
+type Manifest = {
+  files?: { included: boolean; count?: number; bytes?: number }
+  offsite?: { state: 'done' | 'failed'; error?: string } | null
 }
+type OffsiteIndex = { backups: { name: string; sizeBytes: number }[] }
 
+/** Backups on this server and in the off-server storage, newest first. */
 export async function listBackups(): Promise<BackupFile[]> {
   const dir = getBackupDir()
   if (!dir) return []
 
-  let entries: Dirent[]
+  let entries: Dirent[] = []
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch {
-    return []
+    // A project's folder is made by its first backup
   }
 
-  const backups: BackupFile[] = []
+  const backups = new Map<string, BackupFile>()
   for (const entry of entries) {
     const parsed = entry.isFile() ? parseBackupName(entry.name) : null
     if (!parsed) continue
     const { size } = await stat(path.join(dir, entry.name))
-    backups.push({ name: entry.name, sizeBytes: size, ...parsed })
+    const manifest = await readJson<Manifest>(
+      path.join(dir, entry.name.replace(/\.dump$/, '.json'))
+    )
+    backups.set(entry.name, {
+      name: entry.name,
+      sizeBytes: size,
+      local: true,
+      offsite: manifest?.offsite?.state === 'done',
+      offsiteError: manifest?.offsite?.state === 'failed' ? (manifest.offsite.error ?? null) : null,
+      files: manifest?.files?.included
+        ? { count: manifest.files.count ?? 0, bytes: manifest.files.bytes ?? 0 }
+        : null,
+      ...parsed,
+    })
   }
-  return backups.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+  // What the worker last saw in the off-server storage
+  const index = await readJson<OffsiteIndex>(path.join(dir, 'offsite-index.json'))
+  for (const remote of index?.backups ?? []) {
+    const parsed = parseBackupName(remote.name)
+    if (!parsed) continue
+    const local = backups.get(remote.name)
+    if (local) local.offsite = true
+    else {
+      backups.set(remote.name, {
+        name: remote.name,
+        sizeBytes: 0,
+        local: false,
+        offsite: true,
+        offsiteError: null,
+        files: null,
+        ...parsed,
+      })
+    }
+  }
+  return [...backups.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+type JobFile = BackupJob & { updatedAt?: string }
+
+async function readJob(dir: string): Promise<{ job: BackupJob | null; running: boolean }> {
+  const file = await readJson<JobFile>(path.join(dir, 'job.json'))
+  if (!file) return { job: null, running: false }
+  const { updatedAt, ...job } = file
+  const alive =
+    job.state === 'running' &&
+    Date.now() - new Date(updatedAt || job.startedAt).getTime() < JOB_STALE_AFTER
+  if (job.state === 'running' && !alive) {
+    return {
+      job: {
+        ...job,
+        state: 'failed',
+        error:
+          'The backup worker stopped before it was done. Nothing was changed by the part that did not finish.',
+      },
+      running: false,
+    }
+  }
+  return { job, running: alive }
+}
+
+type RestoreFile = {
+  at: string
+  backup: string
+  database: string
+  before: string | null
+  state: 'restored' | 'undone' | 'kept'
+  undoUntil: string
+  otherServer: {
+    keysDiffer: boolean
+    jwtSecret: string | null
+    anonKey: string | null
+    serviceKey: string | null
+  } | null
+}
+
+type OffsiteFile = {
+  enabled: boolean
+  storage: {
+    endpoint: string
+    bucket: string
+    region: string
+    prefix: string
+    accessKeyId: string
+    secretAccessKey: string
+  }
+  key: string
+}
+
+const offsiteFile = () => path.join(getBaseDir() ?? '', 'offsite.json')
+
+function backupKeyId(key: string) {
+  const bytes = Buffer.from(key.slice(KEY_PREFIX.length), 'base64url')
+  return crypto
+    .createHash('sha256')
+    .update('socket-backup-key-id:')
+    .update(bytes)
+    .digest('hex')
+    .slice(0, 12)
+}
+
+export async function getOffsiteStatus(): Promise<OffsiteStatus> {
+  const saved = getBaseDir() ? await readJson<OffsiteFile>(offsiteFile()) : null
+  return {
+    configured: !!saved?.storage,
+    enabled: !!saved?.enabled,
+    endpoint: saved?.storage?.endpoint ?? null,
+    bucket: saved?.storage?.bucket ?? null,
+    region: saved?.storage?.region ?? null,
+    prefix: saved?.storage?.prefix ?? null,
+    accessKeyId: saved?.storage?.accessKeyId ?? null,
+    keyId: saved?.key ? backupKeyId(saved.key) : null,
+    retentionDays: getOffsiteRetentionDays(),
+  }
 }
 
 export async function getBackupStatus(): Promise<BackupStatus> {
   const dir = getBackupDir()
   // A project's own folder is made by its first backup, so the base folder decides
   const base = getBaseDir()
-  const enabled = !!dir && !!base && (await isWritable(base))
+  const enabled = !!dir && !!base && (await isWritable(base)) && provisionerConfigured()
 
   let lastError: BackupStatus['lastError'] = null
-  if (enabled) {
-    try {
-      lastError = JSON.parse(await readFile(path.join(dir, LAST_ERROR_FILE), 'utf8'))
-    } catch {
-      // No file means the last backup worked
+  let job: BackupStatus['job'] = null
+  let running = false
+  let restore: BackupStatus['restore'] = null
+  if (dir && enabled) {
+    lastError = await readJson(path.join(dir, LAST_ERROR_FILE))
+    ;({ job, running } = await readJob(dir))
+    const record = await readJson<RestoreFile>(path.join(dir, 'restore.json'))
+    if (record) {
+      restore = {
+        at: record.at,
+        backup: record.backup,
+        state: record.state,
+        undoUntil: record.undoUntil,
+        canUndo: record.state === 'restored' && !!record.before,
+        otherServer: record.otherServer ? { keysDiffer: record.otherServer.keysDiffer } : null,
+      }
     }
+  }
+
+  const saved =
+    dir && enabled ? await readJson<Partial<PitrStatus>>(path.join(dir, 'pitr.json')) : null
+  const pitr: PitrStatus = {
+    enabled: !!saved?.enabled,
+    from: (saved?.enabled && !saved.gapAt && saved.from) || null,
+    archiveBytes: saved?.archiveBytes ?? 0,
+    maxBytes: saved?.maxBytes ?? getPitrMaxGb() * 1024 ** 3,
+    days: saved?.days ?? getPitrDays(),
+    gapAt: saved?.gapAt ?? null,
+    error: saved?.error ?? null,
+    checkedAt: saved?.checkedAt ?? null,
   }
 
   return {
     enabled,
-    running: running().has(runningKey()),
+    running: running || starting().has(currentRef()),
+    job,
     intervalHours: getIntervalHours(),
     retentionDays: getRetentionDays(),
+    undoDays: getUndoDays(),
     lastError,
     backups: await listBackups(),
+    restore,
+    newProject: newProjectRestores().get(currentRef()) ?? null,
+    offsite: await getOffsiteStatus(),
+    pitr,
   }
 }
 
-/** Path of an existing backup, or null. Only names this module writes are accepted. */
+/** Path of an existing backup on this server, or null. Only names this module knows are accepted. */
 export async function getBackupPath(name: string): Promise<string | null> {
   const dir = getBackupDir()
   if (!dir || !parseBackupName(name)) return null
@@ -174,95 +410,377 @@ export async function getBackupPath(name: string): Promise<string | null> {
   )
 }
 
-async function assertEnoughDiskSpace(dir: string) {
-  const { data, error } = await executeQuery<{ size: string }>({
-    query: 'select pg_database_size(current_database())::text as size',
-  })
-  if (error) throw error
-
-  // A compressed dump is smaller than the database, so this errs on the safe side
-  const needed = Number(data[0].size) + MIN_FREE_BYTES
-  const { bavail, bsize } = await statfs(dir)
-  if (bavail * bsize < needed) {
-    const toGb = (bytes: number) => (bytes / 1024 ** 3).toFixed(1)
-    throw new Error(
-      `Not enough disk space for a backup: ${toGb(bavail * bsize)} GB free, ${toGb(needed)} GB needed.`
+function assertAvailable(status: BackupStatus) {
+  if (!status.enabled) {
+    throw new BackupUnavailableError(
+      'Backups need the backups volume and the provisioner service from the current docker-compose.yml. Update it and restart Socket.'
     )
+  }
+  if (status.running) {
+    throw new BackupUnavailableError('A backup or restore of this project is already running.')
   }
 }
 
-/** Backs up the whole database, checks that the archive can be read, then keeps it. */
+type JobRequest =
+  | { type: 'backup'; kind: BackupKind }
+  | { type: 'delete'; backup: string }
+  | { type: 'restore'; backup: string; source: 'local' | 'offsite'; fromRef?: string; ref?: string }
+  | { type: 'undo' }
+  | { type: 'restore'; moment: string }
+  | { type: 'pitr-on' }
+  | { type: 'pitr-off' }
+  | { type: 'pitr-tick' }
+  | { type: 'offsite-test' }
+  | { type: 'offsite-list' }
+
+/** Asks the helper to start the worker. Answers once it runs. */
+async function startJob(request: JobRequest) {
+  const ref = ('ref' in request && request.ref) || currentRef()
+  starting().add(ref)
+  try {
+    await callProvisioner('POST', '/backup-jobs', { ...request, ref })
+  } finally {
+    // The worker writes its status within a second of starting
+    setTimeout(() => starting().delete(ref), 3000).unref()
+  }
+}
+
+/** Waits until this project's worker has ended, and returns how. */
+async function waitForWorker(ref: string, seconds: number) {
+  const deadline = Date.now() + seconds * 1000
+  for (;;) {
+    const state = await callProvisioner<{
+      running: boolean
+      exitCode: number | null
+      error?: string
+    }>('GET', `/backup-jobs/${ref}`)
+    if (!state.running) return state
+    if (Date.now() > deadline) throw new Error('The backup worker did not finish in time')
+    await sleep(1000)
+  }
+}
+
+/** Starts a backup of everything: database, uploaded files and, when set up, the off-server copy. */
+export async function startBackup(kind: BackupKind) {
+  assertAvailable(await getBackupStatus())
+  await startJob({ type: 'backup', kind })
+}
+
+/** Makes a backup and waits for it. The updater uses this before it changes anything. */
 export async function createBackup(kind: BackupKind): Promise<BackupFile> {
   const dir = getBackupDir()
-  const base = getBaseDir()
-  if (!dir || !base || !(await isWritable(base))) {
-    throw new BackupUnavailableError(
-      'Backups need the backups volume from the current docker-compose.yml. Update it and restart Socket.'
-    )
-  }
-  const key = runningKey()
-  if (running().has(key)) {
-    throw new BackupUnavailableError('A backup is already running.')
-  }
-  running().add(key)
-
-  const now = new Date()
-  const name = toBackupName(now, kind)
-  const backupPath = path.join(dir, name)
-  const partialPath = `${backupPath}.partial`
-
-  try {
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    // Left behind if Studio was stopped during a backup
-    for (const file of await readdir(dir)) {
-      if (file.endsWith('.dump.partial')) await rm(path.join(dir, file), { force: true })
-    }
-
-    await assertEnoughDiskSpace(dir)
-    await pipeTool(
-      startPgTool('pg_dump', ['--format=custom']),
-      createWriteStream(partialPath, { mode: 0o600 })
-    )
-    const check = startPgTool('pg_restore', ['--list', partialPath])
-    check.process.stdout?.resume()
-    await check.done
-
-    await rename(partialPath, backupPath)
-    await rm(path.join(dir, LAST_ERROR_FILE), { force: true })
-
-    for (const expired of getExpiredBackups(await listBackups(), getRetentionDays(), now)) {
-      await rm(path.join(dir, expired.name), { force: true })
-    }
-
-    const { size } = await stat(backupPath)
-    return {
-      name,
-      kind,
-      createdAt: parseBackupName(name)!.createdAt,
-      sizeBytes: size,
-    }
-  } catch (error) {
-    await rm(partialPath, { force: true }).catch(() => {})
-    const message = error instanceof Error ? error.message : 'Backup failed'
-    await writeFile(
-      path.join(dir, LAST_ERROR_FILE),
-      JSON.stringify({ message, at: now.toISOString() })
-    ).catch(() => {})
-    throw error
-  } finally {
-    running().delete(key)
-  }
+  const ref = currentRef()
+  const since = Date.now()
+  await startBackup(kind)
+  const end = await waitForWorker(ref, 6 * 60 * 60)
+  const { job } = await readJob(dir!)
+  const made =
+    job?.type === 'backup' && new Date(job.startedAt).getTime() >= since - 5000 ? job : null
+  const backup = made?.backup
+    ? (await listBackups()).find((item) => item.name === made.backup && item.local)
+    : undefined
+  if (!backup) throw new Error(made?.error || end.error || 'The backup failed')
+  return backup
 }
 
-/** Runs a scheduled backup if the newest backup is older than the interval. */
-export async function runBackupIfDue(now = new Date()) {
+/** Runs a scheduled backup if the newest backup on this server is older than the interval. */
+export async function runBackupIfDue(now = new Date(), { wait = false } = {}) {
   const { enabled, running, intervalHours, backups } = await getBackupStatus()
   if (!enabled || running || intervalHours === 0) return
 
-  const newest = backups[0]
+  // The copy of a chosen minute is not a backup of today
+  const newest = backups.find((backup) => backup.local && backup.kind !== 'moment')
   if (newest && now.getTime() - new Date(newest.createdAt).getTime() < intervalHours * HOUR) return
 
-  await createBackup('scheduled')
+  await startBackup('scheduled')
+  // One project after the other, so that a small server reads one database at a time
+  if (wait) await waitForWorker(currentRef(), 6 * 60 * 60)
+}
+
+/** Removes one backup, here and in the off-server storage. */
+export async function deleteBackup(name: string) {
+  if (!parseBackupName(name)) throw new Error('This is not the name of a backup')
+  const status = await getBackupStatus()
+  assertAvailable(status)
+  if (!status.backups.some((backup) => backup.name === name)) throw new Error('Backup not found')
+  await startJob({ type: 'delete', backup: name })
+  const end = await waitForWorker(currentRef(), 600)
+  if (end.exitCode !== 0) throw new Error(end.error || 'The backup could not be removed')
+}
+
+/**
+ * Puts a backup in place of this project's current data. The current data is kept
+ * next to it, so that `undoRestore` can switch back.
+ */
+export async function restoreBackup(name: string) {
+  const status = await getBackupStatus()
+  assertAvailable(status)
+  const backup = status.backups.find((item) => item.name === name)
+  if (!backup) throw new Error('Backup not found')
+  await startJob({ type: 'restore', backup: name, source: backup.local ? 'local' : 'offsite' })
+}
+
+export async function undoRestore() {
+  const status = await getBackupStatus()
+  assertAvailable(status)
+  if (!status.restore?.canUndo) {
+    throw new Error('There is no restore to undo: the data from before it is no longer kept.')
+  }
+  await startJob({ type: 'undo' })
+}
+
+// ---------------------------------------------------------------------------
+// Going back to any minute
+// ---------------------------------------------------------------------------
+
+const PITR_TICK = 10 * 60 * 1000
+
+/** A moment a person chose, checked against what the project can go back to. */
+function assertMoment(value: unknown, status: BackupStatus) {
+  const date = new Date(String(value ?? ''))
+  if (typeof value !== 'string' || Number.isNaN(date.getTime())) {
+    throw new Error('This is not a point in time')
+  }
+  date.setUTCMilliseconds(0)
+  if (!status.pitr.enabled) {
+    throw new Error('This project does not save its changes, so it cannot go back to a minute.')
+  }
+  if (!status.pitr.from) {
+    throw new Error(status.pitr.error || 'There is no minute to go back to yet.')
+  }
+  if (date.getTime() < new Date(status.pitr.from).getTime()) {
+    throw new Error('That minute is before the earliest one this project can go back to.')
+  }
+  if (date.getTime() > Date.now()) throw new Error('This point in time has not come yet')
+  return date.toISOString()
+}
+
+/**
+ * Starts saving every change of this project. The database restarts once, which takes its
+ * API offline for some seconds, and a first full copy is made.
+ */
+export async function enablePitr() {
+  assertAvailable(await getBackupStatus())
+  await startJob({ type: 'pitr-on' })
+}
+
+/** Stops saving changes and removes what was saved. Backups are not touched. */
+export async function disablePitr() {
+  assertAvailable(await getBackupStatus())
+  await startJob({ type: 'pitr-off' })
+  const end = await waitForWorker(currentRef(), 300)
+  if (end.exitCode !== 0) throw new Error(end.error || 'Saving changes could not be turned off')
+}
+
+/**
+ * Puts this project back to how it was at a chosen moment. The moment is rebuilt as a
+ * backup first, then restored like one: the current data is kept and the step can be undone.
+ */
+export async function restoreToMoment(moment: unknown) {
+  const status = await getBackupStatus()
+  assertAvailable(status)
+  await startJob({ type: 'restore', moment: assertMoment(moment, status) })
+}
+
+/** Called by the scheduler: looks after the saved changes of this project every ten minutes. */
+export async function runPitrTickIfDue(now = new Date(), { wait = false } = {}) {
+  const { enabled, running, pitr } = await getBackupStatus()
+  if (!enabled || running || !pitr.enabled) return
+  if (pitr.checkedAt && now.getTime() - new Date(pitr.checkedAt).getTime() < PITR_TICK) return
+  await startJob({ type: 'pitr-tick' })
+  if (wait) await waitForWorker(currentRef(), 6 * 60 * 60)
+}
+
+/** Removes the data kept from before the last restore. After this the restore cannot be undone. */
+export async function dropSafetyCopy() {
+  const dir = getBackupDir()
+  if (!dir) return false
+  const file = path.join(dir, 'restore.json')
+  const record = await readJson<RestoreFile>(file)
+  if (!record?.before || record.state !== 'restored') return false
+  if (!/^[A-Za-z0-9_]{1,63}$/.test(record.before) || record.before === record.database) return false
+  const { error } = await executeQuery({
+    query: `drop database if exists "${record.before}" with (force)`,
+  })
+  if (error) throw error
+  await writeJson(file, { ...record, state: 'kept', before: null })
+  return true
+}
+
+/** Called by the scheduler: the data from before a restore is kept for a few days, not for ever. */
+export async function dropSafetyCopyIfDue(now = new Date()) {
+  const dir = getBackupDir()
+  if (!dir) return
+  const record = await readJson<RestoreFile>(path.join(dir, 'restore.json'))
+  if (!record?.before || record.state !== 'restored') return
+  if (now.getTime() < new Date(record.undoUntil).getTime()) return
+  const { running } = await readJob(dir)
+  if (!running) await dropSafetyCopy()
+}
+
+/** The keys of the server a restored backup came from, for the person who moves apps over. */
+export async function getOtherServerKeys() {
+  const dir = getBackupDir()
+  const record = dir ? await readJson<RestoreFile>(path.join(dir, 'restore.json')) : null
+  if (!record?.otherServer?.keysDiffer) return null
+  const { jwtSecret, anonKey, serviceKey } = record.otherServer
+  return { jwtSecret, anonKey, serviceKey }
+}
+
+/**
+ * Restores a backup of this project into a new project with a stack of its own.
+ * Answers at once: making a project takes a minute or two, and the Backups page shows
+ * how far it is. `createProject` makes the project and resolves when its services answer.
+ */
+export async function restoreToNewProject(
+  what: string | { moment: unknown },
+  projectName: string,
+  createProject: (name: string) => Promise<{ ref: string }>
+) {
+  const status = await getBackupStatus()
+  if (!status.enabled) assertAvailable(status)
+  const moment = typeof what === 'string' ? null : assertMoment(what.moment, status)
+  const backup =
+    typeof what === 'string' ? status.backups.find((item) => item.name === what) : undefined
+  if (!moment && !backup) throw new Error('Backup not found')
+  const fromRef = currentRef()
+  const current = newProjectRestores().get(fromRef)
+  if (current && current.state !== 'failed') {
+    throw new BackupUnavailableError('A restore into a new project is already under way.')
+  }
+
+  const entry: NonNullable<BackupStatus['newProject']> = {
+    ref: '',
+    name: projectName,
+    state: 'creating',
+  }
+  newProjectRestores().set(fromRef, entry)
+  const forget = (after: number) =>
+    setTimeout(() => {
+      if (newProjectRestores().get(fromRef) === entry) newProjectRestores().delete(fromRef)
+    }, after).unref()
+
+  void (async () => {
+    try {
+      const project = await createProject(projectName)
+      entry.ref = project.ref
+      entry.state = 'restoring'
+      await callProvisioner('POST', '/backup-jobs', {
+        type: 'restore',
+        ref: project.ref,
+        fromRef,
+        ...(moment
+          ? { moment }
+          : { backup: backup!.name, source: backup!.local ? 'local' : 'offsite' }),
+      })
+      const end = await waitForWorker(project.ref, 6 * 60 * 60)
+      if (end.exitCode !== 0)
+        throw new Error(end.error || 'The restore into the new project failed')
+      entry.state = 'done'
+      forget(10 * 60 * 1000)
+    } catch (error) {
+      entry.state = 'failed'
+      entry.error = error instanceof Error ? error.message : 'The new project could not be made'
+      forget(60 * 60 * 1000)
+    }
+  })()
+}
+
+// ---------------------------------------------------------------------------
+// The off-server storage. One for the server: every project's backups go there,
+// each project in a folder of its own.
+// ---------------------------------------------------------------------------
+
+export type OffsiteInput = {
+  endpoint: string
+  bucket: string
+  region?: string
+  prefix?: string
+  accessKeyId: string
+  /** Left out to keep the saved one */
+  secretAccessKey?: string
+  /** The key of another server, to read its backups. Left out, a saved key stays or a new one is made. */
+  backupKey?: string
+}
+
+function assertBackupKey(key: string) {
+  const bytes = key.startsWith(KEY_PREFIX)
+    ? Buffer.from(key.slice(KEY_PREFIX.length), 'base64url')
+    : Buffer.alloc(0)
+  if (bytes.length !== 32 || KEY_PREFIX + bytes.toString('base64url') !== key) {
+    throw new Error(
+      'This is not a Socket backup key. A key starts with "sbk1_" and has 48 characters.'
+    )
+  }
+  return key
+}
+
+async function runOffsiteJob(type: 'offsite-test' | 'offsite-list') {
+  await callProvisioner('POST', '/backup-jobs', { type, ref: currentRef() })
+  return waitForWorker(currentRef(), 120)
+}
+
+/**
+ * Saves the off-server storage and turns it on once a test file went there and came
+ * back. Returns the backup key when this call made a new one: it is shown once.
+ */
+export async function saveOffsite(input: OffsiteInput): Promise<{ newKey: string | null }> {
+  const base = getBaseDir()
+  if (!base || !(await isWritable(base))) {
+    throw new BackupUnavailableError('Backups are not set up on this server.')
+  }
+  const saved = await readJson<OffsiteFile>(offsiteFile())
+  const text = (value: unknown) => String(value ?? '').trim()
+  const secretAccessKey = text(input.secretAccessKey) || saved?.storage?.secretAccessKey || ''
+  if (!secretAccessKey) throw new Error('The secret access key is missing')
+
+  const givenKey = text(input.backupKey)
+  const key = givenKey ? assertBackupKey(givenKey) : saved?.key
+  const newKey = key ? null : KEY_PREFIX + crypto.randomBytes(32).toString('base64url')
+  const next: OffsiteFile = {
+    enabled: false,
+    storage: {
+      endpoint: text(input.endpoint),
+      bucket: text(input.bucket),
+      region: text(input.region) || 'us-east-1',
+      prefix: text(input.prefix),
+      accessKeyId: text(input.accessKeyId),
+      secretAccessKey,
+    },
+    key: key ?? newKey!,
+  }
+  await writeJson(offsiteFile(), next)
+
+  // The worker checks the fields, writes a file, reads it back and removes it
+  const end = await runOffsiteJob('offsite-test')
+  if (end.exitCode !== 0) {
+    // What worked before keeps working
+    if (saved) await writeJson(offsiteFile(), saved)
+    else await rm(offsiteFile(), { force: true })
+    throw new Error(end.error || 'The off-server storage could not be reached')
+  }
+  await writeJson(offsiteFile(), { ...next, enabled: true })
+  await runOffsiteJob('offsite-list').catch(() => {})
+  return { newKey }
+}
+
+/** Stops copying backups off the server. What is there stays there. */
+export async function disableOffsite() {
+  const saved = await readJson<OffsiteFile>(offsiteFile())
+  if (saved) await writeJson(offsiteFile(), { ...saved, enabled: false })
+}
+
+/** The backup key, for the person who has to write it down. */
+export async function revealBackupKey() {
+  return (await readJson<OffsiteFile>(offsiteFile()))?.key ?? null
+}
+
+/** Reads again which backups the off-server storage holds for this project. */
+export async function refreshOffsiteBackups() {
+  const { enabled } = await getOffsiteStatus()
+  if (!enabled) return
+  const end = await runOffsiteJob('offsite-list')
+  if (end.exitCode !== 0) throw new Error(end.error || 'The off-server storage could not be read')
 }
 
 /** Removes the backups of a project whose data is being removed for good. */

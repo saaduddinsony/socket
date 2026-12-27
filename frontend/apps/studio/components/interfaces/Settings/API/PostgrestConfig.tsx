@@ -157,7 +157,7 @@ export const PostgrestConfig = () => {
 
   const { can: canUpdatePostgrestConfigPermission, isSuccess: isPermissionsLoaded } =
     useAsyncCheckPermissions(PermissionAction.UPDATE, 'custom_config_postgrest')
-  const canUpdatePostgrestConfig = IS_PLATFORM && canUpdatePostgrestConfigPermission
+  const canUpdatePostgrestConfig = canUpdatePostgrestConfigPermission
 
   const isGraphqlExtensionEnabled =
     (extensions ?? []).find((ext) => ext.name === 'pg_graphql')?.installed_version !== null
@@ -607,7 +607,11 @@ export const PostgrestConfig = () => {
                           <FormItemLayout
                             layout="flex-row-reverse"
                             label="Max rows"
-                            description="The maximum number of rows returned from a view, table, or stored procedure. Limits payload size for accidental or malicious requests."
+                            description={
+                              IS_PLATFORM
+                                ? 'The maximum number of rows returned from a view, table, or stored procedure. Limits payload size for accidental or malicious requests.'
+                                : 'The maximum number of rows returned from a view, table, or stored procedure. Limits payload size for accidental or malicious requests. 0 means no limit.'
+                            }
                           >
                             <FormControl_Shadcn_>
                               <InputGroup>
@@ -628,62 +632,63 @@ export const PostgrestConfig = () => {
                       )}
                     />
                   </CardContent>
-                  <CardContent>
-                    <FormField_Shadcn_
-                      control={form.control}
-                      name="dbPool"
-                      render={({ field }) => (
-                        <FormItem_Shadcn_>
-                          <FormItemLayout
-                            layout="flex-row-reverse"
-                            label="Pool size"
-                            description="Number of maximum connections to keep open in the Data API server's database pool. Unset to let it be configured automatically based on compute size."
-                          >
-                            <FormControl_Shadcn_>
-                              <InputGroup>
-                                <FormInputGroupInput
-                                  size="small"
-                                  disabled={!canUpdatePostgrestConfig}
-                                  {...field}
-                                  type="number"
-                                  placeholder="Configured automatically"
-                                  onChange={(e) =>
-                                    field.onChange(
-                                      e.target.value === '' ? null : Number(e.target.value)
-                                    )
-                                  }
-                                  value={field.value === null ? '' : field.value}
-                                />
-                                <InputGroupAddon align="inline-end">
-                                  <InputGroupText>connections</InputGroupText>
-                                </InputGroupAddon>
-                              </InputGroup>
-                            </FormControl_Shadcn_>
-                          </FormItemLayout>
-                        </FormItem_Shadcn_>
-                      )}
-                    />
-                  </CardContent>
+                  {/* The Data API reads its pool size only when it starts, so Studio cannot save it here */}
+                  {IS_PLATFORM && (
+                    <CardContent>
+                      <FormField_Shadcn_
+                        control={form.control}
+                        name="dbPool"
+                        render={({ field }) => (
+                          <FormItem_Shadcn_>
+                            <FormItemLayout
+                              layout="flex-row-reverse"
+                              label="Pool size"
+                              description="Number of maximum connections to keep open in the Data API server's database pool. Unset to let it be configured automatically based on compute size."
+                            >
+                              <FormControl_Shadcn_>
+                                <InputGroup>
+                                  <FormInputGroupInput
+                                    size="small"
+                                    disabled={!canUpdatePostgrestConfig}
+                                    {...field}
+                                    type="number"
+                                    placeholder="Configured automatically"
+                                    onChange={(e) =>
+                                      field.onChange(
+                                        e.target.value === '' ? null : Number(e.target.value)
+                                      )
+                                    }
+                                    value={field.value === null ? '' : field.value}
+                                  />
+                                  <InputGroupAddon align="inline-end">
+                                    <InputGroupText>connections</InputGroupText>
+                                  </InputGroupAddon>
+                                </InputGroup>
+                              </FormControl_Shadcn_>
+                            </FormItemLayout>
+                          </FormItem_Shadcn_>
+                        )}
+                      />
+                    </CardContent>
+                  )}
                 </>
               )}
             </form>
           </Form_Shadcn_>
-          {IS_PLATFORM && (
-            <CardFooter className="border-t">
-              <FormActions
-                form={formId}
-                isSubmitting={isUpdating}
-                hasChanges={form.formState.isDirty}
-                handleReset={resetForm}
-                disabled={!canUpdatePostgrestConfig}
-                helper={
-                  isPermissionsLoaded && !canUpdatePostgrestConfigPermission
-                    ? "You need additional permissions to update your project's API settings"
-                    : undefined
-                }
-              />
-            </CardFooter>
-          )}
+          <CardFooter className="border-t">
+            <FormActions
+              form={formId}
+              isSubmitting={isUpdating}
+              hasChanges={form.formState.isDirty}
+              handleReset={resetForm}
+              disabled={!canUpdatePostgrestConfig}
+              helper={
+                isPermissionsLoaded && !canUpdatePostgrestConfigPermission
+                  ? "You need additional permissions to update your project's API settings"
+                  : undefined
+              }
+            />
+          </CardFooter>
         </Card>
         {IS_PLATFORM && (
           <Card className="mb-4">

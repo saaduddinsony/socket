@@ -25,7 +25,7 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
@@ -86,7 +86,7 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
@@ -165,6 +165,13 @@ services:
       - "${KONG_HTTPS_PORT}:8443/tcp"
     volumes:
       - ./volumes/api/kong.yml:/home/kong/temp.yml:ro,z
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
     depends_on:
       db:
         condition: service_healthy
@@ -175,10 +182,15 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
-      # on the internal network only: this port is not published.
-      KONG_STATUS_LISTEN: 0.0.0.0:8100
+      # from Studio's internal network only: this port asks for no key.
+      KONG_STATUS_LISTEN: kong-internal:8100
+      # 8002 is for Socket's own services (Studio, the AI service). It is not published, and
+      # it listens on the internal network only.
+      # Requests there may keep using a project's first two API keys after these were
+      # turned off for everyone else, see the last section of volumes/api/kong.yml.
+      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, kong-internal:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
       KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
@@ -191,17 +203,22 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "10"
+      KONG_CONFIG_REVISION: "11"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
-    # The prometheus plugin is added here and not in kong.yml, because Kong does
-    # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
+    # kong.yml ends with its `plugins:` section. The prometheus plugin is added to that
+    # section here and not in kong.yml, because Kong does not start on a kong.yml with a
+    # plugin that KONG_PLUGINS above does not list. kong.env is written by Studio and says
+    # whether the default project's first two API keys were turned off, so that this is
+    # known from the first request after a start.
     entrypoint: >-
-      bash -c 'eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "\nplugins:\n  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+      bash -c 'if [ -r /etc/socket-config/kong.env ]; then . /etc/socket-config/kong.env; fi; eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
     networks:
-      - default
-      - internal
+      default:
+      internal:
+        aliases:
+          - kong-internal
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -213,7 +230,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -227,7 +244,7 @@ services:
       # server-side via these NON-public vars (lib/api/self-hosted/*,
       # pages/api/platform/*) — the NEXT_PUBLIC_* siblings above are inert
       # at runtime (baked at build time) and kept only for parity.
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong-internal:8002
       SUPABASE_PUBLIC_URL: ${API_EXTERNAL_URL}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}     # server-side only
@@ -258,6 +275,10 @@ services:
       SOCKET_BACKUP_DIR: /app/backups
       SOCKET_BACKUP_INTERVAL_HOURS: ${SOCKET_BACKUP_INTERVAL_HOURS:-24}
       SOCKET_BACKUP_RETENTION_DAYS: ${SOCKET_BACKUP_RETENTION_DAYS:-7}
+      SOCKET_BACKUP_OFFSITE_RETENTION_DAYS: ${SOCKET_BACKUP_OFFSITE_RETENTION_DAYS:-30}
+      SOCKET_RESTORE_UNDO_DAYS: ${SOCKET_RESTORE_UNDO_DAYS:-3}
+      SOCKET_PITR_DAYS: ${SOCKET_PITR_DAYS:-7}
+      SOCKET_PITR_MAX_GB: ${SOCKET_PITR_MAX_GB:-10}
       # Where this server is, shown in Studio. Empty: Studio says "This server".
       SOCKET_SERVER_LOCATION: ${SOCKET_SERVER_LOCATION:-}
       SOCKET_SERVER_COORDINATES: ${SOCKET_SERVER_COORDINATES:-}
@@ -267,8 +288,18 @@ services:
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
       SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
       AUTH_CONFIG_DIR: /app/auth-config
+      # Settings saved in Studio that a service only reads when it starts. Studio writes
+      # them here from the database, and the services below read them on every start,
+      # so a saved setting wins over this file and over .env after any redeploy.
+      SOCKET_SERVICE_CONFIG_DIR: /app/service-config
+      # What the Data API and storage start with, so that Studio shows it before
+      # anything is saved. Keep them equal to the values of `rest` and `storage` below.
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
+      SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
+      # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
+      SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
       # Request counts for the Observability pages
-      KONG_METRICS_URL: http://default-kong:8100/metrics
+      KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
@@ -390,6 +421,7 @@ services:
       - default_studio-snippets:/app/snippets
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
+      - default_service-config:/app/service-config
       - default_helper-secret:/run/socket-helper:ro
     depends_on:
       kong:
@@ -409,7 +441,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -740,7 +772,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.11.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -767,6 +799,21 @@ services:
     volumes:
       - storage-data:/var/lib/storage
       - default_storage-catalog:/opt/socket:ro
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
+    # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
+    # service-config volume. They are read here, after the values below, on every start.
+    # Without the file the service runs with the values below.
+    entrypoint:
+      - sh
+      - -c
+      - 'if [ -r /etc/socket-config/storage.env ]; then set -a; . /etc/socket-config/storage.env; set +a; fi; exec docker-entrypoint.sh "$$@"'
+      - socket-start
     healthcheck:
       test:
         [
@@ -829,7 +876,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.11.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.12.0}
     networks:
       - default
       - internal
@@ -1219,6 +1266,9 @@ volumes:
   default_auth-config:
   # Holds one program file, written again on every start. Nothing to back up.
   default_storage-catalog:
+  # Settings saved in Studio, written out for the services that only read them on start.
+  # Studio writes it again from the database, so it may be lost without losing a setting.
+  default_service-config:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
   # helper writes a new one when the volume is empty.
   default_helper-secret:

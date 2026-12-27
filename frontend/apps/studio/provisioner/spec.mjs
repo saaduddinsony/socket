@@ -248,3 +248,16 @@ export function projectRefsFromContainerNames(names) {
   }
   return [...refs].sort()
 }
+
+/**
+ * The default stack's services that Studio may ask to start again, so that they read the
+ * settings saved for them. A fixed list: a request never names a container.
+ */
+export const RESTARTABLE_SERVICES = ['storage', 'realtime']
+
+export function assertRestartableService(name) {
+  if (!RESTARTABLE_SERVICES.includes(name)) {
+    throw new Error(`Only these services can be started again: ${RESTARTABLE_SERVICES.join(', ')}`)
+  }
+  return name
+}

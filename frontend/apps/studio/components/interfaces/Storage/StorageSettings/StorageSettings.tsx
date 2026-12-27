@@ -21,7 +21,6 @@ import {
   SelectValue_Shadcn_,
   Switch,
 } from 'ui'
-import { Admonition } from 'ui-patterns/admonition'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { PageContainer } from 'ui-patterns/PageContainer'
 import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
@@ -129,7 +128,8 @@ export const StorageSettings = () => {
   })
 
   const maxBytes = useMemo(() => {
-    if (organization?.usage_billing_enabled || isEntitlementUnlimited()) {
+    // A self-hosted server has no plan that caps the size
+    if (!IS_PLATFORM || organization?.usage_billing_enabled || isEntitlementUnlimited()) {
       return STORAGE_FILE_SIZE_LIMIT_MAX_BYTES_UNCAPPED
     } else {
       return getEntitlementNumericValue() ?? STORAGE_FILE_SIZE_LIMIT_MAX_BYTES_CAPPED
@@ -262,13 +262,7 @@ export const StorageSettings = () => {
       <PageSection>
         <PageSectionContent className="flex flex-col gap-y-8">
           <Form_Shadcn_ {...form}>
-            {!IS_PLATFORM ? (
-              <Admonition
-                type="default"
-                title="Storage settings are not available for self-hosted projects"
-                description="Storage settings are only available for Supabase Platform projects."
-              />
-            ) : isLoading ? (
+            {isLoading ? (
               <GenericSkeletonLoader />
             ) : (
               <>
@@ -449,6 +443,16 @@ export const StorageSettings = () => {
                               STORAGE_FILE_SIZE_LIMIT_MAX_BYTES_UNCAPPED
                             )}.`}
                           />
+                        )}
+
+                        {!IS_PLATFORM && (
+                          <CardContent>
+                            <p className="text-sm text-foreground-light">
+                              Saving starts the storage service again, so uploads and downloads
+                              pause for a few seconds. The setting is kept through updates and
+                              redeploys.
+                            </p>
+                          </CardContent>
                         )}
 
                         {!canUpdateStorageSettings && (
