@@ -56,7 +56,7 @@ untested; the pins are validated together.
   ([socket-claude-plugin](https://github.com/saaduddinsony/socket-claude-plugin)): a connection to your own project and
   three skills that tell AI coding tools how to work with a Socket project, review row
   level security and set up the connection. In Claude Code:
-  `/plugin install trysocket --marketplace saaduddinsony/socket-claude-plugin`.
+  `/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin`.
 - **Fixed: MCP calls no longer fail with a 502 now and then.** About one call in six
   through the gateway landed on a connection Studio was closing.
 

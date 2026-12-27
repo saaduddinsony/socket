@@ -155,7 +155,7 @@ skills sit next to it: a row level security review and connection setup.
 In Claude Code, install them together with the connection as a plugin:
 
 ```text
-/plugin install trysocket --marketplace saaduddinsony/socket-claude-plugin
+/plugin install socket-baas --marketplace saaduddinsony/socket-claude-plugin
 ```
 
 For another agent, copy the folders under `plugin/skills/` of that repository into its skills folder.
