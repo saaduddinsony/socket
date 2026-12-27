@@ -1,5 +1,7 @@
+// Example endpoints and deliveries for the tests of these components. Not shown anywhere.
+
 import type {
-  PlatformWebhooksMockSeed,
+  WebhookFixture,
   WebhookDelivery,
   WebhookScope,
 } from './PlatformWebhooks.types'
@@ -156,7 +158,7 @@ const projectDeliveries = createDeliveries(
   ]
 )
 
-export const PLATFORM_WEBHOOKS_MOCK_DATA: Record<WebhookScope, PlatformWebhooksMockSeed> = {
+export const WEBHOOK_FIXTURES: Record<WebhookScope, WebhookFixture> = {
   organization: {
     eventTypes: [
       'organization.member_invited',

@@ -372,7 +372,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.19.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -492,7 +492,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.19.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -575,6 +575,10 @@ services:
       SOCKET_STORAGE_FILE_SIZE_LIMIT: 52428800
       # Encrypts the secrets among the saved settings. Empty: a key made from JWT_SECRET.
       SOCKET_ENCRYPTION_KEY: ${SOCKET_ENCRYPTION_KEY:-}
+      # Webhooks only go to public addresses. "true" also allows ones on your own network.
+      SOCKET_WEBHOOKS_ALLOW_PRIVATE: ${SOCKET_WEBHOOKS_ALLOW_PRIVATE:-}
+      # The root certificate of an authority of your own, to check custom domains with
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       # Request counts for the Observability pages
       KONG_METRICS_URL: http://kong-internal:8100/metrics
       # Where the Auth service downloads edited email templates from
@@ -721,7 +725,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.19.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -759,6 +763,11 @@ services:
       SOCKET_LOGS: ${SOCKET_LOGS:-on}
       # true also hides email addresses and the end of IP addresses in what is kept
       SOCKET_LOG_HIDE_PERSONAL_DATA: ${SOCKET_LOG_HIDE_PERSONAL_DATA:-false}
+      # Certificates for custom domains come from Let's Encrypt. Set these to use another
+      # authority (its ACME address, and its root certificate as base64 of the PEM text).
+      SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
+      SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
+      SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
     networks:
       - default
       - logs
@@ -1097,7 +1106,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.18.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.19.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1214,7 +1223,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.18.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.19.0}
     networks:
       - default
       - internal

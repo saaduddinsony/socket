@@ -18,6 +18,15 @@ import {
   grantCoversProject,
   verifyAccessToken,
 } from '../access-tokens'
+import {
+  activateCustomDomain,
+  addCustomDomain,
+  CustomDomainError,
+  getCustomDomainInfo,
+  recheckCustomDomain,
+  removeCustomDomain,
+} from '../custom-domains'
+import { toSupabaseHostname } from '../custom-domains/supabase-shape'
 import { generateTypescriptTypes } from '../generate-types'
 import {
   getProjectStack,
@@ -397,6 +406,38 @@ const routes: Route[] = [
     needs: 'projects_read',
     handle: async () => ({ body: [] }),
   },
+  // supabase domains get | create | reverify | activate | delete
+  ...(
+    [
+      ['GET', '', async () => {}],
+      ['POST', '/initialize', (ref, req) => addCustomDomain(ref, { hostname: req.body?.custom_hostname })],
+      ['POST', '/reverify', (ref) => recheckCustomDomain(ref)],
+      ['POST', '/activate', (ref) => activateCustomDomain(ref)],
+      ['DELETE', '', (ref) => removeCustomDomain(ref)],
+    ] as [string, string, (ref: string, req: NextApiRequest) => Promise<void>][]
+  ).map(
+    ([method, path, act]): Route => ({
+      method,
+      path: `/projects/{ref}/custom-hostname${path}`,
+      // Changing where a project answers takes a token with full access
+      needs: method === 'GET' ? 'projects_read' : 'api_keys_read',
+      handle: async ({ req, project }) => {
+        let body: ReturnType<typeof toSupabaseHostname>
+        try {
+          await act(project.ref, req)
+          body = toSupabaseHostname(await getCustomDomainInfo(project.ref))
+        } catch (error) {
+          if (error instanceof CustomDomainError) {
+            throw new ManagementError(error.status, error.message)
+          }
+          throw error
+        }
+        if (method === 'DELETE') return { body: {} }
+        if (body) return { status: method === 'POST' ? 201 : 200, body }
+        throw new ManagementError(404, 'This project has no custom hostname configuration')
+      },
+    })
+  ),
   {
     method: 'POST',
     path: '/projects/{ref}/network-bans/retrieve',

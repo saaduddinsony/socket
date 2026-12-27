@@ -55,7 +55,11 @@ done
 docker compose ps --format '{{.Service}}: {{.Status}}'
 
 step "The dashboard is closed until someone signs in"
-answer=$(studio GET /api/platform/projects)
+for attempt in $(seq 10); do # the gateway asks every second whether Studio is there
+  answer=$(studio GET /api/platform/projects)
+  [ "$(status_of "$answer")" = 503 ] || break
+  sleep 1
+done
 [ "$(status_of "$answer")" = 401 ] || fail "expected 401 signed out, got $(status_of "$answer")"
 
 step "Sign in"
@@ -736,6 +740,123 @@ body_of "$answer" | json "(d[0]['body'], d[0]['checked'], d[0]['made'])" | grep 
 [ "$(status_of "$(studio DELETE "/api/v1/branches/$branch")")" = 200 ] || fail "deleting the branch failed"
 [ -z "$(docker ps -q --filter "name=socket-$branch_ref")" ] || fail "containers of the deleted branch still run"
 echo "branch made without rows or users, its changes merged with a backup first, the row kept, branch deleted"
+
+step "Webhooks: made in the dashboard, and only to addresses outside this server's network"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/platform/projects/$ref/webhooks")
+[ "$code" = 401 ] || fail "the webhooks answered $code without the dashboard login"
+if [[ ! $(env_value SOCKET_WEBHOOKS_ALLOW_PRIVATE) =~ ^(true|on|1)$ ]]; then
+  answer=$(studio POST "/api/platform/projects/$ref/webhooks" '{"name":"check","url":"http://kong:8000/","eventTypes":["project.updated"]}')
+  [ "$(status_of "$answer")" = 400 ] || fail "a webhook into this server's own network answered $(status_of "$answer"), expected 400"
+fi
+answer=$(studio POST "/api/platform/projects/$ref/webhooks" '{"name":"check","url":"https://example.com/hook","eventTypes":["project.transferred"]}')
+[ "$(status_of "$answer")" = 201 ] || fail "making a webhook answered $(status_of "$answer"): $(body_of "$answer")"
+[[ $(body_of "$answer" | json "d['signingSecret']") == whsec_* ]] || fail "the webhook has no signing secret"
+endpoint=$(body_of "$answer" | json "d['endpoint']['id']")
+! body_of "$(studio GET "/api/platform/projects/$ref/webhooks")" | grep -q whsec_ || fail "the signing secret can be read again"
+echo "a webhook with a secret that is shown once; private addresses refused"
+
+step "Move the project to another organization"
+answer=$(studio POST /api/platform/organizations '{"name":"Stack check two"}')
+[ "$(status_of "$answer")" = 201 ] || fail "making an organization answered $(status_of "$answer"): $(body_of "$answer")"
+second=$(body_of "$answer" | json "d['slug']")
+answer=$(studio POST "/api/platform/projects/default/transfer" "{\"target_organization_slug\":\"$second\"}")
+[ "$(status_of "$answer")" = 400 ] || fail "moving the default project answered $(status_of "$answer"), expected 400"
+for target in "$second" default-org-slug; do
+  answer=$(studio POST "/api/platform/projects/$ref/transfer" "{\"target_organization_slug\":\"$target\"}")
+  [ "$(status_of "$answer")" = 200 ] || fail "moving the project answered $(status_of "$answer"): $(body_of "$answer")"
+  body_of "$(studio GET "/api/platform/organizations/$target/projects")" | json "[p['ref'] for p in d['projects']]" | grep -q "'$ref'" ||
+    fail "the project is not listed in $target after the move"
+  [ "$(status_of "$(project GET '/rest/v1/notes?select=body')")" = 200 ] || fail "the project's API changed with the move"
+done
+for attempt in $(seq 20); do # sent in the background
+  answer=$(studio GET "/api/platform/projects/$ref/webhooks/$endpoint/deliveries")
+  [ "$(body_of "$answer" | json "len([x for x in d['deliveries'] if x['eventType'] == 'project.transferred'])")" = 2 ] && break
+  [ "$attempt" -lt 20 ] || fail "the webhook was not told about the moves: $(body_of "$answer")"
+  sleep 1
+done
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$ref/webhooks/$endpoint")")" = 200 ] || fail "deleting the webhook failed"
+echo "moved there and back with the same address and keys, and the webhook was told both times"
+
+step "Copy the project into a new one"
+answer=$(sql "create extension if not exists pg_cron; select cron.schedule('stack-check', '0 0 1 1 *', 'select 1'); create role stack_check_reader; grant select on public.notes to stack_check_reader; select vault.create_secret('a secret', 'stack-check');")
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
+wait_until_idle
+backups_before=$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")
+answer=$(studio POST "/api/platform/projects/$ref/copy" '{"name":"Stack check copied"}')
+[ "$(status_of "$answer")" = 202 ] || fail "copying answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  answer=$(studio GET "/api/platform/projects/$ref/copy")
+  state=$(body_of "$answer" | json "d['copy']['state']" || true)
+  [ "$state" = done ] && break
+  [ "$state" != failed ] && [ "$attempt" -lt 100 ] || fail "the copy is $state: $(body_of "$answer")"
+  sleep 3
+done
+[ "$(body_of "$answer" | json "d['copy']['notes']")" = "[]" ] || fail "something did not come along: $(body_of "$answer")"
+copied=$(body_of "$answer" | json "d['copy']['targetId']")
+copied_internal=$(body_of "$answer" | json "d['copy']['targetRef']")
+copied_key=$(body_of "$(studio GET "/api/platform/projects/$copied/connection")" | json "d['service_role_key']")
+[ "$copied_key" != "$key" ] || fail "the copy has the key of the project it was made of"
+answer=$(studio POST "/api/platform/pg-meta/$copied/query" "$(python3 -c 'import json; print(json.dumps({"query": """
+  select (select body from public.notes where id = 1) as body, (select count(*) from auth.users) as users,
+         (select active from cron.job where jobname = \x27stack-check\x27) as job_runs,
+         has_table_privilege(\x27stack_check_reader\x27, \x27public.notes\x27, \x27select\x27) as role_kept,
+         (select decrypted_secret from vault.decrypted_secrets where name = \x27stack-check\x27) as secret"""}))')")
+body_of "$answer" | json "(d[0]['body'], d[0]['users'], d[0]['job_runs'], d[0]['role_kept'], d[0]['secret'])" |
+  grep -qx "('before the backup', 1, False, True, 'a secret')" || fail "in the copy: $(body_of "$answer")"
+for attempt in $(seq 20); do
+  code=$(curl -sS -H "apikey: $copied_key" -H "Authorization: Bearer $copied_key" -o "$work/back.bin" -w '%{http_code}' \
+    "$base/projects/$copied/storage/v1/object/files/folder/file.bin" || true)
+  [ "$code" = 200 ] && break
+  [ "$attempt" -lt 20 ] || fail "reading the stored file from the copy answered $code"
+  sleep 3
+done
+cmp "$work/file.bin" "$work/back.bin" || fail "the stored file differs in the copy"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $key" -H "Authorization: Bearer $key" "$base/projects/$copied/rest/v1/notes")
+[ "$code" = 401 ] || [ "$code" = 403 ] || fail "the project's key opened its copy ($code)"
+for attempt in $(seq 20); do # removed after the copy is reported ready
+  [ "$(body_of "$(studio GET "/api/platform/database/$ref/backups")" | json "len(d['socket']['backups'])")" = "$backups_before" ] && break
+  [ "$attempt" -lt 20 ] || fail "the backup the copy was made of was left behind"
+  sleep 2
+done
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
+[ -z "$(docker ps -q --filter "name=socket-$copied_internal")" ] || fail "containers of the deleted copy still run"
+echo "row, user, file, role and Vault secret are in the copy, its scheduled job is off, its keys are its own"
+
+step "A custom domain waits for its DNS record and opens nothing before"
+answer=$(studio POST "/api/platform/projects/$ref/custom-domain" '{"hostname":"stack-check.invalid"}')
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "adding a domain answered $(status_of "$answer"): $(body_of "$answer")"
+[ "$(body_of "$answer" | json "d['domain']['state']")" = dns ] || fail "a domain without a record is not waiting for one: $(body_of "$answer")"
+[ -z "$(docker ps -aq --filter name=default-domains)" ] || fail "something answers for a domain that does not lead here"
+answer=$(studio POST "/api/platform/projects/$ref/custom-domain/activate" '{}')
+[ "$(status_of "$answer")" = 409 ] || fail "using a domain that does not work answered $(status_of "$answer"), expected 409"
+[ "$(status_of "$(studio DELETE "/api/platform/projects/$ref/custom-domain")")" = 200 ] || fail "removing the domain failed"
+echo "waits for the record, cannot be used before, and can be taken away"
+
+step "Restore the default project from the dashboard"
+known=$(body_of "$(studio GET /api/platform/database/default/backups)" | json "' '.join(b['name'] for b in d['socket']['backups'])")
+answer=$(studio POST /api/platform/database/default/backups)
+[ "$(status_of "$answer")" = 202 ] || fail "backup answered $(status_of "$answer"): $(body_of "$answer")"
+default_job() { # prints the kind and state of the default project's backup job, once it has ended
+  body_of "$(studio GET /api/platform/database/default/backups 2>/dev/null || true)" |
+    json "'running' if d['socket']['running'] else d['socket']['job']['type'] + ' ' + d['socket']['job']['state'] + ' ' + str(d['socket']['job'].get('error'))" 2>/dev/null || true
+}
+for attempt in $(seq 60); do
+  [ "$(default_job)" = "backup done None" ] && break
+  [ "$attempt" -lt 60 ] || fail "the backup of the default project: $(default_job)"
+  sleep 2
+done
+backup=$(body_of "$(studio GET /api/platform/database/default/backups)" |
+  KNOWN="$known" json "next(b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split())")
+answer=$(studio POST /api/platform/database/default/backups/restore "{\"name\":\"$backup\",\"confirm\":\"default\"}")
+[ "$(status_of "$answer")" = 202 ] || fail "restore answered $(status_of "$answer"): $(body_of "$answer")"
+for attempt in $(seq 100); do
+  state=$(default_job)
+  case "$state" in "restore done None") break ;; "restore failed"*) fail "$state" ;; esac
+  [ "$attempt" -lt 100 ] || fail "the restore of the default project: $state"
+  sleep 3
+done
+[ "$(status_of "$(studio GET "/api/platform/projects/$ref")")" = 200 ] || fail "the project is missing after the default restore"
+echo "restored, and the other project is still listed"
 
 step "Pause, resume and delete the project"
 [ "$(status_of "$(studio POST "/api/platform/projects/$ref/pause")")" = 200 ] || fail "pause failed"

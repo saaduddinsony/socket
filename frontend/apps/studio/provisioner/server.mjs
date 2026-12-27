@@ -9,6 +9,7 @@ import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
+import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
@@ -740,8 +741,16 @@ async function refreshPoolers() {
 }
 
 let appliedHash = null
+let gatewayQueue = Promise.resolve()
 
-async function syncGateway(projects, defaults = {}) {
+/** One after the other: two at once write into the same file, and the gateway refuses both. */
+function syncGateway(projects, defaults) {
+  const result = gatewayQueue.then(() => applyGateway(projects, defaults))
+  gatewayQueue = result.catch(() => {})
+  return result
+}
+
+async function applyGateway(projects, defaults = {}) {
   tellLogCollector(projects)
   const first = projects[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
@@ -1207,6 +1216,11 @@ async function route(request) {
     return [200, { containers: await listContainerHealth({ docker, inspectContainer, prefix: PREFIX }) }]
   }
 
+  if (url.pathname === '/domains') {
+    if (method === 'GET') return [200, await describeServer()]
+    if (method === 'POST') return [200, await applyDomains((await readBody(request)).domains)]
+  }
+
   if (url.pathname === '/update') {
     if (method === 'GET') return [200, await readUpdate()]
     if (method === 'POST') {
@@ -1426,7 +1440,7 @@ export function startLogCollector() {
   const start = () => {
     const child = fork(new URL('./log-collector.mjs', import.meta.url), {
       execArgv: ['--max-old-space-size=96'],
-      stdio: 'inherit',
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     })
     collector = child
     if (projectAliases) child.send({ aliases: projectAliases })

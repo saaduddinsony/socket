@@ -14,6 +14,8 @@ export interface WebhookEndpoint {
   url: string
   description: string
   enabled: boolean
+  /** Why Socket turned the endpoint off by itself */
+  disabledReason?: string | null
   eventTypes: string[]
   customHeaders: WebhookHeader[]
   createdBy: string
@@ -25,17 +27,22 @@ export interface WebhookDelivery {
   endpointId: string
   eventType: string
   status: WebhookDeliveryStatus
+  /** The same for every endpoint an event went to: the `webhook-id` header */
+  eventId?: string
+  attempts?: number
   responseCode?: number
+  responseBody?: string
+  error?: string
+  /** The body, exactly as it was sent */
+  payload?: string
+  createdAt?: string
   attemptAt: string
+  /** When a message that failed is sent again */
+  nextAttemptAt?: string
 }
 
-export interface PlatformWebhooksMockSeed {
+export interface WebhookFixture {
   eventTypes: string[]
-  endpoints: WebhookEndpoint[]
-  deliveries: WebhookDelivery[]
-}
-
-export interface PlatformWebhooksState {
   endpoints: WebhookEndpoint[]
   deliveries: WebhookDelivery[]
 }

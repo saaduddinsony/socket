@@ -337,6 +337,50 @@ export async function deleteSecrets(ref: string, names: unknown): Promise<Secret
   return listSecrets(ref)
 }
 
+/**
+ * Gives a copy of a project the functions, secrets and schedules of the project it was made
+ * of. All of them or none. Schedules arrive switched off: they would do the work twice.
+ */
+export async function copyFunctions(from: string, to: string): Promise<void> {
+  const { functions, secrets } = await runtimeDocument(from)
+  const names = await listFunctions(from)
+  await query({
+    query: `
+      WITH code AS (
+        INSERT INTO _socket_metadata.functions
+          (project_ref, slug, name, verify_jwt, entrypoint, files, signature)
+        SELECT $2, f->>'slug', f->>'name', (f->>'verify_jwt')::boolean, f->>'entrypoint',
+               f->'files', f->>'signature'
+        FROM jsonb_array_elements($3::jsonb) AS f
+        ON CONFLICT (project_ref, slug) DO NOTHING
+      ), secrets AS (
+        INSERT INTO _socket_metadata.function_secrets (project_ref, name, value)
+        SELECT $2, s->>'name', s->>'value' FROM jsonb_array_elements($4::jsonb) AS s
+        ON CONFLICT (project_ref, name) DO NOTHING
+      )
+      INSERT INTO _socket_metadata.function_schedules (project_ref, slug, cron, body, enabled)
+      SELECT $2, slug, cron, body, FALSE
+      FROM _socket_metadata.function_schedules WHERE project_ref = $1`,
+    parameters: [
+      from,
+      to,
+      JSON.stringify(
+        functions.map((row) => ({
+          ...row,
+          name: names.find(({ slug }) => slug === row.slug)?.name ?? row.slug,
+          signature: signFunction(to, row),
+        }))
+      ),
+      JSON.stringify(
+        Object.entries(secrets).map(([name, value]) => ({
+          name,
+          value: storeSecret(value, secretPurpose(to, name)),
+        }))
+      ),
+    ],
+  })
+}
+
 // ---------------------------------------------------------------------------
 // What the runtime container asks for
 

@@ -14,14 +14,20 @@ export class DockerError extends Error {
 /** @returns {Promise<{status: number, body: Buffer}>} */
 export function dockerRaw(method, path, body) {
   return new Promise((resolve, reject) => {
-    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+    // Files go in as an archive, everything else as JSON
+    const isArchive = Buffer.isBuffer(body)
+    const payload =
+      body === undefined ? undefined : isArchive ? body : Buffer.from(JSON.stringify(body))
     const request = http.request(
       {
         socketPath: SOCKET,
         method,
         path,
         headers: payload
-          ? { 'Content-Type': 'application/json', 'Content-Length': payload.length }
+          ? {
+              'Content-Type': isArchive ? 'application/x-tar' : 'application/json',
+              'Content-Length': payload.length,
+            }
           : {},
       },
       (response) => {

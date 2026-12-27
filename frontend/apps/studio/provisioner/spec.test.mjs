@@ -249,7 +249,7 @@ describe('buildProjectContainers', () => {
   })
 
   it('prepares a database for Storage with statements that can run again', () => {
-    for (const sql of STORAGE_PREPARE_SQL) expect(sql).toMatch(/^CREATE \w+ IF NOT EXISTS |^GRANT /)
+    for (const sql of STORAGE_PREPARE_SQL) expect(sql).toMatch(/^CREATE \w+ IF NOT EXISTS |^GRANT |GRANT CREATE ON DATABASE %I/)
   })
 
   it('refuses weak secrets and a database too small to start', () => {

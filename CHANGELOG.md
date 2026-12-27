@@ -30,6 +30,42 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
+
+- **New: Copy project** (Project Settings, General). Makes a second project with the same tables
+  and rows, users, files, Vault secrets, roles, server functions and sign-in settings. It has
+  an address and keys of its own. Its scheduled jobs start switched off, and roles you made
+  have no password in it. The project you copy keeps running. A copy needs as much disk space
+  as the project and about 250 MB of memory, and counts toward `SOCKET_MAX_PROJECTS`.
+- **New: Transfer project** moves a project to another organization of the same server. Its
+  address, keys and data stay the same. The default project cannot move.
+- **New: a domain for each project** (Project Settings, General). Type the name, set the DNS
+  record the page shows, and use it once it works. Where ports 80 and 443 are free, Socket
+  starts a small Caddy container (`default-domains`) that gets the certificates. On servers with
+  the Traefik of Dokploy or Coolify it stands behind that. On any other server the page
+  shows what to add to your own proxy. A domain leads to the API of its project only, never to
+  the dashboard. Nothing is started, and no port is opened, on a server without a domain.
+  `SOCKET_DOMAINS_ACME_EMAIL`, `SOCKET_DOMAINS_ACME_CA` and `SOCKET_DOMAINS_ACME_CA_ROOT` in
+  `.env` are for another certificate authority than Let's Encrypt. The Supabase CLI's
+  `domains` commands work too.
+- **New: webhooks** for a project and for an organization (Settings, Webhooks). Socket tells your
+  address when a project is made, changed, moved, paused, resumed or deleted, when a branch is
+  made or deleted, and when a member joins or leaves. Messages are signed as the Standard
+  Webhooks specification says and are sent again for up to ten hours. They only go to public
+  addresses, unless `SOCKET_WEBHOOKS_ALLOW_PRIVATE=true` is in `.env`.
+- **Fixed: links in the emails of a project with its own stack** led to the default project, and
+  such a project sent the email texts of the default project instead of its own.
+- **Fixed: requests to a project under the ID you see** were filed under the default project in
+  Logs. They now show in the logs of their own project.
+- **Fixed: "The dashboard is closed"** could still be shown for half a minute after the first
+  start of a new server.
+- **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
+  Auth service uses when the project's ID had been chosen or changed.
+- **Fixed: restoring the default project from the dashboard** failed at its last step, and a
+  database with scheduled jobs (`pg_cron`) could not be restored from the dashboard at all.
+- **Fixed: a restore into a new project** brings the roles and the Vault key of the project
+  the backup is from, so Vault secrets can be read there.
+
 **Services for every project** · **[image]**
 
 - **New: Realtime, image resizing and AI for each project with a stack of its own.** Each one

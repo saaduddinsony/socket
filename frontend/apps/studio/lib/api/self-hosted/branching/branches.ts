@@ -5,11 +5,10 @@
 // person asks for a copy. Merging carries structure only, never rows.
 
 import crypto from 'node:crypto'
-import { cp, mkdir, readdir } from 'node:fs/promises'
-import path from 'node:path'
 import { Readable } from 'node:stream'
 import { createClient } from '@supabase/supabase-js'
 
+import { copyAuthConfig } from '../auth-config'
 import { BackupUnavailableError, createBackup, getBackupStatus } from '../backups'
 import {
   createSocketProject,
@@ -18,7 +17,6 @@ import {
   executeQuery,
   getProjectStack,
   getSocketProjectByRef,
-  projectAuthConfigDir,
   refreshSocketProjectStatus,
 } from '../metadata'
 import { restoreSql, runSqlScript, startPgTool, toSchemaPattern } from '../pg-tools'
@@ -137,7 +135,7 @@ async function saveBase(id: string, snapshot: SchemaSnapshot, extra = '') {
  * Schemas of the default database that hold a project or branch of the older kind. They are
  * not part of the default project's own structure, so a branch of it does not get them.
  */
-async function foreignSchemas(projectRef: string): Promise<string[]> {
+export async function foreignSchemas(projectRef: string): Promise<string[]> {
   // The tables of the AI service are its own, in the default project and in every project
   // that has AI switched on
   if (projectRef !== 'default') return ['ai']
@@ -304,7 +302,7 @@ async function finishBranch(id: string) {
     if (rest.sql) await runWithProjectStack(branchStack, () => runSqlScript(rest.sql))
 
     // 4. Sign-in settings changed in the dashboard
-    await copyAuthSettings(branch.project_ref, ref)
+    copyAuthSettings(parentStack, branchStack)
 
     // 5. Files
     if (branch.with_data) {
@@ -390,20 +388,12 @@ async function copyDatabase({
   ])
 }
 
-async function copyAuthSettings(parentRef: string, branchRef: string) {
-  const from = projectAuthConfigDir(parentRef)
-  const to = projectAuthConfigDir(branchRef)
-  if (!from || !to) return
+function copyAuthSettings(parentStack: ProjectStack, branchStack: ProjectStack) {
   try {
-    await mkdir(to, { recursive: true })
-    for (const entry of await readdir(from, { withFileTypes: true })) {
-      // `projects/` holds the settings of the other projects
-      if (!entry.isFile()) continue
-      await cp(path.join(from, entry.name), path.join(to, entry.name))
-    }
+    copyAuthConfig(parentStack, branchStack)
   } catch (error) {
     // The branch works with the default sign-in settings; say so instead of failing it
-    console.error(`Could not copy the sign-in settings to branch ${branchRef}:`, error)
+    console.error('Could not copy the sign-in settings to a branch:', error)
   }
 }
 

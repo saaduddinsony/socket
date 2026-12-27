@@ -81,7 +81,8 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
 | `supabase migration list --linked` | write and a database connection | |
 | `supabase functions ...`, `supabase secrets ...` | | Not available yet: Socket has no server functions. The CLI is told so (501). |
-| Branches, custom domains, network bans, SSO, backups | | Not offered through this API |
+| `supabase domains create`, `get`, `reverify`, `activate`, `delete` | read to look, secret keys to change | See "Custom domain" in Project Settings for what DNS needs |
+| Branches, network bans, SSO, backups | | Not offered through this API |
 
 Commands that work on your own computer (`supabase start`, `supabase migration new`,
 `supabase db reset` without `--linked`) do not talk to Socket and work as always.
@@ -183,6 +184,9 @@ curl -H "Authorization: Bearer sbp_..." https://socket.example.com/v1/projects
 | `POST /v1/projects/{ref}/database/query/read-only` | `database_read` |
 | `GET /v1/projects/{ref}/database/migrations` | `database_read` |
 | `POST /v1/projects/{ref}/database/migrations` | `database_write` |
+| `GET /v1/projects/{ref}/custom-hostname` | `projects_read` |
+| `POST /v1/projects/{ref}/custom-hostname/initialize`, `/reverify`, `/activate` | `api_keys_read` |
+| `DELETE /v1/projects/{ref}/custom-hostname` | `api_keys_read` |
 | `POST /v1/projects/{ref}/cli/login-role` | `database_write`, or `database_read` with `{"read_only": true}` |
 | `GET /v1/projects/{ref}/config/database/pooler` | `projects_read` |
 | `GET /v1/projects/{ref}/config/storage` | `projects_read` |

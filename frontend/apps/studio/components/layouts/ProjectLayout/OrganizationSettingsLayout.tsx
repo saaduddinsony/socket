@@ -21,9 +21,14 @@ interface OrganizationSettingsSectionsProps extends OrganizationSettingsMenuItem
 
 export const normalizeOrganizationSettingsPath = (path: string) => path.split('#')[0]
 
-/** A self-hosted server is updated from its own dashboard. */
+/** A self-hosted server sends its webhooks itself and is updated from its own dashboard. */
 const selfHostedLinks = (slug?: string) =>
-  IS_PLATFORM ? [] : [{ key: 'updates', label: 'Updates', href: `/org/${slug}/updates` }]
+  IS_PLATFORM
+    ? []
+    : [
+        { key: 'webhooks', label: 'Webhooks', href: `/org/${slug}/webhooks` },
+        { key: 'updates', label: 'Updates', href: `/org/${slug}/updates` },
+      ]
 
 export const generateOrganizationSettingsMenuItems = ({
   slug,
@@ -45,7 +50,9 @@ export const generateOrganizationSettingsSections = ({
   currentPath,
   slug,
 }: OrganizationSettingsSectionsProps): SidebarSection[] => {
-  const isLinkActive = (_key: string, href: string) => currentPath === href
+  // An endpoint of its own page belongs to Webhooks too
+  const isLinkActive = (key: string, href: string) =>
+    currentPath === href || (key === 'webhooks' && currentPath.startsWith(`${href}/`))
 
   const configurationLinks = [
     {
@@ -70,7 +77,7 @@ export const generateOrganizationSettingsSections = ({
         isActive: isLinkActive(item.key, item.href),
       })),
     },
-    // Hidden sections: Connections (OAuth Apps, Webhooks), Compliance (Audit Logs, Legal Documents)
+    // Hidden sections: Connections (OAuth Apps), Compliance (Audit Logs, Legal Documents)
   ]
 }
 
