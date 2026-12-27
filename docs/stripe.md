@@ -24,6 +24,8 @@ backup like all others.
   `https://<your server>/socket/v1/stripe/webhook`, or
   `https://<your server>/projects/<ID>/socket/v1/stripe/webhook` for the other projects. A message
   without Stripe's valid signature changes nothing.
+- For each message Socket reads the object from Stripe again and saves what it finds, so the order
+  of the messages does not matter. That is one request to Stripe per message.
 - Everything is copied again once a day, for messages that got lost. **Copy now** does it at once.
 - Stripe needs a public `https://` address (`API_EXTERNAL_URL` in `.env`). Without one there is no
   webhook, the page says so, and everything is copied again every 6 hours.

@@ -39,6 +39,7 @@ import {
   type StripeSecrets,
 } from '../secrets'
 import { addressProblem } from '../address'
+import { applyStripeEvent, readObjectsAgain } from './events'
 import { isSignedByStripe } from './signature'
 import spec from './spec.json'
 
@@ -136,6 +137,7 @@ async function engineOf(ref: string, key: string): Promise<StripeSync> {
     // A connection lost while idle (a restart of the database) must not end Studio. The pool
     // opens a new one by itself.
     made.postgresClient.pool.on('error', () => {})
+    readObjectsAgain(made)
     return made
   })
   engines.set(ref, { key, url, engine })
@@ -423,7 +425,7 @@ export async function receiveStripeEvent(
   }
   try {
     const engine = await engineOf(ref, saved.key)
-    await engine.webhook.processEvent(JSON.parse(payload.toString('utf8')))
+    await applyStripeEvent(ref, engine, JSON.parse(payload.toString('utf8')))
     return { status: 200, message: 'received' }
   } catch (error) {
     // Stripe sends it again later, for up to three days

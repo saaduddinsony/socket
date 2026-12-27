@@ -50,7 +50,7 @@ export type ApiKeyView = {
   id: string
   type: ApiKeyType
   name: string
-  description: string
+  description: string | null
   prefix: string
   hash: string
   api_key: string
@@ -127,7 +127,7 @@ export function validateKeyName(name: unknown): string {
 }
 
 function validateDescription(description: unknown): string | null {
-  if (description === undefined || description === null || description === '') return null
+  if (description === undefined || description === null) return null
   if (typeof description !== 'string' || description.length > 256) {
     throw new SettingsError('A description is text of at most 256 characters.')
   }
@@ -140,12 +140,14 @@ export function viewOfRow(row: ApiKeyRow, reveal: boolean): ApiKeyView {
     id: row.id,
     type: row.type,
     name: row.name,
-    description: row.description ?? '',
+    // As it was given: Terraform takes an empty text in place of nothing for a mistake
+    description: row.description,
     prefix: row.prefix,
     hash: row.key_hash.slice(0, 16),
     api_key: reveal || row.type === 'publishable' ? key : maskApiKey(key, row.type),
-    inserted_at: row.inserted_at,
-    updated_at: row.updated_at,
+    // Terraform and the Supabase CLI refuse Postgres' own way of writing a time
+    inserted_at: new Date(row.inserted_at).toISOString(),
+    updated_at: new Date(row.updated_at).toISOString(),
     secret_jwt_template: row.type === 'secret' ? { role: 'service_role' } : null,
   }
 }

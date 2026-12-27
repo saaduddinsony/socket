@@ -7,6 +7,7 @@ import {
   maskApiKey,
   roleOfType,
   validateKeyName,
+  viewOfRow,
 } from './api-keys'
 
 describe('API keys made in the dashboard', () => {
@@ -46,5 +47,26 @@ describe('API keys made in the dashboard', () => {
     for (const name of ['anon', 'service_role', 'abc', 'Mobile', '1key', 'has space', '', 5]) {
       expect(() => validateKeyName(name)).toThrow()
     }
+  })
+
+  it('answers in the form Terraform reads: standard times, and no description as none', () => {
+    const row = {
+      id: 'a88cfe8c-4255-4a18-a221-0dbe11ff873a',
+      project_ref: 'default',
+      type: 'secret' as const,
+      name: 'server',
+      description: null,
+      prefix: 'sb_secret_abcde',
+      key_hash: 'ab'.repeat(32),
+      key_sealed: '',
+      inserted_at: '2026-12-27 04:41:20.509769+00',
+      updated_at: '2026-12-27 04:41:21+00',
+    }
+    expect(viewOfRow(row, false)).toMatchObject({
+      description: null,
+      inserted_at: '2026-12-27T04:41:20.509Z',
+      updated_at: '2026-12-27T04:41:21.000Z',
+    })
+    expect(viewOfRow({ ...row, description: '' }, false).description).toBe('')
   })
 })

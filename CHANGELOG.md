@@ -45,6 +45,7 @@ untested; the pins are validated together.
   Integrations, Vercel. See [docs/vercel.md](docs/vercel.md).
 - **Changed: `/v1` shows the settings a project really runs with** for the Data API and storage.
   Until now it repeated what `docker-compose.yml` starts them with.
+- **Fixed: two API keys made at the same moment** could leave the gateway without either of them.
 - The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
   (`default_studio-snippets`), not in the database and not in backups. After a restore on another
   server, enter them again.
