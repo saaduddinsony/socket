@@ -22,6 +22,7 @@ final class Settings
         'RATE_LIMIT_EMAIL_SENT' => 30, 'RATE_LIMIT_WRONG_PASSWORDS' => 10,
         'RATE_LIMIT_ANONYMOUS_USERS' => 30, 'RATE_LIMIT_OTP' => 30, 'RATE_LIMIT_VERIFY' => 30, 'RATE_LIMIT_TOKEN_REFRESH' => 150,
         'SECURITY_CAPTCHA_ENABLED' => false, 'SECURITY_CAPTCHA_PROVIDER' => 'hcaptcha', 'SECURITY_CAPTCHA_SECRET' => '',
+        'PASSKEY_ENABLED' => false, 'WEBAUTHN_RP_ID' => '', 'WEBAUTHN_RP_DISPLAY_NAME' => '', 'WEBAUTHN_RP_ORIGINS' => '',
         'SMTP_ADMIN_EMAIL' => '', 'SMTP_SENDER_NAME' => '', 'SMTP_HOST' => '', 'SMTP_PORT' => '', 'SMTP_USER' => '', 'SMTP_PASS' => '',
         'MAILER_SUBJECTS_CONFIRMATION' => 'Confirm your email address',
         'MAILER_SUBJECTS_INVITE' => 'You have been invited',

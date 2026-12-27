@@ -441,3 +441,29 @@ create table socket.audit (
   detail jsonb not null default '{}'
 );
 create index audit_occurred_at on socket.audit (occurred_at);
+
+-- Passkeys: a key for each, and the question that a browser is answering right now
+create table auth.webauthn_credentials (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  credential_hash varchar(64) not null unique,
+  credential_id text not null,
+  public_key text not null,
+  sign_count bigint not null default 0,
+  friendly_name varchar(255),
+  transports text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+create index webauthn_credentials_user_id on auth.webauthn_credentials (user_id);
+
+create table auth.webauthn_challenges (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users (id) on delete cascade,
+  kind varchar(20) not null,
+  challenge varchar(100) not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+create index webauthn_challenges_expires_at on auth.webauthn_challenges (expires_at);

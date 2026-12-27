@@ -110,7 +110,8 @@ final class Api
                 return $this->sessions->raise($user, (string) ($claims['session_id'] ?? ''), 'totp', $factor['id']);
             }),
             $method === 'DELETE' && preg_match('#^/factors/([^/]+)$#', $path, $m) === 1 => $this->mfa(fn (Mfa $mfa, array $user, array $claims) => $mfa->unenroll($user, $claims, $m[1])),
-            str_starts_with($path, '/oauth/'), str_starts_with($path, '/passkeys'), str_starts_with($path, '/sso') => throw new Fail(404, 'feature_disabled', 'This way to sign in is not available on this install'),
+            str_starts_with($path, '/passkeys') => $this->passkeys($method, rtrim(substr($path, 9), '/')),
+            str_starts_with($path, '/oauth/'), str_starts_with($path, '/sso') => throw new Fail(404, 'feature_disabled', 'This way to sign in is not available on this install'),
             default => throw new Fail(404, 'not_found', 'There is nothing at this address'),
         };
     }
@@ -201,6 +202,37 @@ final class Api
     private function answerUser(array $user): Reply
     {
         return Reply::json($this->users->show($user));
+    }
+
+    private function passkeys(string $method, string $path): Reply
+    {
+        $keys = new Passkeys($this->project, $this->settings, $this->users);
+        $asked = "{$method} {$path}";
+        if ($asked === 'POST /authentication/options') {
+            return Reply::json($keys->begin());
+        }
+        if ($asked === 'POST /authentication/verify') {
+            return Reply::json($this->start($keys->finish(self::plain($this->body)), 'passkey'));
+        }
+        [$user, $claims] = $this->signedIn();
+
+        return match (true) {
+            $asked === 'GET ' => Reply::json(array_map(Passkeys::show(...), $keys->all($user['id']))),
+            $asked === 'POST /registration/options' => Reply::json($keys->register($user, $claims)),
+            $asked === 'POST /registration/verify' => Reply::json($keys->registered($user, $claims, self::plain($this->body))),
+            $method === 'PATCH' => Reply::json($keys->rename($user, ltrim($path, '/'), $this->body)),
+            $method === 'DELETE' => (function () use ($keys, $user, $path) {
+                $keys->remove($user['id'], ltrim($path, '/'));
+
+                return Reply::none(204);
+            })(),
+            default => throw new Fail(404, 'not_found', 'There is nothing at this address'),
+        };
+    }
+
+    private static function plain(array $body): array
+    {
+        return json_decode(\Socket\Core\Support\Json::encode((object) $body), true);
     }
 
     private function mfa(\Closure $work): Reply

@@ -109,8 +109,8 @@ came with the service key, waits until an owner opens and saves it.
 
 ### Not there yet
 
-Passkeys, company sign-in (SAML), sign-in by phone or wallet, branches, an S3 address, vector search
-on MySQL and MariaDB, agents and the other AI features, alerts, and access tokens with the
+Company sign-in (SAML), sign-in by phone or wallet, branches, an S3 address, vector search on MySQL
+and MariaDB, agents and the other AI features, alerts, and access tokens with the
 management API, MCP and the command line. The dashboard of this edition does not show them, and what
 belongs to sign-in cannot be switched on.
 
