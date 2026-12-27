@@ -92,12 +92,20 @@ escaped=$(printf '%s' "$POOLER_AUTH_PASSWORD" | sed 's/"/""/g')
 printf '"pgbouncer" "%s"\n' "$escaped" >"$RUN/userlist.txt"
 chmod 600 "$RUN/userlist.txt"
 
+# The database's address. It changes when its container is replaced, for example by an
+# update. PgBouncer's own DNS library remembers an answer for as long as Docker allows, which
+# is 10 minutes, whatever dns_max_ttl says. So the address is looked up here instead.
+db_addresses() {
+  getent ahostsv4 "$DB_HOST" 2>/dev/null | awk '{ print $1 }' | sort -u
+}
+DB_ADDRESS=$(db_addresses | head -n 1)
+
 write_config() {
   mode="$1"
   port="$2"
   cat >"$RUN/$mode.ini" <<EOF
 [databases]
-* = host=$DB_HOST port=$DB_PORT
+* = host=${DB_ADDRESS:-$DB_HOST} port=$DB_PORT
 
 [pgbouncer]
 listen_addr = 0.0.0.0
@@ -137,8 +145,23 @@ stop() {
 }
 trap 'stop; wait; exit 0' TERM INT
 
+# Tells both processes when the database has a new address. While it has none, for example
+# during a restart, the last one stays.
+follow_database() {
+  found=$(db_addresses)
+  if [ -z "$found" ] || printf '%s\n' "$found" | grep -qxF "${DB_ADDRESS:-none}"; then
+    return 0
+  fi
+  DB_ADDRESS=$(printf '%s\n' "$found" | head -n 1)
+  echo "pooler: the database moved to a new address"
+  write_config transaction 6543
+  write_config session 5432
+  kill -HUP "$transaction" "$session" 2>/dev/null || true
+}
+
 # If either one stops, stop the other and leave, so that Docker starts the pair again.
 while kill -0 "$transaction" 2>/dev/null && kill -0 "$session" 2>/dev/null; do
+  follow_database
   sleep 2 &
   wait $! || true
 done

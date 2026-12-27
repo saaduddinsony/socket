@@ -473,6 +473,10 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Do not take "the first" of either. The Storage container also holds the settings volume, and the gateway is on the networks of functions and of the internal services too. Look for the path (`storageRootOf`) or for the network the database is on (`socketNetwork` in `provisioner/domains.mjs`).
 45. **What the gateway sends back in `Location` has its own port and `http`**:
    Whoever answers for a domain rewrites it, or uploads that continue (TUS) break. Caddy does it in `domains-lib.mjs`, the nginx example with `proxy_redirect`.
+46. **PgBouncer keeps an old database address for 10 minutes**:
+   Its DNS library (c-ares) has a cache of its own that ignores `dns_max_ttl` and takes Docker's 600 seconds. `pooler.sh` looks the address up itself every 2 seconds and writes it into the configuration.
+47. **The IDs in a gateway address are not the references logs are kept under**:
+   The helper sends the public IDs to `log-collector.mjs` whenever it writes the gateway's configuration. A new kind of address needs the same.
 
 ---
 
