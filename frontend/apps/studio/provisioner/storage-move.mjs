@@ -172,7 +172,10 @@ async function md5Of(stream) {
 /** Both places, read and written the way Storage does it. */
 export function openPlaces({ env, s3Env, require }) {
   const localBucket = env.STORAGE_S3_BUCKET || env.GLOBAL_S3_BUCKET
-  const root = path.join(env.STORAGE_FILE_BACKEND_PATH || env.FILE_STORAGE_BACKEND_PATH, localBucket)
+  const root = path.join(
+    env.STORAGE_FILE_BACKEND_PATH || env.FILE_STORAGE_BACKEND_PATH,
+    localBucket
+  )
   // Storage's code reads its settings from the environment once, when it is loaded
   Object.assign(process.env, s3Env)
   const { createStorageBackend } = require('./dist/storage/backend/index.js')

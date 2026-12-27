@@ -98,7 +98,8 @@ export function validateStorageSettings(
 /** The values the storage service is started with, on top of docker-compose.yml. */
 export function storageServiceEnv(
   saved: Partial<StorageSettings> | undefined,
-  s3Key: { accessKey: string; secretKey: string } | undefined
+  s3Key: { accessKey: string; secretKey: string } | undefined,
+  linkKey?: { id: string; secret: string }
 ): Record<string, string | number | boolean> {
   const env: Record<string, string | number | boolean> = {}
   const settings = pickValid(saved ?? {})
@@ -115,6 +116,14 @@ export function storageServiceEnv(
   if (s3Key) {
     env.S3_PROTOCOL_ACCESS_KEY_ID = s3Key.accessKey
     env.S3_PROTOCOL_ACCESS_KEY_SECRET = s3Key.secretKey
+  }
+  if (linkKey) {
+    // Storage signs new links with this key and names it in them. A link without a name is
+    // from before, and Storage goes on checking those with the project's JWT secret.
+    env.JWT_JWKS = JSON.stringify({
+      keys: [],
+      urlSigningKey: { kty: 'oct', alg: 'HS512', kid: linkKey.id, k: linkKey.secret },
+    })
   }
   return env
 }
@@ -133,14 +142,54 @@ export async function syncStorageService(): Promise<boolean> {
     const saved = await getProjectSetting<Partial<StorageSettings>>('default', 'storage')
     const key = await readS3Key()
     const secret = key ? openSecret(key.secret_key) : undefined
+    const linkKey = await readLinkKey()
+    const linkSecret = linkKey ? openSecret(linkKey.secret) : undefined
     return applyServiceEnv(
       'storage',
       storageServiceEnv(
         saved,
-        key && secret ? { accessKey: key.access_key, secretKey: secret } : undefined
+        key && secret ? { accessKey: key.access_key, secretKey: secret } : undefined,
+        linkKey && linkSecret ? { id: linkKey.id, secret: linkSecret } : undefined
       )
     )
   })
+}
+
+// ---------------------------------------------------------------------------
+// The key that signs links to private files
+// ---------------------------------------------------------------------------
+//
+// Storage checks a link with one key only, so a change stops every link made with the key
+// before it. Until the first change links are signed with the project's JWT secret, and those
+// go on working until they expire: only another JWT secret would stop them.
+
+type SavedLinkKey = { id: string; created_at: string; /** Encrypted */ secret: string }
+
+export type LinkKey = { available: boolean; reason?: string; createdAt: string | null }
+
+async function readLinkKey(): Promise<SavedLinkKey | undefined> {
+  const saved = await getProjectSetting<SavedLinkKey>('default', 'storage_link_key')
+  return saved?.id && saved.secret ? saved : undefined
+}
+
+export async function getLinkKey(): Promise<LinkKey> {
+  if (currentStack().kind !== 'default') {
+    return { available: false, reason: OWN_STACK_ONLY_DEFAULT, createdAt: null }
+  }
+  return { available: true, createdAt: (await readLinkKey())?.created_at ?? null }
+}
+
+export async function changeLinkKey(): Promise<LinkKey> {
+  assertDefaultProject()
+  if (!serviceConfigAvailable()) await syncStorageService() // throws the reason
+  const saved: SavedLinkKey = {
+    id: `url-signing-key-${crypto.randomUUID()}`,
+    created_at: new Date().toISOString(),
+    secret: sealSecret(crypto.randomBytes(64).toString('base64url')),
+  }
+  await setProjectSetting('default', 'storage_link_key', saved)
+  await syncStorageService()
+  return getLinkKey()
 }
 
 export async function updateStorageSettings(input: {

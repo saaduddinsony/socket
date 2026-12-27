@@ -16,7 +16,12 @@ import {
   setProjectSetting,
   SettingsError,
 } from './project-settings'
-import { callProvisioner, currentStack, ProvisionerError, runWithDefaultStack } from './project-stack'
+import {
+  callProvisioner,
+  currentStack,
+  ProvisionerError,
+  runWithDefaultStack,
+} from './project-stack'
 import {
   readServiceFile,
   removeServiceFile,

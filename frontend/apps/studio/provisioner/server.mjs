@@ -415,9 +415,21 @@ async function moveStorageFiles() {
     throw new Error(`Storage did not start in the new place and is back in the old one. ${error.message}`)
   }
   storageMove.step = 'sweep'
+  delete storageMove.progress
   // Everything is switched and checked. What this finds, if anything, came in between.
-  await runPass('sweep')
-  return result
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await runPass('sweep')
+      return result
+    } catch (error) {
+      if (attempt === 3) {
+        throw new Error(
+          `Storage uses the new place now, and every file was checked before that. Only a last look for files stored during the switch failed: ${error.message}`
+        )
+      }
+      await sleep(5000)
+    }
+  }
 }
 
 function startStorageWork(start) {
