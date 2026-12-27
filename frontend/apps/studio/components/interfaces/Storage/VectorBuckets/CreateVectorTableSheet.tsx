@@ -168,13 +168,13 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             },
           }}
         >
-          Create table
+          New table
         </ButtonTooltip>
       </SheetTrigger>
 
       <SheetContent size="default" className="flex flex-col gap-0 p-0">
         <SheetHeader>
-          <SheetTitle>Create vector table</SheetTitle>
+          <SheetTitle>New table</SheetTitle>
         </SheetHeader>
 
         <Form_Shadcn_ {...form}>
@@ -348,7 +348,7 @@ export const CreateVectorTableSheet = ({ bucketName }: CreateVectorTableSheetPro
             loading={isCreating}
             disabled={isCreating || !bucketName}
           >
-            Create
+            Create table
           </Button>
         </SheetFooter>
       </SheetContent>

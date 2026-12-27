@@ -2,7 +2,8 @@ import { useParams } from 'common'
 import { MoreVertical, Search, Trash2 } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { parseAsBoolean, parseAsString, useQueryState } from 'nuqs'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import {
   Button,
   Card,
@@ -21,6 +22,7 @@ import {
 import { Input } from 'ui-patterns/DataInputs/Input'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
+import { BucketTypeUnavailable, isBucketTypeUnavailable } from '../../BucketTypeUnavailable'
 import { CreateVectorTableSheet } from '../CreateVectorTableSheet'
 import { DeleteVectorBucketModal } from '../DeleteVectorBucketModal'
 import { DeleteVectorTableModal } from '../DeleteVectorTableModal'
@@ -40,7 +42,7 @@ import { useVectorBucketsIndexesQuery } from '@/data/storage/vector-buckets-inde
 export const VectorBucketDetails = () => {
   const router = useRouter()
   const { ref: projectRef, bucketId } = useParams()
-  const { data: _bucket, isSuccess } = useSelectedVectorBucket()
+  const { data: _bucket, isSuccess, error: listError } = useSelectedVectorBucket()
 
   const [filterString, setFilterString] = useState('')
   const [showDeleteModal, setShowDeleteModal] = useQueryState(
@@ -51,6 +53,14 @@ export const VectorBucketDetails = () => {
     'deleteTable',
     parseAsString.withOptions({ history: 'push', clearOnDefault: true })
   )
+
+  const isMissing = isSuccess && !_bucket
+  useEffect(() => {
+    if (!isMissing || showDeleteModal) return
+    toast.info(`Bucket “${bucketId}” does not exist in this project`)
+    router.push(`/project/${projectRef}/storage/vectors`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMissing])
 
   const {
     data: bucket,
@@ -77,10 +87,17 @@ export const VectorBucketDetails = () => {
 
   return (
     <>
-      {isErrorBucket ? (
+      {isErrorBucket || listError ? (
         <ScaffoldContainer bottomPadding>
           <ScaffoldSection isFullWidth>
-            <AlertError subject="Failed to retrieve this bucket" error={bucketError} />
+            {isBucketTypeUnavailable(listError) ? (
+              <BucketTypeUnavailable />
+            ) : (
+              <AlertError
+                subject="Failed to retrieve this bucket"
+                error={bucketError ?? listError}
+              />
+            )}
           </ScaffoldSection>
         </ScaffoldContainer>
       ) : (
@@ -162,7 +179,7 @@ export const VectorBucketDetails = () => {
 
                         return (
                           <TableRow key={id}>
-                            <TableCell>{name}</TableCell>
+                            <TableCell className="whitespace-nowrap">{name}</TableCell>
                             <TableCell>
                               <p className="text-foreground-lighter">{index.dimension}</p>
                             </TableCell>

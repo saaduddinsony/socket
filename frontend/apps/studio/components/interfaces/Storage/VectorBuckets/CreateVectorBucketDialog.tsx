@@ -177,7 +177,7 @@ export const CreateVectorBucketDialog = ({
             Cancel
           </Button>
           <Button form={formId} htmlType="submit" loading={isLoading}>
-            Create
+            Create bucket
           </Button>
         </DialogFooter>
       </DialogContent>
