@@ -50,6 +50,46 @@ untested; the pins are validated together.
   connector takes those rights away. To offer such a table to app users, publish a view
   or a function of your own with the checks you need.
 
+**AI service** · **[config]**
+
+- **Updated: the AI service from 0.4.0 to 0.15.0**, the last version under Apache 2.0.
+  On first start it updates its own tables in the `ai` schema (about 20 seconds on a small
+  install). Agents, tools, knowledge bases, sources, workflows, orchestrations, sessions
+  and stored provider keys are kept.
+- **New: the AI tables are saved before they change.** A new one-off service,
+  `ai-backup`, writes the `ai` schema into the backups volume (folder `ai`, newest 5 kept)
+  whenever a start is about to change these tables: an update from the dashboard, a
+  redeploy or a plain `docker compose up -d`. The AI service and its worker wait for it.
+  If the backup cannot be made they keep waiting and change nothing, and the rest of the
+  server runs; the reason is in `docker logs default-ai-backup`.
+  `SOCKET_AI_SKIP_BACKUP=yes` turns the wait off.
+- 0.15.0 takes the service key only on its routes, and the SQL tool of an agent no
+  longer reads outside the tables it was given.
+- The first document indexed after the update downloads a tokenizer file from
+  `openaipublic.blob.core.windows.net`. A server without outbound access needs that
+  address allowed.
+- The worker's health check has more time, for slow servers.
+- **Going back.** The dashboard's updater puts the `ai` schema back by itself when an
+  update fails. By hand, 0.4.0 does not start on the updated tables. Either undo the
+  table changes with the newer image, which keeps what was added since:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker compose run --rm --no-deps --entrypoint flask project-api db downgrade 0026
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
+  or put the saved tables back, which returns them to the moment before the update:
+
+  ```bash
+  docker compose stop project-api project-worker
+  docker exec default-studio sh -c 'ls /app/backups/ai'
+  docker exec default-studio node apps/studio/provisioner/restore-schemas.mjs /app/backups/ai/<file> ai
+  # now put the files of the older release back
+  docker compose up -d
+  ```
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,

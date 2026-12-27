@@ -12,8 +12,50 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/powabase-ai/powabase-ai:0.4.0
+    image: ghcr.io/powabase-ai/powabase-ai:0.15.0
     restart: unless-stopped
+    # Waits until ai-backup has saved the AI tables, when this version is about to change
+    # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, sys, time
+        from sqlalchemy import create_engine, text
+        head = os.environ.get('AI_SCHEMA_HEAD', '')
+        url = os.environ['DATABASE_URL']
+        for old in ('postgres://', 'postgresql://'):
+            if url.startswith(old):
+                url = 'postgresql+psycopg://' + url[len(old):]
+        def schema_version():
+            engine = create_engine(url)
+            try:
+                with engine.connect() as db:
+                    if db.execute(text("select to_regclass('ai.alembic_version')")).scalar() is None:
+                        return ''
+                    return db.execute(text('select version_num from ai.alembic_version limit 1')).scalar() or ''
+            finally:
+                engine.dispose()
+        said = 0
+        while os.environ.get('SOCKET_AI_SKIP_BACKUP') != 'yes':
+            try:
+                version = schema_version()
+            except Exception as error:
+                print('ai-gate: the database does not answer yet:', str(error)[:200], flush=True)
+                time.sleep(3)
+                continue
+            if not version or version == head:
+                break
+            flag = '/gate/from-' + version
+            if os.path.exists(flag) and time.time() - os.path.getmtime(flag) < 900:
+                print('ai-gate: the AI tables are saved in', open(flag).read().strip(), flush=True)
+                break
+            if time.time() - said > 60:
+                print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
+                said = time.time()
+            time.sleep(3)
+        os.execvp(sys.argv[1], sys.argv[1:])
+    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--worker-class", "gthread", "--timeout", "120", "agentic_project_service.main:create_app()"]
     depends_on:
       db:
         condition: service_healthy
@@ -21,6 +63,7 @@ services:
         condition: service_healthy
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
+      - default_ai-gate:/gate:ro
     environment:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
@@ -52,6 +95,9 @@ services:
       API_KEY_ENCRYPTION_KEY: ${API_KEY_ENCRYPTION_KEY}
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
+      # The newest table version this image brings. Keep equal to ai-backup's.
+      AI_SCHEMA_HEAD: "0034"
+      SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
       BILLING_PLAN_TIER: ${BILLING_PLAN_TIER:-free}
@@ -70,8 +116,49 @@ services:
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/powabase-ai/powabase-ai:0.4.0
+    image: ghcr.io/powabase-ai/powabase-ai:0.15.0
     restart: unless-stopped
+    # Waits until ai-backup has saved the AI tables, when this version is about to change
+    # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, sys, time
+        from sqlalchemy import create_engine, text
+        head = os.environ.get('AI_SCHEMA_HEAD', '')
+        url = os.environ['DATABASE_URL']
+        for old in ('postgres://', 'postgresql://'):
+            if url.startswith(old):
+                url = 'postgresql+psycopg://' + url[len(old):]
+        def schema_version():
+            engine = create_engine(url)
+            try:
+                with engine.connect() as db:
+                    if db.execute(text("select to_regclass('ai.alembic_version')")).scalar() is None:
+                        return ''
+                    return db.execute(text('select version_num from ai.alembic_version limit 1')).scalar() or ''
+            finally:
+                engine.dispose()
+        said = 0
+        while os.environ.get('SOCKET_AI_SKIP_BACKUP') != 'yes':
+            try:
+                version = schema_version()
+            except Exception as error:
+                print('ai-gate: the database does not answer yet:', str(error)[:200], flush=True)
+                time.sleep(3)
+                continue
+            if not version or version == head:
+                break
+            flag = '/gate/from-' + version
+            if os.path.exists(flag) and time.time() - os.path.getmtime(flag) < 900:
+                print('ai-gate: the AI tables are saved in', open(flag).read().strip(), flush=True)
+                break
+            if time.time() - said > 60:
+                print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
+                said = time.time()
+            time.sleep(3)
+        os.execvp(sys.argv[1], sys.argv[1:])
     depends_on:
       db:
         condition: service_healthy
@@ -79,6 +166,7 @@ services:
         condition: service_healthy
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
+      - default_ai-gate:/gate:ro
     environment:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
@@ -111,6 +199,9 @@ services:
       CELERY_TASK_TIME_LIMIT: ${CELERY_TASK_TIME_LIMIT:-}
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
+      # The newest table version this image brings. Keep equal to ai-backup's.
+      AI_SCHEMA_HEAD: "0034"
+      SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
       BILLING_PLAN_TIER: ${BILLING_PLAN_TIER:-free}
@@ -122,11 +213,61 @@ services:
       BILLING_AI_ON_US_ENABLED: ${BILLING_AI_ON_US_ENABLED:-}
     command: ["celery", "-A", "agentic_project_service.celery:celery_app", "worker", "--loglevel=info", "--pool=threads", "--concurrency=4"]
     healthcheck:
-      test: ["CMD", "celery", "-A", "agentic_project_service.celery:celery_app", "inspect", "ping", "--timeout=5"]
+      test: ["CMD", "celery", "-A", "agentic_project_service.celery:celery_app", "inspect", "ping", "--timeout=10"]
       interval: 30s
-      timeout: 10s
+      timeout: 30s
       retries: 3
-      start_period: 15s
+      start_period: 90s
+
+  # Saves the AI tables (the ai schema) before a newer AI service changes them, on every
+  # start: an update from the dashboard, a redeploy, a plain `docker compose up`. It does
+  # nothing when the tables are already current. The AI service and its worker wait for it.
+  # Backups land next to Studio's, in the ai folder of the backups volume; the newest 5 stay.
+  ai-backup:
+    container_name: default-ai-backup
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    user: root
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      PGCONNECT_TIMEOUT: "10"
+      AI_SCHEMA_HEAD: "0034"
+    volumes:
+      - default_db-backups:/backups
+      - default_ai-gate:/gate
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -eu
+        tries=0
+        until version=$$(psql -X -Atc "select case when to_regclass('ai.alembic_version') is null then '' else coalesce((select version_num from ai.alembic_version limit 1), '') end"); do
+          tries=$$((tries + 1))
+          if [ "$$tries" -ge 60 ]; then echo "ai-backup: the database did not answer"; exit 1; fi
+          sleep 3
+        done
+        if [ -z "$$version" ]; then echo "ai-backup: no AI tables yet, nothing to save"; exit 0; fi
+        if [ "$$version" = "$$AI_SCHEMA_HEAD" ]; then echo "ai-backup: the AI tables are current ($$version), nothing to save"; exit 0; fi
+        mkdir -p /backups/ai
+        file="ai-$$(date -u +%Y%m%dT%H%M%SZ)-from-$$version.dump"
+        pg_dump -n ai -Fc -f "/backups/ai/$$file.partial"
+        pg_restore --list "/backups/ai/$$file.partial" > /dev/null
+        chmod 644 "/backups/ai/$$file.partial"
+        mv -f "/backups/ai/$$file.partial" "/backups/ai/$$file"
+        sync
+        find /backups/ai -maxdepth 1 -name 'ai-*.dump.partial' -mmin +60 -delete
+        ls -1t /backups/ai/ai-*.dump | tail -n +6 | xargs -r rm -f --
+        echo "$$file" > "/gate/.from-$$version"
+        mv -f "/gate/.from-$$version" "/gate/from-$$version"
+        echo "ai-backup: saved the AI tables (schema $$version) to the backups volume as ai/$$file"
 
   redis:
     container_name: default-redis
@@ -1096,6 +1237,8 @@ volumes:
   default_sparse-indexes:
   default_studio-snippets:
   default_db-backups:
+  # Holds only the note that tells the AI service its tables are saved. No data.
+  default_ai-gate:
   default_auth-config:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
   # helper writes a new one when the volume is empty.

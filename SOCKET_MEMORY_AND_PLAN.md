@@ -58,14 +58,15 @@
 
 ## 3. Stack Architecture
 
-### The 13 Docker Services (`docker-compose.yml`)
+### The 14 Docker Services (`docker-compose.yml`)
 
 | Service | Pinned Image | Role |
 | --- | --- | --- |
 | `studio` | `ghcr.io/saaduddinsony/powabase-studio:latest` | Socket Studio Next.js dashboard (Bencho UI + multi-tenancy) |
 | `provisioner` | same image as `studio` | The project helper: the only service with access to Docker. Creates, starts, stops and removes the containers of a project's own stack and tells Kong about them |
-| `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
-| `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.4.0` | Background worker (ingestion, chunking, embeddings) |
+| `project-api` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | AI backend API (agents, knowledge bases, vector search, orchestrations) |
+| `project-worker` | `ghcr.io/powabase-ai/powabase-ai:0.15.0` | Background worker (ingestion, chunking, embeddings) |
+| `ai-backup` | same image as `db` | One-off: saves the `ai` schema into the backups volume before a newer AI service changes its tables |
 | `redis` | `redis:7-alpine` | Cache and Celery task broker |
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
 | `auth` | `supabase/gotrue:v2.184.0` | GoTrue authentication, JWT, OAuth, MFA |
@@ -288,6 +289,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    `mergeKongConfig` splices text with `String.replace`. Pass a function as the replacement, or `$'` and `$&` in a route (the exact-match route `/rest/v1/?$`) are read as patterns and the route is cut short. In `volumes/api/kong.yml` the same sign is written `\$`, because the file goes through a shell.
 37. **The root of the Data API is its own route**:
    `rest-v1-root` (`/rest/v1/?$`, service key only) sits beside `rest-v1`. Kong tries the exact route first. Keep both when changing the Data API routes, also in `provisioner/kong.mjs`.
+38. **The AI tables are saved before a newer AI service changes them**:
+   `powabase-ai` runs its own migrations on start and the older version refuses the newer tables. `ai-backup` (one-off, database image) dumps the `ai` schema to `ai/` in the backups volume when `ai.alembic_version` differs from `AI_SCHEMA_HEAD`, then leaves a note in the `default_ai-gate` volume. `project-api` and `project-worker` start through a small Python wait in their `entrypoint` that asks the database and accepts only a note younger than 15 minutes. The wait is in the services themselves, not in `depends_on`, because some hosts ignore start order and a failed backup must not stop the deployment. When the AI image changes, set `AI_SCHEMA_HEAD` (three places, `tests/test_ai_backup_gate.py`) to the newest file in the image's `/app/migrations/versions`. Never go past `powabase-ai` 0.15.0: later versions are not Apache 2.0.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
