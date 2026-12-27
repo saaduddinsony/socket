@@ -3,7 +3,7 @@
 // tells the gateway about them, and starts the updater. Studio is its only caller.
 
 import crypto from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
@@ -20,11 +20,14 @@ import {
   assertProjectRef,
   assertRestartableService,
   buildProjectContainers,
+  buildStorageMoveContainer,
   maxProjects,
   projectRefsFromContainerNames,
   projectNames,
   projectVolumes,
   PROJECT_ROLES,
+  readMoveLog,
+  STORAGE_MOVE_STARTS,
   STORAGE_PREPARE_SQL,
 } from './spec.mjs'
 
@@ -269,6 +272,8 @@ async function startUpdate(version, backupName) {
 
   const running = await inspectContainer(UPDATER)
   if (running?.State?.Running) throw new HttpError(409, 'An update is already running')
+  if (storageMove.state === 'running')
+    throw new HttpError(409, 'Stored files are being moved. Update when that is done.')
   if (!existsSync(COMPOSE_BIN)) {
     throw new HttpError(
       409,
@@ -326,6 +331,141 @@ async function startUpdate(version, backupName) {
   })
   await docker('POST', `/containers/${UPDATER}/start`)
   return { started: true, version }
+}
+
+// ---------------------------------------------------------------------------
+// Storage's files: on this server or in an S3 bucket (storage-move.mjs does the work)
+// ---------------------------------------------------------------------------
+//
+// Storage is only stopped by us while the container MOVER exists. So a helper that starts
+// and finds MOVER knows that a move was cut off, and starts Storage again. That is safe at
+// any moment: the switch is one rename of a file, and Storage reads what is there.
+
+const MOVER = `${PREFIX}storage-move`
+const STORAGE = `${PREFIX}storage`
+
+/** @type {{state: 'idle' | 'running' | 'done' | 'failed', step?: string, progress?: object, result?: object, error?: string, startedAt?: string, endedAt?: string}} */
+let storageMove = { state: 'idle' }
+
+async function removeMover() {
+  await docker('DELETE', `/containers/${MOVER}?force=true`, undefined, { allow: [404, 409] })
+}
+
+async function createMover(pass) {
+  await removeMover()
+  const storage = await inspectContainer(STORAGE)
+  if (!storage) throw new Error(`The storage container (${STORAGE}) was not found`)
+  const program = readFileSync(new URL('./storage-move.mjs', import.meta.url), 'utf8')
+  await docker(
+    'POST',
+    `/containers/create?name=${MOVER}`,
+    buildStorageMoveContainer({ storage, program, pass })
+  )
+}
+
+async function readMover() {
+  const { body } = await dockerRaw('GET', `/containers/${MOVER}/logs?stdout=1&tail=20`)
+  return readMoveLog(demux(body))
+}
+
+/** Starts MOVER and waits for its end. Returns what it found, or throws what stopped it. */
+async function runMover() {
+  await docker('POST', `/containers/${MOVER}/start`)
+  for (;;) {
+    await sleep(500)
+    const info = await inspectContainer(MOVER)
+    if (!info) throw new Error('The move was stopped.')
+    const said = await readMover()
+    if (said?.progress) storageMove.progress = said.progress
+    if (info.State.Running) continue
+    if (info.State.ExitCode === 0 && said?.result) return said.result
+    throw new Error(said?.error || `The move stopped (exit code ${info.State.ExitCode}).`)
+  }
+}
+
+async function runPass(pass) {
+  await createMover(pass)
+  return runMover()
+}
+
+async function startStorage() {
+  await docker('POST', `/containers/${STORAGE}/start`, undefined, { allow: [304] })
+}
+
+async function moveStorageFiles() {
+  storageMove.step = 'copy'
+  await runPass('copy')
+
+  storageMove.step = 'finish'
+  delete storageMove.progress
+  await createMover('finish')
+  let result
+  try {
+    await docker('POST', `/containers/${STORAGE}/stop?t=30`, undefined, { allow: [304] })
+    result = await runMover()
+  } finally {
+    await startStorage()
+  }
+  try {
+    await waitHealthy(STORAGE, 90)
+  } catch (error) {
+    // Files are in both places now, so going back loses nothing
+    await runPass('undo')
+    await docker('POST', `/containers/${STORAGE}/restart?t=10`)
+    throw new Error(`Storage did not start in the new place and is back in the old one. ${error.message}`)
+  }
+  storageMove.step = 'sweep'
+  // Everything is switched and checked. What this finds, if anything, came in between.
+  await runPass('sweep')
+  return result
+}
+
+function startStorageWork(start) {
+  storageMove = { state: 'running', kind: start, step: start, startedAt: new Date().toISOString() }
+  const work = start === 'move' ? moveStorageFiles() : runPass(start)
+  const end = (outcome) => {
+    storageMove = { ...storageMove, ...outcome, endedAt: new Date().toISOString() }
+    delete storageMove.progress
+  }
+  return work
+    .then((result) => end({ state: 'done', result }))
+    .catch((error) => end({ state: 'failed', error: error.message }))
+    .finally(() => removeMover().catch(() => {}))
+}
+
+async function recoverStorageMove() {
+  if (!(await inspectContainer(MOVER))) return
+  console.warn('A move of the stored files was cut off. Starting Storage again.')
+  await docker('POST', `/containers/${MOVER}/stop?t=5`, undefined, { allow: [304, 404] })
+  await startStorage()
+  await removeMover()
+  storageMove = {
+    state: 'failed',
+    kind: 'move',
+    error: 'The move was cut off by a restart. No file is lost. Start it again to go on.',
+    endedAt: new Date().toISOString(),
+  }
+}
+
+async function routeStorageFiles(method, request) {
+  if (method === 'GET') return [200, storageMove]
+  if (method === 'DELETE') {
+    // Only while files are being copied: Storage still works in the old place then
+    if (storageMove.state !== 'running' || storageMove.step !== 'copy')
+      throw new HttpError(409, 'There is nothing that can be stopped now')
+    await removeMover()
+    return [200, { stopped: true }]
+  }
+  if (method !== 'POST') throw new HttpError(404, 'Not found')
+  const { start } = await readBody(request)
+  if (!STORAGE_MOVE_STARTS.includes(start))
+    throw new HttpError(400, `start must be one of: ${STORAGE_MOVE_STARTS.join(', ')}`)
+  if (storageMove.state === 'running')
+    throw new HttpError(409, 'Files are being moved or checked already')
+  if ((await inspectContainer(UPDATER))?.State?.Running)
+    throw new HttpError(409, 'An update is running. Try again when it is done.')
+  void startStorageWork(start)
+  return [202, storageMove]
 }
 
 function readBody(request) {
@@ -386,6 +526,8 @@ async function route(request) {
     }
   }
 
+  if (url.pathname === '/storage-files') return routeStorageFiles(method, request)
+
   // Starts one service of the default stack again, so that it reads its saved settings
   if (method === 'POST' && parts[0] === 'services' && parts[2] === 'restart' && parts.length === 3) {
     let service
@@ -394,6 +536,8 @@ async function route(request) {
     } catch (error) {
       throw new HttpError(400, error.message)
     }
+    if (service === 'storage' && storageMove.state === 'running')
+      throw new HttpError(409, 'stored files are being moved')
     const container = `${PREFIX}${service}`
     if (!(await inspectContainer(container)))
       throw new HttpError(404, `The ${service} container (${container}) was not found`)
@@ -473,7 +617,10 @@ export function startProvisioner({
       send(status || 500, { error: error.message })
     }
   })
-  server.listen(port, '0.0.0.0')
+  // First, so that no request can start a move before a cut-off one is settled
+  recoverStorageMove()
+    .catch((error) => console.error('A cut-off move of stored files was not settled:', error))
+    .finally(() => server.listen(port, '0.0.0.0'))
   return server
 }
 

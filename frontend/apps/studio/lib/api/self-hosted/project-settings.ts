@@ -17,6 +17,8 @@ export type ProjectSettingKey =
   | 'postgrest'
   | 'storage'
   | 'storage_s3'
+  | 'storage_place'
+  | 'storage_link_key'
   | 'realtime'
   | 'api_keys_legacy'
 

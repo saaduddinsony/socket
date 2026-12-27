@@ -246,3 +246,57 @@ export function assertRestartableService(name) {
   }
   return name
 }
+
+/** What a request may ask the helper to do with Storage's files. */
+export const STORAGE_MOVE_STARTS = ['check', 'move', 'clear']
+
+/**
+ * The container that works on Storage's files: Storage's own image, volumes, network and
+ * database access, with the program storage-move.mjs instead of the service.
+ * @param {object} storage  `docker inspect` of the Storage container
+ * @param {string} program  the text of storage-move.mjs
+ * @param {string} pass     what to do, see storage-move.mjs
+ */
+export function buildStorageMoveContainer({ storage, program, pass }) {
+  const mounts = storage.Mounts ?? []
+  const config = mounts.find((mount) => mount.Destination === '/etc/socket-config')
+  if (!config) {
+    throw new Error(
+      'This server cannot move files yet. Update docker-compose.yml to the current release and run docker compose up -d.'
+    )
+  }
+  return {
+    Image: storage.Image,
+    WorkingDir: storage.Config.WorkingDir || '/app',
+    Entrypoint: ['node'],
+    Cmd: ['--input-type=module', '-e', program],
+    Env: [
+      // Without NODE_OPTIONS: those are for the service
+      ...(storage.Config.Env ?? []).filter((line) => !line.startsWith('NODE_OPTIONS=')),
+      'SOCKET_CONFIG_DIR=/etc/socket-config',
+      `SOCKET_STORAGE_PASS=${pass}`,
+    ],
+    Labels: { 'socket.storage-move': pass },
+    HostConfig: {
+      Binds: mounts.map((mount) => `${mount.Name ?? mount.Source}:${mount.Destination}`),
+      NetworkMode: Object.keys(storage.NetworkSettings?.Networks ?? {})[0],
+      RestartPolicy: { Name: 'no' },
+      SecurityOpt: ['no-new-privileges:true'],
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '1m', 'max-file': '1' } },
+    },
+  }
+}
+
+/** The last thing the program said, from the container's log. */
+export function readMoveLog(log) {
+  const lines = log.split('\n').reverse()
+  for (const line of lines) {
+    if (!line.startsWith('{')) continue
+    try {
+      return JSON.parse(line)
+    } catch {
+      // cut off, or not from the program
+    }
+  }
+  return null
+}

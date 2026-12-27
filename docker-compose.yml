@@ -168,6 +168,9 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
+      # While a service is started again its name is gone for a moment. Without this the gateway
+      # goes on answering 503 for 30 seconds after the service is back.
+      KONG_DNS_NOT_FOUND_TTL: '1'
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # on the internal network only: this port is not published.
@@ -750,11 +753,12 @@ services:
           nocopy: true
     # Settings saved in Studio (upload size, S3 access key) are in storage.env of the
     # service-config volume. They are read here, after the values below, on every start.
-    # Without the file the service runs with the values below.
+    # Without the file the service runs with the values below. storage-place.env says where the
+    # files are: in the volume above (no file), or in an S3 bucket (storage-move.mjs).
     entrypoint:
       - sh
       - -c
-      - 'if [ -r /etc/socket-config/storage.env ]; then set -a; . /etc/socket-config/storage.env; set +a; fi; exec docker-entrypoint.sh "$$@"'
+      - 'for f in /etc/socket-config/storage.env /etc/socket-config/storage-place.env; do if [ -r $$f ]; then set -a; . $$f; set +a; fi; done; exec docker-entrypoint.sh "$$@"'
       - socket-start
     command: ["node", "dist/start/server.js"]
     healthcheck:
