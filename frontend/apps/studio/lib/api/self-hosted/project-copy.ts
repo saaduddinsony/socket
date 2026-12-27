@@ -10,7 +10,7 @@
 import crypto from 'node:crypto'
 
 import { copyAuthConfig } from './auth-config'
-import { copyBackupInto, createBackup, deleteBackup, getBackupStatus } from './backups'
+import { copyBackupInto, createBackup, deleteBackup, getBackupStatus, whenFree } from './backups'
 import { foreignSchemas } from './branching/branches'
 import { copyFunctions } from './functions/store'
 import {
@@ -29,6 +29,7 @@ import { getProjectSetting, setProjectSetting } from './project-settings'
 import { hasOwnStack, runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { executeQuery, type QueryOptions } from './query'
 import { databaseMark } from './server-keys'
+import { getStorageLocation } from './storage-place'
 
 export type CopyStep = 'project' | 'backup' | 'data' | 'settings'
 
@@ -111,7 +112,8 @@ function ensureCopiesTable(): Promise<void> {
         );
         CREATE INDEX IF NOT EXISTS project_copies_source
           ON _socket_metadata.project_copies (source_ref, started_at DESC);
-        REVOKE ALL ON _socket_metadata.project_copies FROM anon, authenticated;
+        REVOKE ALL ON _socket_metadata.project_copies
+          FROM postgres, service_role, anon, authenticated;
       `,
     })
   })().catch((error) => {
@@ -154,6 +156,15 @@ export async function copyProblem(project: SocketProject): Promise<string | null
     return project.status === 'INACTIVE' || project.status === 'PAUSING'
       ? 'This project is paused. Resume it, then copy it.'
       : 'This project is not running yet. Copy it once it is.'
+  }
+  if (project.ref === 'default') {
+    const files = await runWithDefaultStack(getStorageLocation)
+    if (files.available && files.job.state === 'running') {
+      return 'The files of this project are being moved. Copy the project when that has finished.'
+    }
+    if (files.available && files.s3) {
+      return 'The files of this project are in an S3 bucket, and a copy could not bring them along. Move them back to this server under Storage, Settings, then copy the project.'
+    }
   }
   const backups = await runWithProjectStack(await getProjectStack(project.ref), getBackupStatus)
   if (!backups.enabled) {
@@ -232,8 +243,11 @@ async function runCopy(id: string, source: SocketProject, target: SocketProject)
 
     await update(id, { step: 'backup' })
     // Only a step of the copy: it does not go to the off-server storage, and is removed below
-    backup = (await runWithProjectStack(from, () => createBackup('manual', { offsite: false })))
-      .name
+    backup = (
+      await runWithProjectStack(from, () =>
+        whenFree(() => createBackup('manual', { offsite: false }))
+      )
+    ).name
 
     // Before the data, which ends with a restart of the Auth service
     copyAuthConfig(from, to)
@@ -264,7 +278,7 @@ async function runCopy(id: string, source: SocketProject, target: SocketProject)
     if (backup) {
       const name = backup
       await getProjectStack(source.ref)
-        .then((stack) => runWithProjectStack(stack, () => deleteBackup(name)))
+        .then((stack) => runWithProjectStack(stack, () => whenFree(() => deleteBackup(name))))
         .catch((error) => console.error('Could not remove the backup a copy was made of:', error))
     }
   }
