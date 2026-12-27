@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import http from 'node:http'
 
 import { listContainerHealth } from './container-health.mjs'
-import { demux, docker, DockerError, dockerRaw, ensureImage, execIn, inspectContainer } from './docker.mjs'
+import { demux, docker, DockerError, dockerRaw, ensureImage, execIn, inspectContainer, inspectWithOwnEnv } from './docker.mjs'
 import { applyDomains, describeServer } from './domains.mjs'
 import { mergeKongConfig } from './kong.mjs'
 import {
@@ -108,7 +108,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function baseStack() {
   const base = {}
   for (const role of PROJECT_ROLES) {
-    base[role] = await inspectContainer(`${PREFIX}${role}`)
+    // Projects run a Postgres version of their own, so the database's settings come without
+    // those of its image
+    const inspect = role === 'db' ? inspectWithOwnEnv : inspectContainer
+    base[role] = await inspect(`${PREFIX}${role}`)
     if (!base[role])
       throw new HttpError(503, `The default ${role} container (${PREFIX}${role}) was not found`)
   }
@@ -240,7 +243,7 @@ async function ensureMovedDatabase() {
   if (await runningMove('default')) return
   const note = await readMoved()
   if (!note) return
-  const door = await inspectContainer(`${PREFIX}db`)
+  const door = await inspectWithOwnEnv(`${PREFIX}db`)
   const network = stackNetwork(door)
   if (!network) return
   const existing = await inspectContainer(note.host)

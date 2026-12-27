@@ -126,6 +126,16 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 RUN pnpm --filter studio exec next build
 
+# WAL-G saves every change of a database, for going back to a minute. Postgres 15's image has
+# it and that of 17 does not, so Socket carries a copy, with the few libraries it needs, and
+# puts it beside a database on 17 when that is switched on (provisioner/backup/job.mjs).
+FROM supabase/postgres:15.8.1.085 AS wal-g
+RUN set -eu; mkdir -p /out/lib; cp -L /usr/local/bin/wal-g /out/wal-g; \
+  ldd /usr/local/bin/wal-g | grep -oE '/[^ ]+' | sort -u | while read -r file; do \
+    cp -Lf "$file" /out/lib/; done; \
+  ln -s "$(basename "$(ls /out/lib/ld-linux*)")" /out/lib/loader; \
+  /out/lib/loader --library-path /out/lib /out/wal-g --version
+
 # Copy only compiled code and dependencies. Not from `base`, which holds compilers
 # that the running container has no use for. Debian trixie has the PostgreSQL 17
 # client tools, which export, import and backups need; they work with older servers.
@@ -155,6 +165,8 @@ COPY --from=builder /app/apps/studio/functions-runtime ./apps/studio/functions-r
 # Docker Compose as one program, for the updater (provisioner/update.mjs). It restarts the
 # services with the same tool that started them. Studio itself never runs it.
 COPY --from=docker/compose-bin:v5.8.1 /docker-compose /usr/local/bin/docker-compose
+
+COPY --from=wal-g /out ./wal-g
 
 # SQL Editor saved queries persist to the filesystem (SNIPPETS_MANAGEMENT_FOLDER).
 # Pre-create the dir so the chown below makes it writable by the runtime user; a

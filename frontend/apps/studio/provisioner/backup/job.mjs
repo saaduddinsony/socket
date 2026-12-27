@@ -56,6 +56,7 @@ import {
   assertRef,
   backupDirOf,
   backupParts,
+  eachPermission,
   expiredBackups,
   filterToc,
   fullCopyIsDue,
@@ -280,12 +281,50 @@ async function beforeDump(options) {
   )
 }
 
-/** SQL that follows a restore, in the same transaction. */
-const afterRestore = async (hasGraphql) =>
-  (await scriptText('./after-restore.sql')) +
-  (hasGraphql
-    ? 'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
-    : '')
+/** Some entries of a backup, as text. */
+async function entriesAsSql(dumpPath, toc) {
+  const file = `/tmp/socket-entries-${crypto.randomBytes(4).toString('hex')}.toc`
+  await writeFile(file, toc)
+  try {
+    const reader = pgTool('pg_restore', [`--use-list=${file}`, '--file=-', dumpPath])
+    reader.child.stdin.end()
+    let text = ''
+    reader.child.stdout.on('data', (chunk) => (text += chunk))
+    await reader.done
+    return text
+      .split('\n')
+      .filter((line) => !UNKNOWN_TO_OLDER_SERVERS.test(line))
+      .join('\n')
+  } finally {
+    await rm(file, { force: true })
+  }
+}
+
+/** SQL that follows a restore, in the same transaction. `parts` is what filterToc() made of it. */
+async function afterRestore(parts, dumpPath) {
+  const lines = []
+  if (parts.ofExtension) {
+    lines.push(eachPermission(await entriesAsSql(dumpPath, parts.ofExtension)))
+  }
+  lines.push(await scriptText('./after-restore.sql'))
+  if (parts.hasGraphql) {
+    lines.push(
+      'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
+    )
+  }
+  // Backups from before Socket kept queues name them and do not hold their messages
+  for (const queue of parts.emptyQueues) {
+    lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)
+  }
+  for (const { owner, toc } of parts.eventTriggers) {
+    lines.push(
+      `set role ${ident(owner)};`,
+      await entriesAsSql(dumpPath, toc),
+      'reset role;'
+    )
+  }
+  return lines.join('\n')
+}
 
 async function ownAs(reference, ...files) {
   const { uid, gid } = await stat(reference)
@@ -1305,7 +1344,8 @@ async function runRestore({
     await list.done.catch(() => {
       throw new Error('This backup cannot be read. Nothing was changed.')
     })
-    const { toc, late, hasGraphql, entries, major, extensions, emptyQueues } = filterToc(rawToc)
+    const parsed = filterToc(rawToc)
+    const { toc, late, entries, major, extensions } = parsed
     const here = await serverMajor()
     if (major && major > here) {
       throw new Error(
@@ -1378,15 +1418,7 @@ async function runRestore({
       tocPath,
       database: restoring,
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
-      tail:
-        (await afterRestore(hasGraphql)) +
-        // Backups from before Socket 0.20 name the queues and do not hold their messages
-        emptyQueues
-          .map(
-            (queue) =>
-              `\nset role postgres; select pgmq.create(${literal(queue)}); reset role;`
-          )
-          .join(''),
+      tail: await afterRestore(parsed, dumpPath),
     })
     // A project of its own does not carry the server's list of projects
     if (ref !== 'default' && fromRef === 'default') {

@@ -33,6 +33,9 @@ Supabase
 Socket also runs PostgreSQL, PostgREST, Kong, Redis and imgproxy as unmodified
 container images. Each belongs to its own authors and carries its own licence.
 
+Socket's own image also carries unmodified copies of WAL-G (Apache License 2.0) and
+of the libraries it needs: GNU C Library (LGPL 2.1), Brotli (MIT) and libsodium (ISC).
+
 Socket is an independent project. It is not affiliated with, sponsored by or
 endorsed by Supabase, Inc. or Powabase AI. "Supabase" and "Powabase" are names
 of their owners and are used here only to say where the code comes from.

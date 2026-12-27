@@ -25,7 +25,15 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 
-import { docker, dockerRaw, ensureImage, execIn, inspectContainer } from '../docker.mjs'
+import {
+  demux,
+  docker,
+  dockerRaw,
+  ensureImage,
+  execIn,
+  inspectContainer,
+  inspectWithOwnEnv,
+} from '../docker.mjs'
 import { writeTar } from '../domains-lib.mjs'
 import {
   assertMajor,
@@ -333,10 +341,11 @@ export function createMoves(tools) {
       if (name && info && !info.State.Running && !info.State.Restarting) {
         const { body } = await dockerRaw(
           'GET',
-          `/containers/${name}/logs?stdout=false&stderr=true&tail=15`
+          `/containers/${name}/logs?stdout=true&stderr=true&tail=15`
         )
-        const lines = body.toString('utf8').split('\n').filter((line) => /FATAL|ERROR/.test(line))
-        throw new Error(`The database did not start: ${lines.at(-1) ?? error.message}`)
+        const lines = demux(body).trim().split('\n')
+        const reason = lines.filter((line) => /FATAL|ERROR|error:/.test(line)).at(-1)
+        throw new Error(`The database did not start: ${reason ?? lines.at(-1)}`)
       }
       if (Date.now() > deadline) throw new Error(`The database did not answer: ${error.message}`)
       await sleep(1000)
@@ -364,8 +373,8 @@ export function createMoves(tools) {
 
   async function look(ref) {
     const names = moveNames(ref, target, prefix)
-    const moved = ref === 'default' ? await inspectContainer(names.database) : null
-    const info = moved ?? (await inspectContainer(names.address))
+    const moved = ref === 'default' ? await inspectWithOwnEnv(names.database) : null
+    const info = moved ?? (await inspectWithOwnEnv(names.address))
     if (!info) throw new Error('The database container was not found')
     return { names, info, major: majorOf(info.Config.Image), volumes: databaseVolumes(info) }
   }
@@ -381,7 +390,7 @@ export function createMoves(tools) {
     const filters = encodeURIComponent(JSON.stringify({ label: [`socket.project=${ref}`] }))
     const { data } = await docker('GET', `/containers/json?filters=${filters}`)
     const own = (data ?? [])
-      .filter((item) => !item.Labels['socket.backup-job'] && item.Labels['socket.role'] !== 'db')
+      .filter((item) => !item.Labels['socket.backup-job'] && !/^db(-|$)/.test(item.Labels['socket.role']))
       .map((item) => item.Names[0].replace(/^\//, ''))
     const running = []
     for (const name of [...new Set([...fixed, ...own])]) {
@@ -392,7 +401,10 @@ export function createMoves(tools) {
 
   async function startServices(names) {
     for (const name of names) await start(name)
-    for (const name of names) await waitReady(name, 240)
+    for (const name of names) {
+      // One that was removed meanwhile is not waited for
+      if (await inspectContainer(name)) await waitReady(name, 240)
+    }
   }
 
   /** The databases that move: all but the templates and what restores keep for their undo. */
@@ -621,7 +633,7 @@ export function createMoves(tools) {
       database,
       server,
       onEntry,
-      tail: await afterRestore(parts.hasGraphql),
+      tail: await afterRestore(parts, dumpPath),
     })
     await rm(tocPath, { force: true })
     return parts
@@ -1144,7 +1156,8 @@ export function createMoves(tools) {
         await markMoved(null)
         await start(names.address)
       } else if (majorOf((await inspectContainer(names.address))?.Config?.Image) !== record.from.major) {
-        const newer = (await inspectContainer(names.before)) ?? (await inspectContainer(names.address))
+        const newer =
+          (await inspectWithOwnEnv(names.before)) ?? (await inspectWithOwnEnv(names.address))
         const body = databaseBody({
           like: newer,
           major: record.from.major,

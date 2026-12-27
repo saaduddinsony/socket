@@ -61,6 +61,21 @@ export async function docker(method, path, body, { allow = [] } = {}) {
   return { status, data: parsed }
 }
 
+/**
+ * `docker inspect` of a container, with only the settings it was started with: those that
+ * come from its image, such as the language, may not fit an image of another version.
+ */
+export async function inspectWithOwnEnv(name) {
+  const info = await inspectContainer(name)
+  if (!info) return null
+  const { data } = await docker('GET', `/images/${encodeURIComponent(info.Image)}/json`, undefined, {
+    allow: [404],
+  })
+  const given = new Set(data?.Config?.Env ?? [])
+  const Env = (info.Config.Env ?? []).filter((line) => !given.has(line))
+  return { ...info, Config: { ...info.Config, Env } }
+}
+
 export async function inspectContainer(name) {
   const { status, data } = await docker(
     'GET',

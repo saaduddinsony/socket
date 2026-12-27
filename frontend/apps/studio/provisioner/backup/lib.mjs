@@ -126,11 +126,33 @@ export function filterToc(toc) {
     [...toc.matchAll(/ TABLE pgmq ([qa]_[a-z0-9_]+) /g)].map(([, name]) => name)
   )
   const emptyQueues = new Set()
+  // Permissions on functions that the backup does not define: they belong to an extension, and
+  // another version of it may have them with other arguments. They are restored one by one.
+  const defined = new Set(
+    [...toc.matchAll(/^\d+; \d+ \d+ (?:FUNCTION|PROCEDURE|AGGREGATE) (\S+) ([^(]+)\(/gm)].map(
+      ([, schema, name]) => `${schema} ${name}`
+    )
+  )
+  const ofExtension = []
+  // Event triggers a person made. The database lets only the role that owns one make it, so
+  // these are restored as that role, after everything else, which they would react to.
+  const eventTriggers = new Map()
   const lines = toc.split('\n').filter((line) => {
     if (skip.test(line)) return false
     const [, , name] = queue.exec(line) ?? []
     if (!name || queueTables.has(name)) return true
     emptyQueues.add(name.slice(2))
+    return false
+  }).filter((line) => {
+    const [, trigger, owner] =
+      /^\d+; \d+ \d+ (?:COMMENT - )?EVENT TRIGGER (.+) (\S+) *$/.exec(line) ?? []
+    if (trigger && owner !== 'supabase_admin') {
+      eventTriggers.set(owner, [...(eventTriggers.get(owner) ?? []), line])
+      return false
+    }
+    const [, schema, name] = / ACL (\S+) (?:FUNCTION|PROCEDURE|AGGREGATE) ([^(]+)\(/.exec(line) ?? []
+    if (!name || schema === 'cron' || defined.has(`${schema} ${name}`)) return true
+    ofExtension.push(line)
     return false
   })
   const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
@@ -144,8 +166,24 @@ export function filterToc(toc) {
     major: Number(/^;\s+Dumped from database version: (\d+)/m.exec(toc)?.[1]) || null,
     extensions: [...toc.matchAll(/ EXTENSION - (\S+) *$/gm)].map(([, name]) => name),
     emptyQueues: [...emptyQueues],
+    eventTriggers: [...eventTriggers].map(([owner, items]) => ({
+      owner,
+      toc: items.join('\n') + '\n',
+    })),
+    ofExtension: ofExtension.length ? ofExtension.join('\n') + '\n' : null,
   }
 }
+
+/**
+ * Permissions as pg_restore writes them, each on its own: one on a function that is not there
+ * is left out, and the others are kept. Only for text that holds nothing but permissions.
+ */
+export const eachPermission = (text) =>
+  String(text).replace(
+    /^(GRANT|REVOKE) .* ON (FUNCTION|PROCEDURE) .*;$/gm,
+    (statement) =>
+      `do $socket$ begin ${statement} exception when undefined_function or undefined_object then null; end $socket$;`
+  )
 
 /** Schemas a project cannot run without. */
 const NEEDED_SCHEMAS =
