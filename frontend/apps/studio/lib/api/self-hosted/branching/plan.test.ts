@@ -219,3 +219,34 @@ describe('isSafeTypeChange', () => {
     expect(isSafeTypeChange('text', 'integer')).toBe(false)
   })
 })
+
+describe('dropping tables that refer to each other', () => {
+  it('drops the foreign key first, so the table drops cannot fail on each other', () => {
+    const linked: SnapshotObject[] = [
+      table('parent'),
+      column('parent', 'id', 'bigint'),
+      table('child'),
+      column('child', 'id', 'bigint'),
+      column('child', 'parent_id', 'bigint'),
+      {
+        kind: 'constraint',
+        schema: 'public',
+        table: 'child',
+        name: 'child_parent_fk',
+        def: { type: 'f', def: 'FOREIGN KEY (parent_id) REFERENCES public.parent(id)' },
+      } as SnapshotObject,
+    ]
+    const full = snapshot(...linked)
+    const empty = snapshot()
+    // the branch (source) removed both tables and the link between them
+    const result = plan(full, empty, full)
+    const dropFk = result.sql.indexOf('DROP CONSTRAINT "child_parent_fk"')
+    const dropParent = result.sql.indexOf('DROP TABLE "public"."parent"')
+    const dropChild = result.sql.indexOf('DROP TABLE "public"."child"')
+    expect(dropFk).toBeGreaterThan(-1)
+    expect(dropParent).toBeGreaterThan(-1)
+    expect(dropChild).toBeGreaterThan(-1)
+    expect(dropFk).toBeLessThan(dropParent)
+    expect(dropFk).toBeLessThan(dropChild)
+  })
+})
