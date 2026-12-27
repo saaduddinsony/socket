@@ -16,7 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Button } from 'ui'
+import { Badge, Button, cn } from 'ui'
 
 export interface ServerResourcesData {
   host: {
@@ -29,6 +29,12 @@ export interface ServerResourcesData {
     nodeVersion: string
     serverTime: string
     deploymentType: string
+    /** The operator's own name for where the server is. Socket does not guess one. */
+    region?: string
+    coordinates?: [number, number] | null
+    locationConfigured?: boolean
+    locationSource?: 'dashboard' | 'environment' | 'detected' | 'approximate' | 'none'
+    locationDetectedVia?: string
   }
   cpu: {
     cores: number
@@ -436,9 +442,30 @@ export function ServerResourcesDashboard() {
               </div>
 
               <div className="space-y-1">
-                <span className="text-foreground-lighter">Deployment</span>
-                <p className="font-medium text-foreground m-0">
-                  {data.host.deploymentType}
+                <span className="text-foreground-lighter">Location</span>
+                {/* The same place the globe on the project home shows, so the two pages agree */}
+                <p
+                  className={cn(
+                    'font-medium m-0 truncate',
+                    data.host.locationConfigured ? 'text-foreground' : 'text-foreground-lighter'
+                  )}
+                  title={
+                    data.host.locationSource === 'detected'
+                      ? `Reported by the hosting company${data.host.locationDetectedVia ? ` (${data.host.locationDetectedVia})` : ''}. Change it on the globe on the project home.`
+                      : data.host.locationSource === 'approximate'
+                        ? 'Worked out from the address of this server, so only the country is certain. Set the city on the globe on the project home.'
+                        : data.host.locationConfigured
+                          ? data.host.region
+                          : 'Set it on the globe on the project home'
+                  }
+                >
+                  {data.host.locationConfigured ? data.host.region : 'Not set'}
+                  {data.host.locationSource === 'detected' && (
+                    <span className="ml-1.5 font-normal text-foreground-lighter">detected</span>
+                  )}
+                  {data.host.locationSource === 'approximate' && (
+                    <span className="ml-1.5 font-normal text-foreground-lighter">approximate</span>
+                  )}
                 </p>
               </div>
             </div>

@@ -18,7 +18,7 @@ const HOSTED_ONLY_PAGES: RegExp[] = [
   /^\/support\/(new|link)$/,
   /^\/integrations\/vercel(\/|$)/,
   /^\/partners(\/|$)/,
-  /^\/org\/[^/]+\/(billing|usage|credits)(\/|$)/,
+  /^\/org\/[^/]+\/(billing|usage|credits|private-apps)(\/|$)/,
 ];
 
 export function isHostedOnlyPage(pathname: string): boolean {

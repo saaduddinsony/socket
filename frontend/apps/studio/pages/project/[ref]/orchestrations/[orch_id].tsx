@@ -77,7 +77,7 @@ const OrchestrationDetailPage: NextPageWithLayout = () => {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </Link>
-          <h1 className="text-2xl font-semibold text-foreground">{orchestration.name}</h1>
+          <h1 className="heading-title">{orchestration.name}</h1>
           <span className="text-xs px-2 py-0.5 bg-surface-200 rounded-full text-foreground-lighter capitalize">
             {orchestration.strategy}
           </span>

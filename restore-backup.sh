@@ -56,8 +56,22 @@ set -- ${positional[@]+"${positional[@]}"}
 what=Socket
 services_pattern='^default-(project-api|project-worker|kong|studio|auth|rest|storage|meta|realtime)$'
 if [ -n "$project" ]; then
-  # A project ID is lowercase letters and digits. Nothing else may reach a container name.
-  [[ $project =~ ^[a-z][a-z0-9]{3,39}$ ]] || fail "Not a project ID: $project"
+  # A project ID is lowercase letters, digits and hyphens. Nothing else may reach a query.
+  [[ $project =~ ^[a-z][a-z0-9-]{2,39}$ ]] || fail "Not a project ID: $project"
+  # The ID shown in Studio can be changed there. Containers and backups are named with the
+  # project's internal ID, which never changes, so look that one up. Older IDs work too.
+  if ! docker inspect "socket-$project-db" >/dev/null 2>&1; then
+    internal=$(db_psql "$(docker exec "$DB" printenv POSTGRES_DB 2>/dev/null || echo postgres)" -c "select ref from _socket_metadata.projects
+      where slug = '$project' or '$project' = any(previous_slugs) order by (slug = '$project') desc limit 1" \
+      2>/dev/null </dev/null || true)
+    if [ -n "$internal" ] && [ "$internal" != "$project" ]; then
+      echo "Project $project is named $internal on this server."
+      project=$internal
+    fi
+  fi
+  # Only lowercase letters and digits may reach a container name.
+  [[ $project =~ ^[a-z][a-z0-9]{3,39}$ ]] ||
+    fail "No project with a stack of its own has the ID $project on this server."
   DB=socket-$project-db
   BACKUP_DIR=/app/backups/projects/$project
   what="Project $project"

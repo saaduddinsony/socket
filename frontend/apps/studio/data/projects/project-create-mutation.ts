@@ -3,7 +3,11 @@ import { hasConsented } from 'common'
 import { useRef } from 'react'
 import { toast } from 'sonner'
 
-import { type CreateIntentKey, createIntentFingerprint, resolveCreateIntentKey } from './create-intent-key'
+import {
+  type CreateIntentKey,
+  createIntentFingerprint,
+  resolveCreateIntentKey,
+} from './create-intent-key'
 import { DesiredInstanceSize, PostgresEngine, ReleaseChannel } from './new-project.constants'
 import { useInvalidateProjectsInfiniteQuery } from './org-projects-infinite-query'
 import type { components } from '@/data/api'
@@ -28,6 +32,8 @@ type CreateProjectBodyWithKeys = CreateProjectBody & {
     openrouter?: string | null
   }
   compute_size_id?: string
+  /** Self-hosted: the project ID to give the project */
+  ref?: string
 }
 
 export type ProjectCreateVariables = {
@@ -56,6 +62,8 @@ export type ProjectCreateVariables = {
   // B2 compute-tier (one of the platform.compute_sizes ids: nano/micro/small/
   // medium/large). The CP create route defaults to 'nano' when omitted.
   computeSizeId?: string
+  /** Self-hosted: the project ID. Left out, the server makes one from the name. */
+  projectId?: string
 }
 
 /**
@@ -82,6 +90,7 @@ export function buildCreateProjectBody({
   highAvailability,
   aiProviderKeys = {},
   computeSizeId,
+  projectId,
 }: ProjectCreateVariables): CreateProjectBodyWithKeys {
   return {
     cloud_provider: cloudProvider as CloudProvider,
@@ -108,6 +117,7 @@ export function buildCreateProjectBody({
       openrouter: aiProviderKeys.openrouter || null,
     },
     ...(computeSizeId !== undefined && { compute_size_id: computeSizeId }),
+    ...(projectId ? { ref: projectId } : {}),
   }
 }
 

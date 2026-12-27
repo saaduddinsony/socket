@@ -67,7 +67,7 @@ const SQLQuickstarts = () => {
         <div className="mb-6">
           <h2 className="mb-1">Quickstarts</h2>
           <p className="text-foreground-light text-sm">
-            Click on any script to fill the query box, modify the script, then click
+            Click on any script to fill the query box, modify the script, then click{" "}
             <span className="text-code">Run</span>.
           </p>
         </div>

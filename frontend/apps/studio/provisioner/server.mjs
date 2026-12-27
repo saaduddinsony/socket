@@ -8,6 +8,7 @@ import http from 'node:http'
 
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
+import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertPoolerRef,
   buildPoolerContainer,
@@ -43,10 +44,6 @@ const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
 const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
 const UPDATER = `${PREFIX}updater`
 const COMPOSE_BIN = process.env.SOCKET_COMPOSE_BIN || '/usr/local/bin/docker-compose'
-
-export function provisionerToken(jwtSecret) {
-  return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
-}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -601,9 +598,18 @@ async function route(request) {
   throw new HttpError(404, 'Not found')
 }
 
-export function startProvisioner({ jwtSecret = process.env.JWT_SECRET, port = PORT } = {}) {
-  if (!jwtSecret) throw new Error('JWT_SECRET is not set')
-  const token = provisionerToken(jwtSecret)
+export function startProvisioner({
+  jwtSecret = process.env.JWT_SECRET,
+  tokenFile = process.env.SOCKET_PROVISIONER_TOKEN_FILE,
+  port = PORT,
+} = {}) {
+  if (!jwtSecret && !tokenFile) throw new Error('JWT_SECRET is not set')
+  if (!tokenFile) {
+    console.warn(
+      'SOCKET_PROVISIONER_TOKEN_FILE is not set: update docker-compose.yml to the current release, which gives this service a secret of its own.'
+    )
+  }
+  const token = tokenFile ? ownSecret(tokenFile) : provisionerToken(jwtSecret)
   const server = http.createServer(async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { 'Content-Type': 'application/json' })

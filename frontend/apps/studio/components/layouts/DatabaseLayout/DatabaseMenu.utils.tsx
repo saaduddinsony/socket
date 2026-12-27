@@ -71,7 +71,7 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
           url: getDatabaseURL('backups/scheduled'),
         },
         {
-          name: 'Import & Export / Migrations',
+          name: 'Import & Export',
           key: 'import-export',
           url: getDatabaseURL('import-export'),
           label: 'NEW',
