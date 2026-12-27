@@ -1369,7 +1369,10 @@ function storageMoveOf(ref) {
 
 const movingFiles = (ref) => storageMoves.get(ref)?.job.state === 'running'
 
-function refuseWhileFilesMove(ref) {
+/** The short look at the files after a restore. Whoever comes right behind it waits for it. */
+async function refuseWhileFilesMove(ref) {
+  const { job } = storageMoveOf(ref)
+  for (let i = 0; i < 60 && job.kind === 'settle' && movingFiles(ref); i += 1) await sleep(500)
   if (movingFiles(ref)) {
     throw new HttpError(409, 'Stored files are being moved. Try again when that is done.')
   }
@@ -1489,8 +1492,8 @@ async function settleAfterRestore(ref) {
   try {
     let job = await inspectContainer(name)
     if (!isRestore(job) || !job.State.Running) return
-    // A project that never had settings of its own keeps its files on this server
-    if (ref !== 'default' && !hasSettings(await inspectContainer(move.storage))) return
+    // Without a place of its own a project keeps its files on this server, where they are now
+    if (ref !== 'default' && !(await readStorageSettings(ref))['storage-place']) return
     while (isRestore(job) && job.State.Running) {
       await sleep(3000)
       job = await inspectContainer(name)
@@ -1619,7 +1622,7 @@ async function saveStorageSettings(ref, input) {
   } catch (error) {
     throw new HttpError(400, error.message)
   }
-  refuseWhileFilesMove(ref)
+  await refuseWhileFilesMove(ref)
   let info = await runningStorage(ref)
   const { storage, storageConfig } = projectNames(ref)
   const job = { state: 'running', step: 'Saving the settings of Storage' }
@@ -1677,12 +1680,7 @@ async function startBackupJob(input) {
   if (job.usesDocker) {
     const updater = await inspectContainer(UPDATER)
     if (updater?.State?.Running) throw new HttpError(409, 'An update is running. Try again when it is done.')
-    // The short look at the files after a restore: an undo right behind it waits for it
-    const files = storageMoveOf(job.ref)
-    for (let i = 0; i < 40 && files.job.kind === 'settle' && files.job.state === 'running'; i += 1) {
-      await sleep(500)
-    }
-    refuseWhileFilesMove(job.ref)
+    await refuseWhileFilesMove(job.ref)
   }
 
   const roleNames = (ref) =>
@@ -1915,7 +1913,7 @@ async function route(request) {
     } catch (error) {
       throw new HttpError(400, error.message)
     }
-    if (service === 'storage') refuseWhileFilesMove('default')
+    if (service === 'storage') await refuseWhileFilesMove('default')
     const container = `${PREFIX}${service}`
     await refuseDuringMove('default')
     if (!(await inspectContainer(container)))
@@ -2031,7 +2029,7 @@ async function route(request) {
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
   await refuseDuringMove(ref)
   // Moving files needs the project as it is, from the first copy to the switch
-  if (method !== 'GET' && !(parts[2] === 'storage-files' && method === 'DELETE')) refuseWhileFilesMove(ref)
+  if (method !== 'GET' && !(parts[2] === 'storage-files' && method === 'DELETE')) await refuseWhileFilesMove(ref)
   if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
     const body = await readBody(request)
     if (
