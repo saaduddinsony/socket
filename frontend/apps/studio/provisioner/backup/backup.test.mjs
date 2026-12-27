@@ -30,6 +30,7 @@ import {
   parseBackupName,
   parseFullCopies,
   pickFullCopy,
+  queuesSql,
   quietLibraries,
   rolesSql,
   setClause,
@@ -403,6 +404,26 @@ describe('reading a backup for a restore', () => {
     expect(result.entries).toBe(5)
   })
 
+  it('restores message queues, and makes those anew that an older backup only names', () => {
+    const result = filterToc(
+      [
+        toc,
+        '30; 3079 2 EXTENSION - pgmq ',
+        '31; 1259 11 TABLE pgmq q_emails postgres',
+        '32; 0 0 ACL pgmq TABLE q_emails postgres',
+        '33; 0 0 ACL pgmq TABLE q_old_queue postgres',
+        '34; 0 0 ACL pgmq TABLE a_old_queue postgres',
+        '35; 0 0 SEQUENCE SET pgmq q_old_queue_msg_id_seq postgres',
+      ].join('\n')
+    )
+    expect(result.toc).toContain('ACL pgmq TABLE q_emails')
+    expect(result.toc).not.toContain('old_queue')
+    expect(result.lostQueues).toEqual(['old_queue'])
+    expect(queuesSql('-- script', result.lostQueues)).toBe(
+      "-- script\nset role postgres; select pgmq.create('old_queue'); reset role;"
+    )
+    expect(filterToc(toc).lostQueues).toEqual([])
+  })
 
   it('lets the owner of a project keep event triggers and publications', () => {
     const sql = withOwners(

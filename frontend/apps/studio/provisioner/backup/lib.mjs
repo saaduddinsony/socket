@@ -167,6 +167,36 @@ end $socket$;`
 }
 
 /**
+ * Backups made before Socket kept message queues name them and hold neither their tables nor
+ * their messages. Those lines could not be restored, so they are left out, and the queues are
+ * made again, empty.
+ */
+export function withoutLostQueues(toc) {
+  const queue = / (ACL|SEQUENCE SET) pgmq (?:TABLE |SEQUENCE )?([qa]_[a-z0-9_]+?)(_msg_id_seq)? /
+  const kept = new Set([...toc.matchAll(/ TABLE pgmq ([qa]_[a-z0-9_]+) /g)].map(([, name]) => name))
+  const lost = new Set()
+  const lines = toc.split('\n').filter((line) => {
+    const [, , name] = queue.exec(line) ?? []
+    if (!name || kept.has(name)) return true
+    lost.add(name.slice(2))
+    return false
+  })
+  return { toc: lines.join('\n'), lostQueues: [...lost] }
+}
+
+/**
+ * What a filled database needs for its message queues, before any event trigger of a person is
+ * there. `script` is the text of after-restore.sql.
+ */
+export const queuesSql = (script, lostQueues) =>
+  [
+    script,
+    ...lostQueues.map(
+      (queue) => `set role postgres; select pgmq.create(${literal(queue)}); reset role;`
+    ),
+  ].join('\n')
+
+/**
  * The lines of `pg_restore --list`, split for a restore into a fresh database.
  *
  * Left out: graphql_public.graphql(), which pg_graphql makes itself through an event trigger
@@ -182,7 +212,8 @@ export function filterToc(toc) {
     / (ACL|FUNCTION) graphql_public FUNCTION graphql\(| (ACL|FUNCTION) graphql_public graphql\(| SCHEMA - public /
   const cron =
     / EXTENSION - pg_cron | COMMENT - EXTENSION pg_cron | (ACL|COMMENT) - SCHEMA cron | (DEFAULT ACL|ACL|COMMENT|POLICY|ROW SECURITY|TABLE DATA|SEQUENCE SET) cron /
-  const lines = toc.split('\n').filter((line) => !skip.test(line))
+  const { toc: found, lostQueues } = withoutLostQueues(toc)
+  const lines = found.split('\n').filter((line) => !skip.test(line))
   const hasCron = lines.some((line) => / EXTENSION - pg_cron /.test(line))
   const isLate = (line) => hasCron && !line.startsWith(';') && cron.test(line)
   const isOwned = (line) => !line.startsWith(';') && NEEDS_SUPERUSER_OWNER.test(line)
@@ -191,6 +222,7 @@ export function filterToc(toc) {
     owned: lines.some(isOwned) ? lines.filter(isOwned).join('\n') + '\n' : null,
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
+    lostQueues,
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
   }
 }

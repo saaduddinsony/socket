@@ -70,6 +70,7 @@ import {
   parseBackupName,
   parseFullCopies,
   pickFullCopy,
+  queuesSql,
   quietLibraries,
   rolesSql,
   setClause,
@@ -269,17 +270,24 @@ const ACCESS_TABLES = [
 ]
 
 /** Runs a script on one connection. */
-async function sqlScript(script, { database } = {}) {
+async function sqlScript(script, { database, server } = {}) {
   const tool = pgTool(
     'psql',
     ['-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-o', '/dev/null', '-f', '-'],
-    {
-      database,
-    }
+    { database, server }
   )
   tool.child.stdout.resume()
   tool.child.stdin.end(script)
   await tool.done
+}
+
+const scriptText = (name) => readFile(new URL(name, import.meta.url), 'utf8')
+
+/** Makes sure that a dump holds the message queues too. A failure costs the queues, not the backup. */
+async function beforeDump(options) {
+  await sqlScript(await scriptText('./before-dump.sql'), options).catch((error) =>
+    console.error('Message queues are not in this backup:', error.message)
+  )
 }
 
 async function ownAs(reference, ...files) {
@@ -737,6 +745,7 @@ async function runBackup({ ref, kind }) {
       bytes: 0,
       percent: 0,
     })
+    await beforeDump()
     let dumped = 0
     let dumpedSize = 0
     let current = null
@@ -1234,6 +1243,7 @@ async function restoreEntries({
   ownedPath = null,
   database,
   onEntry = () => {},
+  first = '',
   tail = '',
 }) {
   const reader = pgTool(
@@ -1270,7 +1280,7 @@ async function restoreEntries({
     // psql commits when its input ends, so its input ends only after the backup was read whole
     await reader.done
     const owned = ownedPath ? withOwners(await readEntries(dumpPath, ownedPath)) : ''
-    writer.child.stdin.end(`\n${owned}\n${tail}\n`)
+    writer.child.stdin.end(`\n${first}\n${owned}\n${tail}\n`)
   })().catch((error) => {
     writer.child.kill()
     throw error
@@ -1382,7 +1392,7 @@ async function runRestore({
     await list.done.catch(() => {
       throw new Error('This backup cannot be read. Nothing was changed.')
     })
-    const { toc, owned, late, hasGraphql, entries } = filterToc(rawToc)
+    const { toc, owned, late, hasGraphql, lostQueues, entries } = filterToc(rawToc)
     const tocPath = `/tmp/socket-restore-${status.job.id}.toc`
     await writeFile(tocPath, toc)
     const ownedPath = owned ? `${tocPath}.owned` : null
@@ -1443,6 +1453,7 @@ async function runRestore({
       ownedPath,
       database: restoring,
       onEntry: () => status.progress('database', { done: Math.min(++restored, entries) }),
+      first: queuesSql(await scriptText('./after-restore.sql'), lostQueues),
       tail: hasGraphql ? graphqlTail(rawToc) : '',
     })
     // A backup leaves out who owns `public`. Without it the owner of the project could not make
@@ -2156,6 +2167,7 @@ exec docker-entrypoint.sh postgres -c config_file=/etc/postgresql/postgresql.con
 
     const [[databaseSize]] = await sql('select pg_database_size(current_database())', { server })
     const partial = path.join(sourceDir, `${parts.dump}.partial`)
+    await beforeDump({ server })
     const dump = pgTool('pg_dump', ['--format=custom'], { server })
     dump.child.stdin.end()
     let written = 0
