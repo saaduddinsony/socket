@@ -62,7 +62,7 @@ sql -c "create or replace function public.stack_check_hook(event jsonb) returns 
   \$\$ select jsonb_set(event, '{claims,stack_check}', '\"yes\"') \$\$;
   grant execute on function public.stack_check_hook to supabase_auth_admin;
   revoke execute on function public.stack_check_hook from authenticated, anon, public;"
-save '{"MAILER_AUTOCONFIRM":true}' ''
+save '{"MAILER_AUTOCONFIRM":true,"DISABLE_SIGNUP":false}' ''
 save '{"HOOK_CUSTOM_ACCESS_TOKEN_ENABLED":true,"HOOK_CUSTOM_ACCESS_TOKEN_URI":"pg-functions://postgres/public/stack_check_hook"}' /hooks
 wait_until "sign-up never worked without a confirmation" \
   sh -c "curl -sf '$base/auth/v1/settings' -H 'apikey: $anon' | grep -q '\"mailer_autoconfirm\":true'"
@@ -189,7 +189,7 @@ echo "a listed service's token is a signed-in user and never more, others are re
 echo "== Put the settings back"
 hooks='{"HOOK_CUSTOM_ACCESS_TOKEN_ENABLED":false,"HOOK_CUSTOM_ACCESS_TOKEN_URI":""}'
 save "$hooks" /hooks
-save "{$(for key in SITE_URL MAILER_AUTOCONFIRM PASSKEY_ENABLED WEBAUTHN_RP_ID WEBAUTHN_RP_DISPLAY_NAME WEBAUTHN_RP_ORIGINS \
+save "{$(for key in SITE_URL DISABLE_SIGNUP MAILER_AUTOCONFIRM PASSKEY_ENABLED WEBAUTHN_RP_ID WEBAUTHN_RP_DISPLAY_NAME WEBAUTHN_RP_ORIGINS \
   OAUTH_SERVER_ENABLED OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION OAUTH_SERVER_AUTHORIZATION_PATH SAML_ENABLED; do
   printf '"%s":%s,' "$key" "$(value_before "$key")"
 done | sed 's/,$//')}" ''

@@ -60,7 +60,7 @@ export type HealthInputs = {
   restartsBefore?: Record<string, number>
   sample?: MetricSample
   backups?: Pick<BackupStatus, 'enabled' | 'intervalHours' | 'lastError'> & {
-    backups: Pick<BackupStatus['backups'][number], 'createdAt'>[]
+    backups: (Partial<BackupStatus['backups'][number]> & { createdAt: string })[]
   }
   certificates?: CertificateInfo[]
   update?: UpdateStatus
