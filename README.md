@@ -300,6 +300,8 @@ Either way the server only reads unless the address ends in `?read_only=false`. 
 
 The [Supabase CLI](https://github.com/supabase/cli) can list and link Socket projects, generate TypeScript types, run queries, and push, pull and compare migrations. Create an access token in the dashboard, then follow the three commands shown there. Details and limits: [docs/supabase-cli.md](docs/supabase-cli.md).
 
+Terraform works too, with Supabase's own provider pointed at your server ([docs/terraform.md](docs/terraform.md)). The dashboard can keep a copy of your Stripe data in a project's database ([docs/stripe.md](docs/stripe.md)) and send a project's keys to an app on Vercel ([docs/vercel.md](docs/vercel.md)).
+
 ---
 
 ## Updating Socket
