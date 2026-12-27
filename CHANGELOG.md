@@ -37,7 +37,8 @@ untested; the pins are validated together.
   `pillow` and `openpyxl`.
 - **It is off.** Switch on the **Code runner** in Project Settings, General, Services, then give an
   agent the `code_execute` tool. A server where nobody does this downloads and runs nothing new.
-- **An agent asks a person before every program**, and shows all of it. This can be switched off
+- **An agent asks a person before every program**, and shows all of it, with its length, the
+  number of every line, and every invisible or direction-changing character as its code. This can be switched off
   for one agent, on its Tools tab.
 - **Programs are closed in.** They have no network, no keys and no access to the database, and
   every one runs in a new process that ends with it. Every project has a runner of its own. A

@@ -3,6 +3,11 @@
 import { useState } from "react";
 import { Button } from "ui";
 
+import { lineCount, ProgramText, VisibleText } from "@/components/interfaces/AI/Shared/ProgramText";
+
+/** A program with more lines than this does not fit into its box, so the button names them all. */
+const LINES_IN_VIEW = 15;
+
 interface ApprovalCardProps {
   runId: string;
   toolName: string;
@@ -65,6 +70,7 @@ export function ApprovalCard({
   // A person has to be able to read what they say yes to
   const program =
     toolName === "code_execute" && typeof toolInput.code === "string" ? toolInput.code : null;
+  const lines = program === null ? 0 : lineCount(program);
   const inputs = Object.entries(toolInput).filter(([key]) => program === null || key !== "code");
 
   return (
@@ -79,32 +85,26 @@ export function ApprovalCard({
           <span className="font-mono text-foreground">{toolName}</span>
         </div>
         {program !== null && (
-          <pre
-            aria-label="Program"
-            tabIndex={0}
-            className="max-h-[320px] overflow-auto rounded border border-default bg-surface-200 p-3 font-mono text-xs text-foreground whitespace-pre"
-          >
-            {program}
-          </pre>
+          <ProgramText code={program} />
         )}
         {inputs.map(([key, value]) => (
           <div key={key}>
-            <span className="text-foreground-muted capitalize">{key}:</span>{" "}
+            <span className="text-foreground-muted capitalize"><VisibleText text={key} />:</span>{" "}
             <code className="text-xs bg-surface-200 px-1 rounded text-foreground break-words">
-              {program !== null && key === "files" ? fileNames(value) : asText(value)}
+              <VisibleText text={program !== null && key === "files" ? fileNames(value) : asText(value)} />
             </code>
           </div>
         ))}
       </div>
 
       {message && (
-        <p className="text-sm text-foreground-lighter italic">&quot;{message}&quot;</p>
+        <p className="text-sm text-foreground-lighter italic">&quot;<VisibleText text={message} />&quot;</p>
       )}
 
       <div className="space-y-2">
         <div className="flex gap-2">
           <Button type="primary" size="small" onClick={() => handleAction(true)} disabled={isSubmitting}>
-            Approve
+            {lines > LINES_IN_VIEW ? `Approve all ${lines.toLocaleString("en-US")} lines` : "Approve"}
           </Button>
           <Button type="default" size="small" onClick={() => handleAction(false)} disabled={isSubmitting}>
             Deny
