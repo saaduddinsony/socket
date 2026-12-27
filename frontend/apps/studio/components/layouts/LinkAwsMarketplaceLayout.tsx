@@ -19,7 +19,7 @@ const LinkAwsMarketplaceLayout = ({
   return (
     <>
       <Head>
-        <title>AWS Marketplace Setup | {appTitle || 'Powabase'}</title>
+        <title>AWS Marketplace Setup | {appTitle || 'Socket'}</title>
       </Head>
       <main className="flex flex-col flex-grow w-full h-full overflow-y-auto">
         <div>

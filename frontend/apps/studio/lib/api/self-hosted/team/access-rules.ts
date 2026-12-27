@@ -148,6 +148,7 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/api/rest', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/run-lints', 'R', 'D'],
   ['project', '/api/platform/projects/[ref]/infra-monitoring', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/daily-stats', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics/[...]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/content', 'R', 'D'],

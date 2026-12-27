@@ -105,7 +105,7 @@ export const generateDocsMenu = (
         {
           name: 'Guides',
           key: 'guides',
-          url: DOCS_URL,
+          url: `${DOCS_URL}/guides`,
           icon: <Book size={14} strokeWidth={2} />,
           items: [],
           isExternal: true,

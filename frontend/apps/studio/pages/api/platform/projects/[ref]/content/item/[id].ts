@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
+import { getSavedContent } from '@/lib/api/self-hosted/saved-content'
 import { getSnippet } from '@/lib/api/snippets.utils'
 
 const wrappedHandler = (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
@@ -19,6 +20,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
+    const saved = await getSavedContent(req.query.ref as string, req.query.id as string)
+    if (saved) return res.status(200).json(saved)
+
     const snippet = await getSnippet(req.query.id as string)
 
     return res.status(200).json(snippet)

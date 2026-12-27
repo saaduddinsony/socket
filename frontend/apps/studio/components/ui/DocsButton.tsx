@@ -4,13 +4,13 @@ import { Button } from 'ui'
 import { getDocsLandingUrl } from '@/lib/constants/docs'
 
 interface DocsButtonProps {
-  /** Ignored — Powabase docs have a single landing page. Kept for callsite compatibility. */
+  /** Left out: the front page of Socket's documentation */
   href?: string
   abbrev?: boolean
   className?: string
 }
 
-export const DocsButton = ({ abbrev = true, className }: DocsButtonProps) => {
+export const DocsButton = ({ href, abbrev = true, className }: DocsButtonProps) => {
   return (
     <Button
       asChild
@@ -19,7 +19,7 @@ export const DocsButton = ({ abbrev = true, className }: DocsButtonProps) => {
       icon={<BookOpen />}
       onClick={(e) => e.stopPropagation()}
     >
-      <a target="_blank" rel="noopener noreferrer" href={getDocsLandingUrl()}>
+      <a target="_blank" rel="noopener noreferrer" href={href || getDocsLandingUrl()}>
         {abbrev ? 'Docs' : 'Documentation'}
       </a>
     </Button>

@@ -153,7 +153,7 @@ const UtilityPanel = ({
             <DownloadResultsButton
               type="text"
               results={result.rows as any[]}
-              fileName={`Powabase Snippet ${snippet.name}`}
+              fileName={`Socket Snippet ${snippet.name}`}
               onDownloadAsCSV={() =>
                 sendEvent({
                   action: 'sql_editor_result_download_csv_clicked',
