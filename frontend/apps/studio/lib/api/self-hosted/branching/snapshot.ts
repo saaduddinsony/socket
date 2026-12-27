@@ -68,6 +68,8 @@ export const SERVICE_SCHEMAS = [
   '_socket_metadata',
   // The keys of third-party sign-in providers, kept by Socket in each project
   '_socket_auth',
+  // What keeps the tables of the services to themselves. Every database is given its own.
+  '_socket_guard',
   'pgbouncer',
   'cron',
   '_analytics',
