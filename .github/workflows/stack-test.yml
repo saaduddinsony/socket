@@ -9,40 +9,42 @@ permissions:
 
 jobs:
   memory:
-    name: Memory of the code runner on ${{ matrix.arch }}, score ${{ matrix.score }}
+    name: Memory of the code runner on ${{ matrix.arch }}, ${{ matrix.places }} at once
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        score: ['0', '-1000']
-        turn: [1, 2]
+        places: [1, 2, 4]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Programs that need too much memory
+      - name: Build it, and send it the programs
         env:
-          SCORE: ${{ matrix.score }}
+          PLACES: ${{ matrix.places }}
         run: |
-          image=ghcr.io/saaduddinsony/socket-code-runner:1.0.0
-          docker pull -q "$image"
-          sudo dmesg -w >kernel.log 2>&1 &
-          for n in 1 2 3; do
+          set -xo pipefail
+          docker build -q -t runner code-runner
+          node --test code-runner/tests/parts.test.mjs | tail -8
+          for n in 1 2; do
             docker volume create "r$n" >/dev/null
+            size=$((640 * PLACES + 256))m
             docker run -d --name "r$n" --network none --restart unless-stopped -v "r$n:/run/code-runner" \
               --read-only --ipc none --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
-              --security-opt no-new-privileges:true --memory 896m --memory-swap 896m --cpus 1 --pids-limit 128 \
-              --oom-score-adj "$SCORE" -e CODE_RUNNER_PER_HOUR=10000 "$image" >/dev/null
+              --security-opt no-new-privileges:true --memory "$size" --memory-swap "$size" --cpus 1 \
+              --pids-limit $((64 + 64 * PLACES)) -e CODE_RUNNER_AT_ONCE="$PLACES" -e CODE_RUNNER_PER_HOUR=10000 runner
           done
           sleep 5
-          for n in 1 2 3; do
-            sudo python3 code-runner/tests/memory.py "$(docker volume inspect -f '{{.Mountpoint}}' "r$n")/runner.sock" 240 >"out$n" 2>&1 || true &
+          at() { sudo docker volume inspect -f '{{.Mountpoint}}' "$1"; }
+          sudo python3 code-runner/tests/hostile.py "$(at r1)/runner.sock" | grep -v '^ok' || bad=1
+          sudo python3 code-runner/tests/memory.py "$(at r1)/runner.sock" 240 >out1 2>&1 & one=$!
+          sudo python3 code-runner/tests/memory.py "$(at r2)/runner.sock" 240 >out2 2>&1 & two=$!
+          wait $one || bad=1
+          wait $two || bad=1
+          cat out1 out2
+          for n in 1 2; do
+            docker inspect -f '{{.Name}} restarts {{.RestartCount}}' "r$n"
+            docker exec "r$n" sh -c 'cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events'
+            [ "$(docker inspect -f '{{.RestartCount}}' "r$n")" = 0 ] || bad=1
           done
-          wait $(jobs -p | tail -3)
-          cat out1 out2 out3
-          docker inspect -f '{{.Name}} restarts {{.RestartCount}} score {{.HostConfig.OomScoreAdj}}' r1 r2 r3
-          docker logs r1 2>&1 | grep -v '^javascript memory' | head
-          grep -c 'Killed process' kernel.log || true
-          echo '--- stopped by the kernel, and not a program:'
-          grep 'Killed process' kernel.log | grep -v 'oom_score_adj:1000' || true
-          grep -B70 'Killed process.*UID:0 ' kernel.log | tail -150 || true
+          exit ${bad:-0}
