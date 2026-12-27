@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 import { constructHeaders } from '../apiHelpers'
 import { POSTGRES_DATABASE, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT } from './constants'
@@ -161,8 +162,29 @@ export function constructPgMetaHeaders(
 // The project helper service
 // ---------------------------------------------------------------------------
 
+/** The token of servers whose compose file has no volume for the helper's own secret yet. */
 export function provisionerToken(jwtSecret: string) {
   return crypto.createHash('sha256').update(`socket-provisioner:${jwtSecret}`).digest('hex')
+}
+
+/**
+ * What Studio shows the helper. With SOCKET_PROVISIONER_TOKEN_FILE set, only the secret
+ * that the helper wrote there counts: the JWT secret is readable from the database, so
+ * it must not be enough to reach the service that controls Docker.
+ */
+export function provisionerSecret(
+  env: Record<string, string | undefined> = process.env
+): string | undefined {
+  const file = env.SOCKET_PROVISIONER_TOKEN_FILE
+  if (file) {
+    try {
+      const secret = readFileSync(file, 'utf8').trim()
+      return /^[0-9a-f]{64}$/.test(secret) ? secret : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return env.AUTH_JWT_SECRET ? provisionerToken(env.AUTH_JWT_SECRET) : undefined
 }
 
 export class ProvisionerError extends Error {
@@ -182,19 +204,22 @@ export async function callProvisioner<T = any>(
   body?: unknown
 ): Promise<T> {
   const url = process.env.SOCKET_PROVISIONER_URL
-  const secret = process.env.AUTH_JWT_SECRET
-  if (!url || !secret) {
+  if (!url || (!process.env.SOCKET_PROVISIONER_TOKEN_FILE && !process.env.AUTH_JWT_SECRET)) {
     throw new ProvisionerError(
       503,
       'This server cannot run a stack per project yet. Update docker-compose.yml to the current release, which adds the provisioner service, and start it.'
     )
+  }
+  const secret = provisionerSecret()
+  if (!secret) {
+    throw new ProvisionerError(503, 'The project helper service has not started yet')
   }
   let response: Response
   try {
     response = await fetch(`${trimSlash(url)}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${provisionerToken(secret)}`,
+        Authorization: `Bearer ${secret}`,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),

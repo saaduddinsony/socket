@@ -30,6 +30,18 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Project helper** · **[config]** **[image]**
+
+- **Changed: the helper that controls Docker has a secret of its own.** Studio used to
+  show it a token made from the JWT secret. That secret can be read by anyone who may run
+  SQL on the default database (the dashboard's SQL editor, the service key), and the
+  database can send web requests, so they could have stopped or deleted the stacks of
+  other projects or started an update. The helper now writes a random secret into a new
+  volume (`default_helper-secret`) that only Studio also mounts, and takes nothing else.
+  Take the new `docker-compose.yml` together with the image; `docker compose up -d`
+  creates the volume. A server that keeps an older compose file keeps the old token and
+  the helper says so in its log.
+
 **Gateway** · **[config]**
 
 - **Changed: the AI routes take the service key only.** `/api/agents`, `/api/sources`,

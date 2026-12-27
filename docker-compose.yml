@@ -250,6 +250,7 @@ services:
       # Where the Auth service downloads edited email templates from
       STUDIO_INTERNAL_URL: http://default-studio:3001
       SOCKET_PROVISIONER_URL: http://default-provisioner:3002
+      SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
       # Updates: Studio asks the release source for the newest version (no data about this
       # server is sent). false turns the check off; the button then installs nothing.
       SOCKET_UPDATE_CHECK: ${SOCKET_UPDATE_CHECK:-true}
@@ -367,6 +368,7 @@ services:
       - default_studio-snippets:/app/snippets
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
+      - default_helper-secret:/run/socket-helper:ro
     depends_on:
       kong:
         condition: service_started
@@ -405,6 +407,10 @@ services:
       - /tmp
     environment:
       JWT_SECRET: ${JWT_SECRET}
+      # The secret Studio must show with every request. The helper writes it into a volume
+      # that only Studio also mounts, so nothing that can be read from the database (the
+      # JWT secret, a service key) is enough to call the helper.
+      SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
       # How many projects with a stack of their own this server may hold. 0 turns creation off.
       SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}
       # Where the updater downloads releases from. Set here and not by Studio, so that a
@@ -413,6 +419,7 @@ services:
       SOCKET_UPDATE_MIRROR: ${SOCKET_UPDATE_MIRROR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - default_helper-secret:/run/socket-helper
 
   auth:
     container_name: default-auth
@@ -1089,6 +1096,9 @@ volumes:
   default_studio-snippets:
   default_db-backups:
   default_auth-config:
+  # Holds the secret between Studio and the project helper. Nothing to back up: the
+  # helper writes a new one when the volume is empty.
+  default_helper-secret:
   # Uploaded files. It has a fixed name, not one that starts with the compose
   # project name, so that the files stay with the server when the app is renamed
   # or set up again, and can be copied in before an update. Two Socket installs
