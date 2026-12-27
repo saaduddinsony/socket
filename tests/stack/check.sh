@@ -243,7 +243,7 @@ echo "$backup, $(wc -c <"$work/backup.dump") bytes"
 
 step "Change the data, then restore the backup"
 answer=$(sql "update public.notes set body = 'after the backup'; create table public.made_later (id int);")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh --project "$internal" "$backup" --yes
 for attempt in $(seq 40); do
   answer=$(project GET '/rest/v1/notes?select=body')
@@ -280,7 +280,7 @@ notes_body() {
   fail "Data API answered $(status_of "$answer")"
 }
 answer=$(sql "update public.notes set body = 'after the backup'")
-[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer")"
+[ "$(status_of "$answer")" = 200 ] || [ "$(status_of "$answer")" = 201 ] || fail "SQL answered $(status_of "$answer"): $(body_of "$answer")"
 # Storage was restarted by the restore above and may need a moment
 for attempt in $(seq 20); do
   answer=$(project DELETE /storage/v1/object/files/folder/file.bin)
