@@ -277,8 +277,17 @@ describe('auth: public signup', () => {
 })
 
 describe('auth: keys', () => {
-  test('the service key is a JWT with the service_role role', () => {
+  test('the service key is a JWT with the service_role role, or a secret key made in the dashboard', () => {
+    // A key made in the dashboard is random text that the gateway swaps for the token
+    if (serviceKey.startsWith('sb_secret_')) return
     expect(decode(serviceKey).role).toBe('service_role')
+  })
+
+  test('a key nobody made is refused', async () => {
+    for (const key of ['sb_publishable_madeupmadeupmadeupmadeup', 'sb_secret_madeupmadeupmadeupmadeup']) {
+      const answer = await call('/auth/v1/settings', { key })
+      expect(answer.status).toBe(401)
+    }
   })
 
   test('a request with no key is refused', async () => {

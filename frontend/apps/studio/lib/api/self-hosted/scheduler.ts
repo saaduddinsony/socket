@@ -1,12 +1,18 @@
 import { runBackupIfDue } from './backups'
-import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
+import { runProjectBackupsIfDue, syncGatewayKeys, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
 import { syncSavedSettings } from './saved-settings'
 
 const TICK = 60 * 1000
 
-const shared = globalThis as unknown as { __socketScheduler?: NodeJS.Timeout }
+// A restarted gateway has forgotten the API keys made in the dashboard until it is told again
+const GATEWAY_TICK = 10 * 1000
+
+const shared = globalThis as unknown as {
+  __socketScheduler?: NodeJS.Timeout
+  __socketGatewayTick?: NodeJS.Timeout
+}
 
 /** Background jobs of a self-hosted Studio. Started once, by `instrumentation.ts`. */
 export function startScheduler() {
@@ -32,4 +38,18 @@ export function startScheduler() {
     syncSavedSettings().catch((error) => console.error('Could not check the saved settings:', error))
   }, TICK)
   shared.__socketScheduler.unref()
+
+  let gatewayFailed = false
+  shared.__socketGatewayTick = setInterval(() => {
+    syncGatewayKeys()
+      .then(() => {
+        gatewayFailed = false
+      })
+      .catch((error) => {
+        // Once per outage, not every 10 seconds
+        if (!gatewayFailed) console.error('Could not tell the gateway about API keys:', error)
+        gatewayFailed = true
+      })
+  }, GATEWAY_TICK)
+  shared.__socketGatewayTick.unref()
 }

@@ -13,7 +13,12 @@ import { executeQuery, type QueryOptions } from './query'
 // Deployment settings, read when used so that tests can set them
 const env: NodeJS.ProcessEnv = process.env
 
-export type ProjectSettingKey = 'postgrest' | 'storage' | 'storage_s3' | 'realtime'
+export type ProjectSettingKey =
+  | 'postgrest'
+  | 'storage'
+  | 'storage_s3'
+  | 'realtime'
+  | 'api_keys_legacy'
 
 /** A problem with the request that its sender can solve. The message is shown as is. */
 export class SettingsError extends Error {

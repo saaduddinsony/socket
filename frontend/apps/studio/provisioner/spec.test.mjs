@@ -323,3 +323,86 @@ describe('starting a service again', () => {
     }
   })
 })
+
+describe('mergeKongConfig with API keys made in the dashboard', () => {
+  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+  const publishable = `sb_publishable_${'a'.repeat(32)}`
+  const secret = `sb_secret_${'b'.repeat(32)}`
+  const WITH_PLUGIN = `${KONG}
+plugins:
+  - name: post-function
+    config:
+      access:
+        - |
+          -- socket-keys-begin
+          local P = { default = { anon = 'default-anon-key.x', service = 'default-service-key.y', legacy = ('' ~= 'off'), keys = {} } }
+          -- socket-keys-end
+          local p = P['default']
+  - name: prometheus
+`
+
+  it('lets a default project key into the group of the key it stands for', () => {
+    const merged = mergeKongConfig(WITH_PLUGIN, [], {
+      keys: [
+        { key: publishable, role: 'anon' },
+        { key: secret, role: 'service' },
+      ],
+    })
+    expect(merged).toContain(
+      `  - username: socket_keys_anon\n    keyauth_credentials:\n      - key: ${publishable}\n`
+    )
+    expect(merged).toContain('  - consumer: socket_keys_anon\n    group: anon')
+    // Only the secret key reaches the routes that take the service key only
+    expect(merged).toContain('  - consumer: socket_keys_service\n    group: admin')
+    expect(merged).not.toContain(`socket_keys_anon\n    group: admin`)
+  })
+
+  it('writes the key table between the markers and keeps the code after it', () => {
+    const merged = mergeKongConfig(
+      WITH_PLUGIN,
+      [{ ...project, legacy: false, keys: [{ key: secret, role: 'service' }] }],
+      { legacy: true, keys: [{ key: publishable, role: 'anon' }] }
+    )
+    const table = merged.slice(
+      merged.indexOf('-- socket-keys-begin'),
+      merged.indexOf('-- socket-keys-end')
+    )
+    expect(table).toContain(
+      `P['default'] = { anon = 'default-anon-key.x', service = 'default-service-key.y', legacy = true, keys = { ['${publishable}'] = 'anon' } }`
+    )
+    expect(table).toContain(
+      `P['acmeshop'] = { anon = '${secrets.anonKey}', service = '${secrets.serviceKey}', legacy = false, keys = { ['${secret}'] = 'service' } }`
+    )
+    expect(merged).toContain("          -- socket-keys-end\n          local p = P['default']\n")
+    expect(merged.trimEnd().endsWith('- name: prometheus')).toBe(true)
+    // The project's own key joins the project's own consumer, never a default one
+    expect(merged).toContain(`      - key: ${secrets.serviceKey}\n      - key: ${secret}\n`)
+    expect(merged).not.toContain('socket_keys_service')
+  })
+
+  it('records that the first keys of the default project were turned off', () => {
+    const merged = mergeKongConfig(WITH_PLUGIN, [], {
+      legacy: false,
+      keys: [{ key: publishable, role: 'anon' }],
+    })
+    expect(merged).toContain("P['default'] = { anon = 'default-anon-key.x'")
+    expect(merged).toContain('legacy = false')
+  })
+
+  it('refuses a key that could break out of the configuration', () => {
+    for (const key of ["sb_secret_abc' or 1", 'sb_secret_short', 'header.payload.signature-of-a-signed-token']) {
+      expect(() => mergeKongConfig(WITH_PLUGIN, [], { keys: [{ key, role: 'service' }] })).toThrow()
+    }
+    expect(() =>
+      mergeKongConfig(WITH_PLUGIN, [], { keys: [{ key: secret, role: 'admin' }] })
+    ).toThrow()
+  })
+
+  it('says so when the gateway file is from before dashboard keys', () => {
+    expect(() =>
+      mergeKongConfig(KONG, [], { keys: [{ key: publishable, role: 'anon' }] })
+    ).toThrow(/before API keys/)
+    // Project routes alone still work on such a file
+    expect(mergeKongConfig(KONG, [project])).toContain('/projects/acmeshop/rest/v1')
+  })
+})

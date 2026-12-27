@@ -25,7 +25,7 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
@@ -83,7 +83,7 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
@@ -151,6 +151,13 @@ services:
       - "${KONG_HTTPS_PORT}:8443/tcp"
     volumes:
       - ./volumes/api/kong.yml:/home/kong/temp.yml:ro,z
+      - type: volume
+        source: default_service-config
+        target: /etc/socket-config
+        read_only: true
+        # Leaves the new volume to Studio, whose image sets the right owner
+        volume:
+          nocopy: true
     depends_on:
       db:
         condition: service_healthy
@@ -161,10 +168,14 @@ services:
       # A recreated service gets a new address. Without this the gateway keeps the old one
       # for up to 10 minutes and answers 502.
       KONG_DNS_VALID_TTL: '10'
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
       # Counts requests per service for Studio's Observability pages. Reachable
       # on the internal network only: this port is not published.
       KONG_STATUS_LISTEN: 0.0.0.0:8100
+      # 8002 is for Socket's own services (Studio, the AI service). It is not published.
+      # Requests there may keep using a project's first two API keys after these were
+      # turned off for everyone else, see the last section of volumes/api/kong.yml.
+      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, 0.0.0.0:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
       KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
@@ -177,11 +188,14 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "8"
-    # The prometheus plugin is added here and not in kong.yml, because Kong does
-    # not start on a kong.yml with a plugin that KONG_PLUGINS above does not list.
+      KONG_CONFIG_REVISION: "9"
+    # kong.yml ends with its `plugins:` section. The prometheus plugin is added to that
+    # section here and not in kong.yml, because Kong does not start on a kong.yml with a
+    # plugin that KONG_PLUGINS above does not list. kong.env is written by Studio and says
+    # whether the default project's first two API keys were turned off, so that this is
+    # known from the first request after a start.
     entrypoint: >-
-      bash -c 'eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "\nplugins:\n  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
+      bash -c 'if [ -r /etc/socket-config/kong.env ]; then . /etc/socket-config/kong.env; fi; eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
 
   # Studio dashboard — reachable ONLY through the Kong `dashboard` route
   # (volumes/api/kong.yml), never on a host port directly.
@@ -207,7 +221,7 @@ services:
       # server-side via these NON-public vars (lib/api/self-hosted/*,
       # pages/api/platform/*) — the NEXT_PUBLIC_* siblings above are inert
       # at runtime (baked at build time) and kept only for parity.
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://kong:8002
       SUPABASE_PUBLIC_URL: ${API_EXTERNAL_URL}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}     # server-side only

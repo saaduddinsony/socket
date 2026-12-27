@@ -73,6 +73,30 @@ function readCurrent(service: ConfiguredService): string {
   }
 }
 
+/**
+ * Writes a settings file that its service reads at its own next start, without starting
+ * the service again. Returns false where this server has no settings folder yet.
+ */
+export function writeServiceFile(
+  name: 'kong',
+  values: Record<string, string | number | boolean>
+): boolean {
+  if (!serviceConfigAvailable()) return false
+  const wanted = renderEnvFile(values)
+  const target = path.join(configDir()!, `${name}.env`)
+  let current: string | undefined
+  try {
+    current = readFileSync(target, 'utf8')
+  } catch {
+    current = undefined
+  }
+  if (current === wanted) return true
+  const partial = `${target}.partial`
+  writeFileSync(partial, wanted, { mode: 0o644 })
+  renameSync(partial, target)
+  return true
+}
+
 export async function restartService(service: ConfiguredService) {
   await callProvisioner('POST', `/services/${service}/restart`)
 }

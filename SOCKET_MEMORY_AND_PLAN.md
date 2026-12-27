@@ -77,7 +77,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio), `default_service-config` (settings files Studio writes for Storage; a copy of what the database holds, so losing it loses nothing).
 
-### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 19 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -96,6 +96,7 @@
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
 18. `project_settings` (settings saved in the dashboard, one row per project and subject: `postgrest`, `storage`, `storage_s3`, `realtime`; created by `project-settings.ts`; secrets in it are sealed, see "Settings saved in the dashboard")
+19. `api_keys` (API keys made in the dashboard, per project: type, name, a hash and the key itself sealed; created by `api-keys.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -181,6 +182,17 @@ The rule: the database is the truth. A setting saved in the dashboard is a row i
 - **Limits**: Storage and Realtime settings are for the default project; a project with its own stack gets a plain message. Pool sizes are not offered.
 - Tests: `postgrest-config.test.ts`, `service-config.test.ts`, `saved-settings-values.test.ts`, `provisioner/spec.test.mjs`, `tests/test_saved_settings_wiring.py`.
 
+### API Keys That Can Be Revoked One by One
+- **What the user sees**: Settings → API Keys. Any number of publishable keys (`sb_publishable_...`, for apps) and secret keys (`sb_secret_...`, for servers), each with a name, each deletable on its own. The project's first two keys (anon and service_role, both signed tokens) keep working until someone turns them off on the "Legacy" tab, which is refused while the project has no new key of each kind. They can be turned on again.
+- **How it works**: the services behind the gateway only know signed tokens, so the gateway translates. The last section of `volumes/api/kong.yml` is a `post-function` plugin on every route, after the route's own key check: a known new key is swapped for the project's anon or service token (as `apikey`, as bearer token and in a websocket address), an unknown `sb_` key is refused, a secret key sent by a browser is refused, and a first key that was turned off is refused as `apikey` and as bearer token.
+- **Who may do what does not change**: the helper adds each new key as a credential to a consumer in the same group as the key it stands for (`anon` or `admin`), so every route's `key-auth` and `acl` decide as before. The AI routes and Realtime's management API still take the service role only: a secret key gets in, a publishable key gets 403.
+- **How the gateway learns keys**: Studio stores keys in `_socket_metadata.api_keys` (sealed, see above) and sends all of them to the helper (`POST /gateway`), right after a change and every 10 seconds. The helper writes the key table between the markers `-- socket-keys-begin` and `-- socket-keys-end` and loads the file through the gateway's admin port. A change takes effect in about a second.
+- **After a gateway restart**: the gateway starts from the file on disk, which knows no new key, so new keys are refused for up to 10 seconds. A first key that was turned off stays refused from the first request: Studio writes that into `kong.env` in the `default_service-config` volume and the gateway's start command reads it.
+- **Socket's own services**: Studio and the AI service call the gateway on port 8002, which is not published, and may keep using the first keys there after these were turned off. Never publish or route that port.
+- **Projects with their own stack**: the same, with the project's own keys; a key of one project is refused on another. A project that shares the default project's API has no keys of its own and says so.
+- **Limits**: turning the first keys off is a gateway rule. Anyone who can reach a service directly inside the Docker network, or who has the JWT secret, is not stopped by it; that needs a new JWT secret (signing key rotation, not built yet). New keys are not accepted by the storage S3 protocol (it has its own access key).
+- Tests: `lib/api/self-hosted/api-keys.test.ts`, `provisioner/spec.test.mjs`, `tests/test_api_keys_gateway.py`; the conformance suite passes with a publishable and a secret key in place of the first two.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
@@ -263,6 +275,10 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
 33. **A saved setting is applied again, not written once**:
    Environment values come back with every recreated container, and Realtime rewrites its own settings on every start. Anything the dashboard saves must therefore live in `_socket_metadata.project_settings` and be applied again by the scheduler (`saved-settings.ts`), never only pushed to the service. The provisioner restarts a service by name from a fixed list (`RESTARTABLE_SERVICES` in `provisioner/spec.mjs`); it takes no other input for that. Storage settings change only after its restart, a few seconds without uploads.
+34. **The key plugin must stay the last section of `volumes/api/kong.yml`**:
+   The gateway's start command appends `- name: prometheus` to the file, so the file must end with the `plugins:` section, and `docker-compose.yml` and `kong.yml` must be released together. The helper replaces the text between the two markers in that section; keep both markers, and keep the three variables in the line between them. A key is checked against a strict pattern before it is written into the Lua table (`assertDashboardKey` in `provisioner/kong.mjs`). Kong runs only one instance of a plugin per request, the most specific one: this is why the key plugin is a `post-function` (no route has one) and not a `pre-function` (the dashboard and Storage routes have their own).
+35. **Port 8002 of the gateway is for Socket's own services**:
+   It is the only place where a project's first keys still work after they were turned off. It is not in `ports:`. A proxy, a template or a tunnel must never point at it (`tests/test_api_keys_gateway.py`).
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)

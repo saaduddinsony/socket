@@ -57,6 +57,38 @@ function assertKey(name, value) {
   return value
 }
 
+/** A key made in the dashboard: its text and the role of the token it stands for. */
+function assertDashboardKey(entry) {
+  const key = entry?.key
+  if (typeof key !== 'string' || !/^sb_(publishable|secret)_[A-Za-z0-9_-]{16,}$/.test(key)) {
+    throw new Error('A dashboard API key is not valid')
+  }
+  if (entry.role !== 'anon' && entry.role !== 'service') {
+    throw new Error('A dashboard API key has no valid role')
+  }
+  return { key, role: entry.role }
+}
+
+function credentials(keys) {
+  return keys.map((key) => `      - key: ${key}`).join('\n')
+}
+
+const KEYS_BEGIN = '-- socket-keys-begin'
+const KEYS_END = '-- socket-keys-end'
+
+/**
+ * The table the gateway's last plugin works from (volumes/api/kong.yml): per project the
+ * two signed tokens, whether they are still accepted as keys, and the dashboard keys.
+ * Every value was checked to hold no quote, so it is safe inside a Lua string.
+ */
+function keyTable(indent, entries) {
+  const lines = entries.map(({ ref, anon, service, legacy, keys }) => {
+    const known = keys.map(({ key, role }) => `['${key}'] = '${role}'`).join(', ')
+    return `${indent}P['${ref}'] = { anon = '${anon}', service = '${service}', legacy = ${legacy ? 'true' : 'false'}, keys = { ${known} } }`
+  })
+  return [`${indent}local P = {}`, ...lines].join('\n')
+}
+
 function cors(origin, headers, exposed) {
   return `      - name: cors
         config:
@@ -125,25 +157,43 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, legacy?: boolean, keys?: {key: string, role: string}[]}[]} projects
+ * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
  */
-export function mergeKongConfig(baseYaml, projects) {
-  if (!projects.length) return baseYaml
+export function mergeKongConfig(baseYaml, projects, defaults = {}) {
+  const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
+  const defaultLegacy = defaults.legacy !== false
+  if (!projects.length && !defaultKeys.length && defaultLegacy) return baseYaml
   const origin = readCorsOrigin(baseYaml)
   const consumers = []
   const acls = []
   const services = []
   const seen = new Set()
+  const table = []
+
+  // The default project's dashboard keys join the groups of its first two keys, so every
+  // route's own key check and access list keep deciding who gets in.
+  for (const role of ['anon', 'service']) {
+    const keys = defaultKeys.filter((entry) => entry.role === role).map((entry) => entry.key)
+    if (!keys.length) continue
+    consumers.push(`  - username: socket_keys_${role}\n    keyauth_credentials:\n${credentials(keys)}`)
+    acls.push(`  - consumer: socket_keys_${role}\n    group: ${role === 'service' ? 'admin' : 'anon'}`)
+  }
 
   for (const project of projects) {
     const ref = assertProjectRef(project.ref)
     if (seen.has(ref)) throw new Error(`Project ${ref} is listed twice`)
     seen.add(ref)
     const names = projectNames(ref)
+    const anon = assertKey('anonKey', project.anonKey)
+    const serviceKey = assertKey('serviceKey', project.serviceKey)
+    const keys = (project.keys ?? []).map(assertDashboardKey)
+    const keysOf = (role) => keys.filter((entry) => entry.role === role).map((entry) => entry.key)
     consumers.push(
-      `  - username: p_${ref}_anon\n    keyauth_credentials:\n      - key: ${assertKey('anonKey', project.anonKey)}`,
-      `  - username: p_${ref}_service\n    keyauth_credentials:\n      - key: ${assertKey('serviceKey', project.serviceKey)}`
+      `  - username: p_${ref}_anon\n    keyauth_credentials:\n${credentials([anon, ...keysOf('anon')])}`,
+      `  - username: p_${ref}_service\n    keyauth_credentials:\n${credentials([serviceKey, ...keysOf('service')])}`
     )
+    table.push({ ref, anon, service: serviceKey, legacy: project.legacy !== false, keys })
     acls.push(
       `  - consumer: p_${ref}_anon\n    group: p_${ref}_anon`,
       `  - consumer: p_${ref}_service\n    group: p_${ref}_admin`
@@ -183,6 +233,32 @@ export function mergeKongConfig(baseYaml, projects) {
   }
 
   let merged = baseYaml
+
+  // The key table of the last plugin. A gateway file from before that plugin has no
+  // markers: project routes still work there, dashboard keys cannot.
+  const begin = merged.indexOf(KEYS_BEGIN)
+  const end = merged.indexOf(KEYS_END)
+  if (begin !== -1 && end > begin) {
+    const lineStart = merged.lastIndexOf('\n', begin) + 1
+    const indent = merged.slice(lineStart, begin)
+    const current = merged.slice(begin, end)
+    const read = (name) => new RegExp(`${name} = '([A-Za-z0-9._-]*)'`).exec(current)?.[1] ?? ''
+    const entries = [
+      {
+        ref: 'default',
+        anon: read('anon'),
+        service: read('service'),
+        legacy: defaultLegacy,
+        keys: defaultKeys,
+      },
+      ...table,
+    ]
+    merged = `${merged.slice(0, begin)}${KEYS_BEGIN}\n${keyTable(indent, entries)}\n${indent}${merged.slice(end)}`
+  } else if (defaultKeys.length || !defaultLegacy || table.some((entry) => entry.keys.length || !entry.legacy)) {
+    throw new Error(
+      'The gateway configuration is from before API keys could be made in the dashboard. Update volumes/api/kong.yml to the current release.'
+    )
+  }
   for (const [key, items] of [
     ['consumers', consumers],
     ['acls', acls],
@@ -190,7 +266,7 @@ export function mergeKongConfig(baseYaml, projects) {
   ]) {
     const pattern = new RegExp(`^${key}:[ \\t]*$`, 'm')
     if (!pattern.test(merged)) throw new Error(`The gateway configuration has no "${key}:" section`)
-    merged = merged.replace(pattern, `${key}:\n${items.join('\n')}`)
+    if (items.length) merged = merged.replace(pattern, `${key}:\n${items.join('\n')}`)
   }
   return merged
 }
