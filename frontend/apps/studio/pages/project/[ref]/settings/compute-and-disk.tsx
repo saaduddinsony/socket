@@ -257,7 +257,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Compute & Multi-Node Cluster</h1>
+            <h1 className="heading-title">Compute & Multi-Node Cluster</h1>
             <Badge variant="success">Zero-Root Clustering</Badge>
           </div>
           <p className="text-sm text-foreground-lighter mt-1">
@@ -309,7 +309,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
             <span className="text-2xl font-bold text-foreground">{onlineCount}</span>
             <span className="text-xs text-foreground-lighter">({nodes.length + 1} registered)</span>
           </div>
-          <p className="text-[11px] text-emerald-400 mt-1 flex items-center gap-1">
+          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
             All nodes operational
           </p>
@@ -349,7 +349,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
             <Shield size={15} className="text-emerald-500" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-emerald-400">0</span>
+            <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">0</span>
             <span className="text-xs text-foreground-lighter">(Zero firewall rules)</span>
           </div>
           <p className="text-[11px] text-foreground-lighter mt-1">Outbound-only secure heartbeats</p>
@@ -366,7 +366,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
                   <Cpu size={22} />
                 </span>
                 <h2 className="text-lg font-semibold text-foreground">Zero-Root Multi-Node Compute Clustering</h2>
-                <Badge variant="outline" className="border-purple-500/30 text-purple-400">User-Space Daemon</Badge>
+                <Badge variant="default">User-Space Daemon</Badge>
               </div>
               <p className="text-sm text-foreground-lighter leading-relaxed">
                 Connect any remote Linux machine into your Socket compute cluster — even on restricted cPanel hosting, shared server accounts, or managed cloud instances where you don&apos;t have root or sudo privileges. The lightweight worker agent polls Socket via outbound HTTPS, eliminating the need for open firewall ports, static IPs, or port forwarding.
@@ -570,7 +570,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
                 setIsDispatchModalOpen(true)
               }}
             >
-              + Dispatch Task
+              Dispatch Task
             </Button>
           </div>
         </CardHeader>
@@ -802,7 +802,7 @@ const ComputeAndDiskPage: NextPageWithLayout = () => {
               </>
             ) : (
               <div className="space-y-3">
-                <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs flex items-center gap-2">
+                <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
                   <Check size={16} />
                   <span>Node registered! Run the command below on your remote server to connect.</span>
                 </div>

@@ -13,7 +13,7 @@
 | **GitHub Repo** | `https://github.com/saaduddinsony/socket` (branch: `main`, HEAD commit: `f83aa72`) |
 | **Studio Image** | `ghcr.io/saaduddinsony/powabase-studio:<version>` for x86 and ARM, published by `release.yml`; `latest` is the newest release and `edge` a build of `main`. `docker-compose.yml` names the version; `SOCKET_STUDIO_VERSION` in `.env` overrides it. The image includes the PostgreSQL 17 client tools. |
 | **Default Gateway Port** | Kong API Gateway on port `:8000` (routing Studio, GoTrue Auth, PostgREST, Storage, Realtime, and Socket AI Engine) |
-| **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`) |
+| **Deployment Targets** | Self-hosted Docker Compose (`docker-compose.yml` / `install.sh`), Dokploy (`templates/dokploy.json`), Coolify (`templates/coolify.yaml`), OpenShip (`openship.json` → `deploy/openship/docker-compose.yml`) |
 | **Database Engine** | PostgreSQL 15 with `pgvector` and isolated `_socket_metadata` schema |
 
 ### Critical Safety Rules
@@ -33,7 +33,8 @@
 - **Bare-Metal Compute & Interactive Infrastructure Topology**:
   - Live VPS/server resource telemetry (`/api/platform/infrastructure/server-resources.ts`).
   - Draggable multi-region `InfrastructureDiagramCanvas.tsx` (Primary node, Reset View, copy controls; the read replica boxes and `+ Add Location` are drawn but switched off until a real replica can be deployed).
-  - Interactive pan/zoom `RegionalWorldMap.tsx` showing live server location.
+  - `ServerGlobe.tsx`: a globe that turns, drawn from the world map Studio ships (nothing is fetched from outside), with a pin for each server whose location the operator has set, on the globe itself (pick a city or click the place) or in the environment. The surface is NASA's Blue Marble picture, shipped in `public/img/earth` and drawn with a small WebGL shader (`ServerGlobe.earth.ts`); a drawn globe is the fallback.
+  - Where the server is, in this order (`resolveServerLocation()`): a place set on the globe, the two environment settings, the region the hosting company reports ("detected"), the country of the server's own address ("about here"). Detection lives in `lib/api/self-hosted/server-location-detect.ts`: it asks one fixed link-local address for the region only (Oracle, Google, Azure, Hetzner, DigitalOcean, AWS; fixed paths, no redirects, answers that are not a region are dropped), and otherwise resolves Studio's own public host name and reads the country from `public/geo/ipv4-country.bin` (DB-IP Lite, CC BY 4.0, see `public/geo/CREDITS.md`). No request can choose the address and no address is sent to a lookup service; a host behind Cloudflare or on a private address gives no answer. `SOCKET_SERVER_LOCATION_DETECT=off` switches it off.
   - **Multi-Node Compute & Remote Worker Clustering Engine** (`gateways/compute/socket-worker.sh`, no-root agent, heartbeat ingestion, distributed task dispatcher).
 - **Hybrid-Cloud Gateways (cPanel / Shared Hosting Bridge)**:
   - Drop-in PHP S3-compatible storage gateway (`gateways/storage/socket-storage.php`) + Studio S3 Gateway manager (`pages/project/[ref]/storage/s3.tsx`) with SigV4 presigned URLs and live remote file browser.
@@ -77,7 +78,7 @@
 
 **Persistent Docker Volumes**: `default_db-data`, `default_db-config`, `default_sparse-indexes`, `default_studio-snippets`, `default_db-backups` (database backups), `default_auth-config` (Auth settings saved in Studio).
 
-### The 17 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
+### The 18 `_socket_metadata` Tables (`frontend/apps/studio/lib/api/self-hosted/metadata.ts`)
 1. `organizations`
 2. `projects`
 3. `organization_members`
@@ -95,6 +96,7 @@
 15. `compute_tasks`
 16. `metric_samples` (one measurement of the server and the API gateway per minute, kept for 7 days; created by `metrics.ts`)
 17. `dashboard_signed_out` (fingerprints of dashboard sessions that were signed out, kept until they would have run out)
+18. `server_locations` (where a server is, when set on the globe of the project home; the row `main` is this server and wins over `SOCKET_SERVER_LOCATION` / `SOCKET_SERVER_COORDINATES`; read with `resolveServerLocation()` in `server-location-store.ts`)
 
 Only `postgres` and `service_role` have rights on these tables. `anon` and `authenticated` have none, because the tables hold storage keys.
 
@@ -103,6 +105,7 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Key Generator**: `gen-keys.py`
 - **Dokploy Template**: `templates/dokploy.json`
 - **Coolify Template**: `templates/coolify.yaml`
+- **OpenShip**: `openship.json` selects `deploy/openship/docker-compose.yml`, one service that starts the launcher (`frontend/apps/studio/provisioner/launch.mjs`). See "Platforms That Do Not Run Compose".
 - **Releases**: `.github/workflows/release.yml` (by hand, on `main`) publishes the Studio image for x86 and ARM under the number in `version.txt` and a GitHub release with `socket-release.json` and `socket-stack-<version>.tar.gz` (`.github/scripts/build-release-bundle.py`). `build-studio.yml` still publishes `latest` builds without a version number.
 
 ---
@@ -145,6 +148,13 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Not per project yet**: Realtime, observability, branches, MySQL foreign tables and the AI services. Their pages say so on a project with its own stack (`DefaultProjectOnlyState.tsx`).
 - **Projects of the old kind** (a `project_<ref>` schema in the default database, `stack_kind` empty) are left exactly as they are.
 
+### Project IDs That Can Be Changed
+- **Two IDs**: `_socket_metadata.projects.ref` is the internal ID. It is given once, never changes, and is what containers, volumes, key claims, schemas and backup folders are named with. `slug` is the project ID people see and can change (empty: the same as `ref`); `previous_slugs` holds every ID the project had. Changing the ID is one row update: no data, key or container is touched, on the default project or any other.
+- **Rules** (`lib/api/self-hosted/project-id.ts`, shared by the forms and the API): 3 to 40 characters, lowercase letters, digits and single hyphens, starting with a letter, not a word Socket uses in its own addresses, and not an ID, earlier ID or internal ID of another project. An earlier ID stays reserved for its project.
+- **Where the ID is translated**: `apiWrapper` turns the ID in a request's address into the internal ID (`resolveProjectRef`) before any handler runs, so route code only ever sees the internal one. Going out, the project routes answer with the public ID as `ref` (`withPublicProjectId`), plus `internal_ref` and `previous_refs`.
+- **Old addresses keep working**: the gateway gets every ID of a stack project as another path of the same services (`aliases` in `provisioner/kong.mjs`), and the dashboard resolves earlier IDs the same way. The default project's API address is the root of the API domain and does not carry an ID.
+- **In the forms**: on the create page and under Project Settings, General, the ID follows the name while it is typed, until the ID is typed by hand. Settings shows what changes before saving. `restore-backup.sh --project` accepts any of a project's IDs.
+
 ### The Socket Contract (December 2026)
 - **What it is**: the definition of "a Socket install" that every edition is tested against. Reference: `docs/socket-contract.md`.
 - **Capabilities** (`lib/api/self-hosted/contract/capabilities.ts`): `GET /socket/v1/capabilities` reports each feature as `native`, `emulated`, `stored` or `unavailable`, read from the database, the Auth settings and the storage service. A project with its own stack reports Realtime as unavailable.
@@ -170,6 +180,22 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Update test**: `tests/stack/update.sh` installs the checkout as release 99.0.0 through the same API as the button. The stack test runs it on x86 and ARM after `check.sh`.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Dashboard Navigation and First Steps
+- **One AI entry in the sidebar**: Sources, Knowledge Bases, Agents, Workflows, Orchestrations and Runs share the `AI` entry (`generateAIRoutes`, `AI_SECTION_KEYS` in `NavigationBar.utils.tsx`) and their own menu in `AILayout` (`AIProductMenu`, also in the phone menu). Every page address is unchanged. A new AI page needs its key in `AI_SECTION_KEYS` and a row in `AILayout.utils.ts`.
+- **Infrastructure sits in Project Settings** (same address, `SettingsLayout`), and **API Docs** opens the project's own docs at `integrations/data_api/docs`.
+- **Related things are links**: `components/interfaces/AI/Shared/EntityLink.tsx` is the link with an optional hover preview. Use it wherever a page names an agent, knowledge base or source.
+- **First steps on the project home**: `ProjectHome/FirstStepsChecklist.tsx` ticks from the database (`FIRST_STEPS_SQL`), and hides itself when done or dismissed. No slide tour.
+- **What changed after an update**: `ProjectHome/WhatsNew.tsx` shows the first lines of the release notes once, when the browser last saw an older version and the notes are for the version now running.
+
+### Platforms That Do Not Run Compose (OpenShip)
+- **Why**: OpenShip (oblien/openship, tested with 2.1.2) reads a compose file into its own service list and starts the containers itself. It refuses host mounts unless the operator sets `OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true`, does not mount paths relative to the repository at all, names containers `openship-<project>-<service>` and volumes after the project, and drops `container_name`, `user`, `networks`, `cap_drop`, `read_only` and `depends_on` conditions. It also saves interpolated `environment:` values at import time, and passes every project variable to every service. The full `docker-compose.yml` cannot run there, and what it starts belongs to the OpenShip project.
+- **What the host-mount setting costs**: `OPENSHIP_ALLOW_HOST_BIND_MOUNTS=true` is one switch for the whole OpenShip instance, not for one project. With it on, every author of a deployment there can mount any host path and the Docker socket, which is control of the server. OpenShip's own text calls it a setting for "an instance with trusted deployment authors". The README says so before the command. There is no narrower setting in 2.1.2; on a shared OpenShip server, Socket belongs on a server of its own.
+- **How**: OpenShip starts one service (`deploy/openship/docker-compose.yml`, image `docker:<pinned>-cli`, the only image there that runs as root). Its script starts the Studio image as a helper container `socket-launcher` that shares its network and runs `provisioner/launch.mjs` (pure parts in `launch-lib.mjs`).
+- **The launcher** downloads the release bundle of its own version (the newest release for an unnumbered build), writes it to `/opt/socket` (`SOCKET_INSTALL_DIR`), makes the keys (the same shapes as `gen-keys.py`) and runs the ordinary compose project `default` from that folder. So the install is exactly what `install.sh` makes: container names, volumes, compose labels, updater and project stacks all work unchanged. Then it joins `default-network` and passes every connection on port 8000 to `default-kong:8000`; until the install is ready it answers with a small "Socket is starting" page.
+- **Redeploy**: the launcher starts again and finds the install. It applies changed non-secret settings from the platform's variables, never a secret and never the version. If its image has a newer version number than the install, it makes a backup in Studio's container and asks the provisioner for the same update the Updates page runs. An older launcher never moves the install back.
+- **Safety**: the launcher never removes a container, volume or file. Deleting the OpenShip project removes only the launcher. A database volume without the `.env` that holds its keys stops the launcher with a message instead of new keys. If Socket already runs on the server from another folder, it is used as it is.
+- **Tested** (December 2026, OpenShip 2.1.2 in Compose mode): first install, redeploy, restart, update by redeploy, update from the dashboard, project delete and re-create, a project with its own stack, lost install folder, taken gateway port. Not tested: a real domain through OpenShip's edge (needs public DNS), and OpenShip's Git import, which asked for a GitHub connection.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.
@@ -193,6 +219,8 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 
 ## 5. Known Pitfalls & Architectural Rules
 
+0. **Never name anything on the server after a project's public ID**:
+   Containers, volumes, schemas, backup folders and key claims use `projects.ref` only. The ID in an address (`slug`) can change at any time; resolve it with `resolveProjectRef` (API routes get this from `apiWrapper`) and never write `ref` in an `UPDATE`.
 1. **`pg-meta` `500` errors (`failed to get upstream connection details`)**:
    In self-hosted mode, `frontend/apps/studio/lib/api/apiHelpers.ts` **must** strip raw unencrypted `postgres://` `x-connection-encrypted` headers so `pg-meta` uses its configured `PG_META_DB_*` environment connection.
 2. **Self-hosted analytics / Logflare errors**:
@@ -251,6 +279,15 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
    Sessions are signed cookies, so sign-out stores a fingerprint of the session in `_socket_metadata.dashboard_signed_out` and in memory (`signed-out-sessions.ts`); the scheduler reads the table at start and every minute. `hasValidDashboardSession` refuses a signed-out session.
 32. **Only the dashboard's own pages may write with the session**:
    `proxy.ts` and the import route refuse `POST`, `PUT`, `PATCH` and `DELETE` requests whose `Origin` is another host or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (`isForeignWrite`). Requests without these headers (scripts, command-line tools) pass. The comparison uses host names without ports, because Kong forwards the name without its port.
+33. **A platform that starts containers itself gets the launcher, not the stack**: never adapt `docker-compose.yml` to OpenShip, and never put `environment:` values, relative mounts or more services into `deploy/openship/docker-compose.yml` (`tests/test_openship_launcher.py`). The launcher must stay unable to delete: it only starts, and it writes a secret exactly once.
+34. **App users' sign-in attempts are counted in the gateway, not in Auth**:
+   A `pre-function` plugin on the `auth-v1` service in `volumes/api/kong.yml` counts failed password sign-ins in Kong's shared memory (`kong_rate_limiting_counters`) and answers 429 past `SOCKET_SIGNIN_MAX_FAILURES`. The provisioner copies the plugin onto project stack routes from the text between the `socket-signin-guard` marker lines (`readSignInGuard` in `provisioner/kong.mjs`), so keep those lines. The Lua must hold no double quotes, dollar signs or backticks; the one `${SOCKET_SIGNIN_MAX_FAILURES}` is filled in on purpose by the shell that reads the file.
+35. **The project helper's token is not made from the JWT secret**:
+   The JWT secret is readable through SQL (`app.settings.jwt_secret`) and the database can send requests (`pg_net`), so the helper (`provisioner/secret.mjs`) writes a random secret to `SOCKET_PROVISIONER_TOKEN_FILE` in the volume `default_helper-secret`, which Studio mounts read-only (`provisionerSecret` in `project-stack.ts`). Never mount that volume into another service, and never fall back to the JWT secret when the file variable is set.
+36. **A dollar sign in generated gateway text**:
+   `mergeKongConfig` splices text with `String.replace`. Pass a function as the replacement, or `$'` and `$&` in a route (the exact-match route `/rest/v1/?$`) are read as patterns and the route is cut short. In `volumes/api/kong.yml` the same sign is written `\$`, because the file goes through a shell.
+37. **The root of the Data API is its own route**:
+   `rest-v1-root` (`/rest/v1/?$`, service key only) sits beside `rest-v1`. Kong tries the exact route first. Keep both when changing the Data API routes, also in `provisioner/kong.mjs`.
 ---
 
 ## 6. Key File Map (Paths Relative to Repo Root)
@@ -271,7 +308,7 @@ Visually verified in Chrome on a live production Dokploy deployment with **0 con
 - **Observability Pages (`frontend/apps/studio/pages/project/[ref]/observability/`)**:
   - `index.tsx`, `database.tsx`, `connections.tsx`, `api-overview.tsx`, `query-performance.tsx`, `query-insights.tsx`, `postgrest.tsx`, `auth.tsx`, `edge-functions.tsx`, `storage.tsx`, `realtime.tsx`, `[id].tsx`
 - **Project Home & Infrastructure UI (`frontend/apps/studio/components/interfaces/ProjectHome/`)**:
-  - `InfrastructureDiagramCanvas.tsx`, `RegionalWorldMap.tsx`, `SupabaseProjectOverview.tsx`, `Home.tsx`, `OverviewStats.tsx`, `AdvisorSection.tsx`, `ServiceStatus.tsx`, `ServerLightGrid.tsx`
+  - `InfrastructureDiagramCanvas.tsx`, `ServerGlobe.tsx`, `SupabaseProjectOverview.tsx`, `Home.tsx`, `OverviewStats.tsx`, `AdvisorSection.tsx`, `ServiceStatus.tsx`, `ServerLightGrid.tsx`
 - **Hybrid Gateways**:
   - `gateways/compute/socket-worker.sh` (no-root remote compute worker agent)
   - `gateways/storage/socket-storage.php` (drop-in PHP S3-compatible gateway for cPanel/shared hosting)

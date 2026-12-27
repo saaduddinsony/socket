@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
-import { getSocketProjectByRef } from '@/lib/api/self-hosted/metadata'
+import { getSocketProjectByRef, publicProjectId } from '@/lib/api/self-hosted/metadata'
 import {
   DEFAULT_PROJECT,
   PROJECT_ENDPOINT,
@@ -20,7 +20,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return handleGetAll(req, res)
     default:
       res.setHeader('Allow', ['GET'])
-      res.status(405).json({ data: null, error: { message: `Method ${method} Not Allowed` } })
+      res.status(405).json({
+        data: null,
+        error: { message: `Method ${method} Not Allowed` },
+      })
   }
 }
 
@@ -33,11 +36,14 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
   let serviceRoleKey = stackEnv().SUPABASE_SERVICE_KEY || ''
   let projectName = DEFAULT_PROJECT.name
   let projectId = 1
+  // What the dashboard knows the project by
+  let publicRef = projectRef
 
   try {
     const project = await getSocketProjectByRef(projectRef)
     if (project) {
       projectId = project.id
+      publicRef = publicProjectId(project)
       projectName = project.name
       dbSchema =
         project.db_schema ||
@@ -55,7 +61,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     project: {
       ...DEFAULT_PROJECT,
       id: projectId,
-      ref: projectRef,
+      ref: publicRef,
       name: projectName,
       api_key_supabase_encrypted: '',
       db_host: 'localhost',
@@ -91,7 +97,7 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     autoApiService: {
       id: projectId,
       name: `${projectName} API`,
-      project: { ref: projectRef },
+      project: { ref: publicRef },
       app: { id: 1, name: 'Auto API' },
       app_config: {
         db_schema: dbSchema,

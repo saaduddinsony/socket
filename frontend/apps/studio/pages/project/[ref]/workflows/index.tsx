@@ -452,7 +452,7 @@ const WorkflowsListPage: NextPageWithLayout = () => {
     <div className="h-full flex flex-col min-h-0">
       <div className="px-6 py-6 border-b border-default shrink-0">
         <div className="max-w-5xl mx-auto">
-          <h1 className="text-2xl font-semibold text-foreground mb-2">Workflows</h1>
+          <h1 className="heading-title mb-2">Workflows</h1>
           <p className="text-foreground-light text-sm">
             {total} total{items.length < total ? ` · ${items.length} loaded` : ""}
           </p>
@@ -471,10 +471,10 @@ const WorkflowsListPage: NextPageWithLayout = () => {
       )}
 
       <div className="px-6 py-4 shrink-0">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
+        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="flex items-center gap-2">
             {/* Pill Search Box matching screenshot */}
-            <div className="relative w-64 sm:w-72">
+            <div className="relative w-64 sm:w-72 max-w-full min-w-0 shrink">
               <Search
                 size={15}
                 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-foreground-lighter pointer-events-none"

@@ -17,6 +17,7 @@ describe("isHostedOnlyPage", () => {
     "/org/default-org-slug/billing",
     "/org/default-org-slug/usage",
     "/org/default-org-slug/credits/top-up",
+    "/org/default-org-slug/private-apps",
   ])("sends %s home", (pathname) => {
     expect(isHostedOnlyPage(pathname)).toBe(true);
   });

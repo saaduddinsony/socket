@@ -224,7 +224,7 @@ export const QueuesSettings = () => {
                             </p>
                             {!IS_PLATFORM ? (
                               <div className="mt-6 max-w-2xl">
-                                When running Powabase locally with the CLI or self-hosting using
+                                When running Socket locally with the CLI or self-hosting using
                                 Docker Compose, you also need to update your configuration to expose
                                 the <code className="text-code-inline">{QUEUES_SCHEMA}</code>{' '}
                                 schema.
@@ -293,7 +293,7 @@ export const QueuesSettings = () => {
                           <p className="text-foreground-light">
                             Database functions will be created in the{' '}
                             <code className="text-code-inline">{QUEUES_SCHEMA}</code> schema upon
-                            enabling. Call these functions via any Powabase client library or
+                            enabling. Call these functions via any Socket client library or
                             PostgREST endpoint to manage your queues. Permissions on individual
                             queues can also be further managed through privileges and row level
                             security (RLS).

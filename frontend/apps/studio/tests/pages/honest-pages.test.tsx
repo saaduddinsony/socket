@@ -114,6 +114,7 @@ describe('infrastructure drawing', () => {
 
     expect(screen.queryByText('Add Location')).toBeNull()
     expect(screen.queryByText(/Read Replica/)).toBeNull()
-    expect(screen.getByText('Reset View')).toBeTruthy()
+    // Nothing has been moved and no replica is drawn, so there is nothing to reset
+    expect(screen.queryByText(/Reset view/i)).toBeNull()
   })
 })

@@ -346,19 +346,14 @@ const nextConfig = {
         destination: '/project/:ref/database/column-privileges',
       },
       {
-        permanent: true,
-        source: '/project/:ref/database/linter',
-        destination: '/project/:ref/database/security-advisor',
-      },
-      {
-        permanent: true,
+        permanent: false,
         source: '/project/:ref/database/security-advisor',
-        destination: '/project/:ref',
+        destination: '/project/:ref/database/linter',
       },
       {
-        permanent: true,
+        permanent: false,
         source: '/project/:ref/database/performance-advisor',
-        destination: '/project/:ref',
+        destination: '/project/:ref/database/linter',
       },
       {
         permanent: true,
