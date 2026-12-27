@@ -3,6 +3,7 @@ import { runFunctionSchedulesIfDue } from './functions/runner'
 import { runHealthChecks } from './health'
 import { runLogDrains } from './log-drains'
 import {
+  listRunningStacks,
   refreshProjectThirdPartyKeys,
   runProjectBackupsIfDue,
   syncGatewayKeys,
@@ -59,7 +60,10 @@ export function startScheduler() {
     runProjectBackupsIfDue().catch((error) =>
       console.error('Scheduled project backups failed:', error)
     )
-    recordSample().catch((error) => console.error('Could not record metrics:', error))
+    listRunningStacks()
+      .catch(() => [])
+      .then((stacks) => recordSample(stacks))
+      .catch((error) => console.error('Could not record metrics:', error))
     runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)

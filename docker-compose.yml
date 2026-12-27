@@ -228,7 +228,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.12.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.13.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none

@@ -30,6 +30,18 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Services for every project** · **[image]**
+
+- **New: Realtime, image resizing and AI for each project with a stack of its own.** Each one
+  is a switch under Project Settings, General, Services. A new project starts with Realtime
+  and image resizing on. A project made before this release has them off until you switch
+  them on. AI takes about 1 GB of memory per project and is always off at first.
+- **New: a project can follow the server's versions.** After an update of Socket, a project
+  whose own services are older says so, and **Update services** moves them. It backs up the
+  project's database first, and a version that does not start is taken back.
+- **Kept apart:** image resizers are on a network of their own that no database is on, and
+  each project's AI queue asks for a password.
+
 **Stack** · **[config]** **[image]**
 
 - **Changed: the table service, image resizing and redis listen on an internal network only.**

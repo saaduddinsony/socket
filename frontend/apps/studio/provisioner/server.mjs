@@ -23,6 +23,20 @@ import {
 } from './pooler.mjs'
 import { backupJobName, buildBackupJob, checkBackupJobRequest } from './backup/spec.mjs'
 import {
+  allServiceVolumes,
+  coreEnvFor,
+  coreOnKeylessNetwork,
+  describeServices,
+  missingFor,
+  normalizeServices,
+  SERVICE_NEEDS,
+  SERVICE_ROLES,
+  serviceContext,
+  SERVICES,
+  serviceVolumes,
+} from './services/index.mjs'
+import { stackUpdatePlan, versionReport } from './stack-update.mjs'
+import {
   assertBackupName,
   assertRepo,
   assertVersion,
@@ -33,7 +47,10 @@ import {
   assertProjectRef,
   assertRestartableService,
   buildProjectContainers,
+  containerWithEnv,
+  envDifference,
   maxProjects,
+  projectResource,
   projectRefsFromContainerNames,
   projectNames,
   projectVolumes,
@@ -45,6 +62,9 @@ const PREFIX = process.env.SOCKET_DEFAULT_PREFIX || 'default-'
 const KONG = process.env.KONG_CONTAINER || `${PREFIX}kong`
 const KONG_BASE_CONFIG = '/home/kong/kong.yml'
 const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
+// Containers of projects that ask for no key are on this network and on no other. No
+// database is on it, so SQL that runs in a project cannot reach them.
+const KEYLESS_NETWORK = `${PREFIX}project-images`
 const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
 const UPDATER = `${PREFIX}updater`
 const COMPOSE_BIN = process.env.SOCKET_COMPOSE_BIN || '/usr/local/bin/docker-compose'
@@ -58,6 +78,13 @@ class HttpError extends Error {
 
 /** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
 const jobs = new Map()
+/** Switching a project's services on and off, apart from creating the project itself */
+/** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
+const serviceJobs = new Map()
+
+/** Moving a project's own containers to the versions and settings of the installed release */
+/** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
+const updateJobs = new Map()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -73,7 +100,44 @@ async function baseStack() {
     (networks[name].Aliases || []).includes('db')
   )
   if (!network) throw new HttpError(503, 'The network of the default stack was not found')
+  // What the optional services copy from. A server without one of them cannot offer that service.
+  for (const role of SERVICE_NEEDS) base[role] = await inspectContainer(`${PREFIX}${role}`)
   return { base, network }
+}
+
+function base64url(value) {
+  return Buffer.from(value).toString('base64url')
+}
+
+/** A short-lived token for the default stack's own services, signed like its service key. */
+function defaultToken() {
+  const now = Math.floor(Date.now() / 1000)
+  const head = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+  const body = base64url(
+    JSON.stringify({ role: 'service_role', iss: 'socket-provisioner', iat: now, exp: now + 300 })
+  )
+  const signature = crypto
+    .createHmac('sha256', process.env.JWT_SECRET || '')
+    .update(`${head}.${body}`)
+    .digest('base64url')
+  return `${head}.${body}.${signature}`
+}
+
+/** What a service's hooks may use. They get nothing else. */
+const tools = {
+  execIn,
+  defaultContainer: (role) => `${PREFIX}${role}`,
+  defaultToken,
+  async fetchJson(method, url, body, headers = {}) {
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const parsed = await response.json().catch(() => null)
+    return { status: response.status, body: parsed }
+  },
 }
 
 async function waitHealthy(name, seconds) {
@@ -107,12 +171,217 @@ async function removeContainers(ref) {
     }
   )
   // Clients first, the database last
+  // The optional services first, then the clients, the database last
+  for (const role of [...SERVICE_ROLES].reverse()) {
+    await docker('DELETE', `/containers/${projectResource(ref, role)}?force=true`, undefined, {
+      allow: [404],
+    })
+  }
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
   }
 }
 
-async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
+async function ensureKeylessNetwork() {
+  const { status, data } = await docker('GET', `/networks/${KEYLESS_NETWORK}`, undefined, {
+    allow: [404],
+  })
+  if (status !== 404) {
+    if (data?.Internal !== true) {
+      throw new Error(`The network ${KEYLESS_NETWORK} exists, but Socket did not make it`)
+    }
+    return
+  }
+  await docker('POST', '/networks/create', {
+    Name: KEYLESS_NETWORK,
+    Driver: 'bridge',
+    Internal: true,
+    Labels: { 'socket.network': 'project-images' },
+  })
+}
+
+const onKeylessNetwork = (info) => Boolean(info?.NetworkSettings?.Networks?.[KEYLESS_NETWORK])
+
+/** Puts one of a project's own containers on the keyless network, or takes it off. */
+async function setKeylessNetwork(name, wanted) {
+  const info = await inspectContainer(name)
+  if (!info || onKeylessNetwork(info) === wanted) return
+  await docker('POST', `/networks/${KEYLESS_NETWORK}/${wanted ? 'connect' : 'disconnect'}`, {
+    Container: name,
+    ...(wanted ? {} : { Force: true }),
+  })
+}
+
+const specHash = (body) => crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex')
+
+/** Makes a container match its description. One that already matches is left running. */
+async function ensureContainer(name, body, seconds = 180) {
+  const hash = specHash(body)
+  const existing = await inspectContainer(name)
+  if (existing?.Config?.Labels?.['socket.spec'] !== hash) {
+    if (existing) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+    await docker('POST', `/containers/create?name=${name}`, {
+      ...body,
+      Labels: { ...body.Labels, 'socket.spec': hash },
+    })
+  }
+  await docker('POST', `/containers/${name}/start`, undefined, { allow: [304] })
+  await waitHealthy(name, seconds)
+}
+
+/** Lets go of what a service holds outside its containers. Never fails the caller. */
+async function releaseService(service, ref, base) {
+  if (!service.hooks?.disable || missingFor(service, base).length) return
+  await service.hooks.disable({ ref, base }, tools)
+}
+
+/**
+ * Brings a project's optional services in line with its switches. Only what differs is
+ * touched: a service that already runs as wanted keeps running, and no volume is removed.
+ */
+async function applyServices(input, job) {
+  const { ref } = input
+  const wanted = normalizeServices(input.services)
+  const { base, network } = await baseStack()
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  const names = projectNames(ref)
+  const keyless = coreOnKeylessNetwork(wanted)
+  if (Object.values(keyless).some(Boolean)) await ensureKeylessNetwork()
+
+  for (const service of SERVICES) {
+    if (wanted[service.name]) {
+      const missing = missingFor(service, base)
+      if (missing.length) {
+        throw new Error(
+          `${service.label} is not available on this server: its compose file has no ${missing.join(', ')} service`
+        )
+      }
+      job.step = `Starting ${service.label}`
+      for (const volume of serviceVolumes(ref, service)) {
+        if (await volumeExists(volume)) continue
+        await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
+      }
+      if (service.hooks?.before) await service.hooks.before(ctx, tools)
+      for (const { name, body } of service.containers(ctx)) await ensureContainer(name, body)
+      if (service.hooks?.after) await service.hooks.after(ctx, tools)
+    } else {
+      job.step = `Stopping ${service.label}`
+      await releaseService(service, ref, base)
+      for (const role of [...service.roles].reverse()) {
+        await docker('DELETE', `/containers/${projectResource(ref, role)}?force=true`, undefined, {
+          allow: [404],
+        })
+      }
+    }
+  }
+
+  // Settings of the project's own containers that follow the switches
+  for (const [role, values] of Object.entries(coreEnvFor(ctx, wanted))) {
+    const info = await inspectContainer(names[role])
+    if (!info) continue
+    const patch = envDifference(info, values)
+    if (!Object.keys(patch).length) continue
+    job.step = `Restarting ${role} with its new settings`
+    const body = containerWithEnv(info, patch, network)
+    await docker('DELETE', `/containers/${names[role]}?force=true`)
+    await docker('POST', `/containers/create?name=${names[role]}`, body)
+    await docker('POST', `/containers/${names[role]}/start`)
+    await waitHealthy(names[role], 120)
+  }
+  // A container that was made again starts on the shared network only
+  for (const [role, joined] of Object.entries(keyless)) await setKeylessNetwork(names[role], joined)
+}
+
+async function switchServices(input) {
+  const job = { state: 'running', step: 'Reading the default stack' }
+  serviceJobs.set(input.ref, job)
+  try {
+    await applyServices(input, job)
+    job.state = 'done'
+    job.step = 'Ready'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
+  }
+}
+
+async function projectContainers(ref) {
+  const names = projectNames(ref)
+  const existing = {}
+  for (const role of PROJECT_ROLES) existing[role] = await inspectContainer(names[role])
+  return existing
+}
+
+async function replaceContainer(name, body, seconds) {
+  await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+  await waitHealthy(name, seconds)
+}
+
+/** What an update of this project's containers would change. Throws on input that cannot work. */
+async function planStackUpdate(input) {
+  const { ref } = input
+  const { base, network } = await baseStack()
+  const existing = await projectContainers(ref)
+  const gone = PROJECT_ROLES.filter((role) => !existing[role])
+  if (gone.length) throw new HttpError(409, `Project ${ref} has no ${gone.join(', ')} container`)
+  const memory = existing.db.HostConfig?.Memory
+  const containers = buildProjectContainers({
+    ...input,
+    base,
+    network,
+    ...(memory ? { dbMemoryMb: Math.round(memory / (1024 * 1024)) } : {}),
+  })
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  const coreEnv = coreEnvFor(ctx, normalizeServices(input.services))
+  return { plan: stackUpdatePlan({ existing, containers, coreEnv }), existing, network }
+}
+
+/**
+ * Brings a project's own containers to what this release creates: the versions the default
+ * project runs and the settings a new project gets. Data volumes are never touched. When a
+ * container does not come up, every container changed so far gets back the version and
+ * settings it had. The database is not restored: nothing was removed from it.
+ */
+async function updateStack(input) {
+  const { ref } = input
+  const job = { state: 'running', step: 'Comparing with the installed release' }
+  updateJobs.set(ref, job)
+  try {
+    const { plan, existing, network } = await planStackUpdate(input)
+    const changed = []
+    try {
+      for (const step of plan) {
+        job.step = `Updating ${step.role}`
+        changed.push(step)
+        await replaceContainer(step.name, step.body, step.role === 'db' ? 240 : 120)
+      }
+    } catch (error) {
+      job.step = 'Going back to the versions it had'
+      for (const step of changed.reverse()) {
+        await replaceContainer(
+          step.name,
+          containerWithEnv(existing[step.role], {}, network),
+          step.role === 'db' ? 240 : 120
+        )
+          .then(() => onKeylessNetwork(existing[step.role]) && setKeylessNetwork(step.name, true))
+          .catch(() => {})
+      }
+      throw new Error(`${error.message}. The project is back on the versions it had.`)
+    }
+    // The optional services are copies of the default ones too, and follow by themselves
+    await applyServices(input, job)
+    job.state = 'done'
+    job.step = plan.length ? `Updated ${plan.map((step) => step.role).join(', ')}` : 'Already up to date'
+  } catch (error) {
+    job.state = 'failed'
+    job.error = error.message
+  }
+}
+
+async function createProject(input) {
+  const { ref, secrets, apiExternalUrl, dbMemoryMb } = input
   const job = { state: 'running', step: 'Reading the default stack' }
   jobs.set(ref, job)
   const createdVolumes = []
@@ -139,6 +408,10 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
       await docker('POST', `/containers/${name}/start`)
       await waitHealthy(name, role === 'db' ? 240 : 120)
     }
+    // The services the project was created with
+    if (Object.values(normalizeServices(input.services)).some(Boolean)) {
+      await applyServices(input, job)
+    }
     job.state = 'done'
     job.step = 'Ready'
   } catch (error) {
@@ -146,7 +419,7 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
     job.error = error.message
     // Leave nothing half-made behind. Volumes that existed before this attempt hold data and stay.
     await removeContainers(ref).catch(() => {})
-    for (const volume of createdVolumes) {
+    for (const volume of [...createdVolumes, ...allServiceVolumes(ref)]) {
       await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404, 409] }).catch(() => {})
     }
   }
@@ -167,7 +440,53 @@ async function projectStatus(ref) {
   }
   const volumes = {}
   for (const volume of projectVolumes(ref)) volumes[volume] = await volumeExists(volume)
-  return { ref, containers, volumes, job: jobs.get(ref) ?? null }
+  // Which of its containers run an older version than the default project's
+  const versions = await baseStack()
+    .then(async ({ base }) => versionReport(await projectContainers(ref), base))
+    .catch(() => ({}))
+  return {
+    ref,
+    containers,
+    volumes,
+    versions,
+    updateJob: updateJobs.get(ref) ?? null,
+    job: jobs.get(ref) ?? null,
+    services: await servicesStatus(ref),
+    serviceJob: serviceJobs.get(ref) ?? null,
+  }
+}
+
+/** What runs of each optional service: 'running', 'stopped', 'starting', 'unhealthy' or 'off'. */
+async function servicesStatus(ref) {
+  const base = {}
+  for (const role of SERVICE_NEEDS) base[role] = await inspectContainer(`${PREFIX}${role}`)
+  const result = {}
+  for (const service of SERVICES) {
+    const states = []
+    for (const role of service.roles) {
+      const info = await inspectContainer(projectResource(ref, role))
+      if (!info) states.push('off')
+      else if (!info.State.Running) states.push('stopped')
+      else if ((info.State.Health?.Status ?? 'healthy') === 'healthy') states.push('running')
+      else states.push(info.State.Health.Status === 'starting' ? 'starting' : 'unhealthy')
+    }
+    if (!service.roles.length) {
+      const known =
+        service.hooks?.status && !missingFor(service, base).length
+          ? await service.hooks.status({ ref, base }, tools).catch(() => ({ state: 'unhealthy' }))
+          : { state: 'off' }
+      states.push(known.state)
+    }
+    const state =
+      ['off', 'stopped', 'unhealthy', 'starting'].find((value) => states.includes(value)) ??
+      'running'
+    // Partly there counts as not working, never as off: its switch is on
+    result[service.name] = {
+      state: state === 'off' && states.some((value) => value !== 'off') ? 'unhealthy' : state,
+      available: missingFor(service, base).length === 0,
+    }
+  }
+  return result
 }
 
 async function setRunning(ref, running) {
@@ -176,6 +495,14 @@ async function setRunning(ref, running) {
   const pooler = poolerNames(ref, PREFIX).container
   // A project without a pooler has none to stop or start
   if (!running) await docker('POST', `/containers/${pooler}/stop`, undefined, { allow: [304, 404] })
+  // The optional services stop before the database they use, and start after it
+  if (!running) {
+    for (const role of [...SERVICE_ROLES].reverse()) {
+      await docker('POST', `/containers/${projectResource(ref, role)}/stop`, undefined, {
+        allow: [304, 404],
+      })
+    }
+  }
   for (const role of order) {
     const { status } = await docker(
       'POST',
@@ -188,17 +515,35 @@ async function setRunning(ref, running) {
     if (status === 404) throw new HttpError(404, `Project ${ref} has no ${role} container`)
     if (running) await waitHealthy(names[role], role === 'db' ? 240 : 120)
   }
+  if (running) {
+    for (const role of SERVICE_ROLES) {
+      const name = projectResource(ref, role)
+      const { status } = await docker('POST', `/containers/${name}/start`, undefined, {
+        allow: [304, 404],
+      })
+      if (status !== 404) await waitHealthy(name, 180)
+    }
+  }
   if (running) await docker('POST', `/containers/${pooler}/start`, undefined, { allow: [304, 404] })
 }
 
 async function removeProject(ref, withData) {
+  // Before the containers go: a service may hold something elsewhere, such as Realtime's
+  // entry for this project. Best effort, so that a broken service never blocks a delete.
+  const base = {}
+  for (const role of SERVICE_NEEDS) base[role] = await inspectContainer(`${PREFIX}${role}`)
+  for (const service of SERVICES) await releaseService(service, ref, base).catch(() => {})
   await removeContainers(ref)
   // What its last backup or restore left behind
   await docker('DELETE', `/containers/${backupJobName(PREFIX, ref)}?force=true`, undefined, {
     allow: [404],
   })
   if (!withData) return
-  for (const volume of [...projectVolumes(ref), poolerNames(ref, PREFIX).volume]) {
+  for (const volume of [
+    ...projectVolumes(ref),
+    ...allServiceVolumes(ref),
+    poolerNames(ref, PREFIX).volume,
+  ]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
   }
 }
@@ -596,6 +941,25 @@ function authorized(request, token) {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected)
 }
 
+/** Checks a request's switches and builds every wanted container once, so that mistakes show at once. */
+function checkServices(input, base, network) {
+  const wanted = normalizeServices(input.services)
+  if (!Object.values(wanted).some(Boolean) && input.services === undefined) return wanted
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  for (const service of SERVICES) {
+    if (!wanted[service.name]) continue
+    const missing = missingFor(service, base)
+    if (missing.length) {
+      throw new HttpError(
+        409,
+        `${service.label} is not available on this server: its compose file has no ${missing.join(', ')} service`
+      )
+    }
+    service.containers(ctx)
+  }
+  return wanted
+}
+
 async function existingProjectRefs() {
   const filters = encodeURIComponent(JSON.stringify({ name: ['^/socket-'] }))
   const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
@@ -678,6 +1042,9 @@ async function route(request) {
       if (error instanceof HttpError || error instanceof DockerError) throw error
       throw new HttpError(400, error.message)
     }
+  if (method === 'GET' && url.pathname === '/services') {
+    const { base } = await baseStack()
+    return [200, { services: describeServices(base) }]
   }
 
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
@@ -705,12 +1072,50 @@ async function route(request) {
     // Fail on bad input now, not in the background
     const { base, network } = await baseStack()
     buildProjectContainers({ ...body, ref, base, network })
+    checkServices({ ...body, ref }, base, network)
     void createProject({ ...body, ref })
     return [202, { ref, started: true }]
   }
 
   const ref = assertProjectRef(parts[1])
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
+  if (method === 'POST' && parts[2] === 'services' && parts.length === 3) {
+    const body = await readBody(request)
+    if (
+      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+    ) {
+      throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
+    }
+    const database = await inspectContainer(projectNames(ref).db)
+    if (!database) throw new HttpError(404, `Project ${ref} has no stack`)
+    if (!database.State.Running) {
+      throw new HttpError(409, 'This project is paused. Resume it, then switch its services.')
+    }
+    // Fail on bad input now, not in the background
+    const { base, network } = await baseStack()
+    const wanted = checkServices({ ...body, ref }, base, network)
+    void switchServices({ ...body, ref })
+    return [202, { ref, started: true, services: wanted }]
+  }
+  if (method === 'POST' && parts[2] === 'update' && parts.length === 3) {
+    const body = await readBody(request)
+    if (
+      [jobs, serviceJobs, updateJobs].some((running) => running.get(ref)?.state === 'running')
+    ) {
+      throw new HttpError(409, `Project ${ref} is still being changed. Try again in a moment.`)
+    }
+    const database = await inspectContainer(projectNames(ref).db)
+    if (!database) throw new HttpError(404, `Project ${ref} has no stack`)
+    if (!database.State.Running) {
+      throw new HttpError(409, 'This project is paused. Resume it, then update its services.')
+    }
+    // Fail on bad input now, not in the background
+    const { base, network } = await baseStack()
+    checkServices({ ...body, ref }, base, network)
+    const { plan } = await planStackUpdate({ ...body, ref })
+    void updateStack({ ...body, ref })
+    return [202, { ref, started: true, changes: plan.map(({ role, reason, from, to }) => ({ role, reason, from, to })) }]
+  }
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
@@ -720,6 +1125,8 @@ async function route(request) {
       throw new HttpError(409, `Project ${ref} is still being created`)
     await removeProject(ref, url.searchParams.get('data') === 'delete')
     jobs.delete(ref)
+    serviceJobs.delete(ref)
+    updateJobs.delete(ref)
     return [200, { ref, removed: true }]
   }
   throw new HttpError(404, 'Not found')

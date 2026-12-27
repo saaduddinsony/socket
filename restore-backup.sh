@@ -77,7 +77,9 @@ if [ -n "$project" ]; then
   DB=socket-$project-db
   BACKUP_DIR=/app/backups/projects/$project
   what="Project $project"
-  services_pattern="^socket-$project-(auth|rest|storage)\$"
+  # The AI service of a project, when it is switched on, works on the same database.
+  # Realtime is shared: its connections are closed below and it connects again by itself.
+  services_pattern="^socket-$project-(auth|rest|storage|ai-api|ai-worker)\$"
   docker inspect "$DB" >/dev/null 2>&1 ||
     fail "No project with a stack of its own has the ID $project on this server."
   [ "$(docker inspect -f '{{.State.Running}}' "$DB")" = true ] ||

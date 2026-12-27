@@ -256,6 +256,18 @@ export async function legacyKeysEnabled(ref: string): Promise<boolean> {
   return saved?.enabled !== false
 }
 
+async function usesAiService(ref: string): Promise<boolean> {
+  if (ref === 'default') return false
+  const { data, error } = await runWithDefaultStack(() =>
+    executeQuery<{ ai: boolean }>({
+      query: `SELECT COALESCE((services->>'ai')::boolean, false) AS ai FROM _socket_metadata.projects WHERE ref = $1`,
+      parameters: [ref],
+    })
+  )
+  if (error) throw new Error(error.message || 'The services of the project could not be read')
+  return data?.[0]?.ai === true
+}
+
 /**
  * Turning the old keys off is refused while the project has no new key of each kind,
  * because that would leave apps or servers with no key at all.
@@ -269,6 +281,12 @@ export async function setLegacyKeysEnabled(ref: string, enabled: boolean): Promi
     if (missing.length) {
       throw new SettingsError(
         `Create a ${missing.join(' and a ')} key first, and move your apps to the new keys. Turning the old keys off now would leave the project without a working key.`
+      )
+    }
+    // A project's own AI service reaches the project's files with the first service key
+    if (await usesAiService(ref)) {
+      throw new SettingsError(
+        "This project's AI service still works with the first service key. Switch AI off under Settings > General first."
       )
     }
   }

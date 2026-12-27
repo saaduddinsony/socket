@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '@/lib/api/apiWrapper'
 import { getMetrics } from '@/lib/api/self-hosted/metrics'
+import { ownStackRef } from '@/lib/api/self-hosted/project-stack'
 import {
   METRIC_RANGES,
   type MetricPoint,
@@ -72,7 +73,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const requested = [req.query.attributes ?? req.query['attributes[]'] ?? []]
     .flat()
     .flatMap((value) => value.split(','))
-  const { points } = await getMetrics(pickRange(req.query.startDate, req.query.endDate))
+  const { points } = await getMetrics(
+    pickRange(req.query.startDate, req.query.endDate),
+    ownStackRef()
+  )
 
   // Attributes that Socket does not measure are left out, which the charts show as "no data"
   const series: Record<string, unknown> = {}

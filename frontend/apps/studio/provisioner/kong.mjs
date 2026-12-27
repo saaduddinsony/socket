@@ -1,6 +1,7 @@
 // Adds the routes and keys of project stacks to the gateway's configuration.
 // Pure functions: the text goes in, the text comes out.
 
+import { enabledServices } from './services/index.mjs'
 import { assertProjectAlias, assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
@@ -112,16 +113,30 @@ const GRAPHQL_PROFILE = `      - name: request-transformer
             headers:
               - 'Content-Profile: graphql_public'`
 
-function keyAuth(ref) {
+/**
+ * Lets a request through only with one of this project's own API keys.
+ * @param {string} ref
+ * @param {{serviceKeyOnly?: boolean, hideKey?: boolean}} [options]
+ */
+function keyAuth(ref, { serviceKeyOnly = false, hideKey = true } = {}) {
   return `      - name: key-auth
         config:
-          hide_credentials: true
+          hide_credentials: ${hideKey ? 'true' : 'false'}
       - name: acl
         config:
           hide_groups_header: true
           allow:
-            - p_${ref}_admin
-            - p_${ref}_anon`
+            - p_${ref}_admin${serviceKeyOnly ? '' : `\n            - p_${ref}_anon`}`
+}
+
+/** Sends the request on under another host name, for a service that reads the project from it. */
+function hostHeader(host) {
+  if (!/^[a-z0-9.-]+$/.test(host)) throw new Error('Not a host name')
+  return `      - name: request-transformer
+        config:
+          replace:
+            headers:
+              - ${quote(`Host:${host}`)}`
 }
 
 /** What a browser may do with a file it opens from Storage. Same as the default route in kong.yml. */
@@ -168,16 +183,23 @@ export const OPEN_AUTH_PATHS = [
   ['oauth-register', '/oauth/clients/register', '/oauth/clients/register$'],
 ]
 
-function service(ref, aliases, name, url, path, plugins) {
+/** One route of a project. `options.readTimeoutSeconds` lets it wait longer than Kong's 60 seconds. */
+export function service(ref, aliases, name, url, path, plugins, options = {}) {
   // The project's own ID first, then the IDs people gave it: all lead to the same service.
   // A path that ends in a dollar sign is a pattern and must be quoted.
   const paths = [ref, ...aliases]
     .map((id) => `/projects/${id}${path}`)
     .map((full) => `          - ${path.endsWith('$') ? quote(full) : full}`)
     .join('\n')
+  // Kong waits 60 seconds for an answer unless a route asks for longer
+  const seconds = Number(options.readTimeoutSeconds)
+  const timeout =
+    Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
+      ? `    read_timeout: ${seconds * 1000}\n`
+      : ''
   return `  - name: p-${ref}-${name}
     url: ${url}
-    routes:
+${timeout}    routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
@@ -206,7 +228,7 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[]}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], legacy?: boolean, keys?: {key: string, role: string}[], services?: Record<string, boolean>}[]} projects
  * @param {{legacy?: boolean, keys?: {key: string, role: string}[]}} [defaults]  the default project's dashboard keys
  */
 export function mergeKongConfig(baseYaml, projects, defaults = {}) {
@@ -324,6 +346,18 @@ export function mergeKongConfig(baseYaml, projects, defaults = {}) {
         fileHeaders(),
       ])
     )
+    // The services switched on for this project add their own routes
+    const toolkit = {
+      ref,
+      route: (name, url, path, plugins, options) => service(ref, aliases, name, url, path, plugins, options),
+      cors: (headers = REST_HEADERS, exposed = ['Content-Length', 'Content-Range']) =>
+        cors(origin, headers, exposed),
+      keyAuth: (options) => keyAuth(ref, options),
+      hostHeader,
+    }
+    for (const item of enabledServices(project.services)) {
+      if (item.gateway) services.push(...item.gateway(toolkit))
+    }
   }
 
   let merged = baseYaml

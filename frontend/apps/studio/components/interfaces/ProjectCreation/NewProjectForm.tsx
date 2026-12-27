@@ -211,8 +211,10 @@ export const NewProjectForm = ({
                     </ul>
                     <p className="text-sm leading-normal">
                       It is usually ready in under a minute and needs about 250 MB of memory. It
-                      gets scheduled backups of its own, listed under Database, Backups. Realtime,
-                      the AI features and metrics cover the default project only, for now.
+                      gets scheduled backups of its own, listed under Database, Backups. Realtime
+                      and image resizing are switched on for it. The AI features take about 1 GB
+                      more, so they start switched off: turn them on under Project Settings,
+                      Services. Metrics cover the default project only, for now.
                     </p>
                   </div>
                 }
