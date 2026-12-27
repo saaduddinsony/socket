@@ -240,6 +240,8 @@ export const AUTH_FIELDS: Record<string, AuthField> = {
   SECURITY_CAPTCHA_ENABLED: boolean(),
   SECURITY_CAPTCHA_PROVIDER: string('hcaptcha', ['hcaptcha', 'turnstile']),
   SECURITY_CAPTCHA_SECRET: string(),
+  // Off: the Auth service also writes what users do into auth.audit_log_entries
+  AUDIT_LOG_DISABLE_POSTGRES: boolean(),
 
   // Passkeys
   PASSKEY_ENABLED: boolean(),

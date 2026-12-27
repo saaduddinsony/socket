@@ -8,7 +8,9 @@
 // anything that was stored here in between.
 
 import crypto from 'node:crypto'
+import { isIP } from 'node:net'
 
+import { AddressError, resolveAllowed } from './pipelines/addresses'
 import {
   getProjectSetting,
   openSecret,
@@ -191,6 +193,26 @@ async function assertReady() {
   }
 }
 
+/**
+ * Storage calls the address from inside this server, where services stand that ask for no key.
+ * The default project belongs to whoever runs the server, so only the others are checked.
+ * They need https, which none of those services speaks: a name that points somewhere else a
+ * moment later gets them nothing. An IP address cannot do that, so it may do without.
+ */
+async function assertOutsideAddress(endpoint: string) {
+  if (currentStack().kind === 'default') return
+  const { protocol, hostname } = new URL(endpoint)
+  if (protocol !== 'https:' && !isIP(hostname.replace(/^\[|\]$/g, ''))) {
+    throw new SettingsError('The address must start with https://')
+  }
+  try {
+    await resolveAllowed(hostname, { refuseOwnNetworks: true })
+  } catch (error) {
+    if (error instanceof AddressError) throw new SettingsError(error.message)
+    throw error
+  }
+}
+
 /** The same for every bucket this project ever uses, so that it recognises its own. */
 async function serverId(): Promise<string> {
   const inUse = (await readPlaceFile('storage-place')) ?? (await readPlaceFile('storage-place.next'))
@@ -214,11 +236,7 @@ export async function checkS3(input: Record<string, unknown>) {
     )
   }
   const place = parseS3Input(input)
-  if (currentStack().kind === 'stack' && !place.endpoint.startsWith('https://')) {
-    // Storage would call it from inside this server, where services of other projects answer
-    // without encryption. Whoever installed the server decides that for the default project.
-    throw new SettingsError('The address must start with https://')
-  }
+  await assertOutsideAddress(place.endpoint)
   const server = await serverId()
   await writePlaceFile('storage-place.next', {
     ...placeValues(place, server),

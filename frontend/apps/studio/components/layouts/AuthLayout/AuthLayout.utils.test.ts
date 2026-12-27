@@ -50,6 +50,7 @@ describe('generateAuthMenu', () => {
       'Overview',
       'Users',
       'OAuth Apps',
+      'Audit Log',
       'Email',
       'Policies',
       'Sign In / Providers',
@@ -69,6 +70,7 @@ describe('generateAuthMenu', () => {
     expect(flatItemNames(generateAuthMenu(allFeaturesDisabled))).toEqual([
       'Users',
       'OAuth Apps',
+      'Audit Log',
       'Policies',
       'Passkeys',
       'Company SSO',

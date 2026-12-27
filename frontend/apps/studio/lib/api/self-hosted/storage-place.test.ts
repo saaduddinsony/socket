@@ -18,6 +18,10 @@ import {
 
 const helper = vi.hoisted(() => vi.fn())
 const settings = vi.hoisted(() => new Map<string, unknown>())
+const lookup = vi.hoisted(() => async (name: string) => [
+  { address: name.startsWith('inside') ? '10.0.0.7' : '203.0.113.9', family: 4 },
+])
+vi.mock('node:dns/promises', () => ({ lookup, default: { lookup } }))
 vi.mock('./project-stack', async (original) => ({
   ...(await original<typeof import('./project-stack')>()),
   callProvisioner: helper,
@@ -153,7 +157,15 @@ describe('moving files', () => {
       // The scheduler finds the project by this
       expect(settings.get('storage_place')).toMatchObject({ kind: 'file' })
       // Inside the server, services of others answer without encryption
-      await expect(checkS3({ ...input, endpoint: 'http://db:5432' })).rejects.toThrow(/https/)
+      for (const endpoint of ['http://db:5432', 'http://s3.example.com']) {
+        await expect(checkS3({ ...input, endpoint })).rejects.toThrow(/https/)
+      }
+      for (const endpoint of ['http://127.0.0.1:3002', 'http://169.254.169.254', 'https://[::1]']) {
+        await expect(checkS3({ ...input, endpoint })).rejects.toThrow(/server itself/)
+      }
+      for (const endpoint of ['https://inside.example.com', 'http://10.0.0.7:9000']) {
+        await expect(checkS3({ ...input, endpoint })).rejects.toThrow(/private network/)
+      }
       // The switch, as the helper makes it
       files['storage-place'] = files['storage-place.next']
       expect(await syncStoragePlace()).toBe(true)

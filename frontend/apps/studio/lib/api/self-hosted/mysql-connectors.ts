@@ -133,8 +133,10 @@ async function prepareDatabase() {
     DO $socket$
     DECLARE place text;
     BEGIN
-      IF EXISTS (SELECT FROM pg_foreign_data_wrapper WHERE fdwname = ${quoteLiteral(FDW)}) THEN RETURN; END IF;
       SELECT extnamespace::regnamespace::text INTO place FROM pg_extension WHERE extname = 'wrappers';
+      -- Whoever reads a remote table adds to the wrapper's own counters as well
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %s.wrappers_fdw_stats TO service_role', place);
+      IF EXISTS (SELECT FROM pg_foreign_data_wrapper WHERE fdwname = ${quoteLiteral(FDW)}) THEN RETURN; END IF;
       -- A database that came from an older version can hold the extension as it was there
       IF to_regprocedure(place || '.mysql_fdw_handler()') IS NULL THEN
         ALTER EXTENSION wrappers UPDATE;
