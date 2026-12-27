@@ -11,6 +11,7 @@ import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
 import { CompanySso } from '@/components/interfaces/Auth/CompanySso/CompanySso'
+import { NewerAuthGate } from '@/components/interfaces/Auth/NewerAuthGate'
 import AuthLayout from '@/components/layouts/AuthLayout/AuthLayout'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import NoPermission from '@/components/ui/NoPermission'
@@ -47,7 +48,9 @@ const Page: NextPageWithLayout = () => {
             </PageSectionContent>
           </PageSection>
         ) : (
-          <CompanySso />
+          <NewerAuthGate feature="Company SSO providers">
+            <CompanySso />
+          </NewerAuthGate>
         )}
       </PageContainer>
     </>

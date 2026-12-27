@@ -53,6 +53,8 @@ const base = {
       'API_EXTERNAL_URL=https://api.example.com',
       'GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:default-password@db:5432/postgres',
       'GOTRUE_JWT_SECRET=default-secret',
+      'GOTRUE_JWT_ISSUER=https://api.example.com/auth/v1',
+      'GOTRUE_SAML_EXTERNAL_URL=https://api.example.com/auth/v1',
       'GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI=https://api.example.com/auth/v1/callback',
       'GOTRUE_SITE_URL=https://app.example.com',
     ],
@@ -161,6 +163,14 @@ describe('buildProjectContainers', () => {
       `postgres://supabase_auth_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres`
     )
     expect(env(auth).API_EXTERNAL_URL).toBe('https://api.example.com/projects/acmeshop')
+    // even when the default Auth names its own address in them
+    for (const key of [
+      'GOTRUE_JWT_ISSUER',
+      'GOTRUE_SAML_EXTERNAL_URL',
+      'GOTRUE_CUSTOM_OAUTH_EXTERNAL_URL',
+    ]) {
+      expect(env(auth)[key], key).toBe('https://api.example.com/projects/acmeshop/auth/v1')
+    }
     expect(env(auth).GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI).toBe(
       'https://api.example.com/projects/acmeshop/auth/v1/callback'
     )
