@@ -381,8 +381,9 @@ export async function copyMissing({ places, outward, known, report, waitMs = 200
 
 /** Looks for every file of the database in the new place, with the size it has in the old one. */
 export async function verify({ places, outward, known }) {
-  const [local, remote] = await Promise.all([places.listLocal(), places.listRemote()])
+  // First the rows: Storage writes a file before its row, so each of these has its file
   const rows = await known()
+  const [local, remote] = await Promise.all([places.listLocal(), places.listRemote()])
   const [source, target] = outward ? [local, remote] : [remote, local]
   const missing = missingIn(target, source, rows)
   if (missing.length) {
@@ -392,13 +393,18 @@ export async function verify({ places, outward, known }) {
   }
   let files = 0
   let bytes = 0
+  const nowhere = []
   for (const key of rows) {
-    if (!target.has(key)) continue
-    files += 1
-    bytes += target.get(key)
+    if (!target.has(key)) nowhere.push(key)
+    else {
+      files += 1
+      bytes += target.get(key)
+    }
   }
-  // The rest is not in the old place either, so the move did not lose it. Say it all the same.
-  return { files, bytes, missingBefore: rows.size - files }
+  // Not in the old place either, so the move did not lose them. Say it all the same, but
+  // leave out what was deleted while the lists were made.
+  const still = nowhere.length ? await known() : rows
+  return { files, bytes, missingBefore: nowhere.filter((key) => still.has(key)).length }
 }
 
 async function main(pass) {
@@ -459,8 +465,8 @@ async function main(pass) {
 
   if (pass === 'sweep') {
     // Storage may have been started in the old place for a moment, by a redeploy for example
-    const { files } = await copyMissing({ places, outward, known, report })
-    return say({ result: { swept: files } })
+    await copyMissing({ places, outward, known, report })
+    return say({ result: await verify({ places, outward, known }) })
   }
 
   if (pass === 'clear') {

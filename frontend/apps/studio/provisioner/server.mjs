@@ -388,8 +388,12 @@ async function runPass(pass) {
   return runMover()
 }
 
-async function startStorage() {
-  await docker('POST', `/containers/${STORAGE}/start`, undefined, { allow: [304] })
+/**
+ * Starts Storage, also when it runs already: a redeploy may have started it before the switch,
+ * and it reads where its files are only when it starts.
+ */
+async function restartStorage() {
+  await docker('POST', `/containers/${STORAGE}/restart?t=10`)
 }
 
 async function moveStorageFiles() {
@@ -399,19 +403,18 @@ async function moveStorageFiles() {
   storageMove.step = 'finish'
   delete storageMove.progress
   await createMover('finish')
-  let result
   try {
     await docker('POST', `/containers/${STORAGE}/stop?t=30`, undefined, { allow: [304] })
-    result = await runMover()
+    await runMover()
   } finally {
-    await startStorage()
+    await restartStorage()
   }
   try {
     await waitHealthy(STORAGE, 90)
   } catch (error) {
     // Files are in both places now, so going back loses nothing
     await runPass('undo')
-    await docker('POST', `/containers/${STORAGE}/restart?t=10`)
+    await restartStorage()
     throw new Error(`Storage did not start in the new place and is back in the old one. ${error.message}`)
   }
   storageMove.step = 'sweep'
@@ -419,8 +422,7 @@ async function moveStorageFiles() {
   // Everything is switched and checked. What this finds, if anything, came in between.
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await runPass('sweep')
-      return result
+      return await runPass('sweep')
     } catch (error) {
       if (attempt === 3) {
         throw new Error(
@@ -446,17 +448,22 @@ function startStorageWork(start) {
 }
 
 async function recoverStorageMove() {
-  if (!(await inspectContainer(MOVER))) return
+  const mover = await inspectContainer(MOVER)
+  if (!mover) return
   console.warn('A move of the stored files was cut off. Starting Storage again.')
   await docker('POST', `/containers/${MOVER}/stop?t=5`, undefined, { allow: [304, 404] })
-  await startStorage()
+  await restartStorage()
   await removeMover()
-  storageMove = {
-    state: 'failed',
-    kind: 'move',
-    error: 'The move was cut off by a restart. No file is lost. Start it again to go on.',
-    endedAt: new Date().toISOString(),
-  }
+  if (['check', 'clear'].includes(mover.Config.Labels?.['socket.storage-move'])) return
+  // The switch may have been made just before the cut
+  startStorageWork('sweep').then(() => {
+    storageMove = {
+      ...storageMove,
+      state: 'failed',
+      kind: 'move',
+      error: 'A restart cut the move off. No file is lost, and this page shows where the files are.',
+    }
+  })
 }
 
 async function routeStorageFiles(method, request) {
