@@ -102,6 +102,54 @@ for page in "/api/platform/projects/$ref" /api/platform/projects "/api/platform/
   ! grep -qF "$key" <<<"$answer" || fail "$page shows the secret key to a read-only person"
   ! grep -qF "$(env_value SERVICE_ROLE_KEY)" <<<"$answer" || fail "$page shows the first project's secret key to a read-only person"
 done
+hook="create table public.role_$mark (id int); create trigger role_$mark after insert on public.role_$mark for each row execute function supabase_functions.http_request('https://example.com/$mark', 'POST', '{\\\"Authorization\\\":\\\"Bearer hook-$mark\\\"}', '{}', '1000')"
+expect "200 201" developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"$hook\"}"
+shows() { # person, address, text
+  local answer
+  answer=$(as "$1" GET "$2")
+  grep -q "$3" <<<"$answer"
+}
+shows developer "/api/platform/pg-meta/$ref/triggers" "hook-$mark" || fail "a developer does not see the headers of a webhook"
+shows reader "/api/platform/pg-meta/$ref/triggers" "role_$mark" || fail "a read-only person does not see a webhook"
+! shows reader "/api/platform/pg-meta/$ref/triggers" "hook-$mark\\|example.com/$mark" || fail "a webhook shows its headers to a read-only person"
+expect "200 201" developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"drop table public.role_$mark\"}"
+as developer POST "/api/platform/pg-meta/$ref/query" "{\"query\":\"select pg_sleep(8), 'live-$mark'\"}" >/dev/null &
+running=$!
+sleep 2
+shows developer "/api/platform/database/$ref/observability-stats?section=connections" "live-$mark" || fail "a developer does not see a running query"
+! shows reader "/api/platform/database/$ref/observability-stats?section=connections" "live-$mark" || fail "a running query shows its text to a read-only person"
+wait "$running"
+expect 200 reader GET "/api/platform/projects/$ref/logs/chart"
+expect 403 reader GET "/api/platform/projects/$ref/logs/chart?search=a"
+expect 200 developer GET "/api/platform/projects/$ref/logs/chart?search=a"
+# On the first project a developer reads along like a read-only person
+expect "200 201" server POST /api/platform/pg-meta/default/query "{\"query\":\"$hook\"}"
+default_query=$(body_of "$(as server PUT /api/platform/projects/default/content "{\"id\":\"22222222-2222-4222-8222-222222222222\",\"name\":\"First $mark\",\"type\":\"sql\",\"visibility\":\"user\",\"content\":{\"sql\":\"select 'first-$mark'\",\"content_id\":\"22222222-2222-4222-8222-222222222222\",\"schema_version\":\"1.0\"}}")" | json "d['id']")
+as server POST /api/platform/pg-meta/default/query "{\"query\":\"select pg_sleep(12), 'live-first-$mark'\"}" >/dev/null &
+running=$!
+sleep 2
+for person in server admin; do
+  shows "$person" /api/platform/pg-meta/default/triggers "Bearer hook-$mark" || fail "$person does not see the headers of a webhook of the first project"
+  shows "$person" "/api/platform/database/default/observability-stats?section=connections" "live-first-$mark" || fail "$person does not see a running query of the first project"
+  expect 200 "$person" GET "/api/platform/projects/default/content/item/$default_query"
+done
+for person in developer reader; do
+  shows "$person" /api/platform/pg-meta/default/triggers "role_$mark" || fail "$person does not see a webhook of the first project"
+  ! shows "$person" /api/platform/pg-meta/default/triggers "hook-$mark\|example.com/$mark" || fail "a webhook of the first project shows its headers to $person"
+  shows "$person" "/api/platform/database/default/observability-stats?section=connections" '"pid"' || fail "$person does not see the sessions of the first project"
+  ! shows "$person" "/api/platform/database/default/observability-stats?section=connections" "live-first-$mark" || fail "a running query of the first project shows its text to $person"
+  expect 403 "$person" GET "/api/platform/projects/default/logs/chart?search=a"
+  expect 403 "$person" GET "/api/platform/projects/default/content/item/$default_query"
+  shows "$person" "/api/platform/projects/default/content?type=sql" "First $mark" || fail "$person does not see the name of a query of the first project"
+  ! shows "$person" "/api/platform/projects/default/content?type=sql" "first-$mark" || fail "a list of the first project shows the SQL to $person"
+done
+wait "$running"
+# An administrator opens a webhook and saves it, the way the dashboard does: from what it was sent
+saved=$(body_of "$(as admin GET "/api/platform/pg-meta/default/triggers")" | NAME="role_$mark" json "json.dumps({'query': 'create or replace trigger ' + os.environ['NAME'] + ' after insert on public.' + os.environ['NAME'] + ' for each row execute function supabase_functions.http_request(' + ', '.join(chr(39) + a + chr(39) for a in next(t for t in d if t['name'] == os.environ['NAME'])['function_args']) + ')'})")
+expect "200 201" admin POST /api/platform/pg-meta/default/query "$saved"
+[ "$(sql "select encode(tgargs, 'escape') like '%Bearer hook-$mark%' from pg_trigger where tgname = 'role_$mark'")" = t ] || fail "a webhook that an administrator saved lost its headers"
+expect "200 201" server POST /api/platform/pg-meta/default/query "{\"query\":\"drop table public.role_$mark\"}"
+expect 200 server DELETE "/api/platform/projects/default/content?ids=$default_query"
 echo "each role does its part and no more; a read-only person sees no key"
 
 step "A person of another organization sees nothing of this one"
@@ -116,6 +164,67 @@ expect "403 404" other GET "$members"
 ! grep -q "$ref" <<<"$(as other GET /api/platform/projects)" || fail "the list of projects shows one of another organization"
 expect 403 other POST /api/platform/profile/access-tokens '{"name":"x","access":"write"}'
 echo "an owner of another organization is a stranger here"
+
+step "What a project keeps stays with it"
+there=$(body_of "$(as other POST /api/platform/projects "{\"name\":\"There $mark\",\"organization_slug\":\"$other\"}")" | json "d['ref']")
+for attempt in $(seq 60); do
+  [ "$(body_of "$(as other GET "/api/platform/projects/$there/status")" | json "d.get('status')")" = ACTIVE_HEALTHY ] && break
+  [ "$attempt" -lt 60 ] || fail "the second project was not ready after 5 minutes"
+  sleep 5
+done
+query_named() { # name, SQL, ID
+  printf '{"id":"%s","type":"sql","name":"%s","visibility":"user","folder_id":null,"content":{"sql":"%s","content_id":"%s","schema_version":"1.0"}}' "$3" "$1" "$2" "$3"
+}
+any=11111111-1111-4111-8111-111111111111
+content=/api/platform/projects/$ref/content
+content_there=/api/platform/projects/$there/content
+saved=$(body_of "$(as developer PUT "$content" "$(query_named "Orders $mark" "select 'of $ref'" $any)")" | json "d['id']")
+expect 200 developer GET "$content/item/$saved"
+expect 403 reader GET "$content/item/$saved"
+names=$(as reader GET "$content")$(as reader GET "$content/folders")
+grep -q "Orders $mark" <<<"$names" || fail "a read-only person does not see the names of saved queries"
+! grep -q "of $ref" <<<"$names" || fail "a list of saved queries shows their SQL to a read-only person"
+expect 403 reader PUT "$content" "$(query_named "Reader $mark" "select 1" $any)"
+expect 403 reader DELETE "$content?ids=$saved"
+! grep -q "Orders $mark" <<<"$(as other GET "$content_there")$(as other GET "$content_there/folders?name=Orders")" ||
+  fail "a saved query is listed in a project of another organization"
+expect 404 other GET "$content_there/item/$saved"
+as other PUT "$content_there" "$(query_named "Orders $mark" "select 'of $there'" "$saved")" >/dev/null
+as other DELETE "$content_there?ids=$saved" >/dev/null
+grep -q "of $ref" <<<"$(as developer GET "$content/item/$saved")" || fail "another organization changed a saved query"
+expect 403 other GET "$content_there/unassigned"
+expect 403 admin GET "$content/unassigned"
+expect 200 owner GET "$content/unassigned"
+gateway=$(body_of "$(as admin POST "/api/v1/projects/$ref/storage/gateways" "{\"name\":\"G $mark\",\"endpoint_url\":\"https://files.example.com\",\"access_key\":\"access\",\"secret_key\":\"secret-$mark\"}")" | json "d['id']")
+for try in "PATCH|$gateway|{\"name\":\"x\"}" "DELETE|$gateway|" "GET|$gateway/buckets|" "GET|$gateway/files?bucket=b|" \
+  "POST|$gateway/presign|{\"bucket\":\"b\",\"key\":\"k\"}"; do
+  IFS='|' read -r method what body <<<"$try"
+  answer=$(as other "$method" "/api/v1/projects/$there/storage/gateways/$what" "$body")
+  [[ "$(status_of "$answer")" != 2* ]] || fail "$method of a storage gateway worked through another project"
+  ! grep -q "secret-$mark" <<<"$answer" || fail "a storage gateway showed its key through another project"
+done
+grep -q "G $mark" <<<"$(as admin GET "/api/v1/projects/$ref/storage/gateways")" || fail "the storage gateway is gone"
+worker=$(body_of "$(as admin POST "/api/v1/projects/$ref/compute/nodes" "{\"name\":\"W $mark\"}")")
+worker_there=$(body_of "$(as other POST "/api/v1/projects/$there/compute/nodes" "{\"name\":\"T $mark\"}")")
+expect 404 other DELETE "/api/v1/projects/$there/compute/nodes/$(json "d['id']" <<<"$worker")"
+expect 201 admin POST "/api/v1/projects/$ref/compute/tasks" "{\"title\":\"task-$mark\",\"command\":\"true\"}"
+beat() { # worker, the name it gives itself
+  as nobody POST /api/v1/projects/default/compute/heartbeat \
+    "{\"node_id\":\"$2\",\"auth_token\":\"$(json "d['auth_token']" <<<"$1")\"}"
+}
+for name in "$(json "d['node_id']" <<<"$worker_there")" "another-$mark"; do
+  ! grep -q "task-$mark" <<<"$(beat "$worker_there" "$name")" || fail "a worker got a task of another project"
+done
+grep -q "task-$mark" <<<"$(beat "$worker" "$(json "d['node_id']" <<<"$worker")")" || fail "a worker did not get the task of its own project"
+chats=project-copilot/sessions
+chat=$(body_of "$(as admin GET "/api/platform/project-api/$ref/$chats")" | json "d['session']['id']")
+as admin POST "/api/platform/project-api/$ref/$chats/$chat/chat" "{\"message\":\"private $mark\"}" >/dev/null
+expect 404 other POST "/api/platform/project-api/$there/$chats/$chat/chat" '{"message":"hello"}'
+as other DELETE "/api/platform/project-api/$there/$chats/$chat" >/dev/null
+! grep -q "private $mark" <<<"$(as other GET "/api/platform/project-api/$there/$chats/$chat/messages")" || fail "a chat can be read through another project"
+grep -q "private $mark" <<<"$(as admin GET "/api/platform/project-api/$ref/$chats/$chat/messages")" || fail "a chat was changed through another project"
+expect 200 other DELETE "/api/platform/projects/$there"
+echo "saved queries, storage gateways, workers and chats answer in their own project only"
 
 step "Rows written into the database by hand give nobody anything"
 reader_id=$(body_of "$(as reader GET /api/self-hosted/me)" | json "d['id']")

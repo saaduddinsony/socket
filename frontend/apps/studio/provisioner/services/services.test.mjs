@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { mergeKongConfig } from '../kong.mjs'
 import { containerWithEnv, envDifference, envToMap } from '../spec.mjs'
@@ -283,7 +283,10 @@ describe('AI', () => {
       expect(values.API_KEY_ENCRYPTION_KEY).toBe(aiEncryptionKey)
       expect(values.PROJECT_ID).toBe('acmeshop')
       expect(values.SOCKET_AI_SKIP_BACKUP).toBe('yes')
-      expect(item.body.HostConfig.Binds).toEqual(['socket-acmeshop-ai-indexes:/data/sparse_indexes'])
+      expect(item.body.HostConfig.Binds).toEqual([
+        'socket-acmeshop-ai-indexes:/data/sparse_indexes',
+        'socket-acmeshop-code-runner:/run/code-runner:ro',
+      ])
     }
     expect(worker.body.Cmd).toEqual(['celery'])
   })
@@ -380,6 +383,27 @@ describe('Realtime', () => {
 
     tools.fetchJson = async () => ({ status: 500, body: null })
     await expect(service('realtime').hooks.after(context(), tools)).rejects.toThrow('did not take the project')
+  })
+
+  it('waits for Realtime when that is just starting again', async () => {
+    vi.useFakeTimers()
+    try {
+      let asked = 0
+      const tools = {
+        defaultContainer: (role) => `default-${role}`,
+        defaultToken: async () => 'token',
+        fetchJson: async (method) => {
+          if (++asked < 4) throw new TypeError('fetch failed')
+          return { status: 200, body: { data: { max_concurrent_users: 500 }, method } }
+        },
+      }
+      const done = service('realtime').hooks.after(context(), tools)
+      await vi.advanceTimersByTimeAsync(5000)
+      await done
+      expect(asked).toBe(5)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

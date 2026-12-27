@@ -5,7 +5,7 @@ import { deleteSocketStorageGateway, updateSocketStorageGateway } from '@/lib/ap
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const { id } = req.query
+  const { id, ref } = req.query
   const numericId = parseInt(id as string, 10)
   if (isNaN(numericId)) {
     return res.status(400).json({ error: { message: 'Valid gateway ID is required' } })
@@ -14,7 +14,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method === 'PATCH') {
     try {
       const { name, endpoint_url, region, access_key, secret_key } = req.body || {}
-      const updated = await updateSocketStorageGateway(numericId, {
+      const updated = await updateSocketStorageGateway(ref as string, numericId, {
         name,
         endpoint_url,
         region,
@@ -30,7 +30,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (req.method === 'DELETE') {
     try {
-      await deleteSocketStorageGateway(numericId)
+      if (!(await deleteSocketStorageGateway(ref as string, numericId))) {
+        return res.status(404).json({ error: { message: 'Gateway not found' } })
+      }
       return res.status(200).json({ success: true })
     } catch (error: any) {
       console.error('Failed to delete storage gateway:', error)

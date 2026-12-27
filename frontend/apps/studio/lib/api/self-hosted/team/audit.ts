@@ -110,7 +110,7 @@ const keyViews = ((globalThis as any).__socketKeyViews ??= new Map<string, numbe
 
 /** Reading these shows a project's secret keys or database password */
 const KEY_ROUTES =
-  /^\/api\/(platform\/(projects\/[^/]+\/(api-keys|connection|settings)|props\/project\/[^/]+\/api|organizations\/[^/]+\/projects\/[^/]+\/connection)|v1\/projects\/[^/]+\/api-keys)$/
+  /^\/api\/(platform\/(projects\/[^/]+\/(api-keys|connection|settings|signing-keys\/newest)|props\/project\/[^/]+\/api|organizations\/[^/]+\/projects\/[^/]+\/connection)|v1\/projects\/[^/]+\/api-keys)$/
 
 /**
  * True when a request reads a project's keys and that was not recorded lately. The dashboard
@@ -154,6 +154,7 @@ const NOT_RECORDED = [
   /^\/api\/platform\/pg-meta\/[^/]+\/query$/, // recorded by the route, which sees the SQL
   /^\/api\/platform\/storage\/[^/]+\/buckets\/[^/]+\/objects\/(list|sign|sign-multi|download|public-url)$/,
   /^\/api\/platform\/projects\/[^/]+\/api-keys\/temporary$/,
+  /^\/api\/platform\/projects\/[^/]+\/signing-keys$/, // recorded by the route, with the step
   /^\/api\/ai\//,
   /^\/api\/self-hosted\/sign-(in|out)$/, // recorded by the routes, with the outcome
   // Members, invitations, passwords and two-step sign-in: recorded by the routes, by name

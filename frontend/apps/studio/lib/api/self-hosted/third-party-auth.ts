@@ -1,5 +1,7 @@
-import { stackEnv } from './project-stack'
+import { currentStack, stackEnv } from './project-stack'
 import { executeQuery } from './query'
+import { keyList } from './signing/state'
+import { readSigning } from './signing/store'
 import { THIRD_PARTY_AUTH_SETUP } from './third-party-auth.sql'
 
 /**
@@ -54,7 +56,18 @@ const COLUMNS = `id, type, issuer as oidc_issuer_url, jwks_url, jwks as resolved
   resolved_at, inserted_at, updated_at`
 
 /** Hands the keys of every provider to the data API, next to the project's own secret. */
-const apply = () => run(`select _socket_auth.apply($1)`, [stackEnv().AUTH_JWT_SECRET ?? ''])
+async function apply() {
+  const signing = readSigning(currentStack().ref)
+  if (!signing) return run(`select _socket_auth.apply($1)`, [stackEnv().AUTH_JWT_SECRET ?? ''])
+  // A database that has the providers from before may not have this function yet
+  await run(THIRD_PARTY_AUTH_SETUP)
+  return run(`select _socket_auth.apply_keys($1::jsonb)`, [JSON.stringify(keyList(signing))])
+}
+
+/** After the project's own signing keys changed. Does nothing for a project without providers. */
+export async function applyOwnKeys(): Promise<void> {
+  if ((await listThirdPartyIssuers()).length > 0) await apply()
+}
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '')
 

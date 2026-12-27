@@ -425,5 +425,7 @@ describe('GET/POST /api/platform/project-api/[ref]/[...path] proxy — self-host
 
     const written = Buffer.concat(res._getChunks() as Buffer[]).toString('utf8')
     expect(written).toBe('data: {"event":"start"}\n\ndata: {"event":"complete"}\n\n')
+    // Without this Next.js compresses the stream, and a browser gets nothing until the end
+    expect(res._getHeaders()['cache-control']).toContain('no-transform')
   })
 })

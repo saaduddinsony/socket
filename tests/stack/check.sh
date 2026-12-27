@@ -1042,12 +1042,22 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "no backup after two minutes"
   sleep 2
 done
+# A server login that was changed since the backup must open the dashboard after it all the same
+answer=$(studio PATCH /api/platform/profile '{"first_name":"Stack","last_name":"Check"}')
+[ "$(status_of "$answer")" = 200 ] || fail "the profile answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
+done
+for attempt in $(seq 40); do # up to a minute until Socket has looked through its records
+  studio POST /api/self-hosted/sign-in "$login" >/dev/null || true
+  answer=$(studio GET /api/platform/profile || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 40 ] || fail "the server login does not open the dashboard after the restore: $(body_of "$answer")"
+  sleep 3
 done
 for attempt in $(seq 12); do # the schema service starts a little after the Data API
   answer=$(studio GET "/api/platform/projects/$ref/status" || true)
@@ -1431,6 +1441,18 @@ grep -q "^API_EXTERNAL_URL=.*/projects/$internal\"$" <<<"$given" ||
   fail "the Auth service of the joined server did not get the project's address"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
+
+step "Its signing secret is replaced over the link, also for its read copy"
+SOCKET_URL=$base "$(dirname "$0")/signing-secret.sh" "$ref" "$internal" joined
+old_key=$key
+key=$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")
+on_copy() { curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $1" -H "Authorization: Bearer $1" "$base/projects/$(cat "$work/copy-left")/rest/v1/notes?select=body" || true; }
+for attempt in $(seq 20); do
+  answers="$(on_copy "$key") $(on_copy "$old_key")"
+  [ "$answers" = "200 401" ] && break
+  [ "$attempt" -lt 20 ] || fail "the read copy answers the new and the old key with $answers"
+  sleep 3
+done
 
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")

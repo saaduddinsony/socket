@@ -118,7 +118,9 @@ describe('tools: the management API takes access tokens only', () => {
     expect(answer.status).toBe(200)
     expect(answer.json.length).toBeGreaterThan(0)
     for (const project of answer.json) expect(project.ref).toMatch(/^[a-z]{20}$/)
-    expect(answer.json.map((project) => project.socket_ref)).toContain(projectRef)
+    // The list names a project by the ID that never changes, not by the one in its address
+    const own = await management(`/projects/${projectRef}`, { token: accessToken })
+    expect(answer.json.map((project) => project.socket_ref)).toContain(own.json.socket_ref)
   })
 
   test('a read-only token reads, and is refused what changes the database', async (context) => {
@@ -168,7 +170,9 @@ describe('tools: the management API takes access tokens only', () => {
   test('what the API does not offer says so instead of pretending', async (context) => {
     await requires(context, 'tools.supabase_cli')
     if (!accessToken) context.skip('not offered: SOCKET_ACCESS_TOKEN is not set')
-    const answer = await management(`/projects/${projectRef}/functions`, { token: accessToken })
+    const answer = await management(`/projects/${projectRef}/conf-nothing-like-this`, {
+      token: accessToken,
+    })
     expect(answer.status).toBe(501)
     expect(answer.json.message).toBeTruthy()
   })

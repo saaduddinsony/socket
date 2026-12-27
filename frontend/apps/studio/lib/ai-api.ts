@@ -417,7 +417,8 @@ export type StreamRunEvent =
   | { event: 'reasoning'; step: number; source?: string; content: string }
   | {
       event: 'approval_requested'
-      run_id: string
+      /** The run to answer for, when it is not the one this stream belongs to */
+      run_id?: string
       agent_name?: string
       tool_name: string
       tool_input: Record<string, unknown>

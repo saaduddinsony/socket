@@ -1,16 +1,23 @@
 // Realtime's limits, saved in Studio.
 //
-// Realtime keeps its settings in its own table and takes a change through its management
-// API at once, without a restart. On every start it writes that table again from the values
-// in docker-compose.yml, so the saved values are kept in _socket_metadata.project_settings
-// and put back by Studio's scheduler within a minute of a restart.
+// One Realtime service serves every project of this server, with a "tenant" for each. It
+// keeps their settings in its own table and takes a change through its management API at
+// once, without a restart. On every start it writes the default project's again from the
+// values in docker-compose.yml, and an update of a project's services writes that project's.
+// So the saved values are kept in _socket_metadata.project_settings and put back by Studio's
+// scheduler within a minute.
 
 import { currentStack, defaultStack, runWithDefaultStack } from './project-stack'
 import { getProjectSetting, setProjectSetting, SettingsError } from './project-settings'
 import { executeQuery } from './query'
+import { keyList, plainSecret, type Signing, signToken } from './signing/state'
+import { readSigning } from './signing/store'
 
-/** The name Realtime gives its one tenant on a self-hosted server. */
-const TENANT = 'realtime-dev'
+/** The tenant of the current project. Realtime itself names the default project's. */
+const tenantName = () => {
+  const { kind, ref } = currentStack()
+  return kind === 'default' ? 'realtime-dev' : ref
+}
 
 const LIMITS = {
   max_concurrent_users: 50000,
@@ -29,19 +36,29 @@ export type RealtimeSettings = Record<LimitName, number> & Record<SwitchName, bo
 
 const COLUMNS = [...Object.keys(LIMITS), ...SWITCHES].join(', ')
 
-const OWN_STACK =
-  'Realtime runs for the default project only, so a project with a stack of its own has no Realtime settings.'
-
-function assertDefaultProject() {
-  if (currentStack().kind !== 'default') throw new SettingsError(OWN_STACK)
+function assertHasRealtime() {
+  const stack = currentStack()
+  if (stack.serverId) {
+    throw new SettingsError(
+      'Realtime does not run for projects on a joined server yet, so there are no Realtime settings.',
+      409
+    )
+  }
+  if (stack.kind === 'stack' && !stack.services.realtime) {
+    throw new SettingsError(
+      'Realtime is switched off for this project. Switch it on under Project Settings, General, Services.',
+      409
+    )
+  }
 }
 
 /** What Realtime runs with now, read from its own table. */
 async function readTenant(): Promise<RealtimeSettings | undefined> {
+  const tenant = tenantName()
   const { data, error } = await runWithDefaultStack(() =>
     executeQuery<RealtimeSettings>({
       query: `SELECT ${COLUMNS} FROM _realtime.tenants WHERE external_id = $1`,
-      parameters: [TENANT],
+      parameters: [tenant],
     })
   )
   if (error) throw error
@@ -57,7 +74,7 @@ async function readTenant(): Promise<RealtimeSettings | undefined> {
 }
 
 export async function getRealtimeSettings(): Promise<RealtimeSettings> {
-  assertDefaultProject()
+  assertHasRealtime()
   const tenant = await readTenant()
   if (!tenant) {
     throw new SettingsError(
@@ -65,7 +82,7 @@ export async function getRealtimeSettings(): Promise<RealtimeSettings> {
       503
     )
   }
-  const saved = await getProjectSetting<Partial<RealtimeSettings>>('default', 'realtime')
+  const saved = await getProjectSetting<Partial<RealtimeSettings>>(currentStack().ref, 'realtime')
   // What is saved is what Realtime runs with, except in the minute after it started
   return { ...tenant, ...pickValid(saved ?? {}) }
 }
@@ -115,15 +132,50 @@ export function validateRealtimeSettings(
   return pickValid(input)
 }
 
-async function sendToRealtime(settings: Partial<RealtimeSettings>) {
+/**
+ * Realtime's management takes one secret, the one it was started with. While the default
+ * project's secret is being replaced that is not yet the one its service key is signed with.
+ */
+function managementToken() {
+  const signing = readSigning('default')
+  const now = Math.floor(Date.now() / 1000)
+  return signToken(
+    { role: 'service_role', iss: 'socket-studio', iat: now, exp: now + 300 },
+    signing ? plainSecret(signing) : defaultStack().jwtSecret
+  )
+}
+
+/** The signing keys as Realtime takes them for a project. */
+export const realtimeKeys = (signing: Signing) => ({
+  jwt_secret: plainSecret(signing),
+  jwt_jwks: { keys: keyList(signing) },
+})
+
+/**
+ * Makes sure the running Realtime checks the current project's tokens with the keys in use.
+ *
+ * The row in Realtime's own table is not proof of what the running service holds: a restart
+ * writes the tenant from docker-compose's values (it does not know the list of keys then), and
+ * a restored backup writes the row straight to the database, so Realtime's in-memory copy can
+ * be behind either. So tell Realtime over its management API every time rather than trust the
+ * row. The call is refused until Realtime runs the current secret, so a success means the
+ * running service now takes a token of the new secret; `keysProblem` then confirms it takes the
+ * new one and refuses the old before the step is called done.
+ */
+export async function restoreRealtimeKeys(signing: Signing): Promise<boolean> {
+  await sendToRealtime(realtimeKeys(signing))
+  return true
+}
+
+async function sendToRealtime(settings: Partial<RealtimeSettings> | ReturnType<typeof realtimeKeys>) {
   const stack = defaultStack()
   let response: Response
   try {
-    response = await fetch(`${stack.apiUrl}/realtime/v1/api/tenants/${TENANT}`, {
+    response = await fetch(`${stack.apiUrl}/realtime/v1/api/tenants/${tenantName()}`, {
       method: 'PUT',
       headers: {
         apikey: stack.serviceKey,
-        Authorization: `Bearer ${stack.serviceKey}`,
+        Authorization: `Bearer ${managementToken()}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ tenant: settings }),
@@ -141,14 +193,14 @@ async function sendToRealtime(settings: Partial<RealtimeSettings>) {
 }
 
 export async function updateRealtimeSettings(input: Record<string, unknown>) {
-  assertDefaultProject()
+  assertHasRealtime()
   const change = validateRealtimeSettings(input)
   const saved = pickValid(
-    (await getProjectSetting<Record<string, unknown>>('default', 'realtime')) ?? {}
+    (await getProjectSetting<Record<string, unknown>>(currentStack().ref, 'realtime')) ?? {}
   )
   const next = { ...saved, ...change }
   await sendToRealtime(next)
-  await setProjectSetting('default', 'realtime', next)
+  await setProjectSetting(currentStack().ref, 'realtime', next)
   return getRealtimeSettings()
 }
 
@@ -158,10 +210,12 @@ export async function updateRealtimeSettings(input: Record<string, unknown>) {
  */
 export async function restoreRealtimeSettings(): Promise<boolean> {
   const saved = pickValid(
-    (await getProjectSetting<Record<string, unknown>>('default', 'realtime')) ?? {}
+    (await getProjectSetting<Record<string, unknown>>(currentStack().ref, 'realtime')) ?? {}
   )
   const names = Object.keys(saved) as (keyof RealtimeSettings)[]
   if (names.length === 0) return false
+  const stack = currentStack()
+  if (stack.kind === 'stack' && (stack.serverId || !stack.services.realtime)) return false
   const tenant = await readTenant()
   if (!tenant) return false
   if (names.every((name) => tenant[name] === saved[name])) return false

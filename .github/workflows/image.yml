@@ -1,0 +1,174 @@
+name: Publish an image of its own tag
+
+# Builds an image of this repository for both processors and publishes it under the tag in
+# its VERSION file, once: a tag that is already there is left alone, and a change to the
+# folder without a new tag stops the release. Called by release.yml.
+on:
+  workflow_call:
+    inputs:
+      folder:
+        description: The folder with the Dockerfile and VERSION
+        required: true
+        type: string
+      image:
+        description: The name of the image under this owner
+        required: true
+        type: string
+      named-in:
+        description: The file that names the image with its tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/${{ inputs.image }}
+  FOLDER: ${{ inputs.folder }}
+  NAMED_IN: ${{ inputs.named-in }}
+
+jobs:
+  plan:
+    name: Is it new?
+    runs-on: ubuntu-latest
+    outputs:
+      TAG: ${{ steps.plan.outputs.TAG }}
+      NAME: ${{ steps.plan.outputs.NAME }}
+      BUILD: ${{ steps.plan.outputs.BUILD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Look for the tag
+        id: plan
+        run: |
+          set -euo pipefail
+          TAG=$(tr -d '[:space:]' < "$FOLDER/VERSION")
+          NAME=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::$FOLDER/VERSION holds '$TAG'"; exit 1; }
+          grep -qF "$NAME:$TAG" "$NAMED_IN" || { echo "::error::$NAMED_IN does not name $NAME:$TAG"; exit 1; }
+          # A published tag never changes. The label says which files it was built from.
+          source=$(git rev-parse "HEAD:$FOLDER")
+          if docker buildx imagetools inspect "$NAME:$TAG" >/dev/null 2>&1; then
+            built=$(docker buildx imagetools inspect "$NAME:$TAG" --format '{{index (index .Image "linux/amd64").Config.Labels "socket.source"}}')
+            [ "$built" = "$source" ] || { echo "::error::$FOLDER changed since $TAG was published. Raise $FOLDER/VERSION and the tag in $NAMED_IN."; exit 1; }
+            build=false
+          else
+            build=true
+          fi
+          printf 'TAG=%s\nNAME=%s\nBUILD=%s\n' "$TAG" "$NAME" "$build" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: plan
+    if: ${{ needs.plan.outputs.BUILD == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Name the files it is built from
+        id: source
+        run: echo "TREE=$(git rev-parse "HEAD:$FOLDER")" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.folder }}
+          platforms: ${{ matrix.platform }}
+          labels: socket.source=${{ steps.source.outputs.TREE }}
+          outputs: type=image,name=${{ needs.plan.outputs.NAME }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          test -n "$digest" || { echo "::error::build produced no digest"; exit 1; }
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.image }}-digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [plan, build]
+    # Also when nothing had to be built: the tag must be there and open to everyone
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      NAME: ${{ needs.plan.outputs.NAME }}
+      TAG: ${{ needs.plan.outputs.TAG }}
+    steps:
+      - name: Download digests
+        if: ${{ needs.plan.outputs.BUILD == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: ${{ inputs.image }}-digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        if: ${{ needs.plan.outputs.BUILD == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish both architectures under the tag
+        if: ${{ needs.plan.outputs.BUILD == 'true' }}
+        working-directory: /tmp/digests
+        run: |
+          set -euo pipefail
+          test "$(ls -1 | wc -l)" -eq 2 || { echo "::error::expected 2 digests, found: $(ls -1 | tr '\n' ' ')"; exit 1; }
+          docker buildx imagetools create -t "$NAME:$TAG" $(printf "$NAME@sha256:%s " *)
+
+      # Servers pull without a login. A new package on ghcr.io can start out private, and
+      # then every update would stop at the download.
+      - name: Check that a server can pull it
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          platforms=$(docker buildx imagetools inspect "$NAME:$TAG" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}') || {
+            echo "::error::$NAME:$TAG cannot be pulled without a login. Open the package's settings on GitHub, set its visibility to public, and run this workflow again."; exit 1; }
+          echo "$TAG: $platforms"
+          for platform in linux/amd64 linux/arm64; do
+            case " $platforms " in *" $platform "*) ;; *) echo "::error::$TAG has no $platform image"; exit 1 ;; esac
+          done

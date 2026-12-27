@@ -46,6 +46,13 @@ export function useProjectSettingsGotoCommands(options?: CommandOptions) {
         defaultHidden: true,
       },
       {
+        id: 'nav-project-settings-jwt',
+        name: 'JWT Keys',
+        value: 'JWT Keys signing secret rotate anon service_role',
+        route: `/project/${ref}/settings/jwt`,
+        defaultHidden: true,
+      },
+      {
         id: 'nav-project-settings-auth',
         name: 'Auth Settings',
         route: authenticationSignInProviders

@@ -14,7 +14,7 @@ import {
 } from './metadata'
 import { verifyConnectionToken } from './oauth/server'
 import { ACCESS_TOKEN_SHAPE } from './oauth/store'
-import { hasOwnStack, type ProjectStack } from './project-stack'
+import { firstKeyRole, hasOwnStack, type ProjectStack } from './project-stack'
 
 export type McpAccess =
   | { ok: true; ref: string; stack: ProjectStack; readOnly: boolean }
@@ -83,7 +83,7 @@ export async function resolveMcpAccess({
   }
 
   const serviceKey = !dashboardLogin && !connection && !grant && !!key && !!stack?.serviceKey
-  const isServiceKey = serviceKey && safeEqual(key!, stack!.serviceKey)
+  const isServiceKey = serviceKey && firstKeyRole(stack!, [key]) === 'service'
   if (!dashboardLogin && !connection && !grant && !isServiceKey) {
     return { ok: false, status: 401, message: NO_KEY }
   }

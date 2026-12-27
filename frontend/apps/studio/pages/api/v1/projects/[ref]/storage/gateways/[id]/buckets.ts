@@ -10,7 +10,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
 
-  const { id } = req.query
+  const { id, ref } = req.query
   const gatewayId = parseInt(Array.isArray(id) ? id[0] : id || '', 10)
 
   if (isNaN(gatewayId)) {
@@ -18,7 +18,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    const buckets = await listRemoteGatewayBuckets(gatewayId)
+    const buckets = await listRemoteGatewayBuckets(ref as string, gatewayId)
     return res.status(200).json(buckets)
   } catch (err: any) {
     return res.status(500).json({ error: { message: err.message || 'Failed to list buckets' } })

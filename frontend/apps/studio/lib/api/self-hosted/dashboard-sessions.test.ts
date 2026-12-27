@@ -1,5 +1,8 @@
 import { createHmac } from 'crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   callerHeaderValue,
@@ -12,6 +15,8 @@ import {
   readTwoStepTicket,
   TWO_STEP_TICKET_SECONDS,
 } from './dashboard-auth'
+import { newSigningKey, prepare, retire, switchOver } from './signing/state'
+import { forgetSigningForTests, keepSigning, sealSigning } from './signing/store'
 
 vi.mock('@/lib/constants', () => ({ IS_PLATFORM: false }))
 
@@ -143,5 +148,72 @@ describe('what the proxy tells the routes about the caller', () => {
     const [, payload, signature] = (createDashboardSession(NOW, 'ada') as string).split('.')
     expect(readCallerHeader(`${payload}.${signature}`)).toBeNull()
     expect(readCallerHeader(`v2.${payload}.${signature}`)).toBeNull()
+  })
+})
+
+describe("a server with a key of its own", () => {
+  let folder: string
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sessions-'))
+    fs.writeFileSync(
+      path.join(folder, 'server-keys.json'),
+      JSON.stringify({
+        version: 1,
+        keys: [{ id: '0123456789ab', key: Buffer.alloc(32, 7).toString('base64url') }],
+      })
+    )
+    vi.stubEnv('DASHBOARD_USERNAME', 'admin')
+    vi.stubEnv('DASHBOARD_PASSWORD', 'pass:word')
+    vi.stubEnv('AUTH_JWT_SECRET', 'jwt-secret')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    forgetSigningForTests()
+  })
+
+  const firstKeys = {
+    kid: 'socket-first',
+    secret: 'jwt-secret',
+    anonKey: 'a.b.c',
+    serviceKey: 'd.e.f',
+    createdAt: '',
+  }
+
+  it('signs nobody out by an update, and does not sign with the secret of a project', () => {
+    vi.stubEnv('SOCKET_BACKUP_DIR', '')
+    const before = createDashboardSession(NOW, 'ada') as string
+    vi.stubEnv('SOCKET_BACKUP_DIR', folder)
+    expect(dashboardSessionIdentity(before)?.userId).toBe('ada')
+
+    const after = createDashboardSession(NOW, 'ada') as string
+    expect(dashboardSessionIdentity(after)?.userId).toBe('ada')
+    vi.stubEnv('AUTH_JWT_SECRET', 'another')
+    expect(dashboardSessionIdentity(after)?.userId).toBe('ada')
+    expect(dashboardSessionIdentity(before)).toBeNull()
+  })
+
+  it('no longer takes what the first secret signed once that secret has ended', () => {
+    vi.stubEnv('SOCKET_BACKUP_DIR', '')
+    const session = createDashboardSession(NOW, 'ada') as string
+    const header = callerHeaderValue('ada')
+    const ticket = createTwoStepTicket('ada', NOW)
+    vi.stubEnv('SOCKET_BACKUP_DIR', folder)
+
+    let signing = prepare({ current: firstKeys }, newSigningKey(firstKeys))
+    const keep = () => keepSigning('default', sealSigning('default', signing))
+    keep()
+    expect(dashboardSessionIdentity(session)?.userId).toBe('ada')
+    signing = switchOver(signing)
+    keep()
+    expect(dashboardSessionIdentity(session)?.userId).toBe('ada')
+    expect(readCallerHeader(header)).toBe('ada')
+
+    signing = retire(signing)
+    keep()
+    expect(dashboardSessionIdentity(session)).toBeNull()
+    expect(readCallerHeader(header)).toBeNull()
+    expect(readTwoStepTicket(ticket, NOW)).toBeNull()
+    expect(readCallerHeader(callerHeaderValue('ada'))).toBe('ada')
   })
 })

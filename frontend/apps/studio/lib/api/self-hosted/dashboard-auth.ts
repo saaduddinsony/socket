@@ -1,6 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
 import { isSignedOut } from './login-guard'
+import { keyFor } from './server-keys'
+import { acceptedKeys } from './signing/state'
+import { readSigning } from './signing/store'
 
 /**
  * Compares two secrets without leaking their contents or length through timing.
@@ -49,18 +52,35 @@ export const DASHBOARD_SESSION_COOKIE = 'socket_session'
 export const DASHBOARD_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 /**
- * The key that signs sessions. It is derived from the dashboard login, so changing the password
- * signs everyone out, and from the JWT secret, so it cannot be computed from the login alone.
+ * The keys that sign sessions, the one for new ones first. They are derived from the dashboard
+ * login, so changing the password signs everyone out, and from a secret of this server, so they
+ * cannot be computed from the login alone.
+ *
+ * That secret was the default project's signing secret before Socket had a key of its own.
+ * What was signed with it stays good, so an update signs nobody out, until that secret ends.
  */
-function sessionKey(): Buffer | null {
+function sessionKeys(): Buffer[] {
   const username = process.env.DASHBOARD_USERNAME
   const password = process.env.DASHBOARD_PASSWORD
-  if (!username || !password) return null
+  if (!username || !password) return []
 
-  return createHmac('sha256', process.env.AUTH_JWT_SECRET || 'socket-dashboard')
-    .update(`socket-dashboard-session:${username}:${password}`)
-    .digest()
+  const firstSecret = process.env.AUTH_JWT_SECRET || 'socket-dashboard'
+  const signing = readSigning('default')
+  const firstEnded =
+    !!signing && !acceptedKeys(signing).some((key) => safeEqual(key.secret, firstSecret))
+  return [keyFor('dashboard-sessions'), firstEnded ? undefined : firstSecret]
+    .filter((secret) => secret !== undefined)
+    .map((secret) =>
+      createHmac('sha256', secret)
+        .update(`socket-dashboard-session:${username}:${password}`)
+        .digest()
+    )
 }
+
+const signsNow = (): Buffer | undefined => sessionKeys()[0]
+
+const isSigned = (text: string, signature: string) =>
+  sessionKeys().some((key) => safeEqual(signature, sign(key, text)))
 
 const sign = (key: Buffer, payload: string) =>
   createHmac('sha256', key).update(payload).digest('base64url')
@@ -73,7 +93,7 @@ const SERVER_LOGIN_ID = '00000000-0000-0000-0000-000000000001'
  * `userId` is the person the session belongs to: without one, the server's own login.
  */
 export function createDashboardSession(now = Date.now(), userId = SERVER_LOGIN_ID): string | null {
-  const key = sessionKey()
+  const key = signsNow()
   if (!key) return null
 
   const payload = Buffer.from(
@@ -98,8 +118,7 @@ export type SessionIdentity = { userId: string; issuedAtMs: number; expiresAtMs:
 export function dashboardSessionIdentity(
   session: string | null | undefined
 ): SessionIdentity | null {
-  const key = sessionKey()
-  if (!key || !session) return null
+  if (!session) return null
 
   const [version, payload, signature, ...rest] = session.split('.')
   if ((version !== 'v1' && version !== 'v2') || !payload || !signature || rest.length > 0) {
@@ -110,8 +129,7 @@ export function dashboardSessionIdentity(
   if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null
   // The signature of a `v2` session covers its version. Without that, a member could relabel
   // their own session as `v1` and be taken for the server's login.
-  const expected = version === 'v1' ? sign(key, payload) : sign(key, `v2.${payload}`)
-  if (!safeEqual(signature, expected)) return null
+  if (!isSigned(version === 'v1' ? payload : `v2.${payload}`, signature)) return null
 
   try {
     const { exp, iat, uid } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
@@ -160,7 +178,7 @@ export const TWO_STEP_TICKET_SECONDS = 5 * 60
  * the sign-in page, which sends it back with the code. It opens nothing by itself.
  */
 export function createTwoStepTicket(userId: string, now = Date.now()): string | null {
-  const key = sessionKey()
+  const key = signsNow()
   if (!key) return null
   const payload = Buffer.from(
     JSON.stringify({ exp: Math.floor(now / 1000) + TWO_STEP_TICKET_SECONDS, uid: userId })
@@ -169,12 +187,11 @@ export function createTwoStepTicket(userId: string, now = Date.now()): string | 
 }
 
 export function readTwoStepTicket(ticket: unknown, now = Date.now()): string | null {
-  const key = sessionKey()
-  if (!key || typeof ticket !== 'string') return null
+  if (typeof ticket !== 'string') return null
   const [version, payload, signature, ...rest] = ticket.split('.')
   if (version !== 't1' || !payload || !signature || rest.length > 0) return null
   if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null
-  if (!safeEqual(signature, sign(key, `two-step:${payload}`))) return null
+  if (!isSigned(`two-step:${payload}`, signature)) return null
   try {
     const { exp, uid } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
     if (typeof exp !== 'number' || exp * 1000 <= now || typeof uid !== 'string') return null
@@ -191,19 +208,18 @@ export const CALLER_HEADER = 'x-socket-caller'
  * request which did not pass the proxy cannot claim to be someone.
  */
 export function callerHeaderValue(userId: string): string | null {
-  const key = sessionKey()
+  const key = signsNow()
   if (!key) return null
   return `${userId}.${sign(key, `caller:${userId}`)}`
 }
 
 export function readCallerHeader(value: string | string[] | null | undefined): string | null {
-  const key = sessionKey()
   const text = Array.isArray(value) ? value[0] : value
-  if (!key || !text) return null
+  if (!text) return null
   const at = text.lastIndexOf('.')
   if (at <= 0) return null
   const userId = text.slice(0, at)
-  return safeEqual(text.slice(at + 1), sign(key, `caller:${userId}`)) ? userId : null
+  return isSigned(`caller:${userId}`, text.slice(at + 1)) ? userId : null
 }
 
 /**

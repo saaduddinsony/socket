@@ -5,6 +5,7 @@
 // the copy's own ID, so they are handled like the containers of a small project.
 
 import { copySlot, FEED_HOST, FEED_PORT, REPLICATION_LOGIN } from '../cluster/feeds.mjs'
+import { DATA_API_COMMAND, checkSigning, dataApiEnv } from './signing.mjs'
 import { assertProjectRef, projectNames } from './spec.mjs'
 
 export const COPY_LABEL = 'socket.copy-of'
@@ -88,11 +89,12 @@ function assertDatabaseImage(image) {
  * @param {string} input.network
  * @param {{host: string, port: number}} input.source  where the copy asks for its data
  * @param {string} input.dbImage
- * @param {{password: string, dbPassword: string | null, jwtSecret: string | null}} input.secrets
- *   `password` is for the login copies use. The other two are null for the default project,
- *   whose Data API settings already hold them.
+ * @param {{password: string, dbPassword: string | null, jwtSecret: string}} input.secrets
+ *   `password` is for the login copies use. `dbPassword` is null for the default project,
+ *   whose Data API settings already hold it.
+ * @param {object} [input.signing]  the signing keys in use, once the first secret was replaced
  */
-export function buildCopyContainers({ id, ref, base, network, source, dbImage, secrets, dbMemoryMb = 512 }) {
+export function buildCopyContainers({ id, ref, base, network, source, dbImage, secrets, signing, dbMemoryMb = 512 }) {
   const names = projectNames(assertCopyId(id))
   assertSource(ref)
   if (!Number.isFinite(dbMemoryMb) || dbMemoryMb < 256) throw new Error('A copy needs at least 256 MB')
@@ -141,12 +143,13 @@ export function buildCopyContainers({ id, ref, base, network, source, dbImage, s
     ? new URL(restEnv.get('PGRST_DB_URI') || '').password
     : assertSecret('dbPassword', secrets.dbPassword)
   restEnv.set('PGRST_DB_URI', `postgres://authenticator:${password}@${names.db}:5432/${dbName}`)
-  if (!isDefault) {
-    const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
-    restEnv.set('PGRST_JWT_SECRET', jwtSecret)
-    restEnv.set('PGRST_APP_SETTINGS_JWT_SECRET', jwtSecret)
-    restEnv.set('PGRST_DB_SCHEMAS', 'public,storage,graphql_public')
+  // The default project's Data API reads its keys from a file that a copy does not have
+  const jwtSecret = isDefault ? secrets.jwtSecret : assertSecret('jwtSecret', secrets.jwtSecret)
+  if (!jwtSecret) throw new Error('A copy needs the secret that its project signs tokens with')
+  for (const [key, value] of Object.entries(dataApiEnv(checkSigning(signing), jwtSecret))) {
+    restEnv.set(key, value)
   }
+  if (!isDefault) restEnv.set('PGRST_DB_SCHEMAS', 'public,storage,graphql_public')
   // A follower cannot be listened to. Studio asks for a reload when the tables changed.
   restEnv.set('PGRST_DB_CHANNEL_ENABLED', 'false')
   const rest = common(
@@ -154,7 +157,7 @@ export function buildCopyContainers({ id, ref, base, network, source, dbImage, s
     {
       Image: base.rest.Config.Image,
       Env: mapToEnv(restEnv),
-      Cmd: base.rest.Config.Cmd,
+      Cmd: DATA_API_COMMAND,
       Entrypoint: base.rest.Config.Entrypoint,
       Healthcheck: base.rest.Config.Healthcheck,
     },

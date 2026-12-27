@@ -44,6 +44,7 @@ function fromBase64Url(text) {
 }
 
 export class TokenError extends Error {}
+class WrongKeyError extends TokenError {}
 
 /**
  * Checks an HS256 token against the project's secret and its expiry.
@@ -75,7 +76,7 @@ export async function verifyToken(token, secret, now = Date.now()) {
     signature,
     encoder.encode(`${parts[0]}.${parts[1]}`)
   )
-  if (!valid) throw new TokenError('The token was not signed by this project')
+  if (!valid) throw new WrongKeyError('The token was not signed by this project')
   if (typeof claims?.exp === 'number' && claims.exp * 1000 <= now) {
     throw new TokenError('The token has expired')
   }
@@ -83,6 +84,48 @@ export async function verifyToken(token, secret, now = Date.now()) {
     throw new TokenError('The token is not valid yet')
   }
   return claims
+}
+
+/**
+ * The keys to work with. The container's own are the ones the project was made with. Once its
+ * signing secret was replaced, a file (the first project) or another setting says more.
+ * @param {{anonKey: string, serviceKey: string, jwtSecret: string, otherSecrets?: string}} own
+ * @param {string | null} file  the text of the file, when there is one
+ * @returns {{anonKey: string, serviceKey: string, jwtSecrets: string[]}}
+ */
+export function keysFrom(own, file) {
+  if (file) {
+    const { anonKey, serviceKey, acceptedSecrets } = JSON.parse(file)
+    const isText = (value) => typeof value === 'string' && value.length > 0
+    if (!isText(anonKey) || !isText(serviceKey) || !Array.isArray(acceptedSecrets)) {
+      throw new Error('The file with the keys of the project is damaged')
+    }
+    if (acceptedSecrets.length === 0 || !acceptedSecrets.every(isText)) {
+      throw new Error('The file with the keys of the project is damaged')
+    }
+    return { anonKey, serviceKey, jwtSecrets: acceptedSecrets }
+  }
+  return {
+    anonKey: own.anonKey,
+    serviceKey: own.serviceKey,
+    jwtSecrets: [own.jwtSecret, ...(own.otherSecrets ? JSON.parse(own.otherSecrets) : [])],
+  }
+}
+
+/** Checks a token against each secret the project accepts, see `verifyToken`. */
+export async function verifyWithAny(token, secrets, now = Date.now()) {
+  let refusal
+  for (const secret of secrets) {
+    try {
+      return await verifyToken(token, secret, now)
+    } catch (error) {
+      if (!(error instanceof TokenError)) throw error
+      refusal = error
+      // Any other reason would be the same with the next secret
+      if (!(error instanceof WrongKeyError)) break
+    }
+  }
+  throw refusal ?? new TokenError('The token was not signed by this project')
 }
 
 /** The token of a request: `Authorization: Bearer <token>` */

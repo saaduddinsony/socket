@@ -75,8 +75,8 @@ describe('InfrastructureComputeSection', () => {
     expect(mockResize).not.toHaveBeenCalled()
   })
 
-  it('offers an Enterprise contact-sales link', () => {
+  it('leads to more about custom sizes', () => {
     render(<InfrastructureComputeSection />)
-    expect(screen.getByRole('link', { name: /Contact sales/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Learn more/i })).toBeInTheDocument()
   })
 })

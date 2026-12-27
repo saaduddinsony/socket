@@ -2,10 +2,16 @@ import { Pointer } from 'lucide-react'
 import { TreeViewItem } from 'ui'
 import { InnerSideBarEmptyPanel } from 'ui-patterns'
 
+import { IS_PLATFORM } from '@/lib/constants'
+
 export const EmptyPrivateQueriesPanel = () => (
   <InnerSideBarEmptyPanel
-    title="No private queries created yet"
-    description="Queries will be automatically saved once you start writing in the editor"
+    title={IS_PLATFORM ? 'No private queries created yet' : 'No saved queries yet'}
+    description={
+      IS_PLATFORM
+        ? 'Queries will be automatically saved once you start writing in the editor'
+        : 'What you write in the editor is saved by itself, for everyone who works on this project'
+    }
     className="mx-4"
   >
     <div className="top-0 left-6 flex flex-col opacity-50 cursor-not-allowed bg-dash-sidebar h-content -mb-7 pointer-events-none scale-75">

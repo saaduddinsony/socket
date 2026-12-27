@@ -1,12 +1,10 @@
 """Source management routes for the project service."""
 
 import hashlib
-import ipaddress
 import json
 import logging
 import os
 import re
-import socket
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,7 +20,7 @@ from ..auth import require_service_role
 from ..celery import celery_app
 from ..db import db, AI_SCHEMA
 from ..services.ai_provider_keys_resolver import get_all_user_provider_keys
-from ..services import billing_port as billing
+from ..services import billing_port as billing, outbound
 from ..services.rate_limit import external_limiter
 from ..services.settings_registry import EXTRACTION_METHOD_CHOICES, get_setting
 from ..services.storage import (
@@ -469,18 +467,7 @@ def _normalize_url(url: str) -> str:
 def _validate_url(url: str) -> bool:
     """Check that a string is a valid http/https URL and not an internal address."""
     try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return False
-        # Resolve all addresses (IPv4 + IPv6) and reject if any are private
-        addrinfos = socket.getaddrinfo(parsed.hostname, None)
-        for family, _, _, _, sockaddr in addrinfos:
-            ip = ipaddress.ip_address(sockaddr[0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                return False
-    except socket.gaierror:
-        # DNS resolution failed — reject the URL
-        return False
+        outbound.check_url(url)
     except Exception:
         return False
     return True
@@ -546,7 +533,7 @@ def _discover_urls_crawl(url: str, max_pages: int) -> list[str]:
     rate_limit = get_setting("FIRECRAWL_RATE_LIMIT_PER_MINUTE")
     if external_limiter.acquire_blocking("firecrawl", rate_limit, timeout_s=5.0):
         try:
-            with httpx.Client(timeout=30) as client:
+            with outbound.guarded(), httpx.Client(timeout=30) as client:
                 resp = client.post(
                     f"{firecrawl_base}/map",
                     headers={"Authorization": f"Bearer {firecrawl_key}"},
@@ -576,10 +563,9 @@ def _discover_urls_crawl(url: str, max_pages: int) -> list[str]:
 
     # Fallback: scrape page HTML and extract <a href>
     try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.get(url, follow_redirects=True)
-            resp.raise_for_status()
-            html = resp.text
+        resp = outbound.get(url)
+        resp.raise_for_status()
+        html = resp.text
         # Extract href values
         href_re = re.compile(r'<a\s[^>]*href=["\']([^"\']+)["\']', re.IGNORECASE)
         base_parsed = urlparse(url)
@@ -612,9 +598,8 @@ def _discover_urls_sitemap(url: str, max_pages: int) -> list[str]:
         if len(urls) >= max_pages or depth > 5:
             return
         try:
-            with httpx.Client(timeout=30) as client:
-                resp = client.get(sitemap_url, follow_redirects=True)
-                resp.raise_for_status()
+            resp = outbound.get(sitemap_url, max_bytes=50 * 1024 * 1024)
+            resp.raise_for_status()
             root = ET.fromstring(resp.content)
         except Exception:
             logger.warning(f"Failed to fetch/parse sitemap: {sitemap_url}", exc_info=True)

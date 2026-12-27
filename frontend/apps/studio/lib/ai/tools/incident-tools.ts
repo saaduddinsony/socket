@@ -52,7 +52,7 @@ export const getIncidentTools = ({ baseUrl }: { baseUrl: string }) => ({
 
         return {
           incidents: incidentSummaries,
-          message: `There ${incidents.length === 1 ? 'is' : 'are'} ${incidents.length} active incident${incidents.length === 1 ? '' : 's'} on Powabase infrastructure. If the user's issue appears related, inform them about the ongoing incident(s).`,
+          message: `There ${incidents.length === 1 ? 'is' : 'are'} ${incidents.length} active incident${incidents.length === 1 ? '' : 's'} on Socket infrastructure. If the user's issue appears related, inform them about the ongoing incident(s).`,
         }
       } catch (error) {
         console.warn('Failed to fetch incident status:', error)

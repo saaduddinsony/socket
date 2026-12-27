@@ -23,6 +23,9 @@ export type Resolved =
 export const TWO_STEP_BLOCKS_HEADER_LOGIN =
   'Two-step sign-in is on for this login, so it cannot be sent with each request. Sign in on the sign-in page.'
 
+export const SERVER_LOGIN_NOT_READY =
+  'This login cannot be used at the moment. Sign in on the sign-in page to see why.'
+
 async function directoryOrNull(): Promise<Directory | null> {
   try {
     return await getDirectory()
@@ -68,13 +71,10 @@ export async function resolveCaller(request: {
         : { kind: 'unavailable' }
     }
     const user = [...directory.users.values()].find((candidate) => candidate.isServerLogin)
+    if (!user) return { kind: 'none', reason: SERVER_LOGIN_NOT_READY }
     // A password alone must not be enough once a second step was asked for
-    if (user?.hasTwoStep) return { kind: 'none', reason: TWO_STEP_BLOCKS_HEADER_LOGIN }
-    return {
-      kind: 'caller',
-      caller: user ? (callerOf(directory, user.id) as Caller) : SERVER_LOGIN_CALLER,
-      directory,
-    }
+    if (user.hasTwoStep) return { kind: 'none', reason: TWO_STEP_BLOCKS_HEADER_LOGIN }
+    return { kind: 'caller', caller: callerOf(directory, user.id) as Caller, directory }
   }
 
   return { kind: 'none' }

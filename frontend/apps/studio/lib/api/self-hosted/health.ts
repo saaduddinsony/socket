@@ -19,6 +19,7 @@ import {
 import { listOpenRows, recordFindings } from './issues'
 import { logStoreUrl, queryErrorCounts } from './log-store'
 import { takeSample } from './metrics'
+import { listStuckPipelines } from './pipelines/problems'
 import { callProvisioner, provisionerConfigured, runWithDefaultStack } from './project-stack'
 import { executeQuery } from './query'
 import { getUpdateStatus, updateCheckEnabled } from './updates'
@@ -214,6 +215,13 @@ async function gather(now: number) {
         inputs.errorCounts = await queryErrorCounts(10)
       } catch {
         notes.errors = 'The log service did not answer.'
+      }
+    })(),
+    (async () => {
+      try {
+        inputs.pipelines = await listStuckPipelines()
+      } catch {
+        notes.pipelines = 'The list of pipelines could not be read.'
       }
     })(),
   ])

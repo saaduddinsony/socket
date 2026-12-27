@@ -1,6 +1,7 @@
 import { enrichLintsQuery, getLintsSQL } from '@supabase/pg-meta'
 import { paths } from 'api-types'
 
+import { currentStack } from './project-stack'
 import { executeQuery } from './query'
 
 // The checks are Supabase's open-source database linter, and each one is explained in
@@ -12,12 +13,24 @@ interface GetLintsOptions {
   exposedSchemas?: string
 }
 
+/** What Socket and its services keep in a project's database. Nobody can act on a note about it. */
+function ownSchemas(): Set<string> {
+  const { kind, services } = currentStack()
+  const schemas = ['_socket_metadata', '_realtime', 'storage_vectors', 'storage_catalog']
+  // The AI service makes this one. Without the service it is somebody's own.
+  if (kind === 'default' || services.ai) schemas.push('ai')
+  return new Set(schemas)
+}
+
 export async function getLints({ headers, exposedSchemas }: GetLintsOptions) {
   const sql = getLintsSQL({ docsUrl: LINT_DOCS_URL })
-  return await executeQuery<ResponseData[number]>({
+  const result = await executeQuery<ResponseData[number]>({
     query: enrichLintsQuery(sql, exposedSchemas),
     headers,
   })
+  if (!result.data) return result
+  const own = ownSchemas()
+  return { ...result, data: result.data.filter(({ metadata }) => !own.has(metadata?.schema ?? '')) }
 }
 
 export type ResponseData =

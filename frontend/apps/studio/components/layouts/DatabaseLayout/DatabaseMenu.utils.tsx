@@ -61,10 +61,9 @@ export const useGenerateDatabaseMenu = (): ProductMenuGroup[] => {
         { name: 'Cron Jobs', key: 'cron', url: getDatabaseURL('cron') },
         { name: 'Queues', key: 'queues', url: getDatabaseURL('queues') },
         {
-          name: 'Foreign Tables (MySQL)',
+          name: 'MySQL connections',
           key: 'mysql-connectors',
           url: getDatabaseURL('mysql-connectors'),
-          label: 'FDW',
         },
         {
           name: 'Backups',

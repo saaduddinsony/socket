@@ -24,7 +24,7 @@ describe('NewProjectForm on a self-hosted server', () => {
 
     expect(screen.getByText(/Every project runs on its own, on this server/i)).toBeInTheDocument()
     expect(screen.getByText(/scheduled backups of its own/i)).toBeInTheDocument()
-    expect(screen.getByText(/cover the default project only, for now/i)).toBeInTheDocument()
+    expect(screen.queryByText(/default project only/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Bring your own LLM keys/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/AI service pods/i)).not.toBeInTheDocument()
 

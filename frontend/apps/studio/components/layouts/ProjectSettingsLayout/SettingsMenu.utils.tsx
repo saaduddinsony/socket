@@ -29,6 +29,13 @@ export const useGenerateSettingsMenu = () => {
           disabled: !isProjectActive,
         },
         {
+          name: 'JWT Keys',
+          key: 'jwt',
+          url: `/project/${ref}/settings/jwt`,
+          items: [],
+          disabled: !isProjectActive,
+        },
+        {
           name: 'Compute & Cluster Nodes',
           key: 'compute-and-disk',
           url: `/project/${ref}/settings/compute-and-disk`,

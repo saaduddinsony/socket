@@ -53,7 +53,13 @@ describe('the containers of a read copy', () => {
   })
 
   it('of the first project use what its own Data API already has', () => {
-    const [, rest] = build({ ref: 'default', secrets: { password: secrets.password } })
+    const [, rest] = build({
+      ref: 'default',
+      secrets: { password: secrets.password, jwtSecret: secrets.jwtSecret },
+    })
+    // Its Data API reads keys and settings from a volume that a copy does not have
+    expect(rest.body.Cmd).toEqual(['postgrest'])
+    expect(rest.body.Env).toContain(`PGRST_JWT_SECRET=${secrets.jwtSecret}`)
     expect(rest.body.Env).toContain(
       `PGRST_DB_URI=postgres://authenticator:default-password@socket-${id}-db:5432/postgres`
     )

@@ -19,6 +19,7 @@ from werkzeug.exceptions import BadRequest
 
 from ..celery import celery_app
 from ..db import db, AI_SCHEMA
+from ..project_keys import service_role_key
 from ..services import billing_port as billing
 from ..services.llm_availability import check_model_available
 
@@ -308,9 +309,8 @@ def _execute_scheduled_workflow(wf_id: str):
 
     try:
         recorder, agent_run_ids_by_block = make_agent_run_recorder(exec_id, log_context="scheduler")
-        # Use SERVICE_ROLE_KEY for auth
-        service_role_key = os.getenv("SERVICE_ROLE_KEY", "")
-        services = make_services(auth_token=service_role_key, agent_run_recorder=recorder)
+        # Use the service role key for auth
+        services = make_services(auth_token=service_role_key(), agent_run_recorder=recorder)
 
         async def _run_with_timeout():
             return await asyncio.wait_for(

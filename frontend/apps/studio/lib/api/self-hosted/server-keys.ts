@@ -30,9 +30,10 @@ type KeyFile = {
 
 /**
  * Raised when records that older versions stored readable or unsigned are protected as well:
- * 1 is 0.12.1, 2 adds the people of the dashboard and the organization of each project.
+ * 1 is 0.12.1, 2 adds the people of the dashboard and the organization of each project, 3 looks
+ * once more after the server's own login where a backup was restored.
  */
-export const RECORDS_LEVEL = 2
+export const RECORDS_LEVEL = 3
 
 /** Where the copy of the key in the database is. Every module with records of its own runs this. */
 export const SERVER_KEYS_TABLE = `
@@ -153,6 +154,11 @@ function readJson(file: string): any {
   }
 }
 
+const markOf = (restore: string, byHand: string) => `restore: ${restore}, by hand: ${byHand}`
+
+/** Whether the database with this mark came out of a backup */
+export const isRestoredDatabase = (mark: string) => mark !== markOf('none', 'none')
+
 /**
  * Says which restore the current database comes from. Studio keeps running through a restore,
  * so whatever it prepared in the database (tables, keys) is prepared again when this changes.
@@ -169,7 +175,7 @@ export function databaseMark(): string {
     // restore-backup.sh was never used
   }
   const at = restore?.state === 'undone' ? `undone ${restore.undoneAt}` : (restore?.at ?? 'none')
-  const mark = `restore: ${at}, by hand: ${replaced || 'none'}`
+  const mark = markOf(at, replaced || 'none')
   shared.__socketDatabaseMark = { mark, at: Date.now() }
   return mark
 }
@@ -194,6 +200,9 @@ export function markRecordsProtected(mark: string) {
   const file = keyFile()
   if (dir && file) writeKeyFile(dir, { ...file, protected: mark, level: RECORDS_LEVEL })
 }
+
+/** Whether a restore is so fresh that Socket has not looked through its own records yet */
+export const recordsAreBeingProtected = () => hasServerKey() && !recordsAreProtected(RECORDS_LEVEL)
 
 /** Whether this server has a place for its own key. Without one, nothing here is in use. */
 export const hasServerKey = () => !!keyFile()
@@ -262,6 +271,18 @@ async function prepareServerKeys() {
 
 const deriveKey = (key: ServerKey, use: 'seal' | 'sign') =>
   crypto.createHmac('sha256', Buffer.from(key.key, 'base64url')).update(use).digest()
+
+/**
+ * A key for something else than records, made from this server's own one. Undefined on a server
+ * that has no place for it.
+ */
+export function keyFor(use: string): Buffer | undefined {
+  const key = keyFile()?.keys[0]
+  return (
+    key &&
+    crypto.createHmac('sha256', Buffer.from(key.key, 'base64url')).update(`for:${use}`).digest()
+  )
+}
 
 export const isSealedRecord = (value: unknown): value is string =>
   typeof value === 'string' && value.startsWith(SEALED)
@@ -374,6 +395,12 @@ export function changingRecordIsGenuine(
   const [nonce, rest] = signature.split('~')
   if (!nonce || !rest || (!evenIfRetired && isRetiredRecord(signature))) return false
   return recordIsGenuine(rest, purpose, [...fields, nonce])
+}
+
+/** Whether a row was signed with a key that this server does not have, or no longer has */
+export function isSignedWithUnknownKey(signature: string): boolean {
+  const [version, id] = (signature.split('~')[1] ?? '').split(':')
+  return version === 'v1' && !!id && !keyFile()?.keys.some((item) => item.id === id)
 }
 
 /** A time as it goes into a signature: the database and JavaScript write it differently. */

@@ -154,6 +154,9 @@ const update = (
     ],
   })
 
+/** Jobs of the backup worker that replace the data */
+const REPLACES = ['restore', 'undo', 'postgres-move', 'postgres-undo']
+
 const BRANCH = 'This is a branch. Copy the project it belongs to.'
 
 /** Why this project cannot be copied now, or null when it can. */
@@ -167,8 +170,8 @@ export async function copyProblem(project: SocketProject): Promise<string | null
       ? 'This project is paused. Resume it, then copy it.'
       : 'This project is not running yet. Copy it once it is.'
   }
-  if (project.ref === 'default') {
-    const files = await runWithDefaultStack(getStorageLocation)
+  if (project.ref === 'default' || (await getProjectSetting(project.ref, 'storage_place'))) {
+    const files = await runWithProjectStack(await getProjectStack(project.ref), getStorageLocation)
     if (files.available && files.job.state === 'running') {
       return 'The files of this project are being moved. Copy the project when that has finished.'
     }
@@ -180,8 +183,11 @@ export async function copyProblem(project: SocketProject): Promise<string | null
   if (!backups.enabled) {
     return 'Copying needs the backups of this server, and they are not set up. Update docker-compose.yml to the current version and restart Socket.'
   }
-  if (backups.running) {
-    return 'A backup or restore of this project is running. Copy the project when it has finished.'
+  // A backup only reads, and the copy waits for it: a new project gets its first one by itself
+  // within a minute, which is easily the minute in which somebody copies it.
+  const { job } = backups
+  if (backups.running && job?.state === 'running' && REPLACES.includes(job.type)) {
+    return 'A restore of this project is running. Copy the project when it has finished.'
   }
   return null
 }
@@ -314,6 +320,14 @@ async function copySettings(source: SocketProject, target: SocketProject): Promi
     // Put to work by the scheduler within a minute (saved-settings.ts)
     const saved = await getProjectSetting(source.ref, 'postgrest')
     if (saved !== undefined) await setProjectSetting(target.ref, 'postgrest', saved)
+  })
+
+  await part('The upload size and the Realtime limits were not copied.', async () => {
+    // Keys and the place of the files belong to the source alone
+    for (const key of ['storage', 'realtime'] as const) {
+      const saved = await getProjectSetting(source.ref, key)
+      if (saved !== undefined) await setProjectSetting(target.ref, key, saved)
+    }
   })
 
   await part('The server functions were not copied.', async () => {

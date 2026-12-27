@@ -118,6 +118,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/pause', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/restore', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/services', 'R', 'A'],
+  // Whether agents may run programs on this server
+  ['project', '/api/platform/projects/[ref]/code-runner', 'R', 'A'],
   // The routes also check the organization the copy or the project goes to
   ['project', '/api/platform/projects/[ref]/copy', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/transfer', 'O', 'O'],
@@ -139,6 +141,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/billing/addons', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/connection', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/databases', 'D', 'A'],
+  ['project', '/api/platform/projects/[ref]/signing-keys', 'A', 'A'],
+  ['project', '/api/platform/projects/[ref]/signing-keys/newest', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/config', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/config/[...]', 'D', 'A'],
   // A short-lived key the dashboard asks for to upload files and the like
@@ -148,9 +152,12 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/api/rest', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/run-lints', 'R', 'D'],
   ['project', '/api/platform/projects/[ref]/infra-monitoring', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/daily-stats', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/metrics/[...]', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/content', 'R', 'D'],
+  // Saved queries that no project is known for: they can be from any project of the server
+  ['server', '/api/platform/projects/[ref]/content/unassigned', 'O', 'O'],
   ['project', '/api/platform/projects/[ref]/content/[...]', 'R', 'D'],
   // Logs hold email addresses, IP addresses and pieces of data
   // Another major version of Postgres: the project is offline meanwhile
@@ -175,6 +182,8 @@ export const RULES: readonly Rule[] = [
 
   // --- A project's database -------------------------------------------------------------
   ['project', '/api/platform/database/[ref]/observability-stats', 'R', 'A'],
+  // Whoever runs SQL can stop queries with it too
+  ['project', '/api/platform/database/[ref]/stop-session', 'D', 'D'],
   ['project', '/api/platform/database/[ref]/pooling', 'R', 'A'],
   ['project', '/api/platform/database/[ref]/pooling/certificate', 'D', 'A'],
   ['project', '/api/platform/database/[ref]/export', 'D', 'A'],
@@ -196,6 +205,8 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/auth/[ref]/sso-providers/[x]', 'D', 'A'],
   ['project', '/api/platform/auth/[ref]/templates/[x]', 'R', 'A'],
   ['project', '/api/platform/auth/[ref]/version', 'R', 'A'],
+  // Holds email addresses and IP addresses, as the list of users does
+  ['project', '/api/platform/auth/[ref]/audit-log', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/users', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/users/[...]', 'D', 'D'],
   ['project', '/api/platform/auth/[ref]/invite', 'D', 'D'],

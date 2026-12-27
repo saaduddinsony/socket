@@ -29,6 +29,10 @@ again. Your own data is never touched.
 
 The limit is checked once a minute, so a very busy database can go a little over it.
 
+A pipeline that cannot send for five minutes, or that stopped, is in the **Issues** list of the
+dashboard, and in the alerts if you turned them on. The reason is on the Pipelines page and not
+in the alert, because an error of a database can hold values of your rows.
+
 ## Postgres
 
 Each table is made in the schema you pick, with the same columns and primary key. Tables

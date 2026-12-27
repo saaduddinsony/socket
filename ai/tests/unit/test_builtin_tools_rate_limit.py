@@ -9,6 +9,15 @@ import agentic_project_service.tools.builtin as builtin_mod
 
 
 @pytest.fixture(autouse=True)
+def example_com_is_public(monkeypatch):
+    """The page to read is looked up before Firecrawl gets its address."""
+    monkeypatch.setattr(
+        "agentic_project_service.services.outbound._getaddrinfo",
+        lambda host, port, *_: [(2, 1, 6, "", ("93.184.215.14", port))],
+    )
+
+
+@pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fake-key")
     monkeypatch.setenv("EXA_API_KEY", "fake-key")

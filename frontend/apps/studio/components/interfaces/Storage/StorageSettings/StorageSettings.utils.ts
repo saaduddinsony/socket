@@ -33,26 +33,28 @@ function getStorageURL(projectRef: string, protocol: string, endpoint?: string) 
   const projUrl = endpoint
     ? `${protocol}://${endpoint}`
     : `https://${projectRef}.storage.supabase.co`
-  const url = new URL(projUrl)
-  return url
+  return new URL(projUrl)
+}
+
+/** The endpoint can have a path: a project with a stack of its own is at /projects/<ID> */
+function withPath(url: URL, path: string) {
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}${path}`
+  return url.toString()
 }
 
 export function getConnectionURL(projectRef: string, protocol: string, endpoint?: string) {
   const url = getStorageURL(projectRef, protocol, endpoint)
-  url.pathname = '/storage/v1/s3'
-  return url.toString()
+  return withPath(url, '/storage/v1/s3')
 }
 
 export function getCatalogURI(projectRef: string, protocol: string, endpoint?: string) {
   const url = getStorageURL(projectRef, protocol, endpoint)
-  url.pathname = '/storage/v1/iceberg'
-  return url.toString()
+  return withPath(url, '/storage/v1/iceberg')
 }
 
 export function getVectorURI(projectRef: string, protocol: string, endpoint?: string) {
   const url = getStorageURL(projectRef, protocol, endpoint)
-  url.pathname = '/storage/v1/vector'
-  return url.toString()
+  return withPath(url, '/storage/v1/vector')
 }
 
 export const formatBytesForDisplay = (bytes: number) => {
