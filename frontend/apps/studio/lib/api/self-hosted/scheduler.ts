@@ -14,7 +14,7 @@ import {
   syncProjectStacks,
 } from './metadata'
 import { recordSample } from './metrics'
-import { protectRecordsIfDue } from './protect-records'
+import { protectRecordsIfDue, settleAuthSettingsIfDue } from './protect-records'
 import { failAbandonedCopies } from './project-copy'
 import { hasOwnStack, stackOfProject } from './project-stack'
 import { runWebhooksIfDue } from './platform-webhooks/deliver'
@@ -52,10 +52,14 @@ export function startScheduler() {
   // Right away too: a session that was signed out must not work again after a restart
   loadSignedOut()
 
-  const protectRecords = () =>
+  const protectRecords = () => {
     protectRecordsIfDue().catch((error) =>
       console.error("Could not seal Socket's own records yet:", error)
     )
+    settleAuthSettingsIfDue().catch((error) =>
+      console.error('Could not rename the saved sign-in settings yet:', error)
+    )
+  }
   protectRecords()
 
   let ticks = 0
