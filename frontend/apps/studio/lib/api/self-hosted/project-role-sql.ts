@@ -109,8 +109,14 @@ export const STATUS_SQL = `
     ) AS writers,
     EXISTS (${OWNED}) AS owned,
     pg_catalog.to_regclass('cron.job') IS NOT NULL AS cron,
+    -- Both are looked at: a restored database is new, and its schema public belongs to whoever
+    -- owns the database until it is given to the owner of the project
     (SELECT datdba = 'postgres'::regrole FROM pg_catalog.pg_database
-     WHERE datname = pg_catalog.current_database()) AS "ownsDatabase"
+     WHERE datname = pg_catalog.current_database())
+    OR EXISTS (
+      SELECT 1 FROM pg_catalog.pg_namespace
+      WHERE nspname = 'public' AND nspowner = 'pg_database_owner'::regrole
+    ) AS "ownsDatabase"
 `;
 
 export const CRON_JOBS_SQL = `
