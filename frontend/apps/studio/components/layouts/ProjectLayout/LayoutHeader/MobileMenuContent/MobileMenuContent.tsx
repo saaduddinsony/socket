@@ -14,10 +14,12 @@ import { TopLevelRouteItem } from './TopLevelRouteItem'
 import { routeHasSubmenu, useMobileMenuNavigation } from './useMobileMenuNavigation'
 import { ICON_SIZE, ICON_STROKE_WIDTH } from '@/components/interfaces/Sidebar'
 import {
+  generateAIRoutes,
   generateOtherRoutes,
   generateProductRoutes,
   generateSettingsRoutes,
   generateToolRoutes,
+  isAISection,
 } from '@/components/layouts/Navigation/NavigationBar/NavigationBar.utils'
 import type { Route } from '@/components/ui/ui.types'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
@@ -59,6 +61,7 @@ export function MobileMenuContent({
   const showReports = useIsFeatureEnabled('reports:all')
 
   const toolRoutes = useMemo(() => generateToolRoutes(ref, project), [ref, project])
+  const aiRoutes = useMemo(() => generateAIRoutes(ref, project), [ref, project])
   const productRoutes = useMemo(
     () =>
       generateProductRoutes(ref, project, {
@@ -89,8 +92,15 @@ export function MobileMenuContent({
   )
 
   const allTopLevelRoutes = useMemo(
-    () => [homeRoute, ...toolRoutes, ...productRoutes, ...otherRoutes, ...settingsRoutes],
-    [homeRoute, toolRoutes, productRoutes, otherRoutes, settingsRoutes]
+    () => [
+      homeRoute,
+      ...toolRoutes,
+      ...aiRoutes,
+      ...productRoutes,
+      ...otherRoutes,
+      ...settingsRoutes,
+    ],
+    [homeRoute, toolRoutes, aiRoutes, productRoutes, otherRoutes, settingsRoutes]
   )
 
   const { sectionKey: sectionKeyToShow, sectionLabel } = resolveSectionDisplay({
@@ -146,6 +156,10 @@ export function MobileMenuContent({
                     activeRoute === route.key || (route.key === 'HOME' && activeRoute === undefined)
                   )
                 )}
+              </SidebarGroup>
+              <Separator className="mx-2 w-auto bg-sidebar-border" />
+              <SidebarGroup className="gap-0.5">
+                {aiRoutes.map((route) => renderRoute(route, isAISection(activeRoute)))}
               </SidebarGroup>
               <Separator className="mx-2 w-auto bg-sidebar-border" />
               <SidebarGroup className="gap-0.5">

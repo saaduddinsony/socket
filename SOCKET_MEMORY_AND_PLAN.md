@@ -171,6 +171,13 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Update test**: `tests/stack/update.sh` installs the checkout as release 99.0.0 through the same API as the button. The stack test runs it on x86 and ARM after `check.sh`.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
 
+### Dashboard Navigation and First Steps
+- **One AI entry in the sidebar**: Sources, Knowledge Bases, Agents, Workflows, Orchestrations and Runs share the `AI` entry (`generateAIRoutes`, `AI_SECTION_KEYS` in `NavigationBar.utils.tsx`) and their own menu in `AILayout` (`AIProductMenu`, also in the phone menu). Every page address is unchanged. A new AI page needs its key in `AI_SECTION_KEYS` and a row in `AILayout.utils.ts`.
+- **Infrastructure sits in Project Settings** (same address, `SettingsLayout`), and **API Docs** opens the project's own docs at `integrations/data_api/docs`.
+- **Related things are links**: `components/interfaces/AI/Shared/EntityLink.tsx` is the link with an optional hover preview. Use it wherever a page names an agent, knowledge base or source.
+- **First steps on the project home**: `ProjectHome/FirstStepsChecklist.tsx` ticks from the database (`FIRST_STEPS_SQL`), and hides itself when done or dismissed. No slide tour.
+- **What changed after an update**: `ProjectHome/WhatsNew.tsx` shows the first lines of the release notes once, when the browser last saw an older version and the notes are for the version now running.
+
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.
 - **Branch merge**: a branch is a copy of the tables in a schema of its own in the same database. `pages/project/[ref]/merge.tsx` compares added and removed tables only and has no merge button; it says so and links to the SQL editor. Merging stays in Phase 3.

@@ -32,6 +32,12 @@ export const useGenerateSettingsMenu = () => {
           url: `/project/${ref}/settings/compute-and-disk`,
           items: [],
         },
+        {
+          name: 'Infrastructure',
+          key: 'infrastructure',
+          url: `/project/${ref}/infrastructure`,
+          items: [],
+        },
       ],
     },
     {

@@ -1,6 +1,6 @@
 import { InfrastructureComputeSection } from '@/components/interfaces/Infrastructure/InfrastructureComputeSection'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
-import { ProjectLayoutWithAuth } from '@/components/layouts/ProjectLayout'
+import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
 import {
   ScaffoldContainer,
   ScaffoldHeader,
@@ -23,7 +23,7 @@ const InfrastructurePage: NextPageWithLayout = () => {
 
 InfrastructurePage.getLayout = (page) => (
   <DefaultLayout>
-    <ProjectLayoutWithAuth>{page}</ProjectLayoutWithAuth>
+    <SettingsLayout title="Infrastructure">{page}</SettingsLayout>
   </DefaultLayout>
 )
 
