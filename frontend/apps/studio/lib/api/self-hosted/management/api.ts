@@ -36,6 +36,7 @@ import {
   runWithProjectStack,
 } from '../project-stack'
 import { executeQuery } from '../query'
+import { assertReadOnlyAccess, ReadOnlyAccessError } from '../read-only-access'
 import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
 import { createLoginRole } from './login-role'
@@ -427,6 +428,7 @@ async function runQuery(req: NextApiRequest, readOnly: boolean): Promise<Answer>
   if (parameters !== undefined && !Array.isArray(parameters)) {
     throw new ManagementError(400, 'parameters must be a list')
   }
+  if (readOnly) await assertReadOnlyAccess()
   const { data, error } = await executeQuery({ query, parameters, readOnly })
   if (error) throw error
   return { status: 201, body: data }
@@ -537,7 +539,8 @@ export async function handleManagementRequest(
     })
   } catch (error) {
     const known = error as { name?: string; message?: string; statusCode?: number }
-    if (error instanceof ManagementError) return fail(res, error.status, error.message)
+    if (error instanceof ManagementError || error instanceof ReadOnlyAccessError)
+      return fail(res, error.status, error.message)
     if (known?.name === 'PgMetaDatabaseError') {
       // What the database said about the caller's own SQL
       return fail(res, 400, known.message ?? 'The database refused the statement')
