@@ -124,7 +124,7 @@ export const PipelineSheet = ({ projectRef, pipeline, onClose }: Props) => {
 
   return (
     <Sheet open onOpenChange={(open) => !open && !isSaving && onClose()}>
-      <SheetContent size="lg" className="flex flex-col gap-0">
+      <SheetContent size="lg" className="flex w-full flex-col gap-0 md:w-2/3">
         <SheetHeader>
           <SheetTitle>{pipeline ? `Change ${pipeline.name}` : 'New pipeline'}</SheetTitle>
           <SheetDescription className="sr-only">
