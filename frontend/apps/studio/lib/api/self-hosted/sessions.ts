@@ -30,7 +30,7 @@ async function query<T>(sql: string, parameters?: unknown[]) {
 const OF_CLIENTS = `a.pid <> pg_catalog.pg_backend_pid() AND a.backend_type = 'client backend'`
 const EPOCH = (column: string) => `extract(epoch FROM ${column})::text`
 /** A superuser's sessions are those of Socket and of the services that run the project */
-const STOPPABLE = `a.datname = current_database() AND coalesce(NOT r.rolsuper AND NOT r.rolreplication, false)`
+const STOPPABLE = `a.datname = current_database() AND coalesce(NOT r.rolsuper, false)`
 
 export async function getSessions() {
   const [[connections], sessions] = await Promise.all([

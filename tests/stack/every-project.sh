@@ -20,7 +20,7 @@ mysql_image=${SOCKET_TEST_MYSQL_IMAGE:-mysql:8.4}
 s3=socket-test-s3 mysql=socket-test-mysql
 jar=$(mktemp)
 work=$(mktemp -d)
-trap 'docker rm -f -v "$s3" "$mysql" >/dev/null 2>&1 || true; rm -rf "$jar" "$work"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; docker rm -f -v "$s3" "$mysql" >/dev/null 2>&1 || true; rm -rf "$jar" "$work"' EXIT
 
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 step() { printf '\n== %s\n' "$*"; }
@@ -220,13 +220,14 @@ docker exec "socket-$internal-db" psql -U postgres -d postgres -qc 'create table
 as_owner holds 'begin; update public.busy set id = 2; select pg_sleep(300)' &
 sleep 2
 as_owner waits 'update public.busy set id = 3' &
+docker exec -e PGAPPNAME=server "socket-$internal-db" psql -U supabase_admin -d postgres -c 'select pg_sleep(20)' >/dev/null &
 sleep 2
 listed=$(ok GET "$busy/observability-stats?section=connections")
 session() { json "next(json.dumps({'pid': s['pid'], 'startedAt': s['startedAt'], 'queryStartedAt': s['queryStartedAt'], 'how': '$2'}) for s in d['sessions'] if $1)" <<<"$listed"; }
 holder=$(session "s['applicationName'] == 'holds'" query)
 [ "$(json "next(s['blockedBy'] for s in d['sessions'] if s['applicationName'] == 'waits')" <<<"$listed")" = "$(json "d['pid']" <<<"$holder")" ] || fail "the session that holds the others up is not named: $listed"
 [ "$(json "d['connections']['blocked']" <<<"$listed")" = 1 ] || fail "the number of waiting sessions is wrong"
-refused 'belongs to Socket' POST "$busy/stop-session" "$(session "not s['stoppable']" session)"
+refused 'belongs to Socket' POST "$busy/stop-session" "$(session "s['applicationName'] == 'server'" session)"
 refused 'ended' POST "$busy/stop-session" "$(json "json.dumps({**d, 'queryStartedAt': '1.5'})" <<<"$holder")"
 ok POST "$busy/stop-session" "$holder" >/dev/null
 wait
@@ -256,7 +257,7 @@ connectors=/api/v1/projects/$ref/database/mysql-connectors
 if [ "$(ok GET "$connectors" | json "d['support']['available']")" = True ]; then
   docker run -d --name "$mysql" -e MYSQL_ROOT_PASSWORD=root-password -e MYSQL_DATABASE=shop -p 13306:3306 "$mysql_image" >/dev/null
   for attempt in $(seq 60); do
-    docker exec "$mysql" mysql -h127.0.0.1 -uroot -proot-password shop -e "create table if not exists orders (id int primary key, title varchar(50)); replace into orders values (1, 'Größe'); create user if not exists 'reader'@'%' identified by 'p@ss:w/rd'; grant select on shop.* to 'reader'@'%';" >/dev/null 2>&1 && break
+    docker exec "$mysql" mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -proot-password shop -e "create table if not exists orders (id int primary key, title varchar(50)); replace into orders values (1, 'Größe'); create user if not exists 'reader'@'%' identified by 'p@ss:w/rd'; grant select on shop.* to 'reader'@'%';" >/dev/null 2>&1 && break
     [ "$attempt" -lt 60 ] || fail "the test MySQL did not start"
     sleep 2
   done

@@ -439,7 +439,7 @@ The Auth service is `supabase/gotrue:v2.200.0` (MIT). What it adds, where it is 
 - Tests: `mysql-connectors.test.ts`, `tests/stack/every-project.sh`.
 
 ### Busy Databases and the Log of Users
-- **Database connections** (Observability; `sessions.ts`): sessions, who waits for whom, "Stop query" and "Close". A stop names the session and the query by the time they started, so it never hits what came after them. Sessions of superusers and of replication are Socket's and the server's own, and are left alone.
+- **Database connections** (Observability; `sessions.ts`): sessions, who waits for whom, "Stop query" and "Close". A stop names the session and the query by the time they started, so it never hits what came after them. Sessions of superusers are Socket's and the server's own, and are left alone.
 - **Audit log** (Authentication; `auth-audit-log.ts`): `auth.audit_log_entries` of the project, read as the project's owner, with search and pages by time. The switch below it sets `AUDIT_LOG_DISABLE_POSTGRES`.
 - **Custom reports** (`saved-content.ts`, `daily-stats.ts`): charts add up the samples of `metrics.ts` per day, so they reach back 7 days.
 
