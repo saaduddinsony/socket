@@ -327,8 +327,9 @@ PY
       sleep 3
     done
     sleep 65
-    ended restored
+    # The session of now is not in the backup, the person is
     session password '{"email":"signed-in@stack-check.test","password":"a-long-password-1"}'
+    ended restored
     echo "nor does a restore of a backup from before"
   fi
   echo "every service refuses the old ones; the person, the file and the function are as before"
