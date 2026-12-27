@@ -155,6 +155,18 @@ grep -qi '^content-type: text/event-stream' "$work/headers" || fail "it does not
 ! grep -qi '^content-encoding' "$work/headers" || fail "it compresses a run, so a question would not show"
 echo "not compressed, and not held back"
 
+step "An agent that may read tables can be deleted"
+reader=$(post /agents '{"name":"Reads tables","model":"gpt-4o-mini","system_prompt":"-"}' | json 'd["id"]')
+login=powabase_agent_${reader//-/}
+has_login() { docker exec default-db psql -X -U postgres -qtAc "select count(*) from pg_roles where rolname = '$login'"; }
+docker exec default-db psql -X -U postgres -qc "create table public.stack_check_shelf (id int)" >/dev/null
+post "/agents/$reader/tools" '{"tool_type":"builtin","tool_name":"database_query","config_override":{"schemas":{"public":["stack_check_shelf"]}}}' >/dev/null
+[ "$(has_login)" = 1 ] || fail "the agent has no login for its tables"
+answer=$(ai DELETE "/agents/$reader")
+[ "$(has_login)" = 0 ] || fail "the login of a deleted agent is still there: $answer"
+docker exec default-db psql -X -U postgres -qc "drop table public.stack_check_shelf" >/dev/null
+echo "gone, with its login"
+
 step "Clean up"
 ai DELETE "/orchestrations/$orchestration" >/dev/null
 ai DELETE "/agents/$agent" >/dev/null
