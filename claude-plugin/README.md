@@ -46,8 +46,8 @@ and keeps the token in Claude Code's credential store. Run `/mcp` to see that th
 **Claude on the web, desktop and phone.** These apps load the plugin's skills. They do
 not ask for a plugin's settings, so you add your server once as a custom connector: in
 Claude, open **Customize**, then **Connectors**, add a custom connector with your MCP
-address, choose **API key**, and enter your access token so that it is sent as
-`Authorization: Bearer <token>`. Ask Claude "connect my Socket server" and the
+address, choose **API key**, and enter your access token. Send it as
+`Authorization: Bearer <token>` or in the `x-api-key` header. Ask Claude "connect my Socket server" and the
 `connect-socket` skill walks you through it. Your server must be reachable from the
 internet over HTTPS for these apps.
 

@@ -47,8 +47,9 @@ https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=
 ```
 
 In the dialog that opens they check the address, choose **API key** as the way to sign
-in, enter the access token and send it as the `Authorization` header with the `Bearer`
-prefix. If the dialog has no **API key** choice, they add a request header named
+in, and enter the access token. Where the dialog asks which header to send it in, either
+of these works: `Authorization` with the `Bearer` prefix, or `x-api-key` with the token
+alone. If the dialog has no **API key** choice, they add a request header named
 `Authorization` with the value `Bearer <access token>`.
 
 Claude's servers make the connection, so the Socket server must be reachable from the

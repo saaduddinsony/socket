@@ -5,13 +5,14 @@ import { Input } from 'ui-patterns/DataInputs/Input'
 
 import { AccessTokenList } from '@/components/interfaces/Account/AccessTokens/AccessTokenList'
 import { AccessTokenNewBanner } from '@/components/interfaces/Account/AccessTokens/AccessTokenNewBanner/AccessTokenNewBanner'
+import { CliSetup } from '@/components/interfaces/Account/AccessTokens/CliSetup'
 import { NewTokenButton } from '@/components/interfaces/Account/AccessTokens/Classic/NewTokenButton'
 import { AccessTokensLayout } from '@/components/layouts/AccessTokens/AccessTokensLayout'
 import AccountLayout from '@/components/layouts/AccountLayout/AccountLayout'
 import { AppLayout } from '@/components/layouts/AppLayout/AppLayout'
 import { DefaultLayout } from '@/components/layouts/DefaultLayout'
 import { NewAccessToken } from '@/data/access-tokens/access-tokens-create-mutation'
-import { DOCS_URL } from '@/lib/constants'
+import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const UserAccessTokens: NextPageWithLayout = () => {
@@ -40,16 +41,24 @@ const UserAccessTokens: NextPageWithLayout = () => {
             placeholder="Filter tokens"
           />
           <div className="flex items-center gap-x-2">
-            <Button asChild type="default" icon={<ExternalLink />}>
-              <a href={`${DOCS_URL}/reference/api/introduction`} target="_blank" rel="noreferrer">
-                API Docs
-              </a>
-            </Button>
-            <Button asChild type="default" icon={<ExternalLink />}>
-              <a href={`${DOCS_URL}/reference/cli/start`} target="_blank" rel="noreferrer">
-                CLI docs
-              </a>
-            </Button>
+            {IS_PLATFORM && (
+              <>
+                <Button asChild type="default" icon={<ExternalLink />}>
+                  <a
+                    href={`${DOCS_URL}/reference/api/introduction`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    API Docs
+                  </a>
+                </Button>
+                <Button asChild type="default" icon={<ExternalLink />}>
+                  <a href={`${DOCS_URL}/reference/cli/start`} target="_blank" rel="noreferrer">
+                    CLI docs
+                  </a>
+                </Button>
+              </>
+            )}
             <NewTokenButton onCreateToken={setNewToken} />
           </div>
         </div>
@@ -59,6 +68,7 @@ const UserAccessTokens: NextPageWithLayout = () => {
             if (id === newToken?.id) setNewToken(undefined)
           }}
         />
+        {!IS_PLATFORM && <CliSetup />}
       </div>
     </AccessTokensLayout>
   )

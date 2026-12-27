@@ -220,6 +220,12 @@ export async function ensureMetadataSchema(): Promise<void> {
       user_id TEXT DEFAULT '00000000-0000-0000-0000-000000000001'
     );
 
+    -- Which projects a token may reach (NULL: all) and what it may do there. A token from
+    -- before these columns has no permissions list and keeps the full access it was made with.
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS project_refs TEXT[];
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS permissions TEXT[];
+    CREATE INDEX IF NOT EXISTS personal_access_tokens_token_hash_idx ON _socket_metadata.personal_access_tokens (token_hash);
+
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_sessions (
       id TEXT PRIMARY KEY,
       project_ref TEXT NOT NULL DEFAULT 'default',
@@ -1444,16 +1450,6 @@ export interface SocketUserProfile {
   last_name: string
 }
 
-export interface SocketPersonalAccessToken {
-  id: number
-  name: string
-  token_alias: string
-  created_at: string
-  last_used_at?: string | null
-  expires_at?: string | null
-  scope?: string
-}
-
 export async function getSocketUserProfile(): Promise<SocketUserProfile> {
   await ensureMetadataSchema()
 
@@ -1520,106 +1516,7 @@ export async function updateSocketUserProfile(updates: {
   return data[0]
 }
 
-export async function getSocketPersonalAccessTokens(): Promise<SocketPersonalAccessToken[]> {
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<SocketPersonalAccessToken>({
-    query: `SELECT id, name, token_alias, created_at, last_used_at, expires_at, scope FROM _socket_metadata.personal_access_tokens ORDER BY id DESC`,
-  })
-
-  if (error || !data) {
-    return []
-  }
-
-  return data
-}
-
-export async function createSocketPersonalAccessToken(params: {
-  name: string
-  scope?: string
-  expires_at?: string
-}): Promise<{
-  id: number
-  name: string
-  token_alias: string
-  token: string
-  created_at: string
-}> {
-  await ensureMetadataSchema()
-
-  const rawTokenSecret = `skt_${crypto.randomBytes(32).toString('hex')}`
-  const tokenAlias = `${rawTokenSecret.substring(0, 7)}...${rawTokenSecret.slice(-4)}`
-  const tokenHash = crypto.createHash('sha256').update(rawTokenSecret).digest('hex')
-
-  const { data, error } = await executeQuery<{
-    id: number
-    name: string
-    token_alias: string
-    created_at: string
-  }>({
-    query: `
-      INSERT INTO _socket_metadata.personal_access_tokens (
-        name, token_alias, token_hash, scope, expires_at
-      )
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, name, token_alias, created_at
-    `,
-    parameters: [
-      params.name.trim(),
-      tokenAlias,
-      tokenHash,
-      params.scope || 'all',
-      params.expires_at || null,
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to create access token')
-  }
-
-  return {
-    ...data[0],
-    token: rawTokenSecret,
-  }
-}
-
-/**
- * Checks a raw personal access token and records when it was used.
- * Only unexpired tokens with full access are accepted.
- */
-export async function verifySocketPersonalAccessToken(token: string): Promise<boolean> {
-  if (!token.startsWith('skt_')) return false
-  await ensureMetadataSchema()
-
-  const { data, error } = await executeQuery<{ id: number }>({
-    query: `
-      UPDATE _socket_metadata.personal_access_tokens
-      SET last_used_at = NOW()
-      WHERE token_hash = $1
-        AND COALESCE(scope, 'all') = 'all'
-        AND (expires_at IS NULL OR expires_at > NOW())
-      RETURNING id
-    `,
-    parameters: [crypto.createHash('sha256').update(token).digest('hex')],
-  })
-
-  return !error && !!data && data.length > 0
-}
-
-export async function deleteSocketPersonalAccessToken(id: number | string): Promise<boolean> {
-  await ensureMetadataSchema()
-
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.personal_access_tokens WHERE id = $1`,
-    parameters: [Number(id)],
-  })
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete token')
-  }
-
-  return true
-}
+// Access tokens are in ./access-tokens.ts
 
 /**
  * Socket does not record dashboard actions yet, so the audit log is empty. It used to

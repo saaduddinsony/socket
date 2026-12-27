@@ -23,6 +23,10 @@ pnpm test      # run every check
 pnpm report    # write the pass list to results/<edition>.md and .json
 ```
 
+`SOCKET_ACCESS_TOKEN` is optional: a read-only access token for all projects, made in the
+dashboard under Account, Access Tokens. With it the suite also checks what the Supabase
+CLI and AI tools get. Without it those checks are reported as not offered.
+
 For a project with its own stack, add `/projects/<ref>` to `SOCKET_URL` and use that
 project's keys.
 
@@ -54,6 +58,7 @@ tests/storage.test.mjs        Storage: buckets, files, policies, signed addresse
 tests/realtime.test.mjs       Realtime: broadcast, presence, table changes
 tests/socket.test.mjs         capabilities, admin API, project bundle
 tests/ai.test.mjs             AI routes: only the service key is let through
+tests/tools.test.mjs          management API and MCP: who is let in, read only by default
 src/                          clients, capabilities and set-up shared by the tests
 bundle.mjs                    moves a project bundle between an install and a folder
 ```

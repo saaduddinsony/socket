@@ -60,3 +60,31 @@ export const ExpiresCell = ({ expiresAt }: ExpiresCellProps) => (
     )}
   </TableCell>
 )
+
+const ACCESS_LABELS: Record<string, string> = {
+  read: 'Read only',
+  write: 'Read and write',
+  full: 'Read, write and secret keys',
+}
+
+interface AccessCellProps {
+  access?: string | null
+  projectRefs?: string[] | null
+}
+
+/** What a self-hosted token may do, and on which projects */
+export const AccessCell = ({ access, projectRefs }: AccessCellProps) => (
+  <TableCell className="min-w-36 text-foreground-light">
+    <p className="text-sm">{ACCESS_LABELS[access ?? 'full'] ?? access}</p>
+    <p
+      className="text-xs text-foreground-lighter mt-1 truncate max-w-48"
+      title={projectRefs?.join(', ')}
+    >
+      {projectRefs && projectRefs.length > 0
+        ? projectRefs.length === 1
+          ? `Project ${projectRefs[0]}`
+          : `${projectRefs.length} projects`
+        : 'All projects'}
+    </p>
+  </TableCell>
+)

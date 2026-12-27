@@ -68,6 +68,12 @@ A tool reads this before it acts, so that it can hide or warn about what an inst
 instead of failing. The feature names are listed in
 `frontend/apps/studio/lib/api/self-hosted/contract/capabilities.ts`.
 
+Two features are for the people who run the install, not for its apps: `tools.supabase_cli`
+(the management API at `/v1` that the Supabase CLI calls) and `tools.mcp` (an MCP server
+for AI coding tools at `/mcp` or `/projects/<id>/mcp`). Both take an access token made in
+the dashboard, refuse the anon key and user tokens, and only read unless they are asked
+for more. See [supabase-cli.md](supabase-cli.md).
+
 ## Admin API
 
 Every route needs the service key. The anon key is answered with 403.
