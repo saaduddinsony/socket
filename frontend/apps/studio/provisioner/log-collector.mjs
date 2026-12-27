@@ -41,6 +41,18 @@ let waiting = []
 let dropped = 0
 let known = null
 const secrets = new Set()
+/** The IDs people gave their projects, and the internal ones they lead to. The helper sends them. */
+const aliases = new Map()
+let aliasesKnown = false
+process.on('message', (message) => {
+  if (!Array.isArray(message?.aliases)) return
+  aliases.clear()
+  for (const [alias, ref] of message.aliases) aliases.set(alias, ref)
+  aliasesKnown = true
+})
+/** Studio tells them within seconds. Waiting much longer would keep the gateway's lines away. */
+const WAIT_FOR_ALIASES = 60_000
+const startedAt = Date.now()
 
 function storeRequest(method, path, body, contentType) {
   return new Promise((resolve, reject) => {
@@ -150,7 +162,7 @@ function follow(id, name, identity) {
       previousLevel,
       service: identity.service,
       project: identity.project,
-      options: { known, hidePersonal: HIDE_PERSONAL },
+      options: { known, hidePersonal: HIDE_PERSONAL, aliases },
     })
     if (!record) return
     previousLevel = record.level
@@ -195,6 +207,10 @@ async function scan() {
     if (!identity || SKIP.has(identity.service)) continue
     running.add(container.Id)
     if (following.has(container.Id)) continue
+    // The gateway's lines are filed by project, so they are read once the projects are known
+    if (identity.service === 'kong' && !aliasesKnown && Date.now() - startedAt < WAIT_FOR_ALIASES) {
+      continue
+    }
     // Learn this container's secrets before its first line is read
     const info = await inspectContainer(container.Id)
     const before = secrets.size

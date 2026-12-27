@@ -5,9 +5,12 @@
 // seconds. Where a destination stopped is kept with it, so nothing is sent twice and a
 // destination that was down gets the lines it missed, up to a day back.
 
+import crypto from 'node:crypto'
+
 import { queryLogsAfter, logStoreUrl, type LogLine } from './log-store'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { databaseMark, readSecret, storeSecret } from './server-keys'
 
 // Socket's own tables are in the default database, whichever project is asked about
 function executeQuery<T = unknown>(options: QueryOptions) {
@@ -76,10 +79,12 @@ const SERVICE_NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/
 // Set by Studio for every request, so a destination cannot be given them
 const RESERVED_HEADERS = new Set(['content-type', 'content-length', 'host', 'transfer-encoding'])
 
-let isTableReady = false
+// The database the table was prepared in, see `databaseMark`
+let readyFor: string | null = null
 
 async function ensureTable() {
-  if (isTableReady) return
+  const mark = databaseMark()
+  if (readyFor === mark) return
   const { error } = await executeQuery({
     query: `
       CREATE TABLE IF NOT EXISTS _socket_metadata.log_drains (
@@ -95,16 +100,33 @@ async function ensureTable() {
         last_error text,
         last_sent_at timestamptz,
         lines_sent bigint NOT NULL DEFAULT 0,
-        created_at timestamptz NOT NULL DEFAULT now()
+        created_at timestamptz NOT NULL DEFAULT now(),
+        -- Where the lines go and with which keys, sealed. The columns above only show it.
+        target text
       );
       CREATE INDEX IF NOT EXISTS log_drains_project_ref_idx
         ON _socket_metadata.log_drains (project_ref);
-      -- The headers hold keys of other services
       REVOKE ALL ON _socket_metadata.log_drains FROM PUBLIC, anon, authenticated;`,
   })
   if (error) throw error
-  isTableReady = true
+  readyFor = mark
 }
+
+type Target = Pick<LogDrainRow, 'kind' | 'url' | 'headers' | 'services'>
+type StoredRow = LogDrainRow & { target: string | null }
+
+const targetPurpose = (row: { id: string; project_ref: string }) =>
+  `log-drain:${row.project_ref}:${row.id}`
+
+/** A destination as Studio saved it. One that was changed or added in the database is none. */
+function openRow({ target, ...row }: StoredRow): LogDrainRow | null {
+  const text = target ? readSecret(target, targetPurpose(row)) : undefined
+  if (!text) return null
+  const { kind, url, headers, services } = JSON.parse(text) as Target
+  return { ...row, kind, url, headers, services }
+}
+const openRows = (rows: StoredRow[] | undefined) =>
+  (rows ?? []).map(openRow).filter((row): row is LogDrainRow => !!row)
 
 function toPublic(row: LogDrainRow): LogDrain {
   return {
@@ -288,12 +310,12 @@ async function post(
 
 export async function listLogDrains(projectRef: string): Promise<LogDrain[]> {
   await ensureTable()
-  const { data, error } = await executeQuery<LogDrainRow>({
+  const { data, error } = await executeQuery<StoredRow>({
     query: `SELECT * FROM _socket_metadata.log_drains WHERE project_ref = $1 ORDER BY created_at`,
     parameters: [projectRef],
   })
   if (error) throw error
-  return (data ?? []).map(toPublic)
+  return openRows(data).map(toPublic)
 }
 
 export async function createLogDrain(projectRef: string, input: LogDrainInput): Promise<LogDrain> {
@@ -303,29 +325,38 @@ export async function createLogDrain(projectRef: string, input: LogDrainInput): 
   if (existing.length >= MAX_DRAINS_PER_PROJECT) {
     throw new LogDrainInputError(`A project can have ${MAX_DRAINS_PER_PROJECT} destinations`)
   }
-  const { data, error } = await executeQuery<LogDrainRow>({
+  const id = crypto.randomUUID()
+  const target: Target = {
+    kind: drain.kind,
+    url: drain.url,
+    headers: drain.headers,
+    services: drain.services,
+  }
+  const { data, error } = await executeQuery<StoredRow>({
     // It starts with the lines written from now on
     query: `
-      INSERT INTO _socket_metadata.log_drains (project_ref, name, kind, url, headers, services, cursor)
-      VALUES ($1, $2, $3, $4, $5::jsonb, $6::text[], $7)
+      INSERT INTO _socket_metadata.log_drains (project_ref, name, kind, url, services, cursor, id, target)
+      VALUES ($1, $2, $3, $4, $5::text[], $6, $7::uuid, $8)
       RETURNING *`,
     parameters: [
       projectRef,
       drain.name,
       drain.kind,
-      drain.url,
-      JSON.stringify(drain.headers),
+      // An address can hold a key too, so what is readable here is only the server's name
+      new URL(drain.url).origin,
       `{${drain.services.join(',')}}`,
       new Date().toISOString(),
+      id,
+      storeSecret(JSON.stringify(target), targetPurpose({ id, project_ref: projectRef })),
     ],
   })
   if (error) throw error
-  return toPublic(data![0])
+  return toPublic(openRow(data![0])!)
 }
 
 export async function setLogDrainEnabled(projectRef: string, id: string, enabled: boolean) {
   await ensureTable()
-  const { data, error } = await executeQuery<LogDrainRow>({
+  const { data, error } = await executeQuery<StoredRow>({
     // Turned on again, it continues with new lines and does not send the pause afterwards
     query: `
       UPDATE _socket_metadata.log_drains
@@ -336,7 +367,8 @@ export async function setLogDrainEnabled(projectRef: string, id: string, enabled
     parameters: [projectRef, id, enabled, new Date().toISOString()],
   })
   if (error) throw error
-  return data?.[0] ? toPublic(data[0]) : null
+  const row = openRows(data)[0]
+  return row ? toPublic(row) : null
 }
 
 export async function deleteLogDrain(projectRef: string, id: string) {
@@ -351,12 +383,12 @@ export async function deleteLogDrain(projectRef: string, id: string) {
 
 async function getRow(projectRef: string, id: string) {
   await ensureTable()
-  const { data, error } = await executeQuery<LogDrainRow>({
+  const { data, error } = await executeQuery<StoredRow>({
     query: `SELECT * FROM _socket_metadata.log_drains WHERE project_ref = $1 AND id = $2::uuid`,
     parameters: [projectRef, id],
   })
   if (error) throw error
-  return data?.[0] ?? null
+  return openRows(data)[0] ?? null
 }
 
 /** Sends one line that says it is a test. Returns what went wrong, or null. */
@@ -432,18 +464,18 @@ export async function runLogDrains(now = Date.now()) {
   shared.__socketLogDrainsRunning = true
   try {
     await ensureTable()
-    const { data, error } = await executeQuery<LogDrainRow>({
+    const { data, error } = await executeQuery<StoredRow>({
       query: `SELECT * FROM _socket_metadata.log_drains WHERE enabled ORDER BY created_at`,
     })
     if (error) throw error
-    for (const row of data ?? []) {
+    for (const row of openRows(data)) {
       await sendNewLines(row, now).catch((failure) =>
         console.error(`Could not send logs to the destination "${row.name}":`, failure?.message)
       )
     }
   } catch (error) {
     // The table could not be made or read, for example while the database restarts
-    isTableReady = false
+    readyFor = null
     throw error
   } finally {
     shared.__socketLogDrainsRunning = false

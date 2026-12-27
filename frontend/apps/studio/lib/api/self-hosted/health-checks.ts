@@ -59,7 +59,9 @@ export type HealthInputs = {
   /** Restart counts some minutes ago, by container name */
   restartsBefore?: Record<string, number>
   sample?: MetricSample
-  backups?: BackupStatus
+  backups?: Pick<BackupStatus, 'enabled' | 'intervalHours' | 'lastError'> & {
+    backups: Pick<BackupStatus['backups'][number], 'createdAt'>[]
+  }
   certificates?: CertificateInfo[]
   update?: UpdateStatus
   errorCounts?: ErrorCount[]

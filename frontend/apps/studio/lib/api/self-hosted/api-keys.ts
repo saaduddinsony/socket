@@ -14,6 +14,7 @@ import crypto from 'node:crypto'
 
 import { executeQuery } from './query'
 import { runWithDefaultStack } from './project-stack'
+import { databaseMark } from './server-keys'
 import {
   ensureProjectSettingsTable,
   getProjectSetting,
@@ -68,10 +69,14 @@ function metadataQuery<T = unknown>(options: { query: string; parameters?: unkno
   return runWithDefaultStack(() => executeQuery<T>(options))
 }
 
-const shared = globalThis as unknown as { __socketApiKeysReady?: Promise<void> }
+const shared = globalThis as unknown as {
+  __socketApiKeysReady?: { mark: string; done: Promise<void> }
+}
 
 export function ensureApiKeysTable(): Promise<void> {
-  shared.__socketApiKeysReady ??= (async () => {
+  const mark = databaseMark()
+  if (shared.__socketApiKeysReady?.mark === mark) return shared.__socketApiKeysReady.done
+  const done = (async () => {
     await ensureProjectSettingsTable()
     const { error } = await metadataQuery({
       query: `
@@ -91,12 +96,13 @@ export function ensureApiKeysTable(): Promise<void> {
         REVOKE ALL ON _socket_metadata.api_keys FROM anon, authenticated;
       `,
     })
-    if (error) {
-      shared.__socketApiKeysReady = undefined
-      throw error
-    }
-  })()
-  return shared.__socketApiKeysReady
+    if (error) throw error
+  })().catch((error) => {
+    shared.__socketApiKeysReady = undefined
+    throw error
+  })
+  shared.__socketApiKeysReady = { mark, done }
+  return done
 }
 
 export const hashApiKey = (key: string) => crypto.createHash('sha256').update(key).digest('hex')
@@ -134,8 +140,11 @@ function validateDescription(description: unknown): string | null {
   return description
 }
 
+export const apiKeyPurpose = (row: Pick<ApiKeyRow, 'project_ref' | 'type'>) =>
+  `api-key:${row.project_ref}:${row.type}`
+
 export function viewOfRow(row: ApiKeyRow, reveal: boolean): ApiKeyView {
-  const key = openSecret(row.key_sealed) ?? ''
+  const key = openSecret(row.key_sealed, apiKeyPurpose(row)) ?? ''
   return {
     id: row.id,
     type: row.type,
@@ -197,7 +206,7 @@ export async function createApiKey(
       description,
       key.slice(0, API_KEY_PREFIX[input.type].length + 5),
       hashApiKey(key),
-      sealSecret(key),
+      sealSecret(key, apiKeyPurpose({ project_ref: ref, type: input.type })),
     ],
   })
   if (error) throw error
@@ -312,7 +321,7 @@ export async function gatewayKeysByProject(): Promise<Map<string, GatewayKeys>> 
     return byProject.get(ref)!
   }
   for (const row of rows) {
-    const key = openSecret(row.key_sealed)
+    const key = openSecret(row.key_sealed, apiKeyPurpose(row))
     // A key that cannot be opened (the sealing secret changed) is not usable; skip it
     // instead of stopping every other key from reaching the gateway.
     if (key) entry(row.project_ref).keys.push({ key, role: roleOfType(row.type) })
