@@ -48,6 +48,28 @@ describe('a table is closed until a policy opens it', () => {
     assert.deepEqual((await rest(socket.service, 'GET', 'closed')).json, [{ id: 1, secret: 'the secret' }])
   })
 
+  test('a condition that is never true finds nothing, in every place', async () => {
+    const made = await socket.sql(`
+      create table public.shut (id integer primary key, secret text);
+      create policy "never" on public.shut for all using (false) with check (true);
+      insert into public.shut values (1, 'the secret');
+      create function public.lock_shut() returns text language plpgsql as $$ declare one text; begin select secret into one from public.shut for update; return one; end $$;
+      create function public.never_true() returns setof public.closed language sql security definer as $$ select * from public.closed where false $$;`)
+    assert.equal(made.status, 200, made.text)
+    for (const who of [socket.anon, ann.headers]) {
+      assert.deepEqual((await rest(who, 'GET', 'shut')).json, [])
+      assert.equal((await rest(who, 'POST', 'rpc/lock_shut', { body: {} })).json, null)
+      assert.deepEqual((await rest(who, 'POST', 'rpc/never_true', { body: {} })).json, [])
+      assert.deepEqual((await rest(who, 'DELETE', 'shut?id=gt.0', { headers: all })).json, [])
+    }
+    for (const filter of ['id=in.()', 'or=(id.in.())', 'id=in.()&id=gt.0']) {
+      assert.deepEqual((await rest(socket.service, 'GET', `closed?${filter}`)).json, [], filter)
+      assert.deepEqual((await rest(socket.service, 'PATCH', `closed?${filter}`, { body: { secret: 'x' }, headers: all })).json, [], filter)
+      assert.deepEqual((await rest(socket.service, 'DELETE', `closed?${filter}`, { headers: all })).json, [], filter)
+    }
+    assert.deepEqual((await rest(socket.service, 'GET', 'closed')).json, [{ id: 1, secret: 'the secret' }])
+  })
+
   test('turning row security off in a script does not open it', async () => {
     await socket.sql('alter table public.closed disable row level security')
     assert.deepEqual((await rest(socket.anon, 'GET', 'closed')).json, [])
