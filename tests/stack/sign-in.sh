@@ -165,7 +165,7 @@ service_id=$(body_of "$answer" | json "d['id']")
 # Its keys are swapped for one made here: only the service itself could sign with its own
 openssl genrsa -out "$work/tpa.key" 2048 2>/dev/null
 modulus=$(openssl rsa -in "$work/tpa.key" -noout -modulus 2>/dev/null | cut -d= -f2 | python3 -c 'import base64,sys; print(base64.urlsafe_b64encode(bytes.fromhex(sys.stdin.read().strip())).decode().rstrip("="))')
-sql -c "update _socket_auth.third_party_issuers set jwks = '{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"kid\":\"check\",\"n\":\"$modulus\",\"e\":\"AQAB\"}]}' where id = '$service_id'; select _socket_auth.apply();" >/dev/null
+sql -c "update _socket_auth.third_party_issuers set jwks = '{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"kid\":\"check\",\"n\":\"$modulus\",\"e\":\"AQAB\"}]}' where id = '$service_id'; select _socket_auth.apply('$(env_value JWT_SECRET)');" >/dev/null
 signed() {
   local head claims
   head=$(printf '{"alg":"RS256","typ":"JWT","kid":"check"}' | base64 -w0 | tr '+/' '-_' | tr -d =)
