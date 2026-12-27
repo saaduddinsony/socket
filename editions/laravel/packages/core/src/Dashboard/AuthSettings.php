@@ -9,6 +9,9 @@ use Socket\Core\Project;
 /** The sign-in settings as the dashboard's forms read and write them. */
 final class AuthSettings
 {
+    /** What can be set in the other edition, and does nothing here yet. It cannot be switched on, so that nobody relies on it. */
+    private const NOT_YET = '/^(EXTERNAL_PHONE|EXTERNAL_WEB3_.+|SAML|PASSKEY|OAUTH_SERVER|MFA_PHONE_.+|HOOK_(MFA_VERIFICATION_ATTEMPT|PASSWORD_VERIFICATION_ATTEMPT|SEND_SMS|SEND_EMAIL|AFTER_USER_CREATED)|MAILER_NOTIFICATIONS_.+)_ENABLED$/';
+
     public function __construct(private Project $project) {}
 
     /** @return array<string,array{type:string,default:mixed,min?:int,max?:int,oneOf?:list<string>}> */
@@ -56,9 +59,15 @@ final class AuthSettings
                 continue;
             }
             $save[$name] = $this->value($name, $field, $value);
+            if ($save[$name] === true && preg_match(self::NOT_YET, $name)) {
+                $unknown[] = $name;
+            }
         }
         if ($unknown !== []) {
-            throw new Fail(400, 'invalid_setting', 'Not available in this edition: '.implode(', ', $unknown).'. Nothing was saved.');
+            throw new Fail(400, 'invalid_setting', 'Not in this edition yet: '.implode(', ', $unknown).'. Nothing was saved.');
+        }
+        if (($save['SECURITY_CAPTCHA_ENABLED'] ?? false) === true && ($save['SECURITY_CAPTCHA_SECRET'] ?? '') === '' && (string) (new Settings($this->project))->get('SECURITY_CAPTCHA_SECRET') === '') {
+            throw new Fail(400, 'invalid_setting', 'Captcha protection needs the secret key of hCaptcha or Turnstile. Nothing was saved.');
         }
         foreach (['CUSTOM_ACCESS_TOKEN', 'BEFORE_USER_CREATED'] as $hook) {
             $uri = $save["HOOK_{$hook}_URI"] ?? '';

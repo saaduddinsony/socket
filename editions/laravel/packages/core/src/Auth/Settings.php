@@ -20,6 +20,8 @@ final class Settings
         'HOOK_CUSTOM_ACCESS_TOKEN_ENABLED' => false, 'HOOK_CUSTOM_ACCESS_TOKEN_URI' => '',
         'HOOK_BEFORE_USER_CREATED_ENABLED' => false, 'HOOK_BEFORE_USER_CREATED_URI' => '',
         'RATE_LIMIT_EMAIL_SENT' => 30, 'RATE_LIMIT_WRONG_PASSWORDS' => 10,
+        'RATE_LIMIT_ANONYMOUS_USERS' => 30, 'RATE_LIMIT_OTP' => 30, 'RATE_LIMIT_VERIFY' => 30, 'RATE_LIMIT_TOKEN_REFRESH' => 150,
+        'SECURITY_CAPTCHA_ENABLED' => false, 'SECURITY_CAPTCHA_PROVIDER' => 'hcaptcha', 'SECURITY_CAPTCHA_SECRET' => '',
         'SMTP_ADMIN_EMAIL' => '', 'SMTP_SENDER_NAME' => '', 'SMTP_HOST' => '', 'SMTP_PORT' => '', 'SMTP_USER' => '', 'SMTP_PASS' => '',
         'MAILER_SUBJECTS_CONFIRMATION' => 'Confirm your email address',
         'MAILER_SUBJECTS_INVITE' => 'You have been invited',

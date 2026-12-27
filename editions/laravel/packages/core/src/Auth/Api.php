@@ -70,7 +70,10 @@ final class Api
             $path === '/.well-known/openid-configuration' => fn () => Reply::json(['issuer' => $this->settings->issuer(), 'authorization_endpoint' => $this->settings->issuer().'/authorize', 'token_endpoint' => $this->settings->issuer().'/token', 'userinfo_endpoint' => $this->settings->issuer().'/user', 'jwks_uri' => $this->settings->issuer().'/.well-known/jwks.json']),
             default => null,
         };
+        $guard = new Guard($this->project, $this->settings);
         if ($open !== null) {
+            $guard->check("{$method} {$path}", $this->request, []);
+
             return $open();
         }
         $this->needKey();
@@ -80,6 +83,8 @@ final class Api
         if (str_starts_with($path, '/admin/') || $path === '/invite') {
             return (new Admin($this->project, $this->settings, $this->users, $this->sessions, $this->links))->handle($this->request, $path, $this->body);
         }
+
+        $guard->check("{$method} {$path}", $this->request, $this->body);
 
         return match (true) {
             $path === '/health' => Reply::json(['version' => 'socket', 'name' => 'GoTrue', 'description' => 'GoTrue is a user registration and authentication API']),

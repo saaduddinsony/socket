@@ -33,7 +33,7 @@ before(async () => {
   // A mail server that takes a call and says nothing for a while
   stuck = createServer((line) => setTimeout(() => line.destroy(), 1500).unref())
   await new Promise((done) => stuck.listen(0, '127.0.0.1', done))
-  await settings({ DISABLE_SIGNUP: false, MAILER_AUTOCONFIRM: false, SITE_URL: 'https://app.example.com', RATE_LIMIT_EMAIL_SENT: 0 })
+  await settings({ DISABLE_SIGNUP: false, MAILER_AUTOCONFIRM: false, SITE_URL: 'https://app.example.com', RATE_LIMIT_EMAIL_SENT: 0, RATE_LIMIT_OTP: 0 })
 })
 after(() => {
   mail.close()
@@ -109,5 +109,41 @@ test('no answer takes clearly longer for those who have an account', async () =>
     const [member, nobody] = [middle(times.member), middle(times.nobody)]
     if (process.env.SHOW) console.log(name, member.toFixed(1), nobody.toFixed(1))
     assert.ok(Math.abs(member - nobody) < 60, `${name}: ${member} ms with an account, ${nobody} ms without`)
+  }
+})
+
+test('each address may ask only so often', async () => {
+  await settings({ RATE_LIMIT_OTP: 3, RATE_LIMIT_VERIFY: 3, RATE_LIMIT_TOKEN_REFRESH: 3 })
+  const again = async (path, body) => {
+    const seen = []
+    for (let n = 0; n < 5; n++) seen.push((await socket.send('POST', `/auth/v1/${path}`, { headers: { ...socket.anon, 'x-forwarded-for': `9.9.9.${n}`, 'cf-connecting-ip': `9.9.9.${n}` }, body: body(n) })).status)
+    return seen.join(' ')
+  }
+  assert.equal(await again('recover', (n) => ({ email: `limit${n}@example.com` })), '200 200 200 429 429')
+  assert.equal(await again('verify', (n) => ({ type: 'email', email: 'a@example.com', token: `00000${n}` })), '403 403 403 429 429')
+  assert.equal(await again('token?grant_type=refresh_token', () => ({ refresh_token: 'none' })), '400 400 400 429 429')
+  await settings({ RATE_LIMIT_OTP: 0, RATE_LIMIT_VERIFY: 0, RATE_LIMIT_TOKEN_REFRESH: 0 })
+})
+
+test('with a captcha nobody gets by without solving it', async () => {
+  assert.equal((await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { SECURITY_CAPTCHA_ENABLED: true } })).status, 400, 'it needs its secret')
+  await settings({ SECURITY_CAPTCHA_ENABLED: true, SECURITY_CAPTCHA_PROVIDER: 'turnstile', SECURITY_CAPTCHA_SECRET: 'a-secret' })
+  const { member } = await people(['member'])
+  for (const [name, request] of Object.entries({ ...asked, 'a password': (email) => ['token?grant_type=password', { email, password }], 'anonymous': () => ['signup', {}] })) {
+    const [path, body] = request(member)
+    for (const token of [undefined, '', ' ', ['x'], { a: 1 }]) {
+      const { status, json } = await auth(path, { ...body, gotrue_meta_security: { captcha_token: token } })
+      assert.deepEqual([status, json.error_code ?? json.code], [400, 'captcha_failed'], name)
+    }
+  }
+  await settings({ SECURITY_CAPTCHA_ENABLED: false })
+  assert.equal((await auth('token?grant_type=password', { email: member, password })).status, 200)
+})
+
+test('what does nothing here yet cannot be switched on', async () => {
+  for (const name of ['EXTERNAL_PHONE_ENABLED', 'SAML_ENABLED', 'PASSKEY_ENABLED', 'OAUTH_SERVER_ENABLED', 'MFA_PHONE_ENROLL_ENABLED', 'HOOK_SEND_EMAIL_ENABLED', 'MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED']) {
+    const { status, text } = await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { [name]: true } })
+    assert.equal(status, 400, name)
+    assert.match(text, /not in this edition yet/i)
   }
 })
