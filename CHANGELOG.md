@@ -94,6 +94,9 @@ untested; the pins are validated together.
 - **Changed: SQL of a read-only access token, of a sign-in that only reads, and of `/mcp` as it is by
   default runs under a database login of its own.** It lasts an hour, starts with `cli_login_`, and goes
   with the token. It takes one or several statements that read, as before.
+**Cloudflare cache** · **[image]**
+
+- **New: clear a project's Cloudflare cache from Project Settings, General.** Connect a zone with a Cloudflare API token that has the Cache Purge permission, then clear the whole cache with one button after a change. The token is kept with the project’s other service keys, out of SQL, access tokens and backups; it is never shown again and nothing but Cloudflare’s own API is ever asked.
 
 **AI, deleting an agent** · **[config]** · **[image]**
 

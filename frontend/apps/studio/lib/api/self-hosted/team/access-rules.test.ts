@@ -198,3 +198,16 @@ describe('a project that shares its database with Socket itself', () => {
     expect(may('dev', 'GET', '/api/platform/organizations/first').allowed).toBe(true)
   })
 })
+
+describe('the Cloudflare cache integration', () => {
+  const address = '/api/platform/projects/abc/integrations/cloudflare'
+  it('lets only an administrator or owner read it, connect a zone or clear it', () => {
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      expect(needOf(method, address)).toEqual({
+        scope: 'project',
+        ref: 'abc',
+        min: ROLE.ADMINISTRATOR,
+      })
+    }
+  })
+})
