@@ -192,6 +192,47 @@ code=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select co
 [ "$code" = 0 ] || fail "the database login of a deleted token is still there"
 echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
 
+step "The management API honours token scope and the 501 contract"
+make_token() { body_of "$(studio POST /api/platform/profile/access-tokens "{\"name\":\"$1\",\"access\":\"$2\"}")"; }
+drop_token() { studio DELETE "/api/platform/profile/access-tokens/$1" >/dev/null; }
+mgmt() { curl -sS -o "$work/mgmt" -w '%{http_code}' "$@"; }
+
+# A write-scoped token may change the database. A temporary table proves it writes without
+# depending on CREATE on the public schema, which the token's limited login may not hold.
+wt=$(make_token 'stack check write' write)
+wtok=$(json 'd["token"]' <<<"$wt"); wtid=$(json 'd["id"]' <<<"$wt")
+code=$(mgmt -X POST -H "Authorization: Bearer $wtok" -H 'Content-Type: application/json' \
+  -d '{"query":"create temporary table stack_check_w (id int); insert into stack_check_w values (1),(2); select count(*)::int as n from stack_check_w"}' \
+  "$base/v1/projects/$cli_ref/database/query")
+{ [ "$code" = 200 ] || [ "$code" = 201 ]; } || fail "a write token's write answered $code, expected 200/201"
+n=$(json 'd[0]["n"]' <"$work/mgmt")
+[ "$n" = 2 ] || fail "a write token's insert returned $n, expected 2"
+# A write token lacks api_keys_read, so the function secrets stay out of its reach.
+code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 403 ] || fail "a write token read the secrets ($code), expected 403"
+# Every route Socket does not offer answers 501, not 404 or 200.
+code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/read-replicas")
+[ "$code" = 501 ] || fail "an unsupported /v1 route answered $code, expected 501"
+grep -q "management API has no" "$work/mgmt" || fail "the 501 body did not explain itself"
+drop_token "$wtid"
+
+# A full token manages the function secrets: set, list names (never the value), delete.
+ft=$(make_token 'stack check full' full)
+ftok=$(json 'd["token"]' <<<"$ft"); ftid=$(json 'd["id"]' <<<"$ft")
+code=$(mgmt -X POST -H "Authorization: Bearer $ftok" -H 'Content-Type: application/json' \
+  -d '[{"name":"STACK_CHECK","value":"a-secret-value-xyz"}]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 201 ] || fail "setting a secret answered $code, expected 201"
+mgmt -H "Authorization: Bearer $ftok" "$base/v1/projects/$cli_ref/secrets" >/dev/null
+grep -q STACK_CHECK "$work/mgmt" || fail "the secret was not listed"
+if grep -q a-secret-value-xyz "$work/mgmt"; then fail "the secret's value came back from the list"; fi
+code=$(mgmt -X DELETE -H "Authorization: Bearer $ftok" -H 'Content-Type: application/json' \
+  -d '["STACK_CHECK"]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 200 ] || fail "deleting the secret answered $code, expected 200"
+mgmt -H "Authorization: Bearer $ftok" "$base/v1/projects/$cli_ref/secrets" >/dev/null
+if grep -q STACK_CHECK "$work/mgmt"; then fail "the secret is still listed after a delete"; fi
+drop_token "$ftid"
+echo "/v1: write token writes but is refused secrets, 501 for unknown routes, full token manages secrets without leaking values"
+
 step "Logs: what the services wrote can be read in the dashboard, without keys in it"
 # A key in an address is the usual way a secret ends up in a log
 marker=stackcheck$RANDOM$RANDOM

@@ -29,8 +29,30 @@ async function query<T>(sql: string, parameters?: unknown[]) {
 
 const OF_CLIENTS = `a.pid <> pg_catalog.pg_backend_pid() AND a.backend_type = 'client backend'`
 const EPOCH = (column: string) => `extract(epoch FROM ${column})::text`
-/** A superuser's sessions are those of Socket and of the services that run the project */
-const STOPPABLE = `a.datname = current_database() AND coalesce(NOT r.rolsuper, false)`
+
+// Socket's own connections, left alone whatever role they run under. The superuser test alone is
+// not enough: PostgREST (authenticator), Realtime and the data pipelines all log in as ordinary,
+// non-superuser roles, so without naming them a person could stop the platform's own plumbing.
+const SOCKET_ROLES = [
+  'supabase_admin',
+  'supabase_auth_admin',
+  'supabase_storage_admin',
+  'supabase_functions_admin',
+  'supabase_replication_admin',
+  'supabase_read_only_user',
+  'supabase_realtime_admin',
+  'authenticator',
+  'pgbouncer',
+  'dashboard',
+  'dashboards',
+]
+const SOCKET_OWN = `(
+  coalesce(r.rolsuper, false)
+  OR a.usename = ANY (ARRAY[${SOCKET_ROLES.map((role) => `'${role}'`).join(', ')}])
+  OR coalesce(a.application_name, '') ~ '^(socket|realtime|PostgREST|pg_net|pg_cron|Logflare|postgres_exporter|supabase)'
+)`
+/** A session a person may stop: a real workload in this database, never one of Socket's own */
+const STOPPABLE = `a.datname = current_database() AND NOT ${SOCKET_OWN}`
 
 export async function getSessions() {
   const [[connections], sessions] = await Promise.all([
