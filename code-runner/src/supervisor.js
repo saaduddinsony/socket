@@ -35,6 +35,8 @@ function start(language, place) {
     // read the interpreter and nothing else until the program starts.
     args: [
       '-n', '1000', '--',
+      // Behind the supervisor and the watcher whenever both want the processor
+      '/usr/bin/nice', '-n', '19',
       '/usr/bin/prlimit', '--core=0', '--fsize=0', '--nofile=128', '--memlock=0', '--msgqueue=0',
       `--cpu=${(limits.seconds + limits.startSeconds) * 2}`, '--',
       '/usr/bin/setpriv', `--reuid=${user}`, `--regid=${user}`, '--clear-groups',
