@@ -18,6 +18,27 @@ export type LogLine = {
   fields: Record<string, string>
 }
 
+// Addresses and e-mail addresses, masked for members below Developer whatever the server's PII
+// setting says. Connection logs carry a client address (host=…), so a view-only member sees that a
+// connection happened without learning from where or by whom.
+const EMAIL = /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g
+const IPV4 = /\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g
+// Only an address that contains "::", so a clock time (HH:MM:SS, single colons) is never touched.
+const IPV6 = /[0-9a-fA-F:]*::[0-9a-fA-F:.]*[0-9a-fA-F]/g
+function maskText(text: string): string {
+  return text
+    .replace(IPV6, '[address]')
+    .replace(EMAIL, '$1***@$2')
+    .replace(IPV4, '$1.$2.x.x')
+}
+
+/** A log line with its addresses and e-mails masked, for a member who may not see them. */
+export function maskPersonal(line: LogLine): LogLine {
+  const fields: Record<string, string> = {}
+  for (const [key, value] of Object.entries(line.fields)) fields[key] = maskText(value)
+  return { ...line, message: maskText(line.message), fields }
+}
+
 export type LogFilter = {
   projectRef: string
   services?: string[]

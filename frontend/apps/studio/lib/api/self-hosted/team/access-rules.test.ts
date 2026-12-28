@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { isPublicRoute } from '../dashboard-auth'
 import { decide, needOf, ruleFor, RULES } from './access-rules'
 import { buildDirectory, callerOf } from './directory'
-import { ROLE } from './roles'
+import { atLeast, ROLE } from './roles'
 
 const PAGES = path.resolve(__dirname, '../../../../pages')
 
@@ -110,7 +110,6 @@ describe('what a read-only member can reach', () => {
       '/api/platform/storage/abc/buckets/b/objects/sign',
       '/api/platform/storage/abc/buckets/b/objects/sign-multi',
       '/api/platform/storage/abc/buckets/b/objects/download',
-      '/api/platform/projects/abc/logs',
       '/api/platform/project-api/abc/sources',
       '/api/platform/functions/abc/items/hello',
       '/api/platform/functions/abc/secrets',
@@ -123,6 +122,22 @@ describe('what a read-only member can reach', () => {
         const need = needOf(method, address)
         expect('min' in need && need.min, `${method} ${address}`).toBeLessThan(ROLE.READ_ONLY)
       }
+    }
+  })
+
+  it('may read the logs (masked for it), but may not stop a query', () => {
+    // Logs are readable by any member, as at Supabase; the route masks addresses and e-mails for
+    // a member below Developer.
+    const logs = needOf('GET', '/api/platform/projects/abc/logs')
+    expect('min' in logs && logs.min).toBe(ROLE.READ_ONLY)
+
+    // Stopping a query is Developer or above, whichever way the process number is supplied.
+    for (const method of ['GET', 'POST']) {
+      const stop = needOf(method, '/api/platform/database/abc/stop-session')
+      expect('min' in stop && stop.min, `${method} stop-session`).toBe(ROLE.DEVELOPER)
+      expect(atLeast(ROLE.READ_ONLY, ROLE.DEVELOPER), 'view-only cannot stop').toBe(false)
+      expect(atLeast(ROLE.DEVELOPER, ROLE.DEVELOPER), 'developer can stop').toBe(true)
+      expect(atLeast(ROLE.ADMINISTRATOR, ROLE.DEVELOPER), 'admin can stop').toBe(true)
     }
   })
 })
