@@ -9,12 +9,13 @@ permissions:
 
 jobs:
   memory:
-    name: Memory of the code runner on ${{ matrix.arch }}, ${{ matrix.places }} at once
+    name: Memory of the code runner on ${{ matrix.arch }}, ${{ matrix.places }} at once, nice ${{ matrix.nice }}
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
         places: [1, 2, 4]
+        nice: ['yes', 'no']
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -24,6 +25,7 @@ jobs:
           PLACES: ${{ matrix.places }}
         run: |
           set -xo pipefail
+          [ '${{ matrix.nice }}' = yes ] || sed -i "/usr.bin.nice/d" code-runner/src/supervisor.js
           docker build -q -t runner code-runner
           node --test code-runner/tests/parts.test.mjs | tail -8
           for n in 1 2; do
@@ -36,9 +38,19 @@ jobs:
           done
           sleep 5
           at() { sudo docker volume inspect -f '{{.Mountpoint}}' "$1"; }
-          sudo python3 code-runner/tests/hostile.py "$(at r1)/runner.sock" | grep -v '^ok' || bad=1
-          sudo python3 code-runner/tests/memory.py "$(at r1)/runner.sock" 240 >out1 2>&1 & one=$!
-          sudo python3 code-runner/tests/memory.py "$(at r2)/runner.sock" 240 >out2 2>&1 & two=$!
+          kills() { docker exec "$1" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events; }
+          sudo sed -i 's/^    print(("ok    "/    sys.stdout.write(time.strftime("%H:%M:%S ")); print(("ok    "/' code-runner/tests/hostile.py
+          sudo dmesg -wT >kernel.log 2>&1 &
+          for turn in 1 2 3; do
+            sudo python3 code-runner/tests/hostile.py "$(at r1)/runner.sock" >h1 & one=$!
+            sudo python3 code-runner/tests/hostile.py "$(at r2)/runner.sock" >h2 & two=$!
+            wait $one || bad=1
+            wait $two || bad=1
+            echo "kills after turn $turn: $(kills r1) $(kills r2)"
+            [ "$(kills r1)$(kills r2)" = 00 ] || { cat h1 h2; grep 'Killed process' kernel.log; }
+          done
+          sudo python3 code-runner/tests/memory.py "$(at r1)/runner.sock" 120 >out1 2>&1 & one=$!
+          sudo python3 code-runner/tests/memory.py "$(at r2)/runner.sock" 120 >out2 2>&1 & two=$!
           wait $one || bad=1
           wait $two || bad=1
           cat out1 out2
