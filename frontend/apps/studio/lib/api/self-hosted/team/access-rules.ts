@@ -165,7 +165,7 @@ export const RULES: readonly Rule[] = [
   // Read copies: a copy costs memory and disk, and goes to a server of the owners
   ['project', '/api/platform/projects/[ref]/copies', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/copies/[x]', 'R', 'A'],
-  ['project', '/api/platform/projects/[ref]/logs', 'R', 'A'],
+  ['project', '/api/platform/projects/[ref]/logs', 'D', 'A'],
   ['project', '/api/platform/projects/[ref]/logs/chart', 'R', 'A'],
   ['project', '/api/platform/projects/[ref]/logs/destinations', 'A', 'A'],
   ['project', '/api/platform/projects/[ref]/logs/destinations/[...]', 'A', 'A'],

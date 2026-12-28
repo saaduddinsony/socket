@@ -110,6 +110,7 @@ describe('what a read-only member can reach', () => {
       '/api/platform/storage/abc/buckets/b/objects/sign',
       '/api/platform/storage/abc/buckets/b/objects/sign-multi',
       '/api/platform/storage/abc/buckets/b/objects/download',
+      '/api/platform/projects/abc/logs',
       '/api/platform/project-api/abc/sources',
       '/api/platform/functions/abc/items/hello',
       '/api/platform/functions/abc/secrets',
@@ -125,11 +126,13 @@ describe('what a read-only member can reach', () => {
     }
   })
 
-  it('may read the logs (masked for it), but may not stop a query', () => {
-    // Logs are readable by any member, as at Supabase; the route masks addresses and e-mails for
-    // a member below Developer.
+  it('keeps the logs and stopping a query to Developer and above', () => {
+    // Log lines can hold whatever a project's functions print, which no mask can catch, so reading
+    // the logs stays Developer-or-above, as released. A view-only member reaches neither the logs
+    // nor the stop-a-query route.
     const logs = needOf('GET', '/api/platform/projects/abc/logs')
-    expect('min' in logs && logs.min).toBe(ROLE.READ_ONLY)
+    expect('min' in logs && logs.min).toBe(ROLE.DEVELOPER)
+    expect(atLeast(ROLE.READ_ONLY, ROLE.DEVELOPER), 'view-only cannot read logs').toBe(false)
 
     // Stopping a query is Developer or above, whichever way the process number is supplied.
     for (const method of ['GET', 'POST']) {

@@ -166,28 +166,4 @@ describe('the log store', () => {
     expect(mcpLogServices('edge-function')).toEqual([])
   })
 
-  it('masks addresses and e-mails for a member who may not see them', async () => {
-    const { maskPersonal } = await import('./log-store')
-    const line = {
-      id: '1',
-      time: '2026-12-28T00:00:00.000Z',
-      service: 'db',
-      level: 'info' as const,
-      message:
-        'connection authorized: user=app database=postgres host=203.0.113.5 from jo@example.com and ::ffff:198.51.100.9',
-      fields: { host: '203.0.113.5', client: '2001:db8::5' },
-    }
-    const masked = maskPersonal(line)
-    expect(masked.message).not.toContain('203.0.113.5')
-    expect(masked.message).not.toContain('jo@example.com')
-    expect(masked.message).toContain('203.0.x.x')
-    expect(masked.message).toContain('j***@example.com')
-    expect(masked.message).not.toContain('198.51.100.9')
-    expect(masked.fields.host).toBe('203.0.x.x')
-    expect(masked.fields.client).toBe('[address]')
-    // A clock time (single colons) is left alone.
-    expect(maskPersonal({ ...line, message: 'at 00:00:00.123 session time' }).message).toContain(
-      '00:00:00.123'
-    )
-  })
 })
