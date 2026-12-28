@@ -44,6 +44,7 @@ const ownKeys = {
   serviceKey: need('SOCKET_SERVICE_KEY'),
   jwtSecret: need('SOCKET_JWT_SECRET'),
   otherSecrets: Deno.env.get('SOCKET_OTHER_JWT_SECRETS'),
+  publicKeys: Deno.env.get('SOCKET_JWT_PUBLIC_KEYS'),
 }
 const KEYS_FILE = Deno.env.get('SOCKET_KEYS_FILE')
 /** The file is there once the first project's signing secret was replaced. */
@@ -157,7 +158,12 @@ async function load() {
       folder,
     })
   }
-  state = { etag: document.etag, keyInUse: keys.serviceKey, secrets: document.secrets ?? {}, functions }
+  state = {
+    etag: document.etag,
+    keyInUse: keys.serviceKey,
+    secrets: document.secrets ?? {},
+    functions,
+  }
   removeOldVersions(functions)
 }
 
@@ -209,7 +215,7 @@ async function handle(request) {
     try {
       const token = bearerOf(request.headers)
       if (!token) throw new TokenError('Send a token: Authorization: Bearer <key or user token>')
-      await verifyWithAny(token, keys.jwtSecrets)
+      await verifyWithAny(token, keys.jwtSecrets, keys.publicKeys)
     } catch (error) {
       const message = error instanceof TokenError ? error.message : 'The token could not be checked'
       return json(401, { code: 'UNAUTHORIZED', message }, CORS)

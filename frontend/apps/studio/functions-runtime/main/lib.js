@@ -46,11 +46,21 @@ function fromBase64Url(text) {
 export class TokenError extends Error {}
 class WrongKeyError extends TokenError {}
 
+/** What a key checks a signature with. The key decides on it, never the token. */
+const HMAC = { alg: 'HS256', import: { name: 'HMAC', hash: 'SHA-256' }, verify: 'HMAC' }
+const ECDSA = {
+  alg: 'ES256',
+  import: { name: 'ECDSA', namedCurve: 'P-256' },
+  verify: { name: 'ECDSA', hash: 'SHA-256' },
+}
+
 /**
- * Checks an HS256 token against the project's secret and its expiry.
+ * Checks a token against a key of the project, and its expiry.
+ * @param {string} token
+ * @param {string | object} projectKey  the project's secret, or the public key of its key pair
  * @returns {Promise<Record<string, unknown>>} the token's claims
  */
-export async function verifyToken(token, secret, now = Date.now()) {
+export async function verifyToken(token, projectKey, now = Date.now()) {
   const parts = typeof token === 'string' ? token.split('.') : []
   if (parts.length !== 3) throw new TokenError('The token is not a JWT')
   let header, claims, signature
@@ -61,17 +71,26 @@ export async function verifyToken(token, secret, now = Date.now()) {
   } catch {
     throw new TokenError('The token is not a JWT')
   }
-  // Only the algorithm the project signs with. "none" and public-key algorithms are refused.
-  if (header?.alg !== 'HS256') throw new TokenError('The token is not signed with HS256')
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['verify']
-  )
+  const isSecret = typeof projectKey === 'string'
+  const kind = isSecret ? HMAC : ECDSA
+  // Only the way the project signs. "none" and everything else is refused.
+  if (header?.alg !== kind.alg) throw new TokenError(`The token is not signed with ${kind.alg}`)
+  if (!isSecret && header.kid !== projectKey.kid) {
+    throw new WrongKeyError('The token was not signed by this project')
+  }
+  const key = isSecret
+    ? await crypto.subtle.importKey('raw', encoder.encode(projectKey), kind.import, false, [
+        'verify',
+      ])
+    : await crypto.subtle.importKey(
+        'jwk',
+        { kty: 'EC', crv: 'P-256', x: projectKey.x, y: projectKey.y },
+        kind.import,
+        false,
+        ['verify']
+      )
   const valid = await crypto.subtle.verify(
-    'HMAC',
+    kind.verify,
     key,
     signature,
     encoder.encode(`${parts[0]}.${parts[1]}`)
@@ -89,13 +108,13 @@ export async function verifyToken(token, secret, now = Date.now()) {
 /**
  * The keys to work with. The container's own are the ones the project was made with. Once its
  * signing secret was replaced, a file (the first project) or another setting says more.
- * @param {{anonKey: string, serviceKey: string, jwtSecret: string, otherSecrets?: string}} own
+ * @param {{anonKey: string, serviceKey: string, jwtSecret: string, otherSecrets?: string, publicKeys?: string}} own
  * @param {string | null} file  the text of the file, when there is one
- * @returns {{anonKey: string, serviceKey: string, jwtSecrets: string[]}}
+ * @returns {{anonKey: string, serviceKey: string, jwtSecrets: string[], publicKeys: object[]}}
  */
 export function keysFrom(own, file) {
   if (file) {
-    const { anonKey, serviceKey, acceptedSecrets } = JSON.parse(file)
+    const { anonKey, serviceKey, acceptedSecrets, publicKeys = [] } = JSON.parse(file)
     const isText = (value) => typeof value === 'string' && value.length > 0
     if (!isText(anonKey) || !isText(serviceKey) || !Array.isArray(acceptedSecrets)) {
       throw new Error('The file with the keys of the project is damaged')
@@ -103,25 +122,43 @@ export function keysFrom(own, file) {
     if (acceptedSecrets.length === 0 || !acceptedSecrets.every(isText)) {
       throw new Error('The file with the keys of the project is damaged')
     }
-    return { anonKey, serviceKey, jwtSecrets: acceptedSecrets }
+    return { anonKey, serviceKey, jwtSecrets: acceptedSecrets, publicKeys: checkPublic(publicKeys) }
   }
   return {
     anonKey: own.anonKey,
     serviceKey: own.serviceKey,
     jwtSecrets: [own.jwtSecret, ...(own.otherSecrets ? JSON.parse(own.otherSecrets) : [])],
+    publicKeys: checkPublic(own.publicKeys ? JSON.parse(own.publicKeys) : []),
   }
 }
 
-/** Checks a token against each secret the project accepts, see `verifyToken`. */
-export async function verifyWithAny(token, secrets, now = Date.now()) {
+function checkPublic(keys) {
+  if (!Array.isArray(keys) || !keys.every((key) => key?.kid && key.x && key.y)) {
+    throw new Error('The list of public keys of the project is damaged')
+  }
+  return keys
+}
+
+/** Whether a token says that it was signed with a key pair. Only its check tells the truth. */
+function namesPair(token) {
+  try {
+    const header = JSON.parse(new TextDecoder().decode(fromBase64Url(String(token).split('.')[0])))
+    return header?.alg === ECDSA.alg
+  } catch {
+    return false
+  }
+}
+
+/** Checks a token against each key the project accepts, see `verifyToken`. */
+export async function verifyWithAny(token, secrets, publicKeys = [], now = Date.now()) {
   let refusal
-  for (const secret of secrets) {
+  for (const key of publicKeys.length > 0 && namesPair(token) ? publicKeys : secrets) {
     try {
-      return await verifyToken(token, secret, now)
+      return await verifyToken(token, key, now)
     } catch (error) {
       if (!(error instanceof TokenError)) throw error
       refusal = error
-      // Any other reason would be the same with the next secret
+      // Any other reason would be the same with the next key
       if (!(error instanceof WrongKeyError)) break
     }
   }

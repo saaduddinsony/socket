@@ -24,6 +24,7 @@ import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import * as z from 'zod'
 
+import { IdTokenNote } from './IdTokenNote'
 import { InlineLink } from '@/components/ui/InlineLink'
 import NoPermission from '@/components/ui/NoPermission'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
@@ -240,15 +241,7 @@ export const OAuthServerSettingsForm = () => {
                 </CardContent>
                 {form.watch('OAUTH_SERVER_ENABLED') && (
                   <>
-                    {!IS_PLATFORM && (
-                      <CardContent>
-                        <Admonition
-                          type="note"
-                          title="Apps that ask for the openid scope can't sign in yet"
-                          description="Other apps get an access token and can read who signed in with it. An OpenID Connect ID token needs a kind of signing key that Socket doesn't set up yet, so leave openid out of the scopes an app asks for."
-                        />
-                      </CardContent>
-                    )}
+                    {!IS_PLATFORM && <IdTokenNote />}
                     <CardContent>
                       <FormItemLayout
                         label="Site URL"

@@ -12,7 +12,14 @@ import path from 'node:path'
 import { quoteEnvValue } from '../auth-config'
 import { SettingsError } from '../project-settings'
 import { renderEnvFile } from '../service-config'
-import { acceptedKeys, keyList, plainSecret, signingForHelper, type Signing } from './state'
+import {
+  acceptedKeys,
+  keyList,
+  keyListForAuth,
+  plainSecret,
+  type Signing,
+  signingForHelper,
+} from './state'
 
 // Read when used, so that tests can set them
 const env: NodeJS.ProcessEnv = process.env
@@ -28,7 +35,7 @@ export function authKeysFile(signing: Signing): string {
   return [
     '# Written by Socket Studio. The keys are changed under Settings > JWT keys.',
     `GOTRUE_JWT_SECRET=${quoteEnvValue(plainSecret(signing))}`,
-    `GOTRUE_JWT_KEYS=${quoteEnvValue(JSON.stringify(keyList(signing, { signs: true })))}`,
+    `GOTRUE_JWT_KEYS=${quoteEnvValue(JSON.stringify(keyListForAuth(signing)))}`,
     '',
   ].join('\n')
 }
@@ -49,9 +56,9 @@ const postgrestText = (text: string) => text.replace(/[\\"]/g, '\\$&').replaceAl
 /** Every file of the default project's key volume, by name. */
 export function projectKeyFiles(signing: Signing): Record<string, string> {
   const [older] = acceptedKeys(signing)
-  const { keys, ...forServices } = signingForHelper(signing)!
+  const { keys: _, ...forServices } = signingForHelper(signing)!
   return {
-    'data-api': JSON.stringify({ keys }),
+    'data-api': JSON.stringify({ keys: keyList(signing) }),
     // For SQL that signs tokens of its own
     'data-api.conf': `app.settings.jwt_secret = "${postgrestText(signing.current.secret)}"\n`,
     // Realtime's management takes one secret, and starts with it. The list is what it writes for

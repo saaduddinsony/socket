@@ -11,7 +11,7 @@ import uuid
 import jwt
 from flask import g, jsonify, request
 
-from .project_keys import project_keys
+from .project_keys import ProjectKeys, project_keys
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +38,17 @@ def get_token_from_header() -> str | None:
     return parts[1]
 
 
-def _decode(token: str, secrets: tuple[str, ...], **checks) -> dict:
-    """Check a token with each secret the project accepts."""
+def _decode(token: str, keys: ProjectKeys, **checks) -> dict:
+    """Check a token with the keys the project accepts.
+
+    The kind of key decides on the algorithm, never the token.
+    """
+    if keys.public_keys:
+        header = jwt.get_unverified_header(token)
+        public_key = keys.public_keys.get(header.get("kid"))
+        if header.get("alg") == "ES256" and public_key is not None:
+            return jwt.decode(token, public_key, algorithms=["ES256"], **checks)
+    secrets = keys.accepted_jwt_secrets
     for secret in secrets[:-1]:
         try:
             return jwt.decode(token, secret, algorithms=["HS256"], **checks)
@@ -70,7 +79,7 @@ def decode_jwt(token: str) -> dict:
     ):
         # Decode without audience validation for service role
         try:
-            payload = _decode(token, keys.accepted_jwt_secrets, options={"verify_aud": False})
+            payload = _decode(token, keys, options={"verify_aud": False})
             # Mark this as a service role request
             payload["is_service_role"] = True
             return payload
@@ -82,7 +91,7 @@ def decode_jwt(token: str) -> dict:
     try:
         payload = _decode(
             token,
-            keys.accepted_jwt_secrets,
+            keys,
             audience="authenticated",
             options={"require": ["exp", "sub"]},
         )

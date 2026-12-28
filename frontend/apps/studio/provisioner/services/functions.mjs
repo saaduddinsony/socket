@@ -55,6 +55,7 @@ export default {
     env.set('SOCKET_SERVICE_KEY', ctx.keys.serviceKey)
     env.set('SOCKET_JWT_SECRET', ctx.keys.jwtSecret)
     if (ctx.keys.otherSecrets) env.set('SOCKET_OTHER_JWT_SECRETS', ctx.keys.otherSecrets)
+    if (ctx.keys.publicKeys) env.set('SOCKET_JWT_PUBLIC_KEYS', ctx.keys.publicKeys)
     return [
       ctx.copy(
         'functions',

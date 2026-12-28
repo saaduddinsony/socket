@@ -28,6 +28,7 @@ import {
   writeKeyFile,
   writeProjectKeys,
 } from './files'
+import { signWithPair } from './pairs'
 import { acceptedKeys, type Signing, type SigningKey } from './state'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -243,10 +244,21 @@ export async function keysProblem(
 ): Promise<string | null> {
   const deadline = Date.now() + seconds * 1000
   const probes = probesOf(currentStack())
+  const now = Math.floor(Date.now() / 1000)
+  const { pair, next } = signing.pairs ?? {}
+  const taken = [
+    ...acceptedKeys(signing).map((key) => key.serviceKey),
+    // What a service answers to this one, it answers to the tokens of people with it as well
+    ...[pair, next].flatMap((item) =>
+      item
+        ? [signWithPair({ role: 'service_role', iss: 'supabase', iat: now, exp: now + 300 }, item)]
+        : []
+    ),
+  ]
   for (;;) {
     const answers = await Promise.all(
       probes.flatMap((probe) => [
-        ...acceptedKeys(signing).map((key) => problemOf(probe, key.serviceKey, 'taken')),
+        ...taken.map((token) => problemOf(probe, token, 'taken')),
         ...(ended ? [problemOf(probe, ended.serviceKey, 'refused')] : []),
       ])
     )

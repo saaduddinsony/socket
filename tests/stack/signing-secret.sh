@@ -141,6 +141,61 @@ person_says() { # taken or refused, access token
 }
 name_in() { cut -d. -f1 <<<"$1" | python3 -c "import base64,json,sys; h=sys.stdin.read().strip(); print(json.loads(base64.urlsafe_b64decode(h + '=' * (-len(h) % 4))).get('kid', 'none'))"; }
 
+alg_in() { cut -d. -f1 <<<"$1" | python3 -c "import base64,json,sys; h=sys.stdin.read().strip(); print(json.loads(base64.urlsafe_b64decode(h + '=' * (-len(h) % 4))).get('alg', 'none'))"; }
+
+pair_do() { # action: runs a sign-in-token step and waits for it, without checking the step
+  local view
+  ok POST "$keys/$public/signing-keys" "{\"action\":\"$1\"}" >/dev/null
+  for _ in $(seq 150); do
+    view=$(ok GET "$keys/$public/signing-keys")
+    [ "$(json "d['busy']" <<<"$view")" = None ] && break
+    sleep 2
+  done
+  [ "$(json "(d['busy'], d['error'])" <<<"$view")" = "(None, None)" ] || fail "after \"$1\" the keys are: $view"
+  printf '%s' "$view"
+}
+
+sign_in_tokens() { # runs on the default project, after its secret flow
+  public=default ref=default api=$base db="$prefix-db"
+  sb_key=$(ok POST "/api/v1/projects/default/api-keys" "{\"type\":\"secret\",\"name\":\"idtoken_$RANDOM\"}" | json "d['api_key']")
+  curl -sS -o /dev/null -H "apikey: $sb_key" -H "Authorization: Bearer $sb_key" -H 'Content-Type: application/json' "$api/auth/v1/admin/users" \
+    -d '{"email":"idtoken@stack-check.test","password":"a-long-password-1","email_confirm":true}' || true
+  local view pair_kid
+
+  step "default: sign-in tokens are off, so the secret signs the tokens of people"
+  session password '{"email":"idtoken@stack-check.test","password":"a-long-password-1"}'
+  [ "$(alg_in "$access")" = HS256 ] || fail "with no pair the token is $(alg_in "$access"), not HS256"
+  person_says taken "$access"
+
+  step "default: turn sign-in tokens on, and the pair signs the tokens of people"
+  view=$(pair_do pair)
+  pair_kid=$(json "d['signIns']['pair']['id']" <<<"$view")
+  [[ "$pair_kid" == socket-* ]] || fail "no pair signs after turning sign-in tokens on: $view"
+  session password '{"email":"idtoken@stack-check.test","password":"a-long-password-1"}'
+  [ "$(alg_in "$access")" = ES256 ] || fail "with a pair the token is $(alg_in "$access"), not ES256"
+  [ "$(name_in "$access")" = "$pair_kid" ] || fail "the token is signed by $(name_in "$access"), not the pair $pair_kid"
+  person_says taken "$access"
+  gateway_says 200 "the dashboard secret key, still working while the pair signs" "$sb_key"
+  es256_access=$access
+
+  step "default: the public key is served, and only the public part"
+  curl -sS "$api/auth/v1/.well-known/jwks.json" >"$work/jwks"
+  export JWKS_KID=$pair_kid
+  [ "$(json "any(k.get('kid')==os.environ['JWKS_KID'] and k.get('kty')=='EC' and 'd' not in k for k in d['keys'])" <"$work/jwks")" = True ] ||
+    fail "the public key $pair_kid is not served at jwks.json: $(cat "$work/jwks")"
+
+  step "default: turn sign-in tokens off; the secret signs again, the pair is still accepted"
+  pair_do pair_stop >/dev/null
+  session password '{"email":"idtoken@stack-check.test","password":"a-long-password-1"}'
+  [ "$(alg_in "$access")" = HS256 ] || fail "after off the token is $(alg_in "$access"), not HS256"
+  person_says taken "$es256_access"
+
+  step "default: end the earlier pair; its tokens are refused at once"
+  pair_do pair_end >/dev/null
+  person_says refused "$es256_access"
+  echo "sign-in tokens turn on and off, Auth and the Data API check the pair, the dashboard secret key keeps working, and ending the pair is at once"
+}
+
 ok_or_nothing() { sign_in 2>/dev/null; body_of "$(studio GET "$1")"; }
 
 keys=/api/platform/projects
@@ -395,6 +450,8 @@ echo "made $own"
 
 replace_secret "$own" "$internal"
 replace_secret default default
+
+sign_in_tokens
 
 step "The other project does not take the keys of the first one"
 new=$(ok GET "$keys/default/signing-keys/newest" | json "d['serviceKey']")

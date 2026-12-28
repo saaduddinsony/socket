@@ -17,6 +17,7 @@ import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import { TimestampInfo } from 'ui-patterns/TimestampInfo'
 
 import { NewestKeys } from './NewestKeys'
+import { SignInTokens } from './SignInTokens'
 import {
   BUSY_TEXTS,
   describeOldUse,
@@ -152,11 +153,13 @@ const WhatStops = ({ view, atOnce = false }: { view: SigningView; atOnce?: boole
       Apps and servers with the old anon or service_role key are refused at once. Keys that start
       with sb_ are not affected.
     </li>
-    <li>
-      People who signed in before {atOnce ? 'now' : 'the switch'} are refused until their app renews
-      the session, which most apps do by themselves within the hour. Nobody has to sign in again for
-      it.
-    </li>
+    {!view.signIns.pair && (
+      <li>
+        People who signed in before {atOnce ? 'now' : 'the switch'} are refused until their app
+        renews the session, which most apps do by themselves within the hour. Nobody has to sign in
+        again for it.
+      </li>
+    )}
     <li>
       {view.linksSafeSince ? (
         <>
@@ -333,6 +336,8 @@ export const SigningKeys = () => {
           </PageSectionContent>
         </PageSection>
       )}
+
+      {view && <SignInTokens view={view} canEdit={canEdit && view.available} />}
 
       {view && (
         <PageSection>

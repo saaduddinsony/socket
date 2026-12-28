@@ -21,9 +21,27 @@ const some = (value, pattern, what) => {
   return value.map((item) => text(item, pattern, what))
 }
 
+const COORDINATE = /^[A-Za-z0-9_-]{43}$/
+
+/** The public keys of the pairs that sign the tokens of people (signing/pairs.ts). */
+function checkPublicKeys(input = []) {
+  if (!Array.isArray(input) || input.length > 8) {
+    throw new Error('The list of public keys is not valid')
+  }
+  return input.map((key) => ({
+    kty: 'EC',
+    crv: 'P-256',
+    alg: 'ES256',
+    use: 'sig',
+    kid: text(key?.kid, /^[a-z0-9-]{8,64}$/, 'The name of a key pair'),
+    x: text(key?.x, COORDINATE, 'A public key'),
+    y: text(key?.y, COORDINATE, 'A public key'),
+  }))
+}
+
 /**
  * @param {unknown} input  `signingForHelper` in signing/state.ts, or nothing
- * @returns {null | {secret: string, anonKey: string, serviceKey: string, plainSecret: string, acceptedSecrets: string[], acceptedServiceKeys: string[], keys: object[]}}
+ * @returns {null | {secret: string, anonKey: string, serviceKey: string, plainSecret: string, acceptedSecrets: string[], acceptedServiceKeys: string[], publicKeys: object[], keys: object[]}}
  */
 export function checkSigning(input) {
   if (input === undefined || input === null) return null
@@ -31,7 +49,8 @@ export function checkSigning(input) {
   if (!Array.isArray(input.keys) || input.keys.length !== acceptedSecrets.length) {
     throw new Error('The list of signing keys is not valid')
   }
-  const keys = input.keys.map((key, index) => ({
+  const publicKeys = checkPublicKeys(input.publicKeys)
+  const secrets = input.keys.map((key, index) => ({
     kty: 'oct',
     alg: 'HS256',
     use: 'sig',
@@ -45,7 +64,8 @@ export function checkSigning(input) {
     serviceKey: text(input.serviceKey, TOKEN, 'The service key'),
     acceptedSecrets,
     acceptedServiceKeys: some(input.acceptedServiceKeys, TOKEN, 'The service key'),
-    keys,
+    publicKeys,
+    keys: [...secrets, ...publicKeys],
   }
 }
 
@@ -75,4 +95,6 @@ export const serviceKeys = (secrets, signing) => ({
   // JSON lists, without the one above. Empty unless two secrets are accepted.
   otherSecrets: listWithout(signing?.acceptedSecrets, signing?.secret),
   otherServiceKeys: listWithout(signing?.acceptedServiceKeys, signing?.serviceKey),
+  // A JSON list, empty unless the tokens of people are or were signed with a key pair
+  publicKeys: signing?.publicKeys.length ? JSON.stringify(signing.publicKeys) : '',
 })

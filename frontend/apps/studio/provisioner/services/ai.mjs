@@ -32,10 +32,16 @@ function queueContainer(ctx) {
   const env = envToMap(source.Config.Env)
   // Read by redis-cli, which the health check of the default queue calls
   env.set('REDISCLI_AUTH', queuePassword(ctx))
-  return ctx.copy('ai-redis', source, env, {}, {
-    // The default queue listens on a name that only exists on Socket's internal network
-    Cmd: ['redis-server', '--requirepass', queuePassword(ctx)],
-  })
+  return ctx.copy(
+    'ai-redis',
+    source,
+    env,
+    {},
+    {
+      // The default queue listens on a name that only exists on Socket's internal network
+      Cmd: ['redis-server', '--requirepass', queuePassword(ctx)],
+    }
+  )
 }
 
 function serviceEnv(ctx, source) {
@@ -50,6 +56,7 @@ function serviceEnv(ctx, source) {
   env.set('SERVICE_ROLE_KEY', ctx.keys.serviceKey)
   if (ctx.keys.otherSecrets) env.set('OTHER_JWT_SECRETS', ctx.keys.otherSecrets)
   if (ctx.keys.otherServiceKeys) env.set('OTHER_SERVICE_ROLE_KEYS', ctx.keys.otherServiceKeys)
+  if (ctx.keys.publicKeys) env.set('JWT_PUBLIC_KEYS', ctx.keys.publicKeys)
   // Files go through the gateway with this project's key, so they land in its storage
   env.set('SUPABASE_URL', ctx.gatewayUrl)
   if (env.get('STORAGE_PUBLIC_URL')) env.set('STORAGE_PUBLIC_URL', ctx.publicUrl)
