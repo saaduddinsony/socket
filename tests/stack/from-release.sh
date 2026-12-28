@@ -114,6 +114,23 @@ answers() { # wanted, what it is, curl arguments
   done
   fail "$when: $what answers $code, not $wanted"
 }
+# The code runner, switched on by a person before the update, runs a program of an agent
+runs_programs() { # when, image
+  local attempt got
+  for attempt in $(seq 60); do
+    got=$(docker exec default-project-api python -c '
+from agentic_project_service.services import code_runner
+print(code_runner.run_program("python", "print(6 * 7)", [], 20)["stdout"].strip())' 2>/dev/null || true)
+    [ "$got" = 42 ] && [ "$(docker inspect -f '{{.Config.Image}}' socket-default-code-runner)" = "$2" ] &&
+      { echo "the code runner $1: $2"; return 0; }
+    sleep 3
+  done
+  fail "$1: the code runner answers '$got' and is $(docker inspect -f '{{.Config.Image}} {{.State.Status}}' socket-default-code-runner), not $2"
+}
+runner_of() { sed -n "s/^export const CODE_RUNNER_IMAGE = '\(.*\)'/\1/p"; }
+studio PATCH /api/platform/projects/default/code-runner '{"enabled":true}' >/dev/null
+runs_programs "before" "$(git -C "$new" show "${SOCKET_OLD_RELEASE:-origin/stable}:frontend/apps/studio/provisioner/code-runner.mjs" | runner_of)"
+
 nobody=$(python3 -c 'import jwt,time; print(jwt.encode({"role":"service_role","exp":int(time.time())+36000}, "a-made-up-secret-0123456789-0123456789", algorithm="HS256"))')
 still_works() { # when
   when=$1
@@ -179,6 +196,7 @@ echo "rows, user, file, agent and project are all there; AI tables $ai_before ->
 
 step "Every key, token and login from before works after the update"
 still_works "after the update"
+runs_programs "after the update" "$(runner_of <"$new/frontend/apps/studio/provisioner/code-runner.mjs")"
 answers 200 "the session of the dashboard from before" -b "$old/jar" "$base/api/platform/projects"
 
 step "And after a redeploy that makes every container again"

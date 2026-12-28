@@ -57,11 +57,11 @@ function start(language, place) {
 }
 
 /** Stops the program when it holds more than `memoryMb` (see watch.sh). Ends with `end()`. */
-function watch(child) {
+function watch(child, place) {
   const watcher = new Deno.Command('/usr/bin/setpriv', {
     args: [
       '--inh-caps=-all', '--no-new-privs', '--',
-      '/bin/bash', WATCH, String(child.pid), String(limits.memoryMb),
+      '/bin/bash', WATCH, String(child.pid), String(limits.memoryMb), String(userOf(place)),
     ],
     clearEnv: true,
     cwd: '/',
@@ -97,7 +97,7 @@ async function clear(place) {
 async function run(request, place, signal) {
   const collector = new Collector(limits)
   const child = start(request.language, place)
-  const watcher = watch(child)
+  const watcher = watch(child, place)
   const began = performance.now()
   let reason = null
   const stop = (why) => {

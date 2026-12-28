@@ -78,7 +78,11 @@ while time.time() < end:
     for name, (language, code) in PROGRAMS.items():
         try:
             answer = ask("POST", "/run", {"language": language, "code": code})
-            seen[f"{name}: {answer.get('status')} {(answer.get('error') or '')[-60:]!r}"] += 1
+            error = answer.get("error") or ""
+            seen[f"{name}: {answer.get('status')} {error[-60:]!r}"] += 1
+            # Nothing of the interpreter is in this one: it was stopped from outside
+            if name == "bytes" and (answer.get("status") != "memory" or "\n" in error):
+                seen[f"no answer that says why: {answer}"[:300]] += 1
         except (OSError, http.client.HTTPException) as error:
             seen[f"{name}: no answer ({type(error).__name__})"] += 1
             time.sleep(2)

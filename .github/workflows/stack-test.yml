@@ -262,6 +262,12 @@ jobs:
       - name: Build the AI image for this machine
         run: docker buildx build --load -t "ghcr.io/saaduddinsony/socket-ai:$(cat ai/VERSION)" ai
 
+      # And the code runner, when it has a new version
+      - name: Build the code runner for this machine
+        run: |
+          image="ghcr.io/saaduddinsony/socket-code-runner:$(cat code-runner/VERSION)"
+          docker pull --quiet "$image" || docker buildx build --load -t "$image" code-runner
+
       - name: Move it and look whether everything is still there
         env:
           SOCKET_STACK_CHECK: throwaway

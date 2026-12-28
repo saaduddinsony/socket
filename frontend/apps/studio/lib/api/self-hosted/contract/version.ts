@@ -5,4 +5,4 @@ export const CONTRACT_VERSION = '1'
 export const BUNDLE_FORMAT = 1
 
 /** The Socket release. tests/test_contract_wiring.py keeps it equal to version.txt. */
-export const SOCKET_RELEASE = '0.29.0' // x-release-please-version
+export const SOCKET_RELEASE = '0.29.1' // x-release-please-version

@@ -1,5 +1,7 @@
 // node --test code-runner/tests/parts.test.mjs
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { test } from 'node:test'
 
 import { Collector, ranOutOfMemory } from '../src/collect.js'
@@ -122,4 +124,32 @@ test('one runs, the next waits, and the hour has a limit', async () => {
   time = 3_600_001
   places.leave(await places.enter())
   assert.equal(places.running, 0)
+})
+
+test('the watcher stops the program that holds too much, and nobody else', async () => {
+  const watch = new URL('../src/watch.sh', import.meta.url).pathname
+  const me = process.getuid()
+  // Holds 150 MB, says so, and waits
+  const eats = "const mine = Buffer.alloc(150e6, 1); console.log(mine.length); setInterval(() => {}, 1000)"
+  const cases = [
+    ['more than it may have', 100, me, 'SIGKILL'],
+    ['less than it may have', 1000, me, null],
+    ["another user's process", 100, me + 1, null],
+  ]
+  for (const [name, most, user, wanted] of cases) {
+    const program = spawn(process.execPath, ['-e', eats], { stdio: ['ignore', 'pipe', 'inherit'] })
+    await once(program.stdout, 'data')
+    const watcher = spawn('/bin/bash', [watch, program.pid, most, user], { stdio: ['pipe', 'ignore', 'inherit'] })
+    const ended = await Promise.race([
+      once(program, 'exit').then(([, signal]) => signal),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ])
+    assert.equal(ended, wanted, name)
+    // It ends when nobody holds its input any more
+    if (watcher.exitCode === null) {
+      watcher.stdin.end()
+      await once(watcher, 'exit')
+    }
+    program.kill('SIGKILL')
+  }
 })

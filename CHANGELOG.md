@@ -30,6 +30,12 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Code runner** · **[image]**
+
+- **Fixed: a program that needs more memory than it may have is stopped by itself.** Its answer says
+  so, and programs that run next to it keep theirs. The code runner is `1.0.1`; where it is switched
+  on, the update replaces it.
+
 **AI, a project's own Firecrawl** · **[image]**
 
 - **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets
