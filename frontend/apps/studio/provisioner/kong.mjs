@@ -252,9 +252,23 @@ const CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/
 const V4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(\/(\d{1,2}))?$/
 
 /**
+ * An IPv4 address's IPv4-mapped IPv6 form, written as two hex groups (::ffff:cb00:7105), never as
+ * ::ffff:203.0.113.5. Kong 2.8.1's bundled ipmatcher mis-parses the dotted-decimal form: it leaks
+ * into the IPv4 trie with a broken mask and turns the deny list into a match-all, so every client
+ * is refused. The pure-hex form parses cleanly into the IPv6 trie and matches only that address.
+ * @param {string} dotted e.g. "203.0.113.5"
+ */
+function mappedV6(dotted) {
+  const o = dotted.split('.').map(Number)
+  const hi = ((o[0] << 8) | o[1]).toString(16)
+  const lo = ((o[2] << 8) | o[3]).toString(16)
+  return `::ffff:${hi}:${lo}`
+}
+
+/**
  * The deny list to give Kong: the valid entries, and for each IPv4 one its IPv4-mapped IPv6 form
- * too (::ffff:a.b.c.d). On a dual-stack listener an IPv4 client arrives as ::ffff:a.b.c.d, so
- * without the mapped form the ban would miss it.
+ * too. An IPv4 client that reaches Kong over IPv6 (for example behind an IPv6 load balancer)
+ * arrives as the mapped address, so without the mapped form the ban would miss it.
  * @param {string[] | undefined} cidrs
  */
 function expandDeny(cidrs) {
@@ -265,7 +279,7 @@ function expandDeny(cidrs) {
     const m = V4.exec(value)
     if (m) {
       const prefix = m[3] === undefined ? 32 : Number(m[3])
-      out.push(`::ffff:${m[1]}/${96 + prefix}`)
+      out.push(`${mappedV6(m[1])}/${96 + prefix}`)
     }
   }
   return out

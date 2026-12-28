@@ -322,10 +322,23 @@ export async function bannedIpv4(projectRef: string): Promise<string[]> {
 const V4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(\/(\d{1,2}))?$/
 
 /**
+ * An IPv4 address's IPv4-mapped IPv6 form, written as two hex groups (::ffff:cb00:7105), not as
+ * ::ffff:203.0.113.5. Kong 2.8.1's bundled ipmatcher mis-parses the dotted-decimal form into its
+ * IPv4 trie with a broken mask, turning the deny list into a match-all; the pure-hex form parses
+ * cleanly into the IPv6 trie and matches only that address.
+ */
+function mappedV6(dotted: string): string {
+  const o = dotted.split('.').map(Number)
+  const hi = ((o[0] << 8) | o[1]).toString(16)
+  const lo = ((o[2] << 8) | o[3]).toString(16)
+  return `::ffff:${hi}:${lo}`
+}
+
+/**
  * The deny list the gateway should enforce: each ban, and for each IPv4 one its IPv4-mapped IPv6
- * form (::ffff:a.b.c.d), so a ban catches an IPv4 client that reaches a dual-stack listener in
- * mapped form. (The provisioner expands the runtime-pushed list the same way; this one feeds the
- * copy baked into kong.env, so the first project's bans survive a bare gateway restart.)
+ * form, so a ban catches an IPv4 client that reaches Kong over IPv6 in mapped form. (The
+ * provisioner expands the runtime-pushed list the same way; this one feeds the copy baked into
+ * kong.env, so the first project's bans survive a bare gateway restart.)
  */
 export function kongDenyList(cidrs: string[]): string[] {
   const out: string[] = []
@@ -335,7 +348,7 @@ export function kongDenyList(cidrs: string[]): string[] {
     const m = V4.exec(value)
     if (m) {
       const prefix = m[3] === undefined ? 32 : Number(m[3])
-      out.push(`::ffff:${m[1]}/${96 + prefix}`)
+      out.push(`${mappedV6(m[1])}/${96 + prefix}`)
     }
   }
   return out

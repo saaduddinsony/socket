@@ -784,12 +784,15 @@ plugins:
     expect(merged).toContain("- '203.0.113.5'")
   })
 
-  it('covers the IPv4-mapped form, so a ::ffff client is caught', () => {
+  it('covers the IPv4-mapped form as pure hex, so a ::ffff client is caught', () => {
+    // Written ::ffff:cb00:7105, never ::ffff:203.0.113.5: Kong 2.8.1's ipmatcher mis-parses the
+    // dotted-decimal mapped form into its IPv4 trie and refuses every client.
     const merged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.5'] })
-    expect(merged).toContain("- '::ffff:203.0.113.5/128'")
+    expect(merged).toContain("- '::ffff:cb00:7105/128'")
+    expect(merged).not.toContain('::ffff:203.0.113.5')
     // a range keeps its prefix, mapped into the v6 space
     const ranged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.0/24'] })
-    expect(ranged).toContain("- '::ffff:203.0.113.0/120'")
+    expect(ranged).toContain("- '::ffff:cb00:7100/120'")
   })
 
   it('adds nothing when the default project has no bans', () => {
@@ -801,7 +804,7 @@ plugins:
     const merged = mergeKongConfig(KONG, [
       { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey, networkBans: ['203.0.113.5'] },
     ])
-    expect(merged).toContain("- '::ffff:203.0.113.5/128'")
+    expect(merged).toContain("- '::ffff:cb00:7105/128'")
   })
 
   it('strips the start-time ban plugin from the real base and pushes ip-restriction instead', () => {
