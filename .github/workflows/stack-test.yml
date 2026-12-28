@@ -122,6 +122,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/team.sh
 
+      - name: The database records its connections, and they reach the Logs page
+        if: ${{ !cancelled() && !inputs.short }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/connection-logs.sh
+
       - name: Check what used to work on the first project only
         if: ${{ !cancelled() && !inputs.short }}
         env:

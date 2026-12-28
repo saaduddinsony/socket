@@ -1881,8 +1881,16 @@ services:
         "postgres",
         "-c",
         "config_file=/etc/postgresql/postgresql.conf",
+        # LOG so connection records reach the log store; this still keeps ERROR and WARNING off
+        # (they sort below LOG), so the only addition is LOG-level lines, chiefly the connections
+        # and disconnections enabled below. A new project's database is cloned from this one, so it
+        # inherits the setting.
         "-c",
-        "log_min_messages=fatal"
+        "log_min_messages=log",
+        "-c",
+        "log_connections=on",
+        "-c",
+        "log_disconnections=on"
       ]
 
 volumes:
