@@ -65,6 +65,7 @@ describe('what the services of a project get', () => {
       ...secrets,
       otherSecrets: '',
       otherServiceKeys: '',
+      publicKeys: '',
     })
   })
 

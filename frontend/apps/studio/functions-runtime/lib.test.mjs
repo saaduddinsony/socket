@@ -192,6 +192,7 @@ describe('the keys of a project whose signing secret was replaced', () => {
       anonKey: 'anon-1',
       serviceKey: 'service-1',
       jwtSecrets: [SECRET],
+      publicKeys: [],
     })
     expect(keysFrom({ ...own, otherSecrets: JSON.stringify([NEW]) }, null).jwtSecrets).toEqual([
       SECRET,
@@ -205,6 +206,7 @@ describe('the keys of a project whose signing secret was replaced', () => {
       anonKey: 'anon-2',
       serviceKey: 'service-2',
       jwtSecrets: [SECRET, NEW],
+      publicKeys: [],
     })
     for (const acceptedSecrets of [undefined, [], [''], 'text']) {
       expect(() => keysFrom(own, JSON.stringify({ ...file, acceptedSecrets }))).toThrow(/damaged/)
