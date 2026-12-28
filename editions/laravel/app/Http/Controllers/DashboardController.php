@@ -15,6 +15,7 @@ use App\Socket\Install;
 use App\Socket\Projects;
 use App\Socket\Sessions;
 use Illuminate\Support\Facades\Log;
+use Socket\Core\Ai\Api;
 use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Who;
@@ -22,6 +23,7 @@ use Socket\Core\Db\DbError;
 use Socket\Core\Fail;
 use Socket\Core\Http\Reply;
 use Socket\Core\Jobs\Runner;
+use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -140,14 +142,20 @@ final class DashboardController
 
             return $tool->answer(str_starts_with($path, '/v1/') ? substr($path, 3) : $path);
         }
+        if (in_array(explode('/', $path)[1] ?? '', Api::AREAS, true)) {
+            // The AI service of the first project. It asks for that project's service key.
+            $project = $projects->find('default');
+            app()->terminating(function () use ($project) {
+                Runner::after($project);
+                \App\Socket\Health::after();
+            });
+
+            return (new Server($project))->handle(Address::request("/api{$path}"));
+        }
         if (self::foreign($method)) {
             return ProjectApi::failed('This request came from another website', 403, 'foreign');
         }
         $who = $this->who = $accounts->find($sessions->user());
-        if ($who === null && isset($_SERVER['HTTP_APIKEY']) && ! preg_match('#^/(platform|v1|self-hosted)/#', $path)) {
-            // An app's key means that it looks for a service of the full edition, such as the AI service
-            return ProjectApi::failed('This edition does not have this service yet', 404, 'not_found');
-        }
         $body = [];
         if ($method !== 'GET' && ! preg_match('#^/platform/database/[^/]+/import$#', $path)) {
             $body = json_decode((string) file_get_contents('php://input'), true);
@@ -176,6 +184,13 @@ final class DashboardController
                 return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
             }
             $reply = app(Branches::class)->answer($method, $m[1], $m[2] ?? '', $body);
+        } elseif (preg_match('#^/platform/project-api/([a-z0-9-]+)(/.*)$#', $path, $m)) {
+            if ($who === null) {
+                return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
+            }
+            $project = $projects->find($m[1]) ?? throw new Fail(404, 'not_found', 'Project not found');
+            app()->instance('socket.ref', $m[1]);
+            $reply = (new Api($project))->handle(Address::request($m[2]), true);
         } elseif ($area !== null) {
             if ($who === null) {
                 return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
@@ -189,7 +204,10 @@ final class DashboardController
                 return $account->changeProject($method, $ref, $body, $who);
             }
             $reply = (new ProjectApi($project, $who))->handle($area, $rest, Address::request($rest));
-            app()->terminating(fn () => Runner::after($project));
+            app()->terminating(function () use ($project) {
+                Runner::after($project);
+                \App\Socket\Health::after();
+            });
         } else {
             $reply = $account->handle($method, $path, $body, $who) ?? ($who === null ? ProjectApi::failed('Unauthorized', 401, 'unauthorized') : ProjectApi::failed('This page asks for something that this edition does not have yet', 404, 'not_found'));
         }

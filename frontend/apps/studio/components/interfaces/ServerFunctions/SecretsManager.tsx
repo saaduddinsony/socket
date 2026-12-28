@@ -22,6 +22,7 @@ import { looksLikeEnvText, parseEnvText, secretNameProblem } from './ServerFunct
 import { ServiceNotice } from './ServiceNotice'
 import { useFunctionSecretsQuery, useSecretsMutation } from '@/data/functions/functions-query'
 import { BUILT_IN_VARIABLES } from '@/lib/api/self-hosted/functions/templates'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const formatDate = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -88,9 +89,14 @@ export const SecretsManager = ({ projectRef }: { projectRef?: string }) => {
             <p className="text-sm text-foreground">Add or replace a secret</p>
             <p className="text-sm text-foreground-light">
               Every function of this project reads it with{' '}
-              <code className="text-code-inline">Deno.env.get('NAME')</code>. Running functions pick
-              up a change within a few seconds. Paste the contents of a .env file into the name
-              field to add several at once.
+              <code className="text-code-inline">Deno.env.get('NAME')</code>
+              {IS_PHP_EDITION && (
+                <>
+                  , or in PHP with <code className="text-code-inline">$socket-&gt;env('NAME')</code>
+                </>
+              )}
+              . Running functions pick up a change within a few seconds. Paste the contents of a
+              .env file into the name field to add several at once.
             </p>
           </div>
           <div className="grid gap-4 md:grid-cols-2">

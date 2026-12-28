@@ -23,6 +23,19 @@ final class Setup
         return $steps;
     }
 
+    /**
+     * What a step does only where nothing of the app's own stands in the way, such as a foreign key on something of ours.
+     *
+     * @return array<int,string>
+     */
+    private static function wishes(): array
+    {
+        return [
+            // Somebody whose company signs them in can have the address of another account. The index of step 5 holds for all others.
+            5 => 'alter table auth.users drop constraint users_email_key',
+        ];
+    }
+
     public static function latest(): int
     {
         return max(array_keys(self::steps()));
@@ -51,8 +64,17 @@ final class Setup
                 if ($number <= $at) {
                     continue;
                 }
-                $db->mysql ? (new Applier($project))->sql($sql, false, true) : (new PostgresScript($project, $project->engine()))->run($sql, system: true);
+                $run = fn (string $sql) => $db->mysql ? (new Applier($project))->sql($sql, false, true) : (new PostgresScript($project, $project->engine()))->run($sql, system: true);
+                $run($sql);
                 $project->useCatalog(null);
+                if (isset(self::wishes()[$number])) {
+                    try {
+                        $run(self::wishes()[$number]);
+                    } catch (SqlError|\Socket\Core\Db\DbError) {
+                        // Stays as it was
+                    }
+                    $project->useCatalog(null);
+                }
                 $catalog = $project->store()->load();
                 $catalog->step = $number;
                 $store->save($catalog);

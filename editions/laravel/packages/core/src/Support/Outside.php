@@ -50,6 +50,14 @@ final class Outside
         return array_intersect(['1', $host, "{$host}:{$port}", "[{$host}]:{$port}"], self::places()) !== [];
     }
 
+    /** Whether what is sent there could be read on the way, and whoever runs the server did not say that it may */
+    public static function readable(string $url, string $home): bool
+    {
+        $at = parse_url(strtolower($url)) ?: [];
+
+        return ($at['scheme'] ?? '') !== 'https' && ! in_array('http', self::places(), true) && ! self::allowed(trim($at['host'] ?? '', '[]'), $at['port'] ?? 80, $home);
+    }
+
     /** @return list<string> the places inside that are open, or "1" among them for all */
     public static function places(): array
     {

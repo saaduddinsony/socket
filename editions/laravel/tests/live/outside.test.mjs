@@ -54,6 +54,18 @@ const phpAsync = async (code, ...given) => {
 }
 
 describe('the guard', () => {
+  test('knows which addresses anybody on the way could read', () => {
+    const ask = (allowed, url, home = '') => php('Socket\\Core\\Support\\Outside::$allowed = json_decode($argv[2]); echo json_encode(Socket\\Core\\Support\\Outside::readable($argv[3], $argv[4]));', JSON.stringify(allowed), url, home)
+    for (const url of ['http://example.com/x', 'HTTP://example.com', 'http://example.com:443/', 'http://localhost/x', 'http://8.8.8.8/']) assert.equal(ask([], url), true, url)
+    for (const url of ['https://example.com/x', 'HTTPS://example.com', `http://localhost:${port}/x`]) assert.equal(ask([], url), false, url)
+    assert.equal(ask(['http'], 'http://example.com/x'), false)
+    assert.equal(ask(['http'], 'http://10.0.0.8/x'), false, 'inside addresses are closed elsewhere')
+    assert.equal(ask([], 'http://my.example/functions/v1/x', 'http://my.example'), false, 'the project itself')
+  })
+  test('takes "http" for no place inside', () => {
+    const said = php('Socket\\Core\\Support\\Outside::$allowed = ["http"]; echo json_encode(array_map(fn ($url) => Socket\\Core\\Support\\Outside::wrong($url, ""), ["http://10.0.0.8/x", "http://127.0.0.1/x"]));')
+    for (const why of said) assert.match(why, /not on the internet/)
+  })
   test('knows this server under every name', async () => {
     asked.length = 0
     const answers = await phpAsync('echo json_encode(array_map(fn ($url) => Socket\\Core\\Support\\Outside::request("GET", $url, [], null, 3000), array_slice($argv, 2)));', ...inside().map((host) => `http://${host}/x`))

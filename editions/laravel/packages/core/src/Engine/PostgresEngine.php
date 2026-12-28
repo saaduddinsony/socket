@@ -593,6 +593,69 @@ final class PostgresEngine implements Engine
         return $done;
     }
 
+    /**
+     * Postgres itself says which tables a query reads: it makes a view of it first, writes down what the
+     * view rests on, and all of that is rolled back. Nothing runs before the answer is known.
+     */
+    public function look(string $sql, array $only, int $most = 1000): array
+    {
+        $db = $this->project->db;
+        if ($db->inTransaction()) {
+            throw new \LogicException('A transaction is open already');
+        }
+        $was = $db->veiled;
+        $db->veiled = true;
+        $end = new \Socket\Core\Rest\Rehearsal;
+        $rows = [];
+        try {
+            $db->transaction(function (Db $db) use ($sql, $only, $most, $end, &$rows) {
+                $db->raw("set local statement_timeout = '30s'");
+                $db->raw("set local lock_timeout = '5s'");
+                $rows = $this->as(Caller::service(), function () use ($db, $sql, $only, $most) {
+                    // It has to be one statement that gives rows. As text inside another it could be more.
+                    $db->run('select socket.look(?)', [$sql]);
+                    $db->raw('close socket_look');
+                    $db->raw("create view socket.seen as select 1 as one from (\n{$sql}\n) as q");
+                    $this->mayLook($only);
+                    $db->raw('drop view socket.seen');
+                    $db->raw('set transaction read only');
+                    $db->run('select socket.look(?)', [$sql]);
+
+                    return $this->read($db->raw('fetch '.$most.' from socket_look'));
+                });
+                throw $end;
+            });
+        } catch (\Socket\Core\Rest\Rehearsal $error) {
+            if ($error !== $end) {
+                throw $error;
+            }
+        } finally {
+            $db->veiled = $was;
+        }
+
+        return ['rows' => $rows['rows'], 'cols' => $rows['cols']];
+    }
+
+    /** @param list<string> $only */
+    private function mayLook(array $only): void
+    {
+        $rests = $this->project->db->all("select d.refclassid::regclass::text as kind, coalesce(cn.nspname || '.' || c.relname, p.proname, o.oprname) as name,
+                exists (select from pg_catalog.pg_depend e where e.classid = d.refclassid and e.objid = d.refobjid and e.deptype = 'e') as extension
+            from pg_catalog.pg_rewrite r join pg_catalog.pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid
+            left join pg_catalog.pg_class c on d.refclassid = 'pg_class'::regclass and c.oid = d.refobjid left join pg_catalog.pg_namespace cn on cn.oid = c.relnamespace
+            left join pg_catalog.pg_proc p on d.refclassid = 'pg_proc'::regclass and p.oid = d.refobjid
+            left join pg_catalog.pg_operator o on d.refclassid = 'pg_operator'::regclass and o.oid = d.refobjid
+            where r.ev_class = 'socket.seen'::regclass and d.refobjid <> 'socket.seen'::regclass");
+        foreach ($rests as ['kind' => $kind, 'name' => $name, 'extension' => $extension]) {
+            if ($kind === 'pg_class' && ! in_array($name, $only, true)) {
+                throw new SqlError("permission denied for table {$name}", '42501');
+            }
+            if (in_array($kind, ['pg_proc', 'pg_operator'], true) && ! $extension) {
+                throw new SqlError("permission denied for function {$name}", '42501');
+            }
+        }
+    }
+
     public function script(string $sql, bool $dry = false): array
     {
         if ($this->project->db->veiled && ! $this->project->db->reading) {

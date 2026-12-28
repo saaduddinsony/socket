@@ -13,6 +13,39 @@ final class Reply
         public array $headers = [],
     ) {}
 
+    /** How many answers are being read inside Socket right now */
+    private static int $inside = 0;
+
+    /**
+     * Whether nobody waits for what is printed any more. Socket itself always does, also after the visitor was sent
+     * away: without this, a document read in the background would end where the visitor left.
+     */
+    public static function isInVain(): bool
+    {
+        return self::$inside === 0 && (bool) connection_aborted();
+    }
+
+    /** All of the content, for use inside Socket. $whole: a file, which has the size that its headers say. */
+    public function text(bool $whole = false): string
+    {
+        if (is_string($this->body)) {
+            return $this->body;
+        }
+        self::$inside++;
+        ob_start();
+        try {
+            ($this->body)();
+        } finally {
+            $text = (string) ob_get_clean();
+            self::$inside--;
+        }
+        if ($whole && isset($this->headers['content-length']) && strlen($text) !== (int) $this->headers['content-length']) {
+            throw new \RuntimeException('A file could not be read to its end');
+        }
+
+        return $text;
+    }
+
     public static function json(mixed $value, int $status = 200, array $headers = []): self
     {
         return new self($status, Json::encode($value), $headers + ['content-type' => 'application/json; charset=utf-8']);

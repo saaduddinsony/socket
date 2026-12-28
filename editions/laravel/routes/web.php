@@ -13,7 +13,7 @@ Route::match(['GET', 'POST'], 'install/{step?}', InstallController::class);
 
 // A project's own API. The first project has the short addresses.
 $api = '(?:rest|auth|storage|realtime|functions|graphql|socket)/v1(?:/.*)?';
-Route::match($all, 'projects/{ref}/{path}', ProjectController::class)->where('path', $api);
+Route::match($all, 'projects/{ref}/{path}', ProjectController::class)->where('path', "api/.*|{$api}");
 Route::match($all, '{path}', ProjectController::class)->where('path', $api);
 
 Route::match(['GET', 'POST'], 'cron/{token}', CronController::class);

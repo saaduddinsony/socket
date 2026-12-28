@@ -31,6 +31,9 @@ final class CronController
             @touch($project->path('jobs.cron'));
         }
 
+        app()->instance('socket.ref', 'default');
+        app(\App\Socket\Health::class)->run();
+
         return "ok {$ran}";
     }
 }

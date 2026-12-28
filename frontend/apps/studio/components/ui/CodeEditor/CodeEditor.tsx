@@ -21,7 +21,7 @@ const DEFAULT_ACTIONS = {
 
 interface CodeEditorProps {
   id: string
-  language: 'pgsql' | 'json' | 'html' | 'typescript' | undefined
+  language: 'pgsql' | 'json' | 'html' | 'typescript' | 'php' | undefined
   autofocus?: boolean
   defaultValue?: string
   isReadOnly?: boolean

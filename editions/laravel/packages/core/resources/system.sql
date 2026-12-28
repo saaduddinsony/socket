@@ -467,3 +467,318 @@ create table auth.webauthn_challenges (
   expires_at timestamptz not null
 );
 create index webauthn_challenges_expires_at on auth.webauthn_challenges (expires_at);
+
+-- step 3
+-- The AI service: keys of model providers, agents with their tools and hooks, and what they said
+create table ai.ai_provider_keys (
+  id uuid primary key default gen_random_uuid(),
+  provider varchar(50) not null unique,
+  api_key_encrypted text not null,
+  is_valid boolean not null default true,
+  last_validated_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table ai.project_settings (
+  key varchar(100) primary key,
+  value text not null,
+  updated_at timestamptz not null default now()
+);
+
+create table ai.agents (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255) not null,
+  model varchar(255) not null,
+  system_prompt text,
+  settings jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table ai.tools (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255) not null,
+  description text not null,
+  type varchar(50) not null,
+  input_schema jsonb not null,
+  config jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table ai.agent_tools (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references ai.agents (id) on delete cascade,
+  tool_id uuid references ai.tools (id) on delete cascade,
+  tool_type varchar(50) not null,
+  tool_name varchar(255) not null,
+  config_override jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+create index agent_tools_agent_id on ai.agent_tools (agent_id);
+
+create table ai.agent_mcp_servers (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references ai.agents (id) on delete cascade,
+  name varchar(255) not null,
+  transport varchar(50) not null default 'http',
+  url text not null,
+  headers jsonb not null default '{}',
+  config jsonb not null default '{}',
+  enabled boolean not null default true,
+  citation_mapping jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (agent_id, name)
+);
+
+create table ai.hooks (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid references ai.agents (id) on delete cascade,
+  event varchar(50) not null,
+  matcher varchar(255),
+  type varchar(50) not null,
+  config jsonb not null,
+  enabled boolean not null default true,
+  position integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create index hooks_agent_id on ai.hooks (agent_id);
+
+create table ai.agent_sessions (
+  id uuid primary key default gen_random_uuid(),
+  session_id varchar(255) not null unique,
+  agent_id uuid references ai.agents (id) on delete set null,
+  user_id uuid,
+  session_data jsonb not null default '{}',
+  metadata jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index agent_sessions_agent_id on ai.agent_sessions (agent_id);
+
+create table ai.agent_runs (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid references ai.agent_sessions (id) on delete cascade,
+  run_id varchar(255) not null unique,
+  agent_id uuid,
+  model varchar(128),
+  status varchar(50) not null default 'pending',
+  input_messages jsonb,
+  output_messages jsonb,
+  content text,
+  retrieved_context jsonb,
+  error text,
+  steps integer,
+  events jsonb not null default '[]',
+  reasoning_steps jsonb,
+  -- What somebody said to a run that waits for a yes
+  decision jsonb,
+  prompt_tokens integer,
+  completion_tokens integer,
+  reasoning_tokens integer,
+  cached_tokens integer,
+  cache_creation_tokens integer,
+  total_tokens integer,
+  tool_call_count integer,
+  tool_call_error_count integer,
+  tool_call_duration_ms_total integer,
+  -- A run that a server stopped in the middle is known by this standing still
+  alive_at timestamptz,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index agent_runs_session_id on ai.agent_runs (session_id, created_at);
+create index agent_runs_agent_id on ai.agent_runs (agent_id, created_at);
+create index agent_runs_created_at on ai.agent_runs (created_at);
+
+create table ai.tool_call_events (
+  id uuid primary key default gen_random_uuid(),
+  agent_run_id uuid references ai.agent_runs (id) on delete cascade,
+  agent_id uuid,
+  model varchar(128),
+  tool_name varchar(255) not null,
+  status varchar(16) not null,
+  duration_ms integer,
+  arguments jsonb,
+  result jsonb,
+  error text,
+  step integer,
+  position integer not null default 0,
+  occurred_at timestamptz not null default now()
+);
+create index tool_call_events_agent_run_id on ai.tool_call_events (agent_run_id);
+create index tool_call_events_occurred_at on ai.tool_call_events (occurred_at);
+-- step 4
+-- What agents can look things up in: documents, the pieces they were cut into, and what an answer rests on
+create table ai.sources (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255),
+  file_type varchar(255) not null,
+  storage_path varchar(1024) not null,
+  extraction_status varchar(50) not null default 'pending',
+  derivatives jsonb not null default '{}',
+  metadata jsonb not null default '{}',
+  auto_metadata jsonb not null default '{}',
+  error_message text,
+  error_code varchar(50),
+  content_hash varchar(64) unique,
+  -- Who works on it, since when, and how often that ended in the middle
+  task_id varchar(64),
+  attempts integer not null default 0,
+  alive_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index sources_created_at on ai.sources (created_at);
+create index sources_extraction_status on ai.sources (extraction_status);
+
+create table ai.knowledge_bases (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255) not null,
+  description text,
+  indexing_config jsonb not null default '{}',
+  retrieval_config jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table ai.indexed_sources (
+  id uuid primary key default gen_random_uuid(),
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  index_status varchar(50) not null default 'pending',
+  indexed_at timestamptz,
+  stats jsonb not null default '{}',
+  error_message text,
+  indexing_config_snapshot jsonb,
+  task_id varchar(64),
+  attempts integer not null default 0,
+  alive_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (knowledge_base_id, source_id)
+);
+create index indexed_sources_source_id on ai.indexed_sources (source_id);
+create index indexed_sources_index_status on ai.indexed_sources (index_status);
+
+create table ai.chunks (
+  id uuid primary key default gen_random_uuid(),
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  text text not null,
+  chunk_index integer not null,
+  start_char integer,
+  end_char integer,
+  tokens integer,
+  meta jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+create index chunks_indexed_source_id on ai.chunks (indexed_source_id, chunk_index);
+create index chunks_knowledge_base_id on ai.chunks (knowledge_base_id, source_id);
+create index chunks_source_id on ai.chunks (source_id);
+
+create table ai.full_documents (
+  id uuid primary key default gen_random_uuid(),
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  summary text not null,
+  full_text_path varchar(1024) not null,
+  summary_model varchar(255),
+  summary_tokens integer,
+  full_text_tokens integer,
+  meta jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+create index full_documents_indexed_source_id on ai.full_documents (indexed_source_id);
+create index full_documents_knowledge_base_id on ai.full_documents (knowledge_base_id, source_id);
+create index full_documents_source_id on ai.full_documents (source_id);
+
+-- The meaning of a piece as numbers. s0 to s7 are the signs of the first 512 of them: comparing those is
+-- quick on every database, and only the nearest are then compared in full.
+create table ai.embeddings (
+  item_id uuid not null,
+  embedding_model varchar(255) not null,
+  item_table varchar(50) not null,
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null,
+  dims integer not null,
+  embedding text not null,
+  s0 bigint not null, s1 bigint not null, s2 bigint not null, s3 bigint not null,
+  s4 bigint not null, s5 bigint not null, s6 bigint not null, s7 bigint not null,
+  primary key (item_id, embedding_model)
+);
+create index embeddings_signs on ai.embeddings (knowledge_base_id, embedding_model, dims, source_id, s0, s1, s2, s3, s4, s5, s6, s7);
+create index embeddings_indexed_source_id on ai.embeddings (indexed_source_id);
+
+create table ai.agent_knowledge_bases (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references ai.agents (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  config jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  unique (agent_id, knowledge_base_id)
+);
+create index agent_knowledge_bases_knowledge_base_id on ai.agent_knowledge_bases (knowledge_base_id);
+
+-- One look into knowledge bases, with what it found
+create table ai.context_handlers (
+  id uuid primary key default gen_random_uuid(),
+  query text not null,
+  status varchar(50) not null default 'pending',
+  knowledge_base_configs jsonb not null default '[]',
+  max_context_tokens integer,
+  retrieved_context jsonb,
+  metadata jsonb not null default '{}',
+  errors jsonb not null default '[]',
+  formatted_context text,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+create index context_handlers_created_at on ai.context_handlers (created_at);
+
+create table ai.message_citations (
+  id uuid primary key default gen_random_uuid(),
+  run_id uuid not null references ai.agent_runs (id) on delete cascade,
+  citation_key integer not null,
+  kind varchar(20) not null default 'kb_chunk',
+  tool_name varchar(255),
+  call_id varchar(255),
+  title text,
+  url text,
+  item_id uuid,
+  source_id uuid references ai.sources (id) on delete set null,
+  knowledge_base_id uuid,
+  text_excerpt text,
+  meta jsonb not null default '{}',
+  cited boolean not null default true,
+  created_at timestamptz not null default now(),
+  unique (run_id, citation_key)
+);
+create index message_citations_source_id on ai.message_citations (source_id);
+
+alter table ai.agent_runs add column context_handler_id uuid;
+
+-- step 5
+-- Sign-in through the identity providers of companies
+create table auth.sso_providers (
+  id uuid primary key default gen_random_uuid(),
+  resource_id varchar(200),
+  disabled boolean not null default false,
+  entity_id varchar(500) not null unique,
+  metadata_url text,
+  metadata_xml text not null,
+  read_at timestamptz not null default now(),
+  attribute_mapping jsonb not null default '{}',
+  name_id_format varchar(200),
+  domains jsonb not null default '[]',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index users_email on auth.users (email);
+create unique index users_email_partial_key on auth.users (email) where is_sso_user = false;

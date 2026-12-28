@@ -28,6 +28,7 @@ import {
 } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
 import { JsonSchemaEditor } from "@/components/interfaces/AI/Agents/JsonSchemaEditor";
+import { isToolOfEdition } from "@/lib/edition";
 
 type ToolOption = {
   key: string;
@@ -73,7 +74,8 @@ const TOOL_GROUPS: Array<{ category: string; tools: BuiltinToolMeta[] }> = [
       { name: "web_scrape", description: "Scrape web page content", icon: FileText },
     ],
   },
-];
+].map((group) => ({ ...group, tools: group.tools.filter((tool) => isToolOfEdition(tool.name)) }))
+  .filter((group) => group.tools.length > 0);
 
 const DB_TOOLS = new Set(["database_query", "database_write"]);
 const BUILTIN_TOOL_NAMES = new Set(TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.name)));

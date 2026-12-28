@@ -202,7 +202,7 @@ final class Api
             $id = Uuid::normal($user['id'] ?? null) ?? throw $bad;
             $email = is_string($user['email'] ?? null) && $user['email'] !== '' ? mb_strtolower($user['email']) : null;
             $phone = is_string($user['phone'] ?? null) && $user['phone'] !== '' ? $user['phone'] : null;
-            if ($accounts->find($id) !== null || ($email !== null && $accounts->byEmail($email) !== null) || ($phone !== null && $accounts->byPhone($phone) !== null)) {
+            if ($accounts->find($id) !== null || ($email !== null && ($user['is_sso_user'] ?? false) !== true && $accounts->byEmail($email) !== null) || ($phone !== null && $accounts->byPhone($phone) !== null)) {
                 continue;
             }
             $time = fn (mixed $value) => is_string($value) ? Time::parse($value) : null;

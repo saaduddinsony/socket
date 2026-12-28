@@ -43,6 +43,14 @@ interface Engine
     /** Runs a script of the owner's, changes to the schema included. @return array{results:list<array>,notes:list<string>} */
     public function script(string $sql, bool $dry = false): array;
 
+    /**
+     * One query that only reads, and only from these tables. It is for SQL that a model wrote.
+     *
+     * @param  list<string>  $only  "schema.name"
+     * @return array{rows:list<array<string,mixed>>,cols:array<string,string>} the first rows of it
+     */
+    public function look(string $sql, array $only, int $most = 1000): array;
+
     /** Looks at the schema again, when it may have changed behind Socket's back */
     public function refresh(): bool;
 

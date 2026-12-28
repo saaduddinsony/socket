@@ -134,13 +134,14 @@ export function sortFilePaths(paths: string[], entrypoint: string): string[] {
   })
 }
 
-export function editorLanguage(path: string): 'typescript' | 'json' | undefined {
+export function editorLanguage(path: string): 'typescript' | 'json' | 'php' | undefined {
   if (/\.(ts|tsx|js|jsx|mjs|mts)$/.test(path)) return 'typescript'
   if (/\.json$/.test(path)) return 'json'
+  if (/\.php$/.test(path)) return 'php'
   return undefined
 }
 
-export const isCodeFile = (path: string) => /\.(ts|tsx|js|jsx|mjs|mts)$/.test(path)
+export const isCodeFile = (path: string) => /\.(ts|tsx|js|jsx|mjs|mts|php)$/.test(path)
 
 /** A status code as a badge colour */
 export function statusVariant(status: number | null | undefined) {

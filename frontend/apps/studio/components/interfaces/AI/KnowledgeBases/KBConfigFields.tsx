@@ -1,5 +1,6 @@
 import { TS_LANGUAGE_OPTIONS } from "@/lib/constants";
 import type { KBDefaults } from "@/lib/ai-api";
+import { HAS_KNOWLEDGE_EXTRAS, isIndexingOfEdition } from "@/lib/edition";
 import {
   JsonSchemaEditor,
   type JsonSchemaField,
@@ -227,7 +228,7 @@ export function KBConfigFields({
           onChange={(e) => onIndexingStrategyChange(e.target.value)}
           className="w-full px-4 py-2.5 bg-surface-200 border border-default rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
         >
-          {Object.entries(strategies).map(([key, opt]) => (
+          {Object.entries(strategies).filter(([key]) => isIndexingOfEdition(key)).map(([key, opt]) => (
             <option key={key} value={key}>{opt.label}</option>
           ))}
         </select>
@@ -405,7 +406,9 @@ export function KBConfigFields({
             className="w-full px-3 py-2 bg-surface-200 border border-default rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
           />
           <p className="text-xs text-foreground-muted mt-1">
-            Any LiteLLM-compatible model (e.g. text-embedding-3-small, text-embedding-3-large, cohere/embed-english-v3.0)
+            {HAS_KNOWLEDGE_EXTRAS
+              ? "Any LiteLLM-compatible model (e.g. text-embedding-3-small, text-embedding-3-large, cohere/embed-english-v3.0)"
+              : "A model of OpenAI, Google or OpenRouter (e.g. text-embedding-3-small, gemini/gemini-embedding-001, openrouter/openai/text-embedding-3-small)"}
           </p>
           {embeddingModelWarning && (
             <p className="text-xs text-amber-50 mt-1 px-2 py-1 bg-amber-500/25 border border-amber-300/60 rounded">
@@ -622,7 +625,7 @@ export function KBConfigFields({
           </div>
         )}
       </div>
-      {strategyEntry?.supports_reranker && (
+      {HAS_KNOWLEDGE_EXTRAS && strategyEntry?.supports_reranker && (
         <div className="pt-4 border-t border-default">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -672,29 +675,33 @@ export function KBConfigFields({
       )}
       {(retrievalMethod === "hybrid" || retrievalMethod === "full_text" || retrievalMethod === "vector_search") && (
         <div className="pt-4 border-t border-default">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!queryEnrichmentEnabled}
-              onChange={(e) => onQueryEnrichmentEnabledChange?.(e.target.checked)}
-              className="w-4 h-4 rounded border-default text-brand-600 focus:ring-brand-400 bg-surface-200"
-            />
-            <span className="text-sm text-foreground-light">Enable query enrichment</span>
-          </label>
-          <p className="text-xs text-foreground-muted mt-1">
-            Optional LLM-powered query expansion for better search results.
-          </p>
-          {queryEnrichmentEnabled && (
-            <div className="mt-3">
-              <KBModelSelect
-                label="Query enrichment model"
-                description="LLM that expands the search query before retrieval"
-                value={queryEnrichmentModel}
-                onChange={onQueryEnrichmentModelChange}
-                reasoningEffort={queryEnrichmentReasoningEffort}
-                onReasoningEffortChange={onQueryEnrichmentReasoningEffortChange}
-              />
-            </div>
+          {HAS_KNOWLEDGE_EXTRAS && (
+            <>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!!queryEnrichmentEnabled}
+                  onChange={(e) => onQueryEnrichmentEnabledChange?.(e.target.checked)}
+                  className="w-4 h-4 rounded border-default text-brand-600 focus:ring-brand-400 bg-surface-200"
+                />
+                <span className="text-sm text-foreground-light">Enable query enrichment</span>
+              </label>
+              <p className="text-xs text-foreground-muted mt-1">
+                Optional LLM-powered query expansion for better search results.
+              </p>
+              {queryEnrichmentEnabled && (
+                <div className="mt-3">
+                  <KBModelSelect
+                    label="Query enrichment model"
+                    description="LLM that expands the search query before retrieval"
+                    value={queryEnrichmentModel}
+                    onChange={onQueryEnrichmentModelChange}
+                    reasoningEffort={queryEnrichmentReasoningEffort}
+                    onReasoningEffortChange={onQueryEnrichmentReasoningEffortChange}
+                  />
+                </div>
+              )}
+            </>
           )}
           {(retrievalMethod === "hybrid" || retrievalMethod === "full_text") && onTsLanguageChange && (
             <div className="mt-3">
@@ -709,13 +716,15 @@ export function KBConfigFields({
                 ))}
               </select>
               <p className="text-xs text-foreground-muted mt-1">
-                PostgreSQL text search configuration for stemming and stop words.
+                {HAS_KNOWLEDGE_EXTRAS
+                  ? "PostgreSQL text search configuration for stemming and stop words."
+                  : "Which words count as filler and which endings do not matter."}
               </p>
             </div>
           )}
         </div>
       )}
-      {indexingStrategy !== "doc2json" && (
+      {HAS_KNOWLEDGE_EXTRAS && indexingStrategy !== "doc2json" && (
         <div className="pt-4 border-t border-default">
           <label htmlFor="kb-context-mode" className="block text-xs text-foreground-lighter mb-1">
             What the model gets from a page

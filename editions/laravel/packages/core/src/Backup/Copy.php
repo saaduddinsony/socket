@@ -116,7 +116,7 @@ final class Copy
         $this->put('schema.sql.gz', gzencode(implode("\n", $first)."\n\n".(new Dump($catalog))->sql($schemas)."\n".implode("\n", $last)."\n", 6));
 
         $tables = array_filter($catalog->tables, fn ($table, $key) => $table['kind'] === 'table' && ! in_array($key, self::LEFT_OUT, true)
-            && (in_array($table['schema'], $schemas, true) || in_array($table['schema'], ['auth', 'storage', 'cron', 'vault', 'socket', 'supabase_migrations'], true)) && ($which === null || $which($key)), ARRAY_FILTER_USE_BOTH);
+            && (in_array($table['schema'], $schemas, true) || in_array($table['schema'], ['auth', 'storage', 'cron', 'vault', 'ai', 'socket', 'supabase_migrations'], true)) && ($which === null || $which($key)), ARRAY_FILTER_USE_BOTH);
         $counts = [];
         $rows = new Rows($this->project);
         $bytes = 0;

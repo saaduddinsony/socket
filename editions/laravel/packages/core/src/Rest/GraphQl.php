@@ -83,7 +83,7 @@ final class GraphQl
     /** @return list<string> the schemas of the Data API, apart from Socket's own */
     private function schemas(): array
     {
-        return array_values(array_unique(['public', ...array_diff($this->project->setting('api.schemas', []), ['auth', 'storage', 'socket', 'realtime', 'cron', 'net', 'vault', 'graphql_public', 'pgmq'])]));
+        return array_values(array_unique(['public', ...array_diff($this->project->setting('api.schemas', []), ['auth', 'storage', 'socket', 'realtime', 'cron', 'net', 'vault', 'ai', 'graphql_public', 'pgmq'])]));
     }
 
     private static function problem(string $message): Reply

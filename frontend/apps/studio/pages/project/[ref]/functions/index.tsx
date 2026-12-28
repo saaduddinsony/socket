@@ -11,6 +11,7 @@ import {
 import { FunctionsList } from '@/components/interfaces/ServerFunctions/FunctionsList'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import FunctionsLayout from '@/components/layouts/FunctionsLayout/FunctionsLayout'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import type { NextPageWithLayout } from '@/types'
 
 const FunctionsPage: NextPageWithLayout = () => {
@@ -22,7 +23,8 @@ const FunctionsPage: NextPageWithLayout = () => {
           <PageHeaderSummary>
             <PageHeaderTitle>Functions</PageHeaderTitle>
             <PageHeaderDescription>
-              Your own TypeScript, run on this server behind the project’s API
+              Your own {IS_PHP_EDITION ? 'code' : 'TypeScript'}, run on this server behind the
+              project’s API
             </PageHeaderDescription>
           </PageHeaderSummary>
         </PageHeaderMeta>

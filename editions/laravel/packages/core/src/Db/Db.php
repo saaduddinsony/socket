@@ -33,6 +33,9 @@ final class Db
     /** Whether the vault stays shut, also for a query with the owner's rights: somebody who may only look asked */
     public bool $veiled = false;
 
+    /** @var ?list<string> the only tables a query of somebody else's may read, as "schema.name", or null */
+    public ?array $only = null;
+
     /** @var list<callable> */
     private array $afterCommit = [];
 

@@ -40,6 +40,7 @@ final class Api
     public function handle(Request $request): Reply
     {
         $this->request = $request;
+        $this->users->ip = $request->ip;
         try {
             $reply = $this->route($request->method, rtrim($request->path, '/') ?: '/');
         } catch (Fail $fail) {
@@ -66,6 +67,12 @@ final class Api
             $path === '/verify' && $method === 'GET' => fn () => $this->followLink(),
             $path === '/authorize' && $method === 'GET' => fn () => $this->authorize(),
             $path === '/callback' => fn () => $this->callback(),
+            $path === '/sso/saml/metadata' && $method === 'GET' => function () {
+                $sso = $this->companies();
+
+                return $sso->metadata(in_array($this->request->param('download'), ['true', '1'], true));
+            },
+            $path === '/sso/saml/acs' && $method === 'POST' => fn () => $this->fromCompany(),
             $path === '/.well-known/jwks.json' => fn () => Reply::json(['keys' => []], 200, ['cache-control' => 'public, max-age=600']),
             $path === '/.well-known/openid-configuration' => fn () => Reply::json(['issuer' => $this->settings->issuer(), 'authorization_endpoint' => $this->settings->issuer().'/authorize', 'token_endpoint' => $this->settings->issuer().'/token', 'userinfo_endpoint' => $this->settings->issuer().'/user', 'jwks_uri' => $this->settings->issuer().'/.well-known/jwks.json']),
             default => null,
@@ -102,16 +109,17 @@ final class Api
             "{$method} {$path}" === 'GET /user/identities/authorize' => $this->linkIdentity(),
             $method === 'DELETE' && preg_match('#^/user/identities/([^/]+)$#', $path, $m) === 1 => $this->unlinkIdentity($m[1]),
             $method === 'POST' && $path === '/factors' => $this->mfa(fn (Mfa $mfa, array $user, array $claims) => $mfa->enroll($user, $claims, $this->body)),
-            $method === 'POST' && preg_match('#^/factors/([^/]+)/challenge$#', $path, $m) === 1 => $this->mfa(fn (Mfa $mfa, array $user) => $mfa->challenge($user, $m[1], $this->request->ip)),
+            $method === 'POST' && preg_match('#^/factors/([^/]+)/challenge$#', $path, $m) === 1 => $this->mfa(fn (Mfa $mfa, array $user) => $mfa->challenge($user, $m[1], $this->request->ip, $this->body)),
             $method === 'POST' && preg_match('#^/factors/([^/]+)/verify$#', $path, $m) === 1 => $this->mfa(function (Mfa $mfa, array $user, array $claims) use ($m) {
                 $factor = $mfa->verify($user, $m[1], $this->body);
                 $this->audit('verification_attempted', $user);
 
-                return $this->sessions->raise($user, (string) ($claims['session_id'] ?? ''), 'totp', $factor['id']);
+                return $this->sessions->raise($user, (string) ($claims['session_id'] ?? ''), $factor['factor_type'] === 'phone' ? 'mfa/phone' : 'totp', $factor['id']);
             }),
             $method === 'DELETE' && preg_match('#^/factors/([^/]+)$#', $path, $m) === 1 => $this->mfa(fn (Mfa $mfa, array $user, array $claims) => $mfa->unenroll($user, $claims, $m[1])),
             str_starts_with($path, '/passkeys') => $this->passkeys($method, rtrim(substr($path, 9), '/')),
-            str_starts_with($path, '/oauth/'), str_starts_with($path, '/sso') => throw new Fail(404, 'feature_disabled', 'This way to sign in is not available on this install'),
+            "{$method} {$path}" === 'POST /sso' => $this->toCompany(),
+            str_starts_with($path, '/oauth/') => throw new Fail(404, 'feature_disabled', 'This way to sign in is not available on this install'),
             default => throw new Fail(404, 'not_found', 'There is nothing at this address'),
         };
     }
@@ -135,7 +143,7 @@ final class Api
             };
         }
 
-        return ['external' => $external, 'disable_signup' => $this->settings->on('DISABLE_SIGNUP'), 'mailer_autoconfirm' => $this->settings->on('MAILER_AUTOCONFIRM'), 'phone_autoconfirm' => false, 'sms_provider' => '', 'saml_enabled' => false];
+        return ['external' => $external, 'disable_signup' => $this->settings->on('DISABLE_SIGNUP'), 'mailer_autoconfirm' => $this->settings->on('MAILER_AUTOCONFIRM'), 'phone_autoconfirm' => $this->settings->on('SMS_AUTOCONFIRM'), 'sms_provider' => (string) $this->settings->get('SMS_PROVIDER'), 'saml_enabled' => $this->settings->on('SAML_ENABLED')];
     }
 
     private function providers(): Providers
@@ -160,11 +168,11 @@ final class Api
         return $this->request->param('redirect_to') ?? ($this->request->header('redirect_to') ?: null);
     }
 
-    private function start(array $user, string $method, ?string $provider = null): array
+    private function start(array $user, string $method, ?string $provider = null, ?int $until = null): array
     {
         $this->audit('login', $user, ['provider' => $provider ?? $method]);
 
-        return $this->sessions->start($user, $method, $this->request->ip, $this->request->header('user-agent'), $provider);
+        return $this->sessions->start($user, $method, $this->request->ip, $this->request->header('user-agent'), $provider, $until);
     }
 
     // ------------------------------------------------------------------ who asks
@@ -239,7 +247,7 @@ final class Api
     {
         [$user, $claims] = $this->signedIn();
 
-        return Reply::json($work(new Mfa($this->project, $this->settings, $this->users), $user, $claims));
+        return Reply::json($work(new Mfa($this->project, $this->settings, $this->users, $this->links, $this->sessions), $user, $claims));
     }
 
     // ------------------------------------------------------------------ signing up
@@ -285,8 +293,8 @@ final class Api
 
             return Reply::json($this->start($user, 'anonymous'));
         }
-        if ($this->text('phone') !== '') {
-            throw new Fail(400, 'phone_provider_disabled', 'Phone signups are disabled');
+        if ($this->text('email') === '') {
+            return $this->signupByPhone($limits);
         }
         if (! $this->settings->on('EXTERNAL_EMAIL_ENABLED')) {
             throw new Fail(400, 'email_provider_disabled', 'Email signups are disabled');
@@ -309,7 +317,7 @@ final class Api
             }
 
             // Nobody learns from this answer who already has an account
-            return Reply::json($this->pretend($email));
+            return Reply::json($this->pretend('email', $email));
         }
         if ($there === null) {
             $id = Uuid::v4();
@@ -330,11 +338,56 @@ final class Api
         return $this->answerUser($user);
     }
 
-    private function pretend(string $email): array
+    private function needPhones(string $message = 'Unsupported phone provider'): void
+    {
+        if (! $this->settings->on('EXTERNAL_PHONE_ENABLED')) {
+            throw new Fail(400, 'phone_provider_disabled', $message);
+        }
+    }
+
+    private function signupByPhone(Limits $limits): Reply
+    {
+        $this->needPhones('Phone signups are disabled');
+        $this->mayJoin();
+        $limits->hit('signup', $this->request->ip, 3600);
+        $phone = Users::phone($this->body['phone']);
+        $channel = Texts::channel($this->body['channel'] ?? null);
+        $password = $this->users->checkPassword($this->body['password'] ?? null);
+        $confirmed = $this->settings->on('SMS_AUTOCONFIRM');
+        if (! $confirmed) {
+            $this->links->texts->may($phone);
+        }
+        $data = $this->metadata();
+        $hash = Users::hash($password);
+        $user = $this->users->byPhone($phone);
+        if ($user !== null && $confirmed) {
+            throw new Fail(422, 'user_already_exists', 'User already registered');
+        }
+        if ($user !== null && $user['phone_confirmed_at'] !== null) {
+            return Reply::json($this->pretend('phone', $phone));
+        }
+        if ($user === null) {
+            $id = Uuid::v4();
+            $user = $this->users->create([
+                'id' => $id, 'phone' => $phone, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'phone' => $phone, 'email_verified' => false, 'phone_verified' => $confirmed],
+                'phone_confirmed_at' => $confirmed ? Time::now() : null,
+            ], [Users::phoneIdentity($id, $phone, $confirmed)]);
+            $this->audit('user_signedup', $user, ['provider' => 'phone']);
+        }
+        if ($confirmed) {
+            return Reply::json($this->start($user, 'password'));
+        }
+        $user = $this->users->update($user['id'], ['confirmation_sent_at' => Time::now()]);
+        $this->links->later(fn () => $this->links->text($user, 'sms', $phone, $channel));
+
+        return $this->answerUser($user);
+    }
+
+    private function pretend(string $by, string $to): array
     {
         $now = Time::zulu(Time::now());
 
-        return ['id' => Uuid::v4(), 'aud' => 'authenticated', 'role' => 'authenticated', 'email' => $email, 'phone' => '', 'confirmation_sent_at' => $now, 'app_metadata' => ['provider' => 'email', 'providers' => ['email']],
+        return ['id' => Uuid::v4(), 'aud' => 'authenticated', 'role' => 'authenticated', 'email' => $by === 'email' ? $to : '', 'phone' => $by === 'phone' ? $to : '', 'confirmation_sent_at' => $now, 'app_metadata' => ['provider' => $by, 'providers' => [$by]],
             'user_metadata' => new \stdClass, 'identities' => [], 'created_at' => $now, 'updated_at' => $now, 'is_anonymous' => false];
     }
 
@@ -370,6 +423,9 @@ final class Api
         } elseif ($this->text('phone') !== '') {
             $name = Users::phone($this->text('phone'));
             $user = $this->users->byPhone($name);
+            if (! $this->settings->on('EXTERNAL_PHONE_ENABLED')) {
+                throw new Fail(422, 'phone_provider_disabled', 'Phone logins are disabled');
+            }
         } else {
             throw new Fail(400, 'validation_failed', 'missing email or phone');
         }
@@ -388,12 +444,21 @@ final class Api
             foreach ($doors as [$who, , $seconds]) {
                 $limits->hit('password', $who, $seconds);
             }
+            if ($user !== null) {
+                // After the answer, so that the time it takes does not tell that there is an account
+                $this->links->later(fn () => $this->tried($user, false));
+            }
             throw $wrong;
         }
+        $this->tried($user, true);
         if (Users::isBanned($user)) {
             throw new Fail(400, 'user_banned', 'User is banned');
         }
-        if ($user['email_confirmed_at'] === null && $user['phone_confirmed_at'] === null && ! $this->settings->on('MAILER_ALLOW_UNVERIFIED_EMAIL_SIGN_INS')) {
+        if ($this->text('email') === '') {
+            if ($user['phone_confirmed_at'] === null) {
+                throw new Fail(400, 'phone_not_confirmed', 'Phone not confirmed');
+            }
+        } elseif ($user['email_confirmed_at'] === null && $user['phone_confirmed_at'] === null && ! $this->settings->on('MAILER_ALLOW_UNVERIFIED_EMAIL_SIGN_INS')) {
             throw new Fail(400, 'email_not_confirmed', 'Email not confirmed');
         }
         $limits->clear('password', $doors[0][0]);
@@ -404,6 +469,21 @@ final class Api
         return $this->start($user, 'password');
     }
 
+    /** Lets the app's own function decide about a try with a password */
+    private function tried(array $user, bool $right): void
+    {
+        if (! $this->settings->on('HOOK_PASSWORD_VERIFICATION_ATTEMPT_ENABLED')) {
+            return;
+        }
+        $answer = (new Hook($this->project, $this->settings))->decide('PASSWORD_VERIFICATION_ATTEMPT', ['user_id' => $user['id'], 'valid' => $right], 'invalid_credentials', 'Further password verification attempts will be rejected.');
+        if (isset($answer['refused'])) {
+            if (($answer['should_logout_user'] ?? false) === true) {
+                $this->sessions->end($user['id'], null, 'global');
+            }
+            throw $answer['refused'];
+        }
+    }
+
     private function pkce(): array
     {
         $flow = $this->links->useAuthCode($this->text('auth_code'), $this->text('code_verifier'));
@@ -412,7 +492,7 @@ final class Api
             throw new Fail(404, 'flow_state_not_found', 'invalid flow state, no valid flow state found');
         }
         $data = Json::arrays($flow['data']);
-        $answer = $this->start($user, $data['method'] ?? 'otp', $data['provider'] ?? null);
+        $answer = $this->start($user, $data['method'] ?? 'otp', $data['provider'] ?? null, $data['until'] ?? null);
 
         return $answer + array_intersect_key($data, array_flip(['provider_token', 'provider_refresh_token']));
     }
@@ -430,7 +510,7 @@ final class Api
     private function otp(): Reply
     {
         if ($this->text('phone') !== '') {
-            throw new Fail(400, 'phone_provider_disabled', 'Unsupported phone provider');
+            return $this->otpByPhone();
         }
         if (! $this->settings->on('EXTERNAL_EMAIL_ENABLED')) {
             throw new Fail(400, 'email_provider_disabled', 'Email logins are disabled');
@@ -452,11 +532,37 @@ final class Api
             if (Users::isBanned($user)) {
                 return;
             }
-            $this->links->send($user, $user['email_confirmed_at'] === null ? 'signup' : 'magiclink', $email, $to, $flow);
+            $this->links->send($user, $user['email_confirmed_at'] === null ? 'signup_otp' : 'magiclink', $email, $to, $flow);
             $this->users->update($user['id'], [$user['email_confirmed_at'] === null ? 'confirmation_sent_at' : 'recovery_sent_at' => Time::now()]);
         });
 
         return Reply::json(new \stdClass);
+    }
+
+    private function otpByPhone(): Reply
+    {
+        $this->needPhones();
+        $phone = Users::phone($this->body['phone']);
+        $channel = Texts::channel($this->body['channel'] ?? null);
+        $this->links->texts->may($phone);
+        $user = $this->users->byPhone($phone);
+        if ($user === null) {
+            if (($this->body['create_user'] ?? true) === false) {
+                throw new Fail(422, 'otp_disabled', 'Signups not allowed for otp');
+            }
+            $this->mayJoin();
+            $id = Uuid::v4();
+            $user = $this->users->create(['id' => $id, 'phone' => $phone, 'raw_user_meta_data' => $this->metadata()], [Users::phoneIdentity($id, $phone)]);
+            $this->audit('user_signedup', $user, ['provider' => 'phone']);
+        }
+        if (Users::isBanned($user)) {
+            return Reply::json(new \stdClass);
+        }
+        $new = $user['phone_confirmed_at'] === null;
+        $message = $this->links->text($user, $new ? 'sms_otp' : 'sms', $phone, $channel);
+        $this->users->update($user['id'], [$new ? 'confirmation_sent_at' : 'recovery_sent_at' => Time::now()]);
+
+        return Reply::json($message === '' ? new \stdClass : ['message_id' => $message]);
     }
 
     private function recover(): Reply
@@ -479,8 +585,21 @@ final class Api
     private function resend(): Reply
     {
         $type = $this->text('type');
+        if (Links::isForPhone($type)) {
+            $this->needPhones();
+            $phone = Users::phone($this->body['phone'] ?? null);
+            $this->links->texts->may($phone);
+            $this->links->later(function () use ($type, $phone) {
+                $user = $type === 'sms' ? $this->users->byPhone($phone) : (new Own($this->project))->one('auth.users', ['new_phone' => $phone]);
+                if ($user !== null && ! Users::isBanned($user) && ($type === 'phone_change' || $user['phone_confirmed_at'] === null)) {
+                    $this->links->text($user, $type, $phone);
+                }
+            });
+
+            return Reply::json(new \stdClass);
+        }
         if (! in_array($type, ['signup', 'email_change'], true)) {
-            throw new Fail(400, 'validation_failed', 'Missing one of these types: signup, email_change');
+            throw new Fail(400, 'validation_failed', 'Missing one of these types: signup, email_change, sms, phone_change');
         }
         $email = Users::email($this->body['email'] ?? null);
         $this->links->mayMail("resend {$type}", $email);
@@ -490,19 +609,11 @@ final class Api
             if ($user !== null && $type === 'signup' && $user['email_confirmed_at'] === null) {
                 $this->links->send($user, 'signup', $email, $to, $flow);
             } elseif ($user !== null && $type === 'email_change' && ($user['new_email'] ?? '') !== '') {
-                $this->mailChange($user, $to, $flow, 'send');
+                $this->links->sendChange($user, $to, $flow);
             }
         });
 
         return Reply::json(new \stdClass);
-    }
-
-    private function mailChange(array $user, ?string $redirect, ?string $flow, string $how = 'mail'): void
-    {
-        if ($this->settings->on('MAILER_SECURE_EMAIL_CHANGE_ENABLED') && ($user['email'] ?? '') !== '') {
-            $this->links->{$how}($user, 'email_change_current', $user['email'], $redirect, $flow);
-        }
-        $this->links->{$how}($user, 'email_change_new', $user['new_email'], $redirect, $flow);
     }
 
     // ------------------------------------------------------------------ links and codes that come back
@@ -515,6 +626,9 @@ final class Api
             throw new Fail(403, 'user_banned', 'User is banned');
         }
         $now = Time::now();
+        if (in_array($row['kind'], ['sms', 'sms_otp', 'phone_change'], true)) {
+            return $this->acceptPhone($user, $row);
+        }
         if (str_starts_with($row['kind'], 'email_change')) {
             $other = $row['kind'] === 'email_change_new' ? 'email_change_current' : 'email_change_new';
             if ($this->links->left($user['id'], $other)) {
@@ -525,7 +639,7 @@ final class Api
                 throw new Fail(422, 'email_exists', 'A user with this email address has already been registered');
             }
 
-            return $this->project->db->transaction(function () use ($user, $new, $now) {
+            $changed = $this->project->db->transaction(function () use ($user, $new, $now) {
                 $own = new Own($this->project);
                 $identity = $own->one('auth.identities', ['user_id' => $user['id'], 'provider' => 'email']);
                 if ($identity === null) {
@@ -537,13 +651,71 @@ final class Api
                 return $this->users->update($user['id'], ['email' => $new, 'new_email' => null, 'email_confirmed_at' => $now, 'is_anonymous' => false,
                     'raw_app_meta_data' => $this->withProvider($user, 'email')]);
             });
+            $this->links->tell($changed, 'EMAIL_CHANGED', ['OldEmail' => $user['email'] ?? ''], $user['email'] ?? '');
+
+            return $changed;
         }
         if ($user['email_confirmed_at'] === null) {
+            if ($row['kind'] === 'signup_otp') {
+                $user = $this->takeOver($user);
+            }
             (new Own($this->project))->update('auth.identities', ['user_id' => $user['id'], 'provider' => 'email'], ['identity_data' => Json::encode(Users::emailIdentity($user['id'], (string) $user['email'], true)['data']), 'updated_at' => $now]);
             $user = $this->users->update($user['id'], ['email_confirmed_at' => $now, 'raw_user_meta_data' => Users::merge($user['raw_user_meta_data'], ['email_verified' => true])]);
         }
 
         return $user;
+    }
+
+    /**
+     * Whoever asked for a code instead of a password has the address or the phone. A password from before that
+     * may be of somebody who signed up with what is not theirs, to wait for its owner.
+     */
+    private function takeOver(array $user): array
+    {
+        if (($user['encrypted_password'] ?? '') === '') {
+            return $user;
+        }
+        $this->sessions->end($user['id'], null, 'global');
+
+        return $this->users->update($user['id'], ['encrypted_password' => null]);
+    }
+
+    /** What a right code from a phone means for the user */
+    private function acceptPhone(array $user, array $row): array
+    {
+        $now = Time::now();
+        $phone = $row['relates_to'];
+        if ($phone !== ($row['kind'] === 'phone_change' ? $user['new_phone'] : $user['phone'])) {
+            // Another number since the code was sent
+            throw Links::expired();
+        }
+        if ($row['kind'] === 'phone_change') {
+            if ($this->users->byPhone($phone) !== null) {
+                throw new Fail(422, 'phone_exists', 'A user with this phone number has already been registered');
+            }
+            $changed = $this->setPhone($user, $phone);
+            $this->links->tell($changed, 'PHONE_CHANGED', ['OldPhone' => $user['phone'] ?? '', 'Phone' => $phone]);
+
+            return $changed;
+        }
+        if ($user['phone_confirmed_at'] !== null) {
+            return $user;
+        }
+        if ($row['kind'] === 'sms_otp') {
+            $user = $this->takeOver($user);
+        }
+        $this->users->keepIdentity($user['id'], Users::phoneIdentity($user['id'], $phone, true));
+
+        return $this->users->update($user['id'], ['phone_confirmed_at' => $now, 'raw_user_meta_data' => Users::merge($user['raw_user_meta_data'], ['phone_verified' => true])]);
+    }
+
+    private function setPhone(array $user, string $phone): array
+    {
+        return $this->project->db->transaction(function () use ($user, $phone) {
+            $this->users->keepIdentity($user['id'], Users::phoneIdentity($user['id'], $phone, true));
+
+            return $this->users->update($user['id'], ['phone' => $phone, 'new_phone' => null, 'phone_confirmed_at' => Time::now(), 'is_anonymous' => false, 'raw_app_meta_data' => $this->withProvider($user, 'phone')]);
+        });
     }
 
     private function withProvider(array $user, string $provider): string
@@ -563,10 +735,13 @@ final class Api
         if ($this->text('token_hash') !== '') {
             $row = $this->links->useHash($type, $this->text('token_hash'));
         } else {
-            if ($this->text('phone') !== '') {
-                throw new Fail(400, 'phone_provider_disabled', 'Unsupported phone provider');
+            $byPhone = Links::isForPhone($type);
+            if ($byPhone) {
+                $this->needPhones();
+            } elseif ($this->text('phone') !== '') {
+                throw new Fail(400, 'validation_failed', 'A code that went to a phone has the type sms or phone_change');
             }
-            $row = $this->links->useCode($type, Users::email($this->body['email'] ?? null), $this->text('token'));
+            $row = $this->links->useCode($type, $byPhone ? Users::phone($this->body['phone'] ?? null) : Users::email($this->body['email'] ?? null), $this->text('token'));
         }
         $user = $this->accept($row);
         if ($user === null) {
@@ -728,6 +903,95 @@ final class Api
         return $user;
     }
 
+    // ------------------------------------------------------------------ the account that a company gives
+
+    private function companies(): Sso
+    {
+        $sso = new Sso($this->project, $this->settings);
+        $sso->need();
+
+        return $sso;
+    }
+
+    /** Sends somebody to sign in at their company */
+    private function toCompany(): Reply
+    {
+        $sso = $this->companies();
+        $provider = match (true) {
+            $this->text('provider_id') !== '' => $sso->find($this->text('provider_id')),
+            $this->text('domain') !== '' => $sso->forDomain($this->text('domain')),
+            default => throw new Fail(400, 'validation_failed', 'A provider_id or domain needs to be provided'),
+        };
+        $state = Sessions::random(40);
+        [$id, $url] = $sso->ask($provider, $state);
+        $more = ['state' => hash('sha256', $state), 'provider' => "sso:{$provider['id']}", 'provider_verifier' => $id, 'redirect_to' => $this->settings->redirect($this->text('redirect_to') ?: $this->redirectTo())];
+        $this->flow($more) ?? $this->links->flow($more);
+        $this->links->later(fn () => $sso->refresh($provider));
+
+        return ($this->body['skip_http_redirect'] ?? false) === true ? Reply::json(['url' => $url]) : Reply::redirect($url);
+    }
+
+    /** Somebody comes back from their company, with a letter that says who they are */
+    private function fromCompany(): Reply
+    {
+        $sso = $this->companies();
+        $given = [];
+        foreach ((new Request('POST', '', $this->request->body()))->pairs() as [$name, $value]) {
+            $given[$name] = $value;
+        }
+        $state = $given['RelayState'] ?? '';
+        $own = new Own($this->project);
+        $flow = $state === '' ? null : $own->one('auth.flow_state', ['state' => hash('sha256', $state)]);
+        if ($flow !== null && (! str_starts_with($flow['provider'], 'sso:') || Time::unix($flow['expires_at']) < time() || $own->update('auth.flow_state', ['id' => $flow['id'], 'state' => $flow['state']], ['state' => null]) !== 1)) {
+            $flow = null;
+        }
+        // An identity provider can begin by itself, and may then say where in the app to go
+        $to = $flow['redirect_to'] ?? $this->settings->redirect($state);
+        $code = ($flow['code_challenge'] ?? null) !== null;
+        try {
+            $found = $sso->answered($given['SAMLResponse'] ?? '', $flow);
+            $user = $this->colleague($found);
+            $about = ['method' => 'sso/saml', 'provider' => $found['provider']['id']] + ($found['until'] === null ? [] : ['until' => $found['until']]);
+            if ($code) {
+                return Reply::redirect(self::add($to, ['code' => $this->links->authCode($flow['id'], $user['id'], $about)], '?'));
+            }
+            if ($flow !== null) {
+                $own->delete('auth.flow_state', ['id' => $flow['id']]);
+            }
+            $session = $this->start($user, $about['method'], $about['provider'], $found['until']);
+
+            return Reply::redirect(self::add($to, array_intersect_key($session, array_flip(['access_token', 'expires_at', 'expires_in', 'refresh_token', 'token_type'])), '#'));
+        } catch (Fail $fail) {
+            return $this->sendBack($to, $fail, $code);
+        }
+    }
+
+    /** The account of somebody whose company signed them in. It is never one that signs in in another way, even with the same address. */
+    private function colleague(array $found): array
+    {
+        $provider = "sso:{$found['provider']['id']}";
+        $data = $found['data'];
+        $own = new Own($this->project);
+        $identity = $own->one('auth.identities', ['provider' => $provider, 'provider_id' => $found['id']]);
+        if ($identity !== null) {
+            $user = $this->users->find($identity['user_id']);
+            if ($user['deleted_at'] !== null) {
+                throw new Fail(403, 'user_banned', 'User is banned');
+            }
+            $own->update('auth.identities', ['id' => $identity['id']], ['identity_data' => Json::encode((object) $data), 'email' => $data['email'], 'last_sign_in_at' => Time::now(), 'updated_at' => Time::now()]);
+            try {
+                return $this->users->update($user['id'], ['email' => $data['email'], 'raw_user_meta_data' => Users::merge($user['raw_user_meta_data'], $data)]);
+            } catch (\Socket\Core\Db\DbError $error) {
+                throw $error->sqlstate === '23505' ? new Fail(422, 'email_exists', 'Another account has this email address') : $error;
+            }
+        }
+        $this->mayJoin();
+        $user = $this->users->create(['email' => $data['email'], 'email_confirmed_at' => Time::now(), 'is_sso_user' => true, 'raw_user_meta_data' => $data], [['provider' => $provider, 'id' => $found['id'], 'data' => $data]]);
+        $this->audit('user_signedup', $user, ['provider' => $provider]);
+
+        return $user;
+    }
+
     private function link(array $user, array $row, bool $byMail): array
     {
         return $this->project->db->transaction(function () use ($user, $row, $byMail) {
@@ -740,8 +1004,10 @@ final class Api
                 $this->sessions->end($user['id'], null, 'global');
             }
             $this->users->addIdentity($user['id'], $row);
+            $user = $this->users->update($user['id'], $set);
+            $this->links->tell($user, 'IDENTITY_LINKED', ['Provider' => $row['provider']]);
 
-            return $this->users->update($user['id'], $set);
+            return $user;
         });
     }
 
@@ -769,7 +1035,8 @@ final class Api
             if ($identity['id'] === $id) {
                 (new Own($this->project))->delete('auth.identities', ['id' => $id]);
                 $left = array_values(array_unique(array_column(array_filter($identities, fn ($other) => $other['id'] !== $id), 'provider')));
-                $this->users->update($user['id'], ['raw_app_meta_data' => Users::merge($user['raw_app_meta_data'], ['provider' => $left[0], 'providers' => $left])]);
+                $this->users->update($user['id'], ['raw_app_meta_data' => Users::merge($user['raw_app_meta_data'], ['provider' => $left[0], 'providers' => $left])] + ($identity['provider'] === 'phone' ? ['phone' => null, 'phone_confirmed_at' => null] : []));
+                $this->links->tell($user, 'IDENTITY_UNLINKED', ['Provider' => $identity['provider']]);
 
                 return Reply::json(new \stdClass);
             }
@@ -782,10 +1049,14 @@ final class Api
     private function reauthenticate(): Reply
     {
         [$user] = $this->signedIn();
-        if (($user['email'] ?? '') === '') {
-            throw new Fail(400, 'validation_failed', 'Reauthentication requires the user to have an email');
+        if (($user['email'] ?? '') !== '') {
+            $this->links->mail($user, 'reauthentication', $user['email']);
+        } elseif (($user['phone'] ?? '') !== '' && $user['phone_confirmed_at'] !== null) {
+            $this->links->texts->may($user['phone']);
+            $this->links->text($user, 'reauthentication', $user['phone']);
+        } else {
+            throw new Fail(400, 'validation_failed', 'Reauthentication requires the user to have an email or a phone number');
         }
-        $this->links->mail($user, 'reauthentication', $user['email']);
         $this->users->update($user['id'], ['reauthentication_sent_at' => Time::now()]);
 
         return Reply::json(new \stdClass);
@@ -800,12 +1071,19 @@ final class Api
         if ($email === ($user['email'] ?? '')) {
             $email = null;
         }
-        if (($password !== null || $email !== null) && ($claims['aal'] ?? '') !== 'aal2' && array_filter($this->users->factors($user['id']), fn ($factor) => $factor['status'] === 'verified') !== []) {
-            throw new Fail(401, 'insufficient_aal', 'AAL2 session is required to update email or password when MFA is enabled.');
+        $phone = $this->text('phone') === '' ? null : Users::phone($this->body['phone']);
+        if ($phone === ($user['phone'] ?? '')) {
+            $phone = null;
+        }
+        if ((bool) $user['is_sso_user'] && ($password !== null || $email !== null || $phone !== null)) {
+            throw new Fail(422, 'user_sso_managed', 'Updating email, phone, password of a SSO account only possible via SSO');
+        }
+        if (($password !== null || $email !== null || $phone !== null) && ($claims['aal'] ?? '') !== 'aal2' && array_filter($this->users->factors($user['id']), fn ($factor) => $factor['status'] === 'verified') !== []) {
+            throw new Fail(401, 'insufficient_aal', 'AAL2 session is required to update email, phone or password when MFA is enabled.');
         }
         if ($password !== null) {
             $password = $this->users->checkPassword($password);
-            if ((bool) $user['is_anonymous'] && ($user['email'] ?? '') === '' && $email === null) {
+            if ((bool) $user['is_anonymous'] && ($user['email'] ?? '') === '' && $email === null && $phone === null) {
                 throw new Fail(422, 'validation_failed', 'Updating password of an anonymous user without an email or phone is not allowed');
             }
             $has = ($user['encrypted_password'] ?? '') !== '';
@@ -834,8 +1112,30 @@ final class Api
                 $set += ['new_email' => $email, 'email_change_sent_at' => Time::now()];
             }
         }
+        if ($phone !== null) {
+            $this->needPhones();
+            $channel = Texts::channel($this->body['channel'] ?? null);
+            if ($this->users->byPhone($phone) !== null) {
+                throw new Fail(422, 'phone_exists', 'A user with this phone number has already been registered');
+            }
+            if (! $this->settings->on('SMS_AUTOCONFIRM')) {
+                $this->links->texts->may($phone);
+                $set += ['new_phone' => $phone, 'phone_change_sent_at' => Time::now()];
+            }
+        }
+        $was = $user;
+        if (isset($set['new_email'])) {
+            // Counted before anything is saved, so that a refusal changes nothing
+            foreach ([...($this->settings->on('MAILER_SECURE_EMAIL_CHANGE_ENABLED') && ($user['email'] ?? '') !== '' ? ['email_change_current' => $user['email']] : []), 'email_change_new' => $email] as $kind => $to) {
+                $this->links->mayMail($kind, $to);
+            }
+        }
         if ($set !== []) {
             $user = $this->users->update($user['id'], $set);
+        }
+        if ($phone !== null && ! isset($set['new_phone'])) {
+            $user = $this->setPhone($user, $phone);
+            $this->links->tell($user, 'PHONE_CHANGED', ['OldPhone' => $was['phone'] ?? '', 'Phone' => $phone]);
         }
         if (isset($set['email'])) {
             $own = new Own($this->project);
@@ -843,13 +1143,18 @@ final class Api
             if ($own->update('auth.identities', ['user_id' => $user['id'], 'provider' => 'email'], ['email' => $email, 'identity_data' => Json::encode($identity['data'])]) === 0) {
                 $this->users->addIdentity($user['id'], $identity);
             }
+            $this->links->tell($user, 'EMAIL_CHANGED', ['OldEmail' => $was['email'] ?? ''], $was['email'] ?? '');
         } elseif (isset($set['new_email'])) {
-            $this->mailChange($user, $this->redirectTo(), $this->flow());
+            $this->links->sendChange($user, $this->redirectTo(), $this->flow());
+        }
+        if (isset($set['new_phone'])) {
+            $this->links->text($user, 'phone_change', $phone, $channel);
         }
         if ($password !== null) {
             // Whoever knew the old password is signed out
             $this->sessions->endOthers($user['id'], (string) ($claims['session_id'] ?? '') ?: null);
             $this->audit('user_updated_password', $user);
+            $this->links->tell($user, 'PASSWORD_CHANGED');
         }
 
         return $this->answerUser($user);

@@ -27,6 +27,7 @@ import { Admonition } from 'ui-patterns/admonition'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 
 import { formatDuration, slugFromName, slugProblem } from './ServerFunctions.utils'
+import { PhpFunctionsSwitch, useIsOwner } from './PhpFunctions'
 import { ServiceNotice } from './ServiceNotice'
 import CopyButton from '@/components/ui/CopyButton'
 import {
@@ -35,6 +36,8 @@ import {
   useFunctionsStatusQuery,
 } from '@/data/functions/functions-query'
 import { FUNCTION_TEMPLATES } from '@/lib/api/self-hosted/functions/templates'
+import { PHP_FUNCTION_TEMPLATES } from '@/lib/api/self-hosted/functions/templates-php'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const formatDate = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -53,6 +56,15 @@ export const NewFunctionDialog = ({
   const router = useRouter()
   const [slug, setSlug] = useState('')
   const [template, setTemplate] = useState(FUNCTION_TEMPLATES[0].id)
+  const { data: status } = useFunctionsStatusQuery(projectRef)
+  // What runs on this host comes first, until somebody chooses
+  const [chosenLanguage, setLanguage] = useState<'php' | 'typescript'>()
+  const isOwner = useIsOwner()
+  const language =
+    !IS_PHP_EDITION || !isOwner
+      ? 'typescript'
+      : (chosenLanguage ?? (status?.typescript ? 'typescript' : 'php'))
+  const templates = language === 'php' ? PHP_FUNCTION_TEMPLATES : FUNCTION_TEMPLATES
   const { mutate: create, isPending } = useCreateFunctionMutation(projectRef)
 
   const problem = slug ? slugProblem(slug, taken) : null
@@ -60,13 +72,15 @@ export const NewFunctionDialog = ({
   const onCreate = () => {
     const invalid = slugProblem(slug, taken)
     if (invalid) return toast.error(invalid)
-    const chosen = FUNCTION_TEMPLATES.find((item) => item.id === template) ?? FUNCTION_TEMPLATES[0]
+    const chosen = templates.find((item) => item.id === template) ?? templates[0]
     create(
       {
         slug,
         // A webhook is called by a service that has no key of the project
         verify_jwt: chosen.id !== 'webhook',
-        files: { 'index.ts': chosen.code },
+        ...(language === 'php'
+          ? { entrypoint: 'index.php', files: { 'index.php': chosen.code } }
+          : { files: { 'index.ts': chosen.code } }),
       },
       {
         onSuccess: (fn) => {
@@ -102,10 +116,43 @@ export const NewFunctionDialog = ({
               {problem ?? 'It becomes part of the address: /functions/v1/' + (slug || 'name')}
             </p>
           </div>
+          {IS_PHP_EDITION && (
+            <div className="flex flex-col gap-2">
+              <Label_Shadcn_>Language</Label_Shadcn_>
+              <div className="flex gap-2" role="radiogroup" aria-label="Language">
+                {(isOwner ? (['php', 'typescript'] as const) : (['typescript'] as const)).map(
+                  (item) => (
+                    <Button
+                      key={item}
+                      type={language === item ? 'primary' : 'default'}
+                      role="radio"
+                      aria-checked={language === item}
+                      onClick={() => setLanguage(item)}
+                    >
+                      {item === 'php' ? 'PHP' : 'TypeScript'}
+                    </Button>
+                  )
+                )}
+              </div>
+              {!isOwner && (
+                <p className="text-xs text-foreground-lighter">
+                  Only owners write functions in PHP, because those can read everything this
+                  installation holds.
+                </p>
+              )}
+              {status?.[language] === false && (
+                <p className="text-xs text-foreground-lighter">
+                  {language === 'php'
+                    ? 'It is saved, and runs once functions in PHP are switched on.'
+                    : 'It is saved, and does not run here: TypeScript needs Deno 2.9 or later on this server.'}
+                </p>
+              )}
+            </div>
+          )}
           <div className="flex flex-col gap-2">
             <Label_Shadcn_>Start from</Label_Shadcn_>
             <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Start from">
-              {FUNCTION_TEMPLATES.map((item) => (
+              {templates.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -165,7 +212,11 @@ export const FunctionsList = ({ projectRef }: { projectRef?: string }) => {
 
   return (
     <div className="flex flex-col gap-6">
-      <ServiceNotice projectRef={projectRef} />
+      {IS_PHP_EDITION ? (
+        <PhpFunctionsSwitch projectRef={projectRef} />
+      ) : (
+        <ServiceNotice projectRef={projectRef} />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-foreground-light">
@@ -183,8 +234,9 @@ export const FunctionsList = ({ projectRef }: { projectRef?: string }) => {
           <SquareFunction size={20} className="text-foreground-lighter" />
           <p className="text-sm text-foreground">Run your own code on this server</p>
           <p className="text-sm text-foreground-light max-w-md">
-            A function is TypeScript that answers requests at an address of its own: a webhook, a
-            payment step, a scheduled job. Write it here, set its secrets, and read its logs.
+            A function is {IS_PHP_EDITION ? 'PHP or TypeScript' : 'TypeScript'} that answers
+            requests at an address of its own: a webhook, a payment step, a scheduled job. Write it
+            here, set its secrets, and read its logs.
           </p>
           <Button type="default" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
             Write the first one

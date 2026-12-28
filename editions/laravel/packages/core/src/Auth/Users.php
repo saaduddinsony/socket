@@ -15,6 +15,9 @@ final class Users
 {
     private Own $own;
 
+    /** From where somebody asks, for the hooks */
+    public string $ip = '';
+
     public function __construct(private Project $project, private Settings $settings)
     {
         $this->own = new Own($project);
@@ -85,9 +88,10 @@ final class Users
         return $id === null ? null : $this->own->one('auth.users', ['id' => $id]);
     }
 
+    /** Not those who come through their company: they have an account of their own, also when the address is the same */
     public function byEmail(string $email): ?array
     {
-        return $this->own->one('auth.users', ['email' => $email]);
+        return $this->own->one('auth.users', ['email' => $email, 'is_sso_user' => false]);
     }
 
     public function byPhone(string $phone): ?array
@@ -117,7 +121,7 @@ final class Users
         $row['raw_user_meta_data'] = is_string($row['raw_user_meta_data']) ? $row['raw_user_meta_data'] : Json::encode((object) self::plain($row['raw_user_meta_data']));
         $this->beforeCreated($row);
         try {
-            return $this->project->db->transaction(function () use ($row, $identities) {
+            $user = $this->project->db->transaction(function () use ($row, $identities) {
                 $this->own->insert('auth.users', $row);
                 foreach ($identities as $identity) {
                     $this->addIdentity($row['id'], $identity);
@@ -127,7 +131,8 @@ final class Users
             });
         } catch (DbError $error) {
             if ($error->sqlstate === '23505' && $this->isTaken($row)) {
-                throw new Fail(422, $row['email'] !== null && $this->byEmail($row['email']) ? 'email_exists' : 'phone_exists', 'A user with this email address has already been registered');
+                $mail = $row['email'] !== null && $this->byEmail($row['email']) !== null;
+                throw new Fail(422, $mail ? 'email_exists' : 'phone_exists', 'A user with this '.($mail ? 'email address' : 'phone number').' has already been registered');
             }
             // A trigger of the app's own made this fail. The owner has to see why.
             $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
@@ -136,6 +141,9 @@ final class Users
             $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
             throw new Fail(500, 'unexpected_failure', 'Database error saving new user');
         }
+        $this->afterCreated($user);
+
+        return $user;
     }
 
     private function isTaken(array $row): bool
@@ -148,13 +156,17 @@ final class Users
         if (! $this->settings->on('HOOK_BEFORE_USER_CREATED_ENABLED')) {
             return;
         }
-        $answer = (new Hook($this->project))->call((string) $this->settings->get('HOOK_BEFORE_USER_CREATED_URI'), [
-            'metadata' => ['name' => 'before-user-created', 'uuid' => Uuid::v4(), 'time' => Time::zulu(Time::now())],
-            'user' => $this->show($row, []),
-        ], (string) $this->settings->get('HOOK_BEFORE_USER_CREATED_SECRETS'));
-        if (isset($answer['error'])) {
-            throw new Fail((int) ($answer['error']['http_code'] ?? 400), 'hook_error', (string) ($answer['error']['message'] ?? 'Signup is not allowed'));
+        (new Hook($this->project, $this->settings))->ask('BEFORE_USER_CREATED', ['metadata' => Hook::metadata('before-user-created', $this->ip), 'user' => $this->show($row, [], [])]);
+    }
+
+    /** The app's own function hears of a new user once the answer is out, and cannot undo it any more */
+    private function afterCreated(array $user): void
+    {
+        if (! $this->settings->on('HOOK_AFTER_USER_CREATED_ENABLED')) {
+            return;
         }
+        $event = ['metadata' => Hook::metadata('after-user-created', $this->ip), 'user' => $this->show($user)];
+        (new Links($this->project, $this->settings))->later(fn () => (new Hook($this->project, $this->settings))->ask('AFTER_USER_CREATED', $event, true));
     }
 
     /** @param array{provider:string,id:string,data:array} $identity */
@@ -170,6 +182,20 @@ final class Users
     public static function emailIdentity(string $userId, string $email, bool $verified = false): array
     {
         return ['provider' => 'email', 'id' => $userId, 'data' => ['sub' => $userId, 'email' => $email, 'email_verified' => $verified, 'phone_verified' => false]];
+    }
+
+    public static function phoneIdentity(string $userId, string $phone, bool $verified = false): array
+    {
+        return ['provider' => 'phone', 'id' => $userId, 'data' => ['sub' => $userId, 'phone' => $phone, 'email_verified' => false, 'phone_verified' => $verified]];
+    }
+
+    /** Writes down that somebody signs in with this address or number now */
+    public function keepIdentity(string $userId, array $identity): void
+    {
+        $email = isset($identity['data']['email']) ? mb_strtolower((string) $identity['data']['email']) : null;
+        if ($this->own->update('auth.identities', ['user_id' => $userId, 'provider' => $identity['provider']], ['email' => $email, 'identity_data' => Json::encode((object) $identity['data']), 'updated_at' => Time::now()]) === 0) {
+            $this->addIdentity($userId, $identity);
+        }
     }
 
     public function update(string $id, array $set): array

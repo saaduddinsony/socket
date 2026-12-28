@@ -60,9 +60,10 @@ environment to its address or range, since a header alone could be sent by anybo
 
 ### Your own network
 
-Webhooks, requests from SQL, sign-in hooks, sign-in providers and functions in TypeScript reach the
-internet only, and the project itself. A shared host's inner network belongs to its other customers too. On a server of
-your own, name the places inside that Socket may reach, such as a Keycloak next to it:
+Webhooks, requests from SQL, sign-in hooks, sign-in providers, alerts, functions in TypeScript, the
+addresses that documents are taken from, and everything an agent calls reach the internet only, and the project
+itself. A shared host's inner network belongs to its other customers too. On a server of your own,
+name the places inside that Socket may reach, such as a Keycloak next to it:
 
 ```
 php /path/to/socket/system/artisan.php socket:allow keycloak:8080
@@ -71,6 +72,9 @@ php /path/to/socket/system/artisan.php socket:allow keycloak:8080
 `--remove` takes a place off the list, and the command alone shows it. `SOCKET_ALLOW_LOCAL_REQUESTS`
 in the environment holds such places too. A mail server may be anywhere, since most hosts have
 theirs inside.
+
+Alerts go to `https://` addresses only. Where they must go to an address without https,
+`socket:allow http` lets them.
 
 ## How it works
 
@@ -104,16 +108,16 @@ The project answers during a restore, and anything written while it runs is repl
 The data from just before the restore is kept, and brings the project back to where it was.
 
 A project restored as a new one, and a branch, take over the settings of the data API, of storage and of
-sign-in. Set up again there what needs a secret or speaks for the first project: the mail server, sign-in
-with other services, auth hooks and captcha.
+sign-in. Set up again there what needs a secret or speaks for the first project: the mail server,
+sign-in with other services and with companies, texts, auth hooks and captcha.
 
 **Functions** in TypeScript run where Deno is there. Elsewhere they are kept and exported unchanged, and
 functions in PHP can be switched on. A function in PHP can read everything this installation holds:
 every project's data, keys and passwords, and the other files of your hosting account. No rule holds it
-back from the server's own network either. So only an owner switches them on, and only an owner who is
-signed in to the dashboard writes them. No other role, no access token and no key of a project can. One
-that came with an import or a restore waits until an owner lets it run, and in a branch or a restored
-copy they are switched off. The switch in the dashboard comes with the next version.
+back from the server's own network either. So only an owner switches them on, on the Functions page, and
+only an owner who is signed in there writes them. No other role, no access token and no key of a project
+can. One that came with an import or a restore waits until an owner has read it there and lets it run,
+and in a branch or a restored copy they are switched off.
 
 A function in TypeScript reaches the internet and its own project, and nothing else inside. That needs
 Deno 2.9 or later. A place without a port that you allow, as in `socket:allow mailer`, is open to
@@ -157,6 +161,87 @@ jq -n --rawfile query supabase/migrations/20260101_books.sql '{name: "books", $q
 address only reads unless it says `?read_only=false`, and a token that only reads cannot be talked into
 more. Signing such a tool in without a token, by a page that asks for consent, is not there yet.
 
+## Signing people in
+
+Email and password, links and codes by mail, other services such as Google, passkeys and a second step
+work as in the full edition. So do these:
+
+- **By phone:** a code as a text, or through WhatsApp with Twilio. Choose who sends it under
+  **Authentication > Sign In / Providers > Phone**: Twilio, Twilio Verify, MessageBird, Textlocal or Vonage. Each
+  text costs you money, so look at **Rate Limits**: one number gets one a minute, and all together 30
+  an hour, unless you change that. Numbers for trying things out get no text and a code that you choose.
+- **A second step by phone**, beside the one with an app.
+- **Through a company (SAML 2.0):** Okta, Microsoft Entra, Google Workspace and others. Switch it on under
+  **Authentication > Company SSO**, give the two addresses there to the company, and enter the company's
+  metadata and email domains. Your app calls `supabase.auth.signInWithSSO({ domain })`. Such a person has an
+  account of their own, also when somebody signed up with the same address before. Socket accepts answers
+  that are signed with RSA and SHA-256 or stronger. When one is refused, the log says why. PHP needs the
+  extension `dom` for it, which nearly every host has.
+- **Hooks:** a function in the database or an address of yours can send the mails and texts, add to the
+  access token, hear of new users, and decide about each try with a password or a second step. A hook
+  that does not answer within 5 seconds lets nobody in.
+- **Mails about changes:** a new password, address or phone, or another way to sign in, if you switch
+  them on under **Email Templates**.
+
+Somebody who asks for a code and never confirmed their address or phone before gets the account without
+the password that it had. Whoever set that may have signed up with an address that is not theirs.
+
+## Issues and alerts
+
+Every minute Socket looks at its own work: whether the cron entry runs, whether there is room to write
+files, the connections to the database, the backups, the certificate, and the errors in the logs. What is
+wrong stands under **Observability > Issues** until it is over. Give a webhook, such as one of Slack or
+Discord, or email addresses there, and you hear of each problem once when it begins and once when it is
+over. Where the cron entry stopped, a visit to your app does the looking.
+
+## AI agents
+
+An agent has a model, instructions and tools. Make one under **AI > Agents**, and talk to it under
+**Runs**, where each step, its cost in tokens and what a tool answered can be seen. The models are those
+of OpenAI, Anthropic, Google and OpenRouter, with your own keys, which are kept under **Settings > LLM
+Provider Keys**, sealed. Nothing runs on the host but the conversation itself, so a small plan is enough.
+
+- **Tools:** read and write chosen tables, read and write files, ask an address on the web, search the web
+  and read a page. Addresses of the host itself and of its network are refused. You can add tools of your
+  own, by address, and MCP servers. An agent sees no table until you choose it. A run says which of its
+  tools could not be used, and why, such as an MCP server that is away.
+- **Hooks:** rules, or an address of yours, look at a question, at each use of a tool and at the answer,
+  and let it pass, change it, stop it, or wait for somebody's yes.
+- **From an app:** `POST /api/agents/<agent>/run/stream` with the service key, from a server and never from
+  a browser. Another project's address begins with `/projects/<ID>/api`. The addresses and the events are
+  those of the full edition.
+
+A run goes on when the reader leaves, and is kept. Between the words Socket sends a sign of life, so that a
+web server does not end a quiet connection. A host that collects a whole answer before it passes it on
+shows the answer in one piece: the plain address, `/run`, suits it as well, but it has no tools. A host
+that ends a program after a fixed time ends a long run with it. The run is then marked as failed, and what
+it had said and done stays.
+
+A backup holds the agents, the conversations and the sealed keys. A branch begins without them.
+
+## Sources and knowledge bases
+
+Upload documents under **AI > Sources**, or name pages of a website, a page whose links to follow, a
+sitemap or a file in Storage. Put them into a knowledge base, and give that to an agent, or search it
+from your own server. The addresses are those of the full edition.
+
+- **Files:** PDF, Word, Excel, PowerPoint, text, Markdown and pictures, up to 50 MB each.
+  Socket reads their text itself, in PHP, and sends it nowhere. Scanned pages and pictures have no text:
+  the Vision Analysis Model looks at those, with your provider key. You can switch that off for each file.
+- **Search:** by meaning, by words, or both. A model of OpenAI, Google or OpenRouter turns each piece of a
+  text into numbers, and Socket keeps and compares them in your own database, with no extension. Among
+  20,000 pieces, some 5,000 pages, a search took 0.02 seconds on Postgres and half a second on MariaDB
+  and MySQL when we measured it. It grows with the number of pieces, so for hundreds of thousands take
+  Postgres.
+- **Citations:** a run with `citations_enabled` says which document and which page each statement rests on.
+- **Pages that a script draws** in the browser have no text of their own. With a key of Firecrawl under
+  **Settings > Tools** such pages are read too.
+
+A document is worked on in small steps between visits, and by the cron entry, so no request has to last
+long, and a step that the host ended is taken up again where it was. A busy provider is asked again later.
+Searching by the structure of a document or by a graph, filling a form of yours from documents, rerankers
+and questions that a model rewrites are parts of the full edition.
+
 ## Branches
 
 A branch is a copy of a project to try a change in: its own tables, sign-ins, keys and files, at an
@@ -192,9 +277,9 @@ On Postgres a branch needs a database of its own, which Socket makes if the data
 
 ### Not there yet
 
-Company sign-in (SAML), sign-in by phone or wallet, an S3 address, vector search on MySQL
-and MariaDB, agents and the other AI features, and alerts. The dashboard of this edition does not show
-them, and what belongs to sign-in cannot be switched on.
+Sign-in with a wallet, being a sign-in provider for other apps, an S3 address, vector search on MySQL
+and MariaDB for your own tables, workflows, orchestrations and the Project Copilot. The dashboard of
+this edition does not show them, and what belongs to sign-in cannot be switched on.
 
 Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
 your own, with the full edition.

@@ -402,6 +402,8 @@ export type StreamRunEvent =
   // In an orchestration, `agent_id` marks what one of its agents said, not the answer
   | { event: 'content_delta'; delta: string; agent_id?: string }
   | { event: 'reasoning_delta'; step: number; source: string; delta: string }
+  /** An agent's tool that this run could not load. Only the edition for shared hosting sends it. */
+  | { event: 'tool_unavailable'; tool_name: string; reason: string }
   | { event: 'step_reset'; step: number; reason: string }
   | {
       event: 'reasoning_dropped_at_provider_switch'
@@ -418,6 +420,8 @@ export type StreamRunEvent =
   | {
       event: 'approval_requested'
       run_id: string
+      /** Which question of the run this is, where the server names it: an answer that names it is taken for no other */
+      approval_id?: string
       agent_name?: string
       tool_name: string
       tool_input: Record<string, unknown>

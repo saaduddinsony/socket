@@ -21,6 +21,9 @@ final class Project
     /** Whether this request asked for a webhook, so that it is sent right after the answer */
     public bool $queued = false;
 
+    /** Whether documents may wait to be read, so that it begins right after the answer */
+    public bool $studying = false;
+
     /**
      * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,url:string,site_url?:string,data_dir:string}  $config
      * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage

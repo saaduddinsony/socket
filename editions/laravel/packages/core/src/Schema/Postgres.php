@@ -22,7 +22,7 @@ final class Postgres
     public const OWN = 'socket:';
 
     /** Schemas whose tables and functions no script may change */
-    private const KEPT = ['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'socket', 'supabase_functions'];
+    private const KEPT = ['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'ai', 'socket', 'supabase_functions'];
 
     /** @var array<int,array> what stands in the database for each table: is it closed, and by which policies */
     private array $state = [];

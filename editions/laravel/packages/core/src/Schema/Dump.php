@@ -147,7 +147,7 @@ final class Dump
                 "create type extensions.{$type} (input = extensions.{$type}_in, output = extensions.{$type}_out, typmod_in = varchartypmodin, typmod_out = varchartypmodout, internallength = variable)");
         }
         $first[] = 'set search_path = public, extensions';
-        $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'supabase_migrations', 'public', ...$this->catalog->schemas]));
+        $schemas = array_values(array_unique(['auth', 'storage', 'realtime', 'cron', 'net', 'vault', 'ai', 'supabase_migrations', 'public', ...$this->catalog->schemas]));
         $statements = array_map(fn ($part) => trim($part), \Socket\Core\Sql\Lexer::statements($this->sql(array_values(array_diff($schemas, ['socket'])), true)));
         $last = array_map(function (string $key) {
             return 'alter publication supabase_realtime add table '.self::name(...explode('.', $key, 2));

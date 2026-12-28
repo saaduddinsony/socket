@@ -144,6 +144,26 @@ final class MySqlEngine implements Engine
         }
     }
 
+    public function look(string $sql, array $only, int $most = 1000): array
+    {
+        $db = $this->project->db;
+        // It is read whole, before the number of rows is held down
+        $this->project->catalog();
+        [$was, $db->veiled, $db->only] = [$db->veiled, true, $only];
+        $limit = $db->maria ? 'max_statement_time' : 'max_execution_time';
+        $before = $db->value("select @@session.{$limit}");
+        $db->raw("set session {$limit} = ".($db->maria ? 30 : 30_000).", sql_select_limit = {$most}");
+        try {
+            $done = $this->transaction(fn () => $this->script($sql), true);
+        } finally {
+            [$db->veiled, $db->only] = [$was, null];
+            $db->raw("set session {$limit} = ".(float) $before.', sql_select_limit = default');
+        }
+        $result = $done['results'][0] ?? ['rows' => [], 'cols' => []];
+
+        return ['rows' => $result['rows'] ?? [], 'cols' => $result['cols'] ?? []];
+    }
+
     public function script(string $sql, bool $dry = false): array
     {
         return (new Applier($this->project))->script($sql, $dry);

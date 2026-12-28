@@ -7,6 +7,7 @@
 
 create schema if not exists extensions;
 create schema if not exists auth;
+create schema if not exists ai;
 create schema if not exists storage;
 create schema if not exists realtime;
 create schema if not exists cron;

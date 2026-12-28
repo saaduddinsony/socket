@@ -13,6 +13,7 @@ import type { DuplicateHit } from "@/components/interfaces/Sources/DuplicateSour
 import { StorageFilePicker } from "@/components/interfaces/AI/Sources/StorageFilePicker";
 import { DuplicateSourceDialog } from "@/components/interfaces/Sources/DuplicateSourceDialog";
 import { useProjectSupabaseClient, Source } from "@/hooks/ai/useProjectSupabaseClient";
+import { IS_PHP_EDITION } from "@/lib/edition";
 import { useKBDefaults } from "@/hooks/useKBDefaults";
 import {
   Button_Shadcn_ as Button,
@@ -653,7 +654,7 @@ const SourcesListPage: NextPageWithLayout = () => {
                   id="upload-source-file"
                   type="file"
                   multiple
-                  accept=".pdf,.md,.txt,.docx,.png,.jpg,.jpeg,.webp,.gif,.tiff"
+                  accept={IS_PHP_EDITION ? ".pdf,.md,.txt,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.gif" : ".pdf,.md,.txt,.docx,.png,.jpg,.jpeg,.webp,.gif,.tiff"}
                   onChange={(e) => setUploadFiles(e.target.files ? Array.from(e.target.files) : [])}
                   className={cn(
                     "w-full px-4 py-2.5 text-sm rounded-lg",

@@ -36,6 +36,7 @@ final class ProjectController
         app()->terminating(function () use ($project, $path, $reply, $ms) {
             Traffic::count($project, $path, $reply->status, $ms, (int) ($_SERVER['CONTENT_LENGTH'] ?? 0), is_string($reply->body) ? strlen($reply->body) : (int) ($reply->headers['content-length'] ?? 0));
             Runner::after($project);
+            \App\Socket\Health::after();
         });
 
         return Answer::of($reply);

@@ -3,6 +3,8 @@
 namespace Socket\Core\Dashboard;
 
 use Socket\Core\Auth\Settings;
+use Socket\Core\Auth\Sso;
+use Socket\Core\Auth\Texts;
 use Socket\Core\Fail;
 use Socket\Core\Project;
 use Socket\Core\Support\Outside;
@@ -11,29 +13,22 @@ use Socket\Core\Support\Outside;
 final class AuthSettings
 {
     /** What can be set in the other edition, and does nothing here yet. It cannot be switched on, so that nobody relies on it. */
-    private const NOT_YET = '/^(EXTERNAL_PHONE|EXTERNAL_WEB3_.+|SAML|OAUTH_SERVER|MFA_PHONE_.+|HOOK_(MFA_VERIFICATION_ATTEMPT|PASSWORD_VERIFICATION_ATTEMPT|SEND_SMS|SEND_EMAIL|AFTER_USER_CREATED)|MAILER_NOTIFICATIONS_.+)_ENABLED$/';
+    private const NOT_YET = '/^(EXTERNAL_WEB3_.+|OAUTH_SERVER)_ENABLED$/';
 
     public function __construct(private Project $project) {}
-
-    /** @return array<string,array{type:string,default:mixed,min?:int,max?:int,oneOf?:list<string>}> */
-    private static function fields(): array
-    {
-        static $fields;
-
-        return $fields ??= json_decode(\Socket\Core\Support\Resource::text('auth-fields.json'), true);
-    }
 
     public function all(): array
     {
         $settings = new Settings($this->project);
         $all = [];
-        foreach (self::fields() as $name => $field) {
-            $value = $settings->get($name) ?? $field['default'];
+        foreach (Settings::fields() as $name => $field) {
+            $value = $settings->get($name);
             // A secret is shown as set, never as what it is
             $all[$name] = Settings::isSecret($name) && $value !== '' && $value !== null ? '' : match ($field['type']) {
                 'boolean' => filter_var($value, FILTER_VALIDATE_BOOL), 'integer', 'seconds' => (int) $value, 'hours' => (float) $value, default => (string) $value
             };
         }
+        unset($all['SAML_PRIVATE_KEY']);
         $all['SITE_URL'] = $all['SITE_URL'] ?: $this->project->url();
 
         return $all + ['MFA_ALLOW_LOW_AAL' => true, 'PASSWORD_REQUIRE_CURRENT_PASSWORD' => false, 'SECURITY_SB_FORWARDED_FOR_ENABLED' => false];
@@ -42,12 +37,16 @@ final class AuthSettings
     /** @return array<string,mixed> what is to be saved */
     public function check(array $wanted): array
     {
-        $fields = self::fields();
+        $fields = Settings::fields();
         $now = $this->all();
         $save = [];
         $unknown = [];
         foreach ($wanted as $name => $value) {
             $field = $fields[$name] ?? null;
+            if ($name === 'SAML_PRIVATE_KEY') {
+                // Socket makes it, and nobody is shown it
+                continue;
+            }
             if ($field === null) {
                 if (! in_array($value, [null, '', false, $now[$name] ?? null], true)) {
                     $unknown[] = $name;
@@ -71,12 +70,9 @@ final class AuthSettings
             throw new Fail(400, 'invalid_setting', 'Captcha protection needs the secret key of hCaptcha or Turnstile. Nothing was saved.');
         }
         $this->passkeys($save);
-        foreach (['CUSTOM_ACCESS_TOKEN', 'BEFORE_USER_CREATED'] as $hook) {
-            $uri = $save["HOOK_{$hook}_URI"] ?? '';
-            if ($uri !== '' && ! preg_match('#^(https?|pg-functions)://#', $uri)) {
-                throw new Fail(400, 'invalid_setting', 'A hook is an address that starts with https:// or pg-functions://');
-            }
-        }
+        $this->hooks($save);
+        $this->texts($save);
+        $save += $this->companies($save);
 
         foreach ($save as $name => $value) {
             // What was there before stays as it is, and is asked about when it is called
@@ -86,6 +82,69 @@ final class AuthSettings
         }
 
         return $save;
+    }
+
+    /** What a setting will be once these are saved. An empty secret means the one that is there. */
+    private function after(array $save): \Closure
+    {
+        $settings = new Settings($this->project);
+
+        return fn (string $name) => $save[$name] ?? $settings->get($name);
+    }
+
+    /** @return array<string,string> the key that company sign-in needs, the first time it is switched on */
+    private function companies(array $save): array
+    {
+        $at = (string) ($save['SAML_EXTERNAL_URL'] ?? '');
+        if ($at !== '' && ! preg_match('#^https?://[^\s?\#]+$#Di', $at)) {
+            throw new Fail(400, 'invalid_setting', 'The address of company sign-in must be a full one, such as https://example.com/auth/v1. Nothing was saved.');
+        }
+        if (($save['SAML_ENABLED'] ?? false) !== true || (string) (new Settings($this->project))->get('SAML_PRIVATE_KEY') !== '') {
+            return [];
+        }
+        if (! class_exists(\DOMDocument::class)) {
+            throw new Fail(400, 'invalid_setting', 'Company sign-in needs the PHP extension dom (php-xml). Your host can switch it on. Nothing was saved.');
+        }
+
+        return Sso::keys();
+    }
+
+    private function hooks(array $save): void
+    {
+        $get = $this->after($save);
+        foreach (['CUSTOM_ACCESS_TOKEN', 'BEFORE_USER_CREATED', 'AFTER_USER_CREATED', 'MFA_VERIFICATION_ATTEMPT', 'PASSWORD_VERIFICATION_ATTEMPT', 'SEND_SMS', 'SEND_EMAIL'] as $hook) {
+            $wrong = fn (string $why) => new Fail(400, 'invalid_setting', 'The hook "'.strtolower(str_replace('_', ' ', $hook))."\" {$why}. Nothing was saved.");
+            $uri = (string) ($save["HOOK_{$hook}_URI"] ?? '');
+            if ($uri !== '' && ! preg_match('#^(https?://|pg-functions://[^/]*/[^/?]+/[^/?]+$)#', $uri)) {
+                throw $wrong('needs an address that starts with https://, or a function of the database as pg-functions://postgres/schema/function');
+            }
+            foreach (explode('|', (string) ($save["HOOK_{$hook}_SECRETS"] ?? '')) as $secret) {
+                if ($secret !== '' && ! preg_match('#^v1,whsec_[A-Za-z0-9+/=]{32,88}$#D', $secret)) {
+                    throw $wrong('has a secret in the wrong format. It starts with v1,whsec_');
+                }
+            }
+            if (($save["HOOK_{$hook}_ENABLED"] ?? false) === true) {
+                $uri = (string) $get("HOOK_{$hook}_URI");
+                if ($uri === '') {
+                    throw $wrong('needs a function to call');
+                }
+                if (preg_match('#^https?://#', $uri) && (string) $get("HOOK_{$hook}_SECRETS") === '') {
+                    throw $wrong('needs a secret, so that whoever is called can check who calls');
+                }
+            }
+        }
+    }
+
+    /** Codes by phone need a service that sends them. Without one everybody would wait for a text that never comes. */
+    private function texts(array $save): void
+    {
+        $get = $this->after($save);
+        $on = array_filter(['EXTERNAL_PHONE_ENABLED' => 'Sign-in by phone', 'MFA_PHONE_ENROLL_ENABLED' => 'The second step by phone', 'MFA_PHONE_VERIFY_ENABLED' => 'The second step by phone'],
+            fn ($name) => filter_var($get($name), FILTER_VALIDATE_BOOL), ARRAY_FILTER_USE_KEY);
+        $touched = array_filter($save, fn ($name) => isset($on[$name]) || str_starts_with($name, 'SMS_') || str_starts_with($name, 'HOOK_SEND_SMS_'), ARRAY_FILTER_USE_KEY);
+        if ($on !== [] && $touched !== [] && ($why = Texts::missing($get)) !== null) {
+            throw new Fail(400, 'invalid_setting', reset($on).' cannot work like this. '.$why.'. Nothing was saved.');
+        }
     }
 
     /** A wrong name or origin would only show once somebody cannot sign in */
@@ -126,6 +185,21 @@ final class AuthSettings
                 $value = is_string($value) && preg_match('/^\d+$/', $value) ? (int) $value : ($value ?? $field['default']);
                 if (! is_int($value) || $value < ($field['min'] ?? 0) || $value > ($field['max'] ?? 2 ** 31 - 1)) {
                     throw $wrong('must be a whole number between '.($field['min'] ?? 0).' and '.($field['max'] ?? 2 ** 31 - 1));
+                }
+
+                return $value;
+            case 'test-otps':
+                return is_string($value ??= '') && preg_match('/^(\+?\d+=\d+(,\+?\d+=\d+)*)?$/D', $value) ? $value : throw $wrong('must be a list like 18005550123=789012,18005550124=123456');
+            case 'date':
+                if ($value === null || $value === '') {
+                    return '';
+                }
+
+                return is_string($value) && ($time = strtotime($value)) !== false ? gmdate('Y-m-d\TH:i:s\Z', $time) : throw $wrong('must be a date');
+            case 'sms-template':
+                $value = (string) ($value ?? $field['default']);
+                if (str_contains($value, "\0") || preg_match('/\{\{|\}\}/', preg_replace('/\{\{\s*\.Code\s*\}\}/', '', $value)) || ! preg_match('/\{\{\s*\.Code\s*\}\}/', $value)) {
+                    throw $wrong('must be a text with {{ .Code }} in it, and no other name in braces');
                 }
 
                 return $value;

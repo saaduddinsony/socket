@@ -92,6 +92,9 @@ final class Builtins
 
     private function mayCall(array $function): void
     {
+        if ($this->c->db->only !== null) {
+            throw new SqlError("permission denied for function {$function['name']}", '42501');
+        }
         $caller = $this->c->caller;
         if ($this->c->enforce && ! $caller->isService() && array_intersect([$caller->role, 'public'], $function['grants'] ?? []) === []) {
             throw new SqlError("permission denied for function {$function['name']}", '42501');

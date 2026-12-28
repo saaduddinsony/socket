@@ -20,6 +20,7 @@ import { FunctionLogs } from '@/components/interfaces/ServerFunctions/FunctionLo
 import { FunctionSchedules } from '@/components/interfaces/ServerFunctions/FunctionSchedules'
 import { FunctionSettings } from '@/components/interfaces/ServerFunctions/FunctionSettings'
 import { FunctionTest } from '@/components/interfaces/ServerFunctions/FunctionTest'
+import { PhpFunctionNotice } from '@/components/interfaces/ServerFunctions/PhpFunctions'
 import { ServiceNotice } from '@/components/interfaces/ServerFunctions/ServiceNotice'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import FunctionsLayout from '@/components/layouts/FunctionsLayout/FunctionsLayout'
@@ -65,6 +66,7 @@ const FunctionPage: NextPageWithLayout = () => {
       </div>
 
       <ServiceNotice projectRef={ref} />
+      {fn && <PhpFunctionNotice projectRef={ref} fn={fn} dirty={dirty} />}
 
       {isPending ? (
         <GenericSkeletonLoader />

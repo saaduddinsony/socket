@@ -49,6 +49,24 @@ final class Runner
         } elseif ($project->queued) {
             (new self($project))->send();
         }
+        if ($project->studying) {
+            // Somebody waits for documents. Where the answer cannot go out first, this must not keep them long.
+            $early = function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request');
+            $clock = @filemtime($project->path('jobs.cron'));
+            self::study($project, $early ? 45 : ($clock === false || $clock < time() - 180 ? 6 : 0));
+        }
+    }
+
+    /** Reads documents, and puts them into knowledge bases, for about so many seconds */
+    private static function study(Project $project, int $seconds): void
+    {
+        if ($seconds > 0) {
+            try {
+                (new \Socket\Core\Ai\Knowledge\Work($project))->tick($seconds);
+            } catch (\Throwable $error) {
+                $project->host?->log('ai', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
+        }
     }
 
     /** @return bool false when the jobs run already */
@@ -71,6 +89,7 @@ final class Runner
             $this->project->db->unlock($this->project->config['prefix'].'jobs');
         }
         if ($this->patient) {
+            self::study($this->project, 50);
             try {
                 (new Backups($this->project))->tick();
             } catch (\Throwable $error) {

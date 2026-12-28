@@ -12,6 +12,12 @@ final class Seal
         return hash_hmac('sha256', "socket seal {$purpose}", $project->config['seal_key'] ?? $project->config['jwt_secret'], true);
     }
 
+    /** What a short code is kept as: whoever only reads the database cannot try all codes until one fits. */
+    public static function code(Project $project, string $for, string $code): string
+    {
+        return hash_hmac('sha256', "{$for}|{$code}", self::key($project, 'one-time codes'));
+    }
+
     public static function close(Project $project, string $purpose, string $value): string
     {
         $iv = random_bytes(12);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getAccessToken, useParams } from "common";
 import { kbDefaultsApi, KBDefaults } from "@/lib/ai-api";
+import { IS_PHP_EDITION } from "@/lib/edition";
 
 /**
  * Fallback defaults used while the API hasn't responded yet.
@@ -178,7 +179,11 @@ export function useKBDefaults() {
     (async () => {
       try {
         const accessToken = await getAccessToken() || "";
-        const data = await kbDefaultsApi.get(accessToken, ref as string);
+        const answer = await kbDefaultsApi.get(accessToken, ref as string);
+        // That edition names only what it has, and the forms look at the defaults of every strategy
+        const data = IS_PHP_EDITION
+          ? { ...FALLBACK_DEFAULTS, ...answer, strategies: { ...FALLBACK_DEFAULTS.strategies, ...answer.strategies } }
+          : answer;
         if (cancelled) return;
         fetchedRef.current = cacheKey;
         cache[cacheKey] = data;

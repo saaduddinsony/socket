@@ -1,0 +1,814 @@
+{
+ "settings": [
+  {
+   "key": "AGENT_DEFAULT_MODEL",
+   "category": "agents",
+   "label": "Default Agent Model",
+   "type": "str",
+   "default": "gpt-5.4-mini",
+   "advanced": false,
+   "description": "Default LLM model for agent execution.",
+   "subcategory": "llm_model",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6-luna",
+    "gpt-5.6",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-pro",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.2",
+    "gpt-5.2-pro",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "o3",
+    "o3-mini",
+    "o3-pro",
+    "o4-mini",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-20250514",
+    "claude-haiku-4-5-20251001",
+    "gemini/gemini-3.1-pro-preview",
+    "gemini/gemini-3.8-flash",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3-flash-preview",
+    "gemini/gemini-2.5-pro",
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/qwen/qwen3-235b-a22b-2507",
+    "openrouter/mistralai/mistral-large-2512"
+   ]
+  },
+  {
+   "key": "DEFAULT_MAX_CONTEXT_TOKENS",
+   "category": "agents",
+   "label": "Agent Max Context Tokens",
+   "type": "int",
+   "default": 64000,
+   "advanced": false,
+   "description": "Budget for the context an agent preloads before its first LLM call. Distinct from Max Context Tokens under Knowledge Bases, which bounds one knowledge_search tool result: the two are separate budgets that add up within a run, not one inside the other. It is resent on every step, and pruning never reclaims it — pruning only rewrites tool results. On the text path it goes in the system prompt and survives compaction too; when the context carries images it goes in a user message instead, which compaction does replace.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1000,
+   "max": 256000,
+   "choices": []
+  },
+  {
+   "key": "CUSTOM_TOOL_TIMEOUT",
+   "category": "tools",
+   "label": "Custom Tool HTTP Timeout (s)",
+   "type": "int",
+   "default": 30,
+   "advanced": false,
+   "description": "Default HTTP timeout for custom tool endpoint calls.",
+   "subcategory": "",
+   "secret": false,
+   "min": 5,
+   "max": 300,
+   "choices": []
+  },
+  {
+   "key": "MCP_TOOL_TIMEOUT",
+   "category": "tools",
+   "label": "MCP Tool Timeout (s)",
+   "type": "int",
+   "default": 30,
+   "advanced": false,
+   "description": "Default timeout for MCP tool calls.",
+   "subcategory": "",
+   "secret": false,
+   "min": 5,
+   "max": 300,
+   "choices": []
+  },
+  {
+   "key": "MAX_TOOL_OUTPUT_LENGTH",
+   "category": "tools",
+   "label": "Max Tool Output Length",
+   "type": "int",
+   "default": 10000,
+   "advanced": true,
+   "description": "Max characters for custom tool HTTP response bodies.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1000,
+   "max": 200000,
+   "choices": []
+  },
+  {
+   "key": "DEFAULT_MAX_RESULT_CHARS",
+   "category": "tools",
+   "label": "Default Max Result Chars",
+   "type": "int",
+   "default": 50000,
+   "advanced": true,
+   "description": "Default max_result_chars for ToolDefinition base class.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1000,
+   "max": 500000,
+   "choices": []
+  },
+  {
+   "key": "FIRECRAWL_API_BASE",
+   "category": "tools",
+   "label": "Firecrawl API Base URL",
+   "type": "str",
+   "default": "https://api.firecrawl.dev/v1",
+   "advanced": true,
+   "description": "Base URL for Firecrawl API. Change for self-hosted instances.",
+   "subcategory": "",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": []
+  },
+  {
+   "key": "VISION_MODEL",
+   "category": "tools",
+   "label": "Vision Analysis Model",
+   "type": "str",
+   "default": "gpt-5-mini",
+   "advanced": false,
+   "description": "Reads scanned pages and pictures when documents are made into text. It has to be a model that sees.",
+   "subcategory": "llm_model",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6-luna",
+    "gpt-5.6",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-pro",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.2",
+    "gpt-5.2-pro",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "o3",
+    "o3-mini",
+    "o3-pro",
+    "o4-mini",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-20250514",
+    "claude-haiku-4-5-20251001",
+    "gemini/gemini-3.1-pro-preview",
+    "gemini/gemini-3.8-flash",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3-flash-preview",
+    "gemini/gemini-2.5-pro",
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/qwen/qwen3-235b-a22b-2507",
+    "openrouter/mistralai/mistral-large-2512"
+   ]
+  },
+  {
+   "key": "WEB_SCRAPE_MAX_CHARS",
+   "category": "tools",
+   "label": "Web Scrape Max Output Chars",
+   "type": "int",
+   "default": 200000,
+   "advanced": false,
+   "description": "Maximum characters returned by the web_scrape tool.",
+   "subcategory": "",
+   "secret": false,
+   "min": 10000,
+   "max": 500000,
+   "choices": []
+  },
+  {
+   "key": "CHUNK_EMBED_DEFAULT_CHUNK_SIZE",
+   "category": "knowledge-indexing",
+   "label": "Chunk Size (tokens)",
+   "type": "int",
+   "default": 2000,
+   "advanced": false,
+   "description": "Default chunk size for the chunk-embed strategy.",
+   "subcategory": "",
+   "secret": false,
+   "min": 50,
+   "max": 7000,
+   "choices": []
+  },
+  {
+   "key": "CHUNK_EMBED_DEFAULT_OVERLAP",
+   "category": "knowledge-indexing",
+   "label": "Chunk Overlap (tokens)",
+   "type": "int",
+   "default": 50,
+   "advanced": false,
+   "description": "Default overlap between chunks.",
+   "subcategory": "",
+   "secret": false,
+   "min": 0,
+   "max": 3500,
+   "choices": []
+  },
+  {
+   "key": "CHUNK_EMBED_EMBEDDING_MODEL",
+   "category": "knowledge-indexing",
+   "label": "Chunk Embed Model",
+   "type": "str",
+   "default": "text-embedding-3-small",
+   "advanced": false,
+   "description": "Embedding model for the chunk-embed strategy.",
+   "subcategory": "",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "text-embedding-3-small",
+    "text-embedding-3-large",
+    "text-embedding-ada-002",
+    "gemini/gemini-embedding-001",
+    "gemini/gemini-embedding-2",
+    "openrouter/openai/text-embedding-3-small",
+    "openrouter/openai/text-embedding-3-large"
+   ]
+  },
+  {
+   "key": "FULLDOC_SUMMARY_MODEL",
+   "category": "knowledge-indexing",
+   "label": "Full Doc Summary Model",
+   "type": "str",
+   "default": "gpt-5-mini",
+   "advanced": false,
+   "description": "LLM model for full-document summary generation.",
+   "subcategory": "",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6-luna",
+    "gpt-5.6",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-pro",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.2",
+    "gpt-5.2-pro",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "o3",
+    "o3-mini",
+    "o3-pro",
+    "o4-mini",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-20250514",
+    "claude-haiku-4-5-20251001",
+    "gemini/gemini-3.1-pro-preview",
+    "gemini/gemini-3.8-flash",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3-flash-preview",
+    "gemini/gemini-2.5-pro",
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/qwen/qwen3-235b-a22b-2507",
+    "openrouter/mistralai/mistral-large-2512"
+   ]
+  },
+  {
+   "key": "FULLDOC_EMBEDDING_MODEL",
+   "category": "knowledge-indexing",
+   "label": "Full Doc Embedding Model",
+   "type": "str",
+   "default": "text-embedding-3-small",
+   "advanced": false,
+   "description": "Embedding model for full-document summaries.",
+   "subcategory": "",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "text-embedding-3-small",
+    "text-embedding-3-large",
+    "text-embedding-ada-002",
+    "gemini/gemini-embedding-001",
+    "gemini/gemini-embedding-2",
+    "openrouter/openai/text-embedding-3-small",
+    "openrouter/openai/text-embedding-3-large"
+   ]
+  },
+  {
+   "key": "EXTRACTION_DEFAULT_METHOD",
+   "category": "knowledge-indexing",
+   "label": "Extraction Method",
+   "type": "str",
+   "default": "auto",
+   "advanced": false,
+   "description": "How documents become text. auto: Socket reads what is text, and the Vision Analysis Model reads scans and pictures. text: never a model. model: the model reads every page.",
+   "subcategory": "",
+   "secret": false,
+   "min": null,
+   "max": null,
+   "choices": [
+    "auto",
+    "text",
+    "model"
+   ]
+  },
+  {
+   "key": "EMBEDDING_MAX_TOKENS_PER_BATCH",
+   "category": "knowledge-indexing",
+   "label": "Embedding Max Tokens/Batch",
+   "type": "int",
+   "default": 200000,
+   "advanced": true,
+   "description": "Max tokens per single embedding API request.",
+   "subcategory": "",
+   "secret": false,
+   "min": 10000,
+   "max": 500000,
+   "choices": []
+  },
+  {
+   "key": "FULLDOC_SUMMARY_INPUT_CHARS",
+   "category": "knowledge-indexing",
+   "label": "Full Doc Summary Input Chars",
+   "type": "int",
+   "default": 128000,
+   "advanced": true,
+   "description": "Max input characters for full-document summary prompt.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1000,
+   "max": 1000000,
+   "choices": []
+  },
+  {
+   "key": "FULLDOC_SUMMARY_MAX_TOKENS",
+   "category": "knowledge-indexing",
+   "label": "Full Doc Summary Max Tokens",
+   "type": "int",
+   "default": 8000,
+   "advanced": true,
+   "description": "LLM output token limit for full-document summaries.",
+   "subcategory": "",
+   "secret": false,
+   "min": 500,
+   "max": 50000,
+   "choices": []
+  },
+  {
+   "key": "KB_DEFAULT_TOP_K",
+   "category": "knowledge-retrieval",
+   "label": "Default Top K",
+   "type": "int",
+   "default": 10,
+   "advanced": false,
+   "description": "Default number of top results per knowledge base.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1,
+   "max": 100,
+   "choices": []
+  },
+  {
+   "key": "KB_DEFAULT_MAX_CONTEXT_TOKENS",
+   "category": "knowledge-retrieval",
+   "label": "Max Context Tokens",
+   "type": "int",
+   "default": 64000,
+   "advanced": false,
+   "description": "Budget for one knowledge_search result, and for a context_handler retrieval that does not set its own. Items past it are dropped by position once results are grouped by document, not by score, so this is a backstop: the deliberate bounds are top_k and, for GraphIndex, the graph_expansion caps. Costs recur — a result stays in the run's history and is resent on every later step, until the run crosses its context threshold: old tool results are the first thing pruning replaces.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1000,
+   "max": 128000,
+   "choices": []
+  },
+  {
+   "key": "HYBRID_DEFAULT_VECTOR_WEIGHT",
+   "category": "knowledge-retrieval",
+   "label": "Hybrid Vector Weight",
+   "type": "float",
+   "default": 0.5,
+   "advanced": false,
+   "description": "Weight for vector similarity in hybrid RRF fusion.",
+   "subcategory": "",
+   "secret": false,
+   "min": 0,
+   "max": 1,
+   "choices": []
+  },
+  {
+   "key": "URL_IMPORT_MAX_PAGES",
+   "category": "sources",
+   "label": "Max Pages per URL Import",
+   "type": "int",
+   "default": 50,
+   "advanced": false,
+   "description": "Maximum number of pages to import per URL import request.",
+   "subcategory": "",
+   "secret": false,
+   "min": 1,
+   "max": 200,
+   "choices": []
+  }
+ ],
+ "categories": {
+  "agents": "Agents",
+  "tools": "Tools",
+  "knowledge-indexing": "Knowledge Indexing",
+  "knowledge-retrieval": "Knowledge Retrieval",
+  "sources": "Sources"
+ },
+ "models": [
+  "gpt-6-astra",
+  "gpt-6.1-sol",
+  "gpt-6-luna",
+  "gpt-5.6",
+  "gpt-5.5",
+  "gpt-5.4",
+  "gpt-5.4-pro",
+  "gpt-5.4-mini",
+  "gpt-5.4-nano",
+  "gpt-5.2",
+  "gpt-5.2-pro",
+  "gpt-5",
+  "gpt-5-mini",
+  "gpt-5-nano",
+  "gpt-4.1",
+  "gpt-4.1-mini",
+  "gpt-4.1-nano",
+  "o3",
+  "o3-mini",
+  "o3-pro",
+  "o4-mini",
+  "claude-fable-5-1",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-opus-4-8",
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "claude-sonnet-4-6",
+  "claude-opus-4-5",
+  "claude-sonnet-4-5",
+  "claude-haiku-4-5",
+  "claude-opus-4-20250514",
+  "claude-sonnet-4-20250514",
+  "claude-haiku-4-5-20251001",
+  "gemini/gemini-3.1-pro-preview",
+  "gemini/gemini-3.8-flash",
+  "gemini/gemini-3.5-flash",
+  "gemini/gemini-3-flash-preview",
+  "gemini/gemini-2.5-pro",
+  "gemini/gemini-2.5-flash",
+  "gemini/gemini-2.5-flash-lite",
+  "openrouter/moonshotai/kimi-k3",
+  "openrouter/qwen/qwen3-235b-a22b-2507",
+  "openrouter/mistralai/mistral-large-2512"
+ ],
+ "tools": [
+  {
+   "name": "database_write",
+   "description": "Insert, update, or delete records in the project database (public schema only). Structured operations only — no raw SQL.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "table": {
+      "type": "string",
+      "description": "Table name in the public schema"
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "insert",
+       "update",
+       "delete"
+      ],
+      "description": "Operation to perform"
+     },
+     "data": {
+      "oneOf": [
+       {
+        "type": "object",
+        "description": "Column values for a single row"
+       },
+       {
+        "type": "array",
+        "items": {
+         "type": "object"
+        },
+        "description": "Array of objects for batch insert"
+       }
+      ],
+      "description": "Column values for insert/update. Single object or array of objects (batch insert)."
+     },
+     "where": {
+      "type": "object",
+      "description": "Filter conditions for update/delete"
+     }
+    },
+    "required": [
+     "table",
+     "operation"
+    ]
+   }
+  },
+  {
+   "name": "database_query",
+   "description": "Run a read-only SQL SELECT query against the project database. Returns JSON rows.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "SQL SELECT query to execute"
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  },
+  {
+   "name": "http_request",
+   "description": "Make an HTTP request to an external API. Returns the response body.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "URL to request"
+     },
+     "method": {
+      "type": "string",
+      "enum": [
+       "GET",
+       "POST",
+       "PUT",
+       "DELETE"
+      ],
+      "default": "GET"
+     },
+     "headers": {
+      "type": "object",
+      "description": "HTTP headers"
+     },
+     "body": {
+      "type": "object",
+      "description": "Request body (for POST/PUT)"
+     }
+    },
+    "required": [
+     "url"
+    ]
+   }
+  },
+  {
+   "name": "storage_read",
+   "description": "Read files or list directory contents from project storage buckets. Use 'list' to browse objects in a bucket prefix, or 'download' to retrieve file contents.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": [
+       "list",
+       "download"
+      ],
+      "description": "Operation to perform"
+     },
+     "bucket": {
+      "type": "string",
+      "description": "Storage bucket name"
+     },
+     "path": {
+      "type": "string",
+      "description": "Directory prefix (for list) or file path (for download)",
+      "default": ""
+     }
+    },
+    "required": [
+     "operation",
+     "bucket"
+    ]
+   }
+  },
+  {
+   "name": "storage_write",
+   "description": "Upload file content to a project storage bucket. Returns the storage path, public URL (if available), and file size.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "bucket": {
+      "type": "string",
+      "description": "Storage bucket name"
+     },
+     "path": {
+      "type": "string",
+      "description": "Destination file path within the bucket"
+     },
+     "content": {
+      "type": "string",
+      "description": "Text content to upload"
+     },
+     "content_type": {
+      "type": "string",
+      "description": "MIME type of the content",
+      "default": "text/plain"
+     }
+    },
+    "required": [
+     "bucket",
+     "path",
+     "content"
+    ]
+   }
+  },
+  {
+   "name": "web_search",
+   "description": "Search the web for current information using Exa.ai. Returns relevant results with titles, URLs, and content. Supports domain filtering, date ranges, and different search modes.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "The search query"
+     },
+     "num_results": {
+      "type": "integer",
+      "description": "Number of results to return (1-10)",
+      "default": 5
+     },
+     "search_type": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "neural",
+       "keyword",
+       "deep",
+       "deep-reasoning"
+      ],
+      "description": "Search mode: 'neural' for semantic/meaning-based search, 'keyword' for exact term matching, 'auto' to let the engine decide. 'deep' and 'deep-reasoning' run Exa's agentic deep search (slower, higher quality, and more expensive — deep-reasoning most of all).",
+      "default": "auto"
+     },
+     "include_domains": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Only return results from these domains (e.g. ['arxiv.org', 'github.com'])."
+     },
+     "exclude_domains": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Exclude results from these domains (e.g. ['reddit.com', 'pinterest.com'])."
+     },
+     "start_date": {
+      "type": "string",
+      "description": "Only return results published after this date (ISO 8601 format, e.g. '2024-01-01T00:00:00.000Z')."
+     },
+     "end_date": {
+      "type": "string",
+      "description": "Only return results published before this date (ISO 8601 format, e.g. '2024-06-01T00:00:00.000Z')."
+     },
+     "category": {
+      "type": "string",
+      "enum": [
+       "company",
+       "news",
+       "research paper",
+       "tweet",
+       "github",
+       "wikipedia",
+       "personal site"
+      ],
+      "description": "Filter results to a specific content category."
+     },
+     "content_mode": {
+      "type": "string",
+      "enum": [
+       "highlights",
+       "full_text",
+       "compact_text"
+      ],
+      "description": "How much content to return per result: 'highlights' (key snippets, default), 'compact_text' (shorter full text), 'full_text' (complete page text).",
+      "default": "highlights"
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  },
+  {
+   "name": "web_scrape",
+   "description": "Extract content from a web page URL. Returns the page content as clean markdown. Use this to read articles, documentation, or any web page. Set include_images=true to also analyze images on the page with AI vision.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "The URL to scrape"
+     },
+     "formats": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html",
+        "links"
+       ]
+      },
+      "description": "Output format(s). Use 'links' to extract all hyperlinks from the page.",
+      "default": [
+       "markdown"
+      ]
+     },
+     "include_images": {
+      "type": "boolean",
+      "description": "If true, analyze images found on the page using AI vision and include descriptions inline.",
+      "default": false
+     },
+     "only_main_content": {
+      "type": "boolean",
+      "description": "If true, extract only the main content and filter out navigation, headers, footers, and sidebars.",
+      "default": true
+     },
+     "exclude_tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "CSS selectors to exclude from the output (e.g. ['.ads', '#cookie-banner', 'nav'])."
+     },
+     "wait_for": {
+      "type": "integer",
+      "description": "Milliseconds to wait before scraping, useful for pages that load content dynamically with JavaScript."
+     },
+     "mobile": {
+      "type": "boolean",
+      "description": "If true, emulate a mobile device user agent. Useful for mobile-specific content or avoiding desktop paywalls.",
+      "default": false
+     }
+    },
+    "required": [
+     "url"
+    ]
+   }
+  }
+ ]
+}

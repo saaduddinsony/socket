@@ -55,10 +55,10 @@ Artisan::command('socket:sockets {address=127.0.0.1:6001}', function (Install $i
     }))->run($this->argument('address'), $all, fn ($message) => $this->error($message));
 })->purpose('The websocket server alone.');
 
-Artisan::command('socket:allow {place? : a host of the inner network, or host:port} {--remove}', function (Install $install) {
+Artisan::command('socket:allow {place? : a host of the inner network, host:port, or http for alerts to addresses without https} {--remove}', function (Install $install) {
     $place = strtolower((string) $this->argument('place'));
     if ($place !== '' && ! preg_match('/^([a-z0-9._-]+|\[[0-9a-f:.]+\]|[0-9a-f:.]+)(:\d{1,5})?$/D', $place)) {
-        $this->error('Give a host, such as keycloak or 10.0.0.5, with a port if only that one is meant: keycloak:8080');
+        $this->error('Give a host, such as keycloak or 10.0.0.5, with a port if only that one is meant: keycloak:8080. Or http, for alerts to addresses without https.');
 
         return 1;
     }

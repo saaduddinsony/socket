@@ -4,7 +4,7 @@ name: PHP edition
 # conformance suite against it.
 on:
   pull_request:
-    paths: ['editions/laravel/**', 'conformance/**', '.github/workflows/laravel-edition.yml']
+    paths: ['editions/laravel/**', 'conformance/**', 'ai/src/**', '.github/workflows/laravel-edition.yml']
   workflow_dispatch:
 
 permissions:
@@ -51,6 +51,9 @@ jobs:
 
       - name: Install the PHP packages
         run: composer install --no-interaction --no-progress --working-dir=editions/laravel
+
+      - name: The AI settings and tools are the full edition's
+        run: python3 editions/laravel/tools/ai-contract.py --check
 
       - name: Install Deno, for functions in TypeScript
         run: npm install --global deno@2.9.10

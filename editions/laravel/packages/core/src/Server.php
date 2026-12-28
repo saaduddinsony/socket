@@ -19,7 +19,9 @@ final class Server
     {
         // A function answers a browser's questions about other addresses itself
         $function = str_starts_with($request->path, '/functions/v1/');
-        if (! $function && $request->method === 'OPTIONS' && $request->header('origin') !== '' && $request->header('access-control-request-method') !== '') {
+        // The AI service takes the service key, which has no place in a browser
+        $closed = str_starts_with($request->path, '/api/');
+        if (! $function && ! $closed && $request->method === 'OPTIONS' && $request->header('origin') !== '' && $request->header('access-control-request-method') !== '') {
             return new Reply(204, '', self::CORS + [
                 'access-control-allow-methods' => 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS,TRACE,CONNECT',
                 'access-control-allow-headers' => $request->header('access-control-request-headers') ?: '*',
@@ -38,7 +40,7 @@ final class Server
             $this->project->host?->log('api', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine(), 'path' => $request->path]);
             $reply = Reply::json(['code' => 'unexpected_failure', 'message' => 'Something went wrong in Socket. The project\'s logs say what.', 'error' => 'Internal Server Error', 'statusCode' => '500'], 500);
         }
-        $reply->headers += ($function ? [] : self::CORS) + ['x-content-type-options' => 'nosniff'];
+        $reply->headers += ($function || $closed ? [] : self::CORS) + ['x-content-type-options' => 'nosniff'];
 
         return $reply;
     }
@@ -61,6 +63,7 @@ final class Server
             '/functions/v1' => Functions\Api::class,
             '/graphql/v1' => Rest\GraphQl::class,
             '/socket/v1' => Contract\Api::class,
+            '/api' => Ai\Api::class,
         ] as $prefix => $class) {
             if ($request->path === $prefix || str_starts_with($request->path, $prefix.'/')) {
                 return (new $class($this->project))->handle($request->below(strlen($prefix)));

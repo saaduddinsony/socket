@@ -86,7 +86,7 @@ final class Api
     {
         $wanted = $this->project->setting('api.schemas', ['public', 'storage']);
 
-        return array_values(array_unique(['public', ...array_diff($wanted, ['auth', 'socket', 'realtime', 'cron', 'net', 'vault'])]));
+        return array_values(array_unique(['public', ...array_diff($wanted, ['auth', 'socket', 'realtime', 'cron', 'net', 'vault', 'ai'])]));
     }
 
     private function answer(): Reply

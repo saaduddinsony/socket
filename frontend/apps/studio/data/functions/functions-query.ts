@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type { FunctionsStatus, InvokeResult } from '@/lib/api/self-hosted/functions/runner'
 import type {
-  FunctionDetail,
+  FunctionDetail as StoredFunction,
   FunctionSchedule,
   FunctionStats,
   FunctionSummary,
@@ -15,7 +15,6 @@ import type {
 import { BASE_PATH, IS_PLATFORM } from '@/lib/constants'
 
 export type {
-  FunctionDetail,
   FunctionSchedule,
   FunctionsStatus,
   FunctionStats,
@@ -27,7 +26,18 @@ export type {
 }
 
 export type ListedFunction = FunctionSummary & { stats: FunctionStats | null; schedules: number }
-export type ServiceStatus = FunctionsStatus & { project: string; shared: boolean }
+/**
+ * `waits_for_owner`: a version in PHP that no owner has let run yet (the edition for shared hosting).
+ * `waiting` names that very version, so that nobody allows another one than they read.
+ */
+export type FunctionDetail = StoredFunction & { waits_for_owner?: boolean; waiting?: string }
+/** `typescript` and `php`: what can run, in the edition for shared hosting */
+export type ServiceStatus = FunctionsStatus & {
+  project: string
+  shared: boolean
+  typescript?: boolean
+  php?: boolean
+}
 
 const root = (ref: string) => `${BASE_PATH}/api/platform/functions/${ref}`
 const item = (ref: string, slug: string) => `${root(ref)}/items/${encodeURIComponent(slug)}`
@@ -96,6 +106,8 @@ export type FunctionChanges = {
   verify_jwt?: boolean
   entrypoint?: string
   files?: Record<string, string>
+  /** The `waiting` of the version that an owner has read and lets run */
+  allow?: string
 }
 
 export function useCreateFunctionMutation(ref?: string) {
@@ -116,6 +128,16 @@ export function useUpdateFunctionMutation(ref?: string, slug?: string) {
       queryClient.setQueryData(functionKeys.detail(ref, slug), fn)
       return queryClient.invalidateQueries({ queryKey: functionKeys.list(ref) })
     },
+  })
+}
+
+/** Lets functions in PHP run, or no longer. Only in the edition for shared hosting, and only an owner may. */
+export function usePhpFunctionsMutation(ref?: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (php: boolean) =>
+      request<{ php: boolean }>(`${root(ref!)}/runtime`, send('PATCH', { php })),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: functionKeys.status(ref) }),
   })
 }
 

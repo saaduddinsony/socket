@@ -24,6 +24,12 @@ final class Veil
         'net.http_request_queue' => ['headers'],
         'socket.api_keys' => ['key_hash', 'key_sealed'],
         'socket.function_secrets' => ['value'],
+        'ai.ai_provider_keys' => ['api_key_encrypted'],
+        'ai.project_settings' => ['value'],
+        'ai.agent_mcp_servers' => ['headers'],
+        'ai.agent_tools' => ['config_override'],
+        'ai.tools' => ['config'],
+        'ai.hooks' => ['config'],
     ];
 
     /** @return list<string> */

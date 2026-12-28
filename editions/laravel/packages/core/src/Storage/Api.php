@@ -542,7 +542,7 @@ final class Api
         return new Reply($status, function () use ($path, $start, $end) {
             $file = fopen($path, 'rb');
             fseek($file, $start);
-            for ($left = $end - $start + 1; $left > 0 && ! feof($file) && ! connection_aborted();) {
+            for ($left = $end - $start + 1; $left > 0 && ! feof($file) && ! Reply::isInVain();) {
                 $part = (string) fread($file, min(262_144, $left));
                 $left -= strlen($part);
                 echo $part;

@@ -8,6 +8,7 @@ import { knowledgeBasesApi, kbInspectorApi, sourcesApi, hasAiAuth, ChunksListRes
 import { cn } from "@/lib/utils";
 import { useProjectSupabaseClient, KnowledgeBase, Source, IndexedSource } from "@/hooks/ai/useProjectSupabaseClient";
 import { useKBDefaults } from "@/hooks/useKBDefaults";
+import { HAS_KNOWLEDGE_EXTRAS } from "@/lib/edition";
 import { CONTEXT_MODES, KBConfigFields, isValidInt } from "@/components/interfaces/AI/KnowledgeBases/KBConfigFields";
 import {
   buildGraphExpansionConfig,
@@ -1220,7 +1221,7 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
   }, [isReady, token, ref!, kbId]);
 
   useEffect(() => {
-    if (isReady && hasAiAuth(token)) fetchEnrichmentConfig();
+    if (HAS_KNOWLEDGE_EXTRAS && isReady && hasAiAuth(token)) fetchEnrichmentConfig();
   }, [isReady, token, fetchEnrichmentConfig]);
 
   // Poll while enriching
@@ -1532,10 +1533,12 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
               <dt className="text-sm text-foreground-muted">Indexing</dt>
               <dd className="text-sm text-foreground-light">{indexingStatusLabel}</dd>
             </div>
-            <div>
-              <dt className="text-sm text-foreground-muted">Metadata Enrichment</dt>
-              <dd className="text-sm text-foreground-light">{enrichmentStatusLabel}</dd>
-            </div>
+            {HAS_KNOWLEDGE_EXTRAS && (
+              <div>
+                <dt className="text-sm text-foreground-muted">Metadata Enrichment</dt>
+                <dd className="text-sm text-foreground-light">{enrichmentStatusLabel}</dd>
+              </div>
+            )}
           </dl>
         </div>
 
@@ -1565,16 +1568,18 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
           >
             Update knowledge base
           </button>
-          <button
-            onClick={openEnrichmentModal}
-            className="px-4 py-2 bg-surface-200 hover:bg-surface-300 text-foreground text-sm font-medium rounded-lg transition border border-default"
-          >
-            Metadata enrichment
-            {enrichmentConfig?.status === "enriching" && " \u27F3"}
-            {enrichmentConfig?.status === "completed" && " \u2713"}
-            {enrichmentConfig?.status === "completed_with_errors" && " \u26A0"}
-            {enrichmentConfig?.status === "failed" && " \u2717"}
-          </button>
+          {HAS_KNOWLEDGE_EXTRAS && (
+            <button
+              onClick={openEnrichmentModal}
+              className="px-4 py-2 bg-surface-200 hover:bg-surface-300 text-foreground text-sm font-medium rounded-lg transition border border-default"
+            >
+              Metadata enrichment
+              {enrichmentConfig?.status === "enriching" && " \u27F3"}
+              {enrichmentConfig?.status === "completed" && " \u2713"}
+              {enrichmentConfig?.status === "completed_with_errors" && " \u26A0"}
+              {enrichmentConfig?.status === "failed" && " \u2717"}
+            </button>
+          )}
           {(needsReindex || isReindexing) && (
             <button
               onClick={handleReindex}

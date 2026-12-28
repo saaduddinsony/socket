@@ -4,8 +4,10 @@ import { useParams } from "common"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DefaultLayout from "@/components/layouts/DefaultLayout"
 import AILayout from "@/components/layouts/AILayout/AILayout"
+import { HAS_ORCHESTRATIONS } from "@/lib/edition";
 import type { NextPageWithLayout } from "@/types"
 import Link from "next/link";
+import { toast } from "sonner";
 import { ChevronDown, ChevronLeft, ChevronRight, Download, FileSearch, FileText, Filter, MessageSquare, Plus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import {
   Dialog, DialogContent, DialogDescription, DialogTitle,
@@ -701,7 +703,7 @@ const RunsPage: NextPageWithLayout = () => {
   const hasContentDeltaRef = useRef(false);
 
   const [pendingApproval, setPendingApproval] = useState<{
-    runId: string; toolName: string; toolInput: Record<string, unknown>; message: string;
+    runId: string; approvalId?: string; toolName: string; toolInput: Record<string, unknown>; message: string;
   } | null>(null);
   const [approvalResolved, setApprovalResolved] = useState<"approved" | "denied" | null>(null);
 
@@ -784,7 +786,7 @@ const RunsPage: NextPageWithLayout = () => {
 
   // Fetch orchestrations
   const fetchOrchestrations = useCallback(async () => {
-    if (!isReady || !hasAiAuth(token)) return;
+    if (!HAS_ORCHESTRATIONS || !isReady || !hasAiAuth(token)) return;
     try {
       const res = await orchestrationsApi.list(token, ref!);
       setOrchestrations(res.items);
@@ -1539,6 +1541,8 @@ const RunsPage: NextPageWithLayout = () => {
           fetchSessions();
           setTimeout(forceScrollToBottom, 0);
         }
+      } else if (event.event === "tool_unavailable") {
+        toast.warning(`The tool ${event.tool_name} could not be used. ${event.reason ?? ""}`);
       } else if (["tool_call", "tool_result", "delegation_started", "delegation_completed", "step_started", "step_completed", "reasoning", "step_reset", "reasoning_dropped_at_provider_switch"].includes(event.event)) {
         // Collect raw events — tree is built on "complete"
         rawTraceEventsRef.current.push(event as { event: string; [key: string]: unknown });
@@ -1597,7 +1601,9 @@ const RunsPage: NextPageWithLayout = () => {
           setReasoningEventTick((t) => t + 1);
         }
       } else if (event.event === "approval_requested") {
-        setPendingApproval({ runId: event.run_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
+        // A run may ask more than once: the next question takes the place of the last answer
+        setApprovalResolved(null);
+        setPendingApproval({ runId: event.run_id, approvalId: event.approval_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
       } else if (event.event === "error") {
         // The fetch/stream resolves normally even when the run itself failed
         // server-side — this SSE event is the only signal, so it must restore
@@ -1728,7 +1734,7 @@ const RunsPage: NextPageWithLayout = () => {
         <label className="text-xs text-foreground-muted uppercase tracking-wider block mb-1.5">
           Test
         </label>
-        <div className="flex gap-2 mb-2">
+        {HAS_ORCHESTRATIONS && <div className="flex gap-2 mb-2">
           <button
             type="button"
             onClick={() => { setSelectedType("agent"); setSelectedOrchId(null); setSelectedSessionId(null); setMessages([]); }}
@@ -1753,7 +1759,7 @@ const RunsPage: NextPageWithLayout = () => {
           >
             Orchestration
           </button>
-        </div>
+        </div>}
         {selectedType === "agent" ? (
           agents.length === 0 ? (
             <Link
@@ -2242,24 +2248,26 @@ const RunsPage: NextPageWithLayout = () => {
                       </div>
                     ))}
                     {/* Approval card — shown inline when a run is paused for approval */}
-                    {pendingApproval && !approvalResolved && (
+                    {pendingApproval && (
                       <div className="flex flex-col items-start">
                         <div className="max-w-[90%]">
                           <ApprovalCard
+                            key={pendingApproval.approvalId}
                             runId={pendingApproval.runId}
                             toolName={pendingApproval.toolName}
                             toolInput={pendingApproval.toolInput}
                             message={pendingApproval.message}
                             onApprove={async (runId, approved, reason) => {
-                              await runsApi.approve(token!, ref!, runId, { approved, reason });
+                              await runsApi.approve(token!, ref!, runId, { approved, reason, approval_id: pendingApproval.approvalId });
                               setApprovalResolved(approved ? "approved" : "denied");
-                              setPendingApproval(null);
+                              // The next question may have come before this answer was confirmed
+                              setPendingApproval((current) => (current === pendingApproval ? null : current));
                             }}
                           />
                         </div>
                       </div>
                     )}
-                    {approvalResolved && (
+                    {approvalResolved && !pendingApproval && (
                       <div className="flex flex-col items-start">
                         <div className={`max-w-[90%] p-3 rounded-lg border text-sm ${
                           approvalResolved === "approved"

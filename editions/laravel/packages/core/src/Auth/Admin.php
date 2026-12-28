@@ -46,8 +46,8 @@ final class Admin
         if ($path === '/admin/audit') {
             return $this->auditList();
         }
-        if ($path === '/admin/sso/providers') {
-            return Reply::json(['items' => []]);
+        if (preg_match('#^/admin/sso/providers(?:/([^/]+))?$#', $path, $m)) {
+            return (new Sso($this->project, $this->settings))->admin($method, $m[1] ?? null, $this->body);
         }
         if ($path === '/admin/oauth/clients') {
             return Reply::json(['clients' => []]);
@@ -81,7 +81,7 @@ final class Admin
             }
         }
         if (preg_match('#^/admin/users/([^/]+)/factors/([^/]+)$#', $path, $m) && $method === 'DELETE') {
-            return Reply::json((new Mfa($this->project, $this->settings, $this->users))->remove($this->must($m[1])['id'], $m[2]));
+            return Reply::json((new Mfa($this->project, $this->settings, $this->users, $this->links, $this->sessions))->remove($this->must($m[1])['id'], $m[2]));
         }
         throw new Fail(404, 'not_found', 'There is nothing at this address');
     }
@@ -104,8 +104,8 @@ final class Admin
         $params = [];
         if ($filter !== '') {
             $like = '%'.addcslashes(mb_strtolower($filter), '\\%_').'%';
-            $where = ' where lower(email) like ? or lower('.($this->project->db->mysql ? 'cast(raw_user_meta_data as char)' : 'raw_user_meta_data::text').') like ?';
-            $params = [$like, $like];
+            $where = ' where lower(email) like ? or phone like ? or lower('.($this->project->db->mysql ? 'cast(raw_user_meta_data as char)' : 'raw_user_meta_data::text').') like ?';
+            $params = [$like, $like, $like];
         }
         $db = $this->project->db;
         $sql = $this->project->sql(...);
@@ -212,7 +212,7 @@ final class Admin
             $identities[] = Users::emailIdentity($id, $set['email'], isset($set['email_confirmed_at']));
         }
         if (isset($set['phone'])) {
-            $identities[] = ['provider' => 'phone', 'id' => $id, 'data' => ['sub' => $id, 'phone' => $set['phone'], 'phone_verified' => isset($set['phone_confirmed_at'])]];
+            $identities[] = Users::phoneIdentity($id, $set['phone'], isset($set['phone_confirmed_at']));
         }
         $user = $this->users->create(['id' => $id] + $set, $identities);
         $this->users->audit('user_signedup', $user, $this->request->ip, ['by' => 'service_role']);
@@ -232,6 +232,12 @@ final class Admin
             if ($own->update('auth.identities', ['user_id' => $user['id'], 'provider' => 'email'], ['email' => $set['email'], 'identity_data' => Json::encode($identity['data'])]) === 0) {
                 $this->users->addIdentity($user['id'], $identity);
             }
+        }
+        if (isset($set['phone']) && $set['phone'] !== $user['phone']) {
+            if ($this->users->byPhone($set['phone']) !== null) {
+                throw new Fail(422, 'phone_exists', 'A user with this phone number has already been registered');
+            }
+            $this->users->keepIdentity($user['id'], Users::phoneIdentity($user['id'], $set['phone'], isset($set['phone_confirmed_at']) || $user['phone_confirmed_at'] !== null));
         }
         if ($set !== []) {
             $user = $this->users->update($user['id'], $set);

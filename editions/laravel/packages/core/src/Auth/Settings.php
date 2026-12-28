@@ -41,14 +41,22 @@ final class Settings
     /** Never shown again once they are set */
     public static function isSecret(string $name): bool
     {
-        return $name === 'SMTP_PASS' || str_ends_with($name, '_SECRET') || str_ends_with($name, '_SECRETS') || str_ends_with($name, '_AUTH_TOKEN');
+        return $name === 'SMTP_PASS' || str_ends_with($name, '_SECRET') || str_ends_with($name, '_SECRETS') || preg_match('/_(AUTH_TOKEN|ACCESS_KEY|API_KEY|PRIVATE_KEY)$/D', $name) === 1;
     }
 
     public function __construct(private Project $project) {}
 
     public function get(string $name): mixed
     {
-        return $this->project->settings['auth'][$name] ?? self::DEFAULTS[$name] ?? null;
+        return $this->project->settings['auth'][$name] ?? self::DEFAULTS[$name] ?? self::fields()[$name]['default'] ?? null;
+    }
+
+    /** @return array<string,array{type:string,default:mixed,min?:int,max?:int,oneOf?:list<string>}> every setting that there is */
+    public static function fields(): array
+    {
+        static $fields;
+
+        return $fields ??= json_decode(\Socket\Core\Support\Resource::text('auth-fields.json'), true);
     }
 
     public function on(string $name): bool

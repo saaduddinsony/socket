@@ -3,6 +3,7 @@ import { Button } from 'ui'
 import { Admonition } from 'ui-patterns/admonition'
 
 import { useFunctionsStatusQuery } from '@/data/functions/functions-query'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 /**
  * Says so when the project's functions service does not answer. Functions can still be
@@ -11,6 +12,17 @@ import { useFunctionsStatusQuery } from '@/data/functions/functions-query'
 export const ServiceNotice = ({ projectRef }: { projectRef?: string }) => {
   const { data: status } = useFunctionsStatusQuery(projectRef)
   if (!status) return null
+
+  if (IS_PHP_EDITION) {
+    // Nothing starts later by itself there: an owner lets PHP run, or the host has Deno
+    return status.running ? null : (
+      <Admonition
+        type="warning"
+        title="No functions run here yet"
+        description="What you write is saved. An owner can switch functions in PHP on, on the page with the list of functions. Functions in TypeScript need Deno 2.9 or later on this server."
+      />
+    )
+  }
 
   if (status.reason === 'switched_off') {
     return (

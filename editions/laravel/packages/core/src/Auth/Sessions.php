@@ -38,22 +38,23 @@ final class Sessions
     }
 
     /** Signs a user in. @param string $method how: password, otp, oauth, anonymous... */
-    public function start(array $user, string $method, string $ip, string $agent, ?string $provider = null): array
+    public function start(array $user, string $method, string $ip, string $agent, ?string $provider = null, ?int $until = null): array
     {
         if (Users::isBanned($user)) {
             throw new Fail(400, 'user_banned', 'User is banned');
         }
 
-        return $this->project->db->transaction(function () use ($user, $method, $ip, $agent, $provider) {
+        return $this->project->db->transaction(function () use ($user, $method, $ip, $agent, $provider, $until) {
             $now = Time::now();
             if ($this->settings->on('SESSIONS_SINGLE_PER_USER')) {
                 $this->own->delete('auth.sessions', ['user_id' => $user['id']]);
             }
             $timebox = $this->settings->number('SESSIONS_TIMEBOX');
+            $left = array_filter([$timebox > 0 ? $timebox * 3600 : null, $until === null ? null : max(60, $until - time())]);
             $session = [
                 'id' => Uuid::v4(), 'user_id' => $user['id'], 'created_at' => $now, 'updated_at' => $now, 'refreshed_at' => null, 'aal' => 'aal1', 'factor_id' => null,
                 'amr' => Json::encode([array_filter(['method' => $method, 'timestamp' => time(), 'provider' => $provider])]),
-                'user_agent' => mb_substr($agent, 0, 1000), 'ip' => substr($ip, 0, 64), 'not_after' => $timebox > 0 ? Time::in($timebox * 3600) : null,
+                'user_agent' => mb_substr($agent, 0, 1000), 'ip' => substr($ip, 0, 64), 'not_after' => $left === [] ? null : Time::in(min($left)),
             ];
             $this->own->insert('auth.sessions', $session);
             $user = $this->users->update($user['id'], ['last_sign_in_at' => $now]);
@@ -88,12 +89,9 @@ final class Sessions
             'role' => $user['role'], 'aal' => $session['aal'], 'amr' => Json::arrays($session['amr']), 'session_id' => $session['id'], 'is_anonymous' => (bool) $user['is_anonymous'],
         ];
         if ($this->settings->on('HOOK_CUSTOM_ACCESS_TOKEN_ENABLED')) {
-            $answer = (new Hook($this->project))->call((string) $this->settings->get('HOOK_CUSTOM_ACCESS_TOKEN_URI'), [
+            $answer = (new Hook($this->project, $this->settings))->ask('CUSTOM_ACCESS_TOKEN', [
                 'user_id' => $user['id'], 'claims' => $claims, 'authentication_method' => $claims['amr'][0]['method'] ?? 'password',
-            ], (string) $this->settings->get('HOOK_CUSTOM_ACCESS_TOKEN_SECRETS'));
-            if (isset($answer['error'])) {
-                throw new Fail((int) ($answer['error']['http_code'] ?? 500), 'hook_error', (string) ($answer['error']['message'] ?? 'The hook refused this sign-in'));
-            }
+            ]);
             if (is_array($answer['claims'] ?? null)) {
                 // A hook adds to the claims. It cannot make a token for someone else or one that never ends.
                 $claims = array_intersect_key($claims, array_flip(['iss', 'sub', 'aud', 'exp', 'iat', 'session_id'])) + $answer['claims'];

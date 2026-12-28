@@ -114,24 +114,13 @@ final class ProjectApi
         return (new GraphQl($this->project))->ask($caller, json_encode($this->body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    private static function text(Reply $reply): string
-    {
-        if (is_string($reply->body)) {
-            return $reply->body;
-        }
-        ob_start();
-        ($reply->body)();
-
-        return (string) ob_get_clean();
-    }
-
     /** Hands an answer of the project's API on, in the words the pages understand */
     private function pass(Reply $reply): Reply
     {
         if ($reply->status < 400) {
             return $reply;
         }
-        $body = json_decode(self::text($reply), true);
+        $body = json_decode($reply->text(), true);
 
         return self::failed((string) ($body['message'] ?? $body['msg'] ?? $body['error_description'] ?? 'It did not work'), 400);
     }
@@ -257,7 +246,7 @@ final class ProjectApi
                 if (! in_array($schema, ['public', 'storage', 'graphql_public'], true) && ! in_array($schema, $this->project->catalog()->schemas, true)) {
                     throw new Fail(400, 'invalid_schema', "There is no schema \"{$schema}\"");
                 }
-                if (in_array($schema, ['auth', 'socket', 'realtime', 'cron', 'net', 'vault'], true)) {
+                if (in_array($schema, ['auth', 'socket', 'realtime', 'cron', 'net', 'vault', 'ai'], true)) {
                     throw new Fail(400, 'invalid_schema', "The schema \"{$schema}\" belongs to Socket and stays closed");
                 }
             }
@@ -541,7 +530,7 @@ final class ProjectApi
             return $method === 'DELETE' ? $this->pass($this->ask('DELETE', "/auth/v1/admin/users/{$m[1]}")) : ($method === 'PATCH' ? $this->pass($this->ask('PUT', "/auth/v1/admin/users/{$m[1]}", ['ban_duration' => $this->body['ban_duration'] ?? 'none'])) : null);
         }
         if (preg_match('#^/users/([^/]+)/factors$#', $path, $m) && $method === 'DELETE') {
-            foreach (json_decode(self::text($this->ask('GET', "/auth/v1/admin/users/{$m[1]}/factors")), true) ?: [] as $factor) {
+            foreach (json_decode($this->ask('GET', "/auth/v1/admin/users/{$m[1]}/factors")->text(), true) ?: [] as $factor) {
                 $this->ask('DELETE', "/auth/v1/admin/users/{$m[1]}/factors/{$factor['id']}");
             }
 
@@ -552,11 +541,34 @@ final class ProjectApi
 
             return $this->pass($this->ask('POST', "/auth/v1{$path}", $body));
         }
-        if ($path === '/sso-providers' && $method === 'GET') {
-            return Reply::json(['items' => []]);
+        if (preg_match('#^/sso-providers(?:/([^/]+))?$#', $path, $m)) {
+            return $this->companies($method, $m[1] ?? null);
         }
 
         return null;
+    }
+
+    /** The identity providers of companies, as the page "Company SSO" shows them */
+    private function companies(string $method, ?string $id): Reply
+    {
+        $show = fn (array $row) => ['id' => $row['id'], 'domains' => array_column($row['domains'] ?? [], 'domain'), 'entityId' => $row['saml']['entity_id'] ?? '', 'metadataUrl' => $row['saml']['metadata_url'] ?? null, 'createdAt' => $row['created_at']];
+        $at = '/auth/v1/admin/sso/providers'.($id === null ? '' : "/{$id}");
+        if ($method === 'POST' && $id === null) {
+            [$url, $xml] = [trim((string) ($this->body['metadataUrl'] ?? '')), trim((string) ($this->body['metadataXml'] ?? ''))];
+            if (($url === '') === ($xml === '')) {
+                return self::failed('Give the metadata address of the identity provider, or its metadata file', 400);
+            }
+            $domains = is_array($this->body['domains'] ?? null) ? $this->body['domains'] : preg_split('/[\s,]+/', (string) ($this->body['domains'] ?? ''), -1, PREG_SPLIT_NO_EMPTY);
+            $made = $this->ask('POST', $at, ['type' => 'saml', 'domains' => $domains] + ($url === '' ? ['metadata_xml' => $xml] : ['metadata_url' => $url]));
+
+            return $made->status < 400 ? Reply::json($show(json_decode($made->text(), true)), 201) : $this->pass($made);
+        }
+        $said = $this->ask($method, $at);
+        if ($said->status >= 400) {
+            return $this->pass($said);
+        }
+
+        return $id === null ? Reply::json(array_map($show, json_decode($said->text(), true)['items'])) : Reply::json(['deleted' => $method === 'DELETE']);
     }
 
     // ------------------------------------------------------------------ files
@@ -569,7 +581,7 @@ final class ProjectApi
             if ($method === 'POST') {
                 return $this->pass($this->ask('POST', '/storage/v1/bucket', ['id' => $body['id'] ?? '', 'name' => $body['id'] ?? ''] + $bucketBody()));
             }
-            $rows = json_decode(self::text($this->ask('GET', '/storage/v1/bucket')), true) ?: [];
+            $rows = json_decode($this->ask('GET', '/storage/v1/bucket')->text(), true) ?: [];
             $search = (string) $this->request->param('search');
             $rows = array_values(array_filter($rows, fn ($row) => $search === '' || stripos($row['name'], $search) !== false));
             $by = in_array($this->request->param('sortColumn'), ['id', 'created_at', 'name'], true) ? $this->request->param('sortColumn') : 'name';
@@ -627,14 +639,14 @@ final class ProjectApi
 
     private function signed(Reply $reply, string $url): Reply
     {
-        $body = json_decode(self::text($reply), true);
+        $body = json_decode($reply->text(), true);
 
         return $reply->status >= 400 ? self::failed($body['message'] ?? 'It did not work', 400) : Reply::json(['signedUrl' => $url.$body['signedURL']]);
     }
 
     private function signedMany(Reply $reply, string $url): Reply
     {
-        $body = json_decode(self::text($reply), true);
+        $body = json_decode($reply->text(), true);
 
         return $reply->status >= 400 ? self::failed($body['message'] ?? 'It did not work', 400) : Reply::json(array_map(fn ($item) => ['error' => $item['error'], 'path' => $item['path'], 'signedUrl' => $item['signedURL'] === null ? null : $url.$item['signedURL']], $body), 201);
     }
@@ -748,7 +760,7 @@ final class ProjectApi
         $began = microtime(true);
         $reply = $this->ask($method, "/functions/v1/{$slug}".($path === '' ? '' : '/'.ltrim($path, '/')), is_string($body['body'] ?? null) ? $body['body'] : '', $headers, $query);
 
-        return Reply::json(['status' => $reply->status, 'headers' => (object) $reply->headers, 'body' => mb_scrub(self::text($reply)), 'duration_ms' => (int) round((microtime(true) - $began) * 1000)]);
+        return Reply::json(['status' => $reply->status, 'headers' => (object) $reply->headers, 'body' => mb_scrub($reply->text()), 'duration_ms' => (int) round((microtime(true) - $began) * 1000)]);
     }
 
     private function functionStats(): array

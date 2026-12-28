@@ -141,9 +141,19 @@ test('with a captcha nobody gets by without solving it', async () => {
 })
 
 test('what does nothing here yet cannot be switched on', async () => {
-  for (const name of ['EXTERNAL_PHONE_ENABLED', 'SAML_ENABLED', 'OAUTH_SERVER_ENABLED', 'MFA_PHONE_ENROLL_ENABLED', 'HOOK_SEND_EMAIL_ENABLED', 'MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED']) {
+  for (const name of ['OAUTH_SERVER_ENABLED', 'EXTERNAL_WEB3_SOLANA_ENABLED']) {
     const { status, text } = await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { [name]: true } })
     assert.equal(status, 400, name)
     assert.match(text, /not in this edition yet/i)
   }
+})
+
+test('the dashboard takes away the second step of somebody who lost it', async () => {
+  const ann = await socket.user('lost@example.com')
+  const factor = await socket.send('POST', '/auth/v1/factors', { headers: ann.headers, body: { factor_type: 'totp', friendly_name: 'phone' } })
+  assert.equal(factor.status, 200, factor.text)
+  const factors = async () => (await socket.send('GET', `/auth/v1/admin/users/${ann.id}/factors`, { headers: socket.service })).json.length
+  assert.equal(await factors(), 1)
+  assert.equal((await (await socket.signIn()).as('DELETE', `/api/platform/auth/default/users/${ann.id}/factors`)).status, 200)
+  assert.equal(await factors(), 0)
 })

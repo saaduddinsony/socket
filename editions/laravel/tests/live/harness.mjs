@@ -163,17 +163,38 @@ export const start = async ({ install = true, inside = 'localhost' } = {}) => {
       const cookie = headers.getSetCookie().map((line) => line.split(';')[0]).join('; ')
       return { status, json, cookie, as: (method, path, options = {}) => send(method, path, { ...options, headers: { cookie, origin: url, ...options.headers } }) }
     },
+    /** Ends every program of the server at once, in the middle of whatever it does, and starts it again */
+    async crash() {
+      const gone = new Promise((done) => server.once('exit', done))
+      process.kill(-server.pid, 'SIGKILL')
+      await gone
+      await serve()
+    },
     stop() {
       try {
         process.kill(-server.pid)
       } catch {}
-      rmSync(data, { recursive: true, force: true })
+      // PHP may still write a last file while it ends, above all PHP in a container
+      for (let tries = 30; ; tries--) {
+        try {
+          rmSync(data, { recursive: true, force: true })
+          break
+        } catch (error) {
+          if (!tries) throw error
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+        }
+      }
       if (!install) rmSync(join(root, 'public', 'socket-setup-code.php'), { force: true })
     },
   }
   if (install) {
-    await send('GET', '/install')
-    const done = await send('POST', '/install/run', { body: form(socket.code()) })
+    // Tests that install at the same moment share this copy's "public", and with it the file with the code
+    let done
+    for (let tries = 0; !done?.json?.done && tries < 5; tries++) {
+      if (tries && !/setup code/i.test(done.text)) break
+      await send('GET', '/install')
+      done = await send('POST', '/install/run', { body: form(socket.code()) })
+    }
     if (!done.json?.done) {
       socket.stop()
       throw new Error(`Socket could not be installed: ${done.text}`)

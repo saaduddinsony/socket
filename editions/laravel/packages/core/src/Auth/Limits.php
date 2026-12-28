@@ -20,7 +20,9 @@ final class Limits
     {
         $row = $this->project->db->one($this->project->sql('select hits, resets_at from {auth.attempts} where bucket = ?'), [self::name($kind, $who)]);
         if ($row !== null && $row['hits'] >= $most && ($wait = Time::unix($row['resets_at']) - time()) > 0) {
-            throw new Fail(429, $kind === 'mail' ? 'over_email_send_rate_limit' : 'over_request_rate_limit', 'Too many requests. Try again later.', headers: ['retry-after' => (string) $wait]);
+            throw new Fail(429, match ($kind) {
+                'mail' => 'over_email_send_rate_limit', 'sms' => 'over_sms_send_rate_limit', default => 'over_request_rate_limit'
+            }, 'Too many requests. Try again later.', headers: ['retry-after' => (string) $wait]);
         }
     }
 

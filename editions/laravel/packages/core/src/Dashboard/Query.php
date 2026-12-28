@@ -62,7 +62,7 @@ final class Query
     }
 
     /** Values the way the pages know them from Postgres: numbers and JSON as such, times as text with a space */
-    private static function show(array $row, array $types, bool $mysql): array
+    public static function show(array $row, array $types, bool $mysql): array
     {
         $shown = [];
         foreach ($row as $name => $value) {

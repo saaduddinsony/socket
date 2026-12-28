@@ -23,6 +23,7 @@ import {
 import { fetchLogs, sendJson } from '@/components/interfaces/Logs/Logs.utils'
 import AlertError from '@/components/ui/AlertError'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const DOTS: Record<Severity, string> = {
   critical: 'bg-destructive',
@@ -254,8 +255,10 @@ export const IssuesList = () => {
       <div>
         <h1 className="text-2xl">Issues</h1>
         <p className="text-sm text-foreground-light mt-1 max-w-2xl">
-          Every minute Socket checks its services, disk, memory, database, backups, certificates,
-          updates and the errors in the logs. What is wrong is listed here until it is over.
+          {IS_PHP_EDITION
+            ? 'Every minute Socket checks its scheduled work, the room on the disk, the database, the backups, the certificate and the errors in the logs.'
+            : 'Every minute Socket checks its services, disk, memory, database, backups, certificates, updates and the errors in the logs.'}{' '}
+          What is wrong is listed here until it is over.
         </p>
       </div>
 
@@ -282,7 +285,9 @@ export const IssuesList = () => {
               <p className="max-w-md text-sm text-foreground-light">
                 {status.lastRunAt
                   ? `Last checked ${dayjs(status.lastRunAt).format('HH:mm:ss')}.`
-                  : 'It runs within a minute of the dashboard starting.'}
+                  : IS_PHP_EDITION
+                    ? 'It runs with the cron entry of your hosting account.'
+                    : 'It runs within a minute of the dashboard starting.'}
               </p>
             </div>
           ) : (

@@ -76,6 +76,8 @@ a key can read, at the provider, everything that was sent with it.
 - An agent keeps its own model settings, step and time limits, tool rules and hooks inside an
   orchestration. An approval hook sends `approval_requested` with the `run_id` of the agent's
   own run; answer it at `POST /api/agents/runs/<run_id>/approve`.
+  In the Laravel edition the event also names its question in `approval_id`: send that back with the
+  answer. An answer without it counts only while the run has asked a single question.
 - Events that an agent caused carry its `agent_id`, `agent_name` and `run_id`.
 - The answer is the supervisor's last one.
 - The supervisor can have tools itself: add an entity

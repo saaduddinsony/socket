@@ -79,7 +79,7 @@ export const runsApi = {
     token: string,
     ref: string,
     runId: string,
-    data: { approved: boolean; reason?: string }
+    data: { approved: boolean; reason?: string; approval_id?: string }
   ) =>
     projectApi<{ status: string }>(token, ref, `/agents/runs/${runId}/approve`, {
       method: 'POST',

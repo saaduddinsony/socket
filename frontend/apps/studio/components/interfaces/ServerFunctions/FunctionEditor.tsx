@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Badge, Button, Card, cn, Input_Shadcn_ } from 'ui'
 import { ConfirmationModal } from 'ui-patterns/Dialogs/ConfirmationModal'
 
+import { useIsOwner } from './PhpFunctions'
 import {
   changedFiles,
   editorLanguage,
@@ -14,6 +15,7 @@ import {
 } from './ServerFunctions.utils'
 import CodeEditor from '@/components/ui/CodeEditor/CodeEditor'
 import { useUpdateFunctionMutation, type FunctionDetail } from '@/data/functions/functions-query'
+import { BUILT_IN_PHP } from '@/lib/api/self-hosted/functions/templates-php'
 
 const noop = () => {}
 
@@ -36,6 +38,7 @@ export const FunctionEditor = ({
   const [active, setActive] = useState(fn.entrypoint)
   const [newPath, setNewPath] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
+  const isOwner = useIsOwner()
   const { mutate: deploy, isPending: isDeploying } = useUpdateFunctionMutation(projectRef, fn.slug)
 
   // Functions run on Deno: its globals and `npm:` imports are unknown to the editor's
@@ -104,7 +107,9 @@ export const FunctionEditor = ({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-sm text-foreground-light">
-          <Badge>Version {fn.version} is running</Badge>
+          <Badge>
+            Version {fn.version} {fn.waits_for_owner ? 'waits for an owner' : 'is running'}
+          </Badge>
           {dirty && (
             <span>
               {changed.length > 0
@@ -129,7 +134,7 @@ export const FunctionEditor = ({
             icon={<Rocket size={14} />}
             onClick={onDeploy}
             loading={isDeploying}
-            disabled={!dirty}
+            disabled={!dirty || (entrypoint.endsWith('.php') && !isOwner)}
           >
             Deploy
           </Button>
@@ -253,12 +258,25 @@ export const FunctionEditor = ({
         </div>
       </Card>
 
-      <p className="text-xs text-foreground-lighter">
-        Functions run on Deno. Import packages with a version, for example{' '}
-        <code className="text-code-inline">npm:zod@3</code> or{' '}
-        <code className="text-code-inline">jsr:@std/encoding@1</code>: they are downloaded the first
-        time the function runs, so the server needs internet access for that.
-      </p>
+      {entrypoint.endsWith('.php') ? (
+        <p className="text-xs text-foreground-lighter">
+          The start file returns a function that gets{' '}
+          <code className="text-code-inline">$socket</code>:{' '}
+          {BUILT_IN_PHP.map(({ code, does }, at) => (
+            <span key={code}>
+              <code className="text-code-inline">{code}</code> {does}
+              {at < BUILT_IN_PHP.length - 1 ? ', ' : '.'}
+            </span>
+          ))}
+        </p>
+      ) : (
+        <p className="text-xs text-foreground-lighter">
+          Functions run on Deno. Import packages with a version, for example{' '}
+          <code className="text-code-inline">npm:zod@3</code> or{' '}
+          <code className="text-code-inline">jsr:@std/encoding@1</code>: they are downloaded the
+          first time the function runs, so the server needs internet access for that.
+        </p>
+      )}
 
       <ConfirmationModal
         visible={removing !== null}

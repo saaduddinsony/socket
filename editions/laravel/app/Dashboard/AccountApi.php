@@ -76,9 +76,6 @@ final class AccountApi
         if ($path === '/platform/signup-survey/me') {
             return Reply::json(['completed' => true, 'is_pre_launch_exempt_candidate' => false]);
         }
-        if (preg_match('#^/platform/project-api/([a-z0-9-]+)/observability/(health|agent-runs|orchestration-runs|workflow-runs|workflow-block-logs)$#', $path, $m)) {
-            return Reply::json($m[2] === 'health' ? ['activeRuns' => 0, 'failedRuns24h' => 0, 'stuckExtractions' => 0, 'failedIndexedSources' => 0, 'runningWorkflows' => 0] : ['runs' => [], 'logs' => [], 'truncated' => false]);
-        }
         if ($method === 'DELETE' && preg_match('#^/platform/profile/access-tokens/(\d+)$#D', $path, $m)) {
             return $this->tokens->delete($who, $m[1]) ? Reply::json(['success' => true]) : throw new Fail(404, 'not_found', 'Unknown token');
         }
@@ -109,7 +106,10 @@ final class AccountApi
             'GET /platform/profile/audit' => Reply::json($this->audit($who->id)),
             'PATCH /platform/notifications' => Reply::json(['updated' => true]),
             'POST /platform/telemetry/event' => Reply::json(new \stdClass),
-            'GET /platform/issues' => Reply::json(['issues' => [], 'alerts' => ['email' => null, 'webhook' => null], 'status' => null]),
+            'GET /platform/issues' => Reply::json(app(\App\Socket\Health::class)->page((string) ($_GET['project'] ?? 'default')), 200, ['cache-control' => 'no-store']),
+            'GET /platform/issues/alerts' => Reply::json(app(\App\Socket\Health::class)->shown()),
+            'PUT /platform/issues/alerts' => Reply::json(app(\App\Socket\Health::class)->save($body)),
+            'POST /platform/issues/alerts/test' => Reply::json(app(\App\Socket\Health::class)->test()),
             'GET /platform/integrations/default-org-slug', 'GET /platform/integrations/github/connections' => Reply::json($path === '/platform/integrations/github/connections' ? ['connections' => []] : []),
             'GET /platform/organizations' => Reply::json([$this->org()]),
             'POST /platform/organizations' => ProjectApi::failed('This edition has one organization. Make another project instead.', 400),

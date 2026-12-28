@@ -26,6 +26,9 @@ final class Compiler
     /** One moment for the whole request, as now() is one moment for a transaction */
     private ?string $now = null;
 
+    /** Inside a view, whose own tables are the business of whoever made it */
+    private bool $inView = false;
+
     /** Gives the secrets of the vault, opened. Only a query with the owner's rights asks for them. */
     public ?\Closure $secrets = null;
 
@@ -1904,6 +1907,9 @@ final class Compiler
                 }
             }
         }
+        if ($this->db->only !== null && ! $this->inView && ! in_array(($item['schema'] ?? 'public').'.'.$item['name'], $this->db->only, true)) {
+            throw new SqlError('permission denied for table '.($item['schema'] ?? 'public').'.'.$item['name'], '42501');
+        }
         if ($item['schema'] === 'vault' && $item['name'] === 'decrypted_secrets') {
             if (($this->enforce && ! $this->caller->isService()) || $this->secrets === null) {
                 throw new SqlError('permission denied for view decrypted_secrets', '42501');
@@ -1943,7 +1949,12 @@ final class Compiler
             throw new SqlError('permission denied for '.($table['kind'] === 'view' ? 'view' : 'table')." {$table['name']}", '42501');
         }
         if ($table['kind'] === 'view') {
-            return '('.$this->select(Parser::statement($table['sql']))['sql'].')';
+            [$was, $this->inView] = [$this->inView, true];
+            try {
+                return '('.$this->select(Parser::statement($table['sql']))['sql'].')';
+            } finally {
+                $this->inView = $was;
+            }
         }
         $condition = $this->policy($table, 'select', 'p');
         $phys = Db::quote($table['phys']);

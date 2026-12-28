@@ -20,3 +20,8 @@ an address in an inner network of IPv6. This turns them on there, and lets them 
 
 Functions in TypeScript do not belong on a server that shares its local network with machines you do
 not trust, because over IPv6 they can reach its neighbours there.
+
+Alerts go to https:// addresses only. If your alerts must go to an address without https, whoever runs
+the server can allow it:
+
+  php /path/to/socket/system/artisan.php socket:allow http
