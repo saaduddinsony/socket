@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The database logs its connections, and they reach the Logs page. Supabase shows connection logs;
-# Socket kept the database almost silent (log_min_messages=fatal), so none were recorded. With
-# log_connections on and the level at LOG, a connection writes a line that the collector ships to
-# the log store under the Postgres service.
+# The database records its connections, and they reach the Logs page, without noise or secrets.
+# Supabase shows connection logs; Socket kept Postgres almost silent (log_min_messages=fatal), so
+# none were recorded. With the level at LOG and log_connections on, a real login is recorded, the
+# every-few-seconds health-check probes are dropped by the collector, and pg_cron's command (which
+# can hold a key) is not logged at all.
 #
 #   tests/stack/connection-logs.sh     in the folder with docker-compose.yml and .env
 #
@@ -14,7 +15,8 @@ set -euo pipefail
 
 base=${SOCKET_URL:-http://localhost:8000}
 jar=$(mktemp)
-trap 'rm -f "$jar"' EXIT
+marker="connlog_$(date +%s)"
+trap 'docker exec default-db psql -U postgres -d postgres -c "SELECT cron.unschedule('"'"'secret_'"$marker"''"'"')" >/dev/null 2>&1 || true; rm -f "$jar"' EXIT
 
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -25,35 +27,51 @@ studio() {
 }
 status_of() { tail -n 1 <<<"$1"; }
 body_of() { sed '$d' <<<"$1"; }
+dbq() { docker exec default-db psql -U postgres -d postgres -tAc "$1"; }
+count() { # service, search -> number of matching log lines
+  local a; a=$(studio GET "/api/platform/projects/default/logs?service=$1&search=$2")
+  [ "$(status_of "$a")" = 200 ] || return 1
+  body_of "$a" | json "len(d['lines'])"
+}
 
 login=$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
   "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")
 [ "$(status_of "$(studio POST /api/self-hosted/sign-in "$login")")" = 200 ] || fail "sign-in failed"
 
-# Open a fresh connection to the first project's database, named so it can be found in the log.
-probe="stack_connlog_$(date +%s)"
+# 1. A real login is recorded. Open a named connection and find its "connection authorized" line.
+probe="probe_$marker"
 docker exec -e PGAPPNAME="$probe" default-db psql -U postgres -d postgres -c 'select 1' >/dev/null ||
-  fail "could not open a probe connection to the database"
-
-# The collector follows the container's output, so give it a moment, then look for the line.
+  fail "could not open a probe connection"
 found=''
 for _ in $(seq 30); do
-  answer=$(studio GET "/api/platform/projects/default/logs?service=db&search=$probe")
-  [ "$(status_of "$answer")" = 200 ] || { sleep 1; continue; }
-  n=$(body_of "$answer" | json "len(d['lines'])")
-  [ "$n" -ge 1 ] && { found=yes; break; }
+  n=$(count db "$probe" || echo 0)
+  [ "${n:-0}" -ge 1 ] && { found=yes; break; }
   sleep 1
 done
+[ -n "$found" ] || fail "the probe connection was not recorded in the Postgres logs"
+echo "   a real login is recorded ($probe)"
 
-if [ -z "$found" ]; then
-  # Fall back to any recent connection line for the database service.
-  answer=$(studio GET "/api/platform/projects/default/logs?service=db&search=connection")
-  [ "$(status_of "$answer")" = 200 ] || fail "the logs API answered $(status_of "$answer")"
-  n=$(body_of "$answer" | json "sum(1 for l in d['lines'] if 'connection' in l['message'].lower())")
-  [ "$n" -ge 1 ] || fail "no database connection line reached the log store"
-  echo "   connection lines are recorded (found by text, not the probe name)"
-else
-  echo "   the probe connection ($probe) was recorded in the Postgres logs"
-fi
+# 2. The health check connects every few seconds; its pre-auth "connection received" lines must be
+# dropped, so they neither bury the real records nor fill the store. Give a couple of probes time.
+sleep 6
+received=$(count db "connection%20received" || echo 0)
+[ "${received:-0}" = 0 ] || fail "pre-auth 'connection received' noise reached the store ($received lines)"
+echo "   the health-check connection noise is filtered out"
 
-echo "connection logs: the database records connections and they reach the Logs page"
+# 3. A cron job's command can hold a key; it must never appear in any log. Schedule one that runs
+# every minute with a made-up key, wait for a run, and check the key is nowhere.
+key="SECRETKEY_$marker"
+dbq "SELECT cron.schedule('secret_$marker', '* * * * *', \$\$SELECT 'Authorization: Bearer $key'\$\$)" >/dev/null ||
+  fail "could not schedule the probe cron job"
+# Wait past a minute boundary so the job runs at least once.
+leaked=no
+for _ in $(seq 80); do
+  n=$(count "" "$key" || echo 0)
+  [ "${n:-0}" -ge 1 ] && { leaked=yes; break; }
+  sleep 1
+done
+docker exec default-db psql -U postgres -d postgres -c "SELECT cron.unschedule('secret_$marker')" >/dev/null 2>&1 || true
+[ "$leaked" = no ] || fail "a cron job's key appeared in the logs"
+echo "   a cron job's key never reached any log"
+
+echo "connection logs: real logins recorded, health-check noise dropped, cron commands and their keys kept out"

@@ -1735,6 +1735,11 @@ services:
     # version) and never sets this by hand: 17 cannot open the files of 15.
     image: supabase/postgres:${SOCKET_POSTGRES:-15.8.1.085}${SOCKET_POSTGRES:+.6.1.136}
     restart: unless-stopped
+    # Bounds the on-disk log the collector reads, now that the database records its connections.
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Starts Postgres as always. Once this server's database has moved to Postgres 17, the
     # file socket-moved-to is in the data volume, and the new database runs in a container
     # that the project helper looks after. This service then passes every connection on to
@@ -1882,15 +1887,23 @@ services:
         "-c",
         "config_file=/etc/postgresql/postgresql.conf",
         # LOG so connection records reach the log store; this still keeps ERROR and WARNING off
-        # (they sort below LOG), so the only addition is LOG-level lines, chiefly the connections
-        # and disconnections enabled below. A new project's database is cloned from this one, so it
-        # inherits the setting.
+        # (they sort below LOG), so the only addition is LOG-level lines. A new project's database
+        # is cloned from this one, so it inherits these settings.
         "-c",
         "log_min_messages=log",
         "-c",
         "log_connections=on",
         "-c",
-        "log_disconnections=on"
+        "log_disconnections=on",
+        # Raising the level to LOG would otherwise let two noisy or secret-bearing sources through,
+        # so they are turned off here: pg_cron logs each job's whole command (which can hold an
+        # Authorization header or a key), and checkpoints log every few minutes. Statement and
+        # duration logging stay at their off defaults; the collector also redacts secrets as a
+        # backstop, and drops the pre-auth "connection received" lines the health check produces.
+        "-c",
+        "cron.log_statement=off",
+        "-c",
+        "log_checkpoints=off"
       ]
 
 volumes:

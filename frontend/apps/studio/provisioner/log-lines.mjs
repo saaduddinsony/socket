@@ -233,6 +233,18 @@ export function buildRecord({ line, service, project, time, stream, previousLeve
   const raw = line.replace(/\u001b\[[0-9;]*m/g, '').replace(/[\r\n]+$/, '')
   if (raw.trim() === '') return null
 
+  // With connection logging on, Postgres writes a "connection received" line (and sometimes
+  // "incomplete startup packet") for every probe, including the health check that runs every few
+  // seconds. Those carry no user and would bury the real connection records, so drop them; the
+  // useful line, "connection authorized" (with the user, database and application), is kept, as is
+  // the matching "disconnection".
+  if (
+    (service === 'db' || service.startsWith('db-')) &&
+    /\b(connection received:|incomplete startup packet)/.test(raw)
+  ) {
+    return null
+  }
+
   let message = raw
   let level
   let fields = {}

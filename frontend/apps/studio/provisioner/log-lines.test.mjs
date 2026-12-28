@@ -104,6 +104,22 @@ describe('buildRecord', () => {
     })
   })
 
+  it('drops the pre-auth connection noise the database logs, keeping the real records', () => {
+    const at = '2026-12-27 00:00:00.000 UTC [77]'
+    // The health check and port probes produce these every few seconds, with no user.
+    expect(record(`${at} LOG:  connection received: host=127.0.0.1 port=54000`, { service: 'db' })).toBeNull()
+    expect(record(`${at} LOG:  incomplete startup packet`, { service: 'db' })).toBeNull()
+    // The useful records are kept.
+    const authorized = record(
+      `${at} LOG:  connection authorized: user=app_user database=postgres application_name=myapp`,
+      { service: 'db' }
+    )
+    expect(authorized?._msg).toContain('connection authorized')
+    expect(record(`${at} LOG:  disconnection: session time: 0:00:01.5 user=app_user database=postgres`, { service: 'db' })).not.toBeNull()
+    // Only the database service is filtered; the same words elsewhere are kept.
+    expect(record(`${at} LOG:  connection received: host=127.0.0.1 port=1`, { service: 'kong' })).not.toBeNull()
+  })
+
   it('takes the level of a request from its status', () => {
     const line = (status) => `10.0.0.1 - - [x] "POST /auth/v1/token HTTP/1.1" ${status} 5 "-" "-"`
     expect(record(line(204)).level).toBe('info')
