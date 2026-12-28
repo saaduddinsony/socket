@@ -44,7 +44,9 @@ describe('functions in TypeScript', { skip: there ? false : 'there is no Deno he
       seen.push(request.url)
       response.end('inner')
     })
-    await new Promise((done) => neighbour.listen(0, '0.0.0.0', done))
+    // Even a line that says nothing counts
+    neighbour.on('connection', (line) => seen.push(`a line from ${line.remoteAddress}`))
+    await new Promise((done) => neighbour.listen(0, done))
     port = neighbour.address().port
     socket = await start({ inside: '' })
     boss = await socket.signIn()
@@ -67,7 +69,8 @@ describe('functions in TypeScript', { skip: there ? false : 'there is no Deno he
     const own = Object.values(networkInterfaces()).flat().find(({ family, internal, address }) => family === 'IPv4' && !internal && /^(10|127|172|192\.168|192\.0\.2)\./.test(address))?.address
     const { status, json } = await call('tries', { port, hosts: ['127.0.0.1', 'localhost', '2130706433', '0x7f.1', '0.0.0.0', '[::1]', '[::ffff:127.0.0.1]', ...(own ? [own, `[::ffff:${own}]`] : [])] })
     assert.equal(status, 200)
-    assert.deepEqual(Object.entries(json).filter(([, said]) => !/net access/.test(said)), [])
+    // For a name with two addresses Deno's own net.connect refuses out loud, in the log, and tells the caller nothing
+    assert.deepEqual(Object.entries(json).filter(([name, said]) => !/net access/.test(said) && !(name === 'node localhost' && said.startsWith('no: late'))), [])
     assert.ok(Object.keys(json).length > 20)
     assert.deepEqual(seen, [])
   })
