@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 base=${SOCKET_URL:-http://localhost:8000}
 jar=$(mktemp)
 work=$(mktemp -d)
-names="code-check-model code-check-ai"
+names="code-check-model code-check-ai code-check-two"
 runner=socket-default-code-runner
 trap 'docker rm -f $names >/dev/null 2>&1 || true; rm -rf "$jar" "$work"' EXIT
 
@@ -87,6 +87,24 @@ echo "running on $image_arch"
 
 step "Programs that try to get out, sent the way the AI service sends them"
 docker exec -i default-project-api python - <"$here/code-runner/tests/hostile.py" || fail "see above"
+
+step "Programs that need too much memory, alone and next to good ones"
+docker exec -i default-project-api python - /run/code-runner/runner.sock 20 <"$here/code-runner/tests/memory.py" || fail "see above"
+# The same runner with two places, which a server's owner can ask for
+image=$(docker inspect -f '{{.Config.Image}}' "$runner")
+docker run -d --name code-check-two --network none --read-only --ipc none --restart unless-stopped \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges:true \
+  --memory 1536m --memory-swap 1536m --cpus 1 --pids-limit 192 -v code-check-two:/run/code-runner \
+  -e CODE_RUNNER_AT_ONCE=2 -e CODE_RUNNER_PER_HOUR=10000 "$image" >/dev/null
+for attempt in $(seq 30); do docker exec code-check-two test -S /run/code-runner/runner.sock && break; sleep 1; done
+docker run --rm -i --network none -v code-check-two:/run/code-runner \
+  --entrypoint python "$(docker inspect -f '{{.Config.Image}}' default-project-api)" - /run/code-runner/runner.sock 60 \
+  <"$here/code-runner/tests/memory.py" || fail "see above"
+for each in "$runner" code-check-two; do
+  [ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$each")" = "running 0" ] || fail "$each did not stay up"
+done
+docker rm -f code-check-two >/dev/null
+docker volume rm code-check-two >/dev/null
 
 step "The walls behind the sandbox, for a program that broke out of it"
 knock='await Deno.connect({transport: "unix", path: "/run/code-runner/runner.sock"}); Deno.exit(0)'

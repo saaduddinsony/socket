@@ -19,7 +19,9 @@ From the inside out. Each wall is meant to hold when the one before it does not.
    to get any, and a limit of zero bytes on files it writes.
 3. **The container.** No network at all, a read-only system, no shared memory, and hard limits
    on memory, processor and processes. It holds no key and no data.
-4. **One process per run.** It starts for one program and ends with it, so there is nothing
+4. **A watcher for its memory.** A program that holds more than it may have is stopped at once,
+   before the container is full, so it takes nothing down with it.
+5. **One process per run.** It starts for one program and ends with it, so there is nothing
    left for the next one. Every project has a container of its own.
 
 The only way in is a socket file in a volume that this container shares with the project's AI
@@ -58,6 +60,9 @@ downloaded when the first project switches it on.
 - `code-runner/tests/hostile.py`: programs that try to get out. `tests/stack/code.sh` runs them
   against a whole stack, on Intel/AMD and ARM, and then looks at the walls from inside the
   container as a program would that had already broken out of Deno.
+
+- `code-runner/tests/memory.py`: programs that need too much memory, for a while, with good ones
+  next to them that keep their answers.
 
 `VERSION` is the tag of the image. Raise it with every change to this folder, together with
 `CODE_RUNNER_IMAGE` in `frontend/apps/studio/provisioner/code-runner.mjs`.

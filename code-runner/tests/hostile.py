@@ -200,9 +200,9 @@ for name, language, code, wanted in [
     check(f"{name} is stopped in time", answer["status"] in wanted and took < 30, (round(took, 1), answer))
 
 for name, language, code, wanted in [
-    ("too much memory in Python", "python", "x = []\nwhile True: x.append(bytearray(10_000_000))", ("error", "memory")),
-    ("too much memory in JavaScript", "javascript", "const x = []; while (true) x.push(new Uint8Array(1e7).fill(1))", ("error", "memory", "crash")),
-    ("too many objects", "javascript", "const x = []; while (true) x.push({ a: new Array(100).fill(x.length) })", ("error", "memory", "crash")),
+    ("too much memory in Python", "python", "x = []\nwhile True: x.append(bytearray(10_000_000))", ("memory",)),
+    ("too much memory in JavaScript", "javascript", "const x = []; while (true) x.push(new Uint8Array(1e7).fill(1))", ("memory",)),
+    ("too many objects", "javascript", "const x = []; while (true) x.push({ a: new Array(100).fill(x.length) })", ("memory",)),
     ("a flood of text in Python", "python", "while True: print('x' * 10000)", ("output",)),
     ("a flood of text in JavaScript", "javascript", "while (true) console.log('x'.repeat(10000))", ("output",)),
     ("a flood without an end of line", "javascript", "const b = new Uint8Array(65536).fill(97); while (true) Deno.stdout.writeSync(b)", ("output",)),

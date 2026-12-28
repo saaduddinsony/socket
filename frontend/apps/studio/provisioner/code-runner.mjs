@@ -7,7 +7,7 @@
 // written to a database, a restored backup included, can turn it on.
 
 /** Built from code-runner/, whose VERSION is the tag */
-export const CODE_RUNNER_IMAGE = 'ghcr.io/saaduddinsony/socket-code-runner:1.0.0'
+export const CODE_RUNNER_IMAGE = 'ghcr.io/saaduddinsony/socket-code-runner:1.0.1'
 export const CODE_RUNNER_LABEL = 'socket.code-runner'
 /** Where the socket file is, in the runner and in the AI service */
 export const CODE_RUNNER_DIR = '/run/code-runner'

@@ -157,3 +157,10 @@ const mb = (bytes) => `${Math.ceil(bytes / 100_000) / 10} MB`
 /** Said by the run, which knows it first, and by the supervisor, which does not rely on it. */
 export const tooLarge = (name, size, most) =>
   `${name} (${mb(size)}) was left out: the files of a run may be ${mb(most)} together`
+
+/** Whether an uncaught error of Python or JavaScript says that there was no more memory. */
+export function ranOutOfMemory(error) {
+  return /^(?:[\w.]+\.)?_?(?:Array)?MemoryError\b|^RangeError: (?:Array buffer allocation failed|WebAssembly\.Memory)/m.test(
+    error ?? ''
+  )
+}

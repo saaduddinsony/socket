@@ -5,7 +5,7 @@
 // It is the only part with rights: it may start a process as another user and stop it. It
 // never looks into a program and never writes anything a program sent to a file.
 
-import { Collector } from './collect.js'
+import { Collector, ranOutOfMemory } from './collect.js'
 import { Places } from './places.js'
 import { readLimits, readRequest, requestBytes, RequestError } from './limits.js'
 
@@ -21,6 +21,7 @@ const places = new Places(limits)
 
 const RUN = new URL('run.js', import.meta.url).pathname
 const PYODIDE = new URL('../pyodide', import.meta.url).pathname
+const WATCH = new URL('watch.sh', import.meta.url).pathname
 const DENO = Deno.execPath()
 /** Each place has a user of its own, so two programs at once cannot touch each other. */
 const userOf = (place) => 20001 + place
@@ -28,12 +29,14 @@ const userOf = (place) => 20001 + place
 function start(language, place) {
   const user = String(userOf(place))
   return new Deno.Command('/usr/bin/choom', {
-    // First to go when the container's memory runs out (the kernel stops it, not the supervisor,
-    // and `memoryMb` is what the container has beyond the supervisor's own share). No files, no core dumps, few open files, a second
+    // First to go should the container's memory run out after all, which `watch` is there to
+    // prevent: `memoryMb` is what the container has beyond the supervisor's own share. No files, no core dumps, few open files, a second
     // clock on the processor time, another user without any rights, and then Deno, which may
     // read the interpreter and nothing else until the program starts.
     args: [
       '-n', '1000', '--',
+      // Behind the supervisor and the watcher whenever both want the processor
+      '/usr/bin/nice', '-n', '19',
       '/usr/bin/prlimit', '--core=0', '--fsize=0', '--nofile=128', '--memlock=0', '--msgqueue=0',
       `--cpu=${(limits.seconds + limits.startSeconds) * 2}`, '--',
       '/usr/bin/setpriv', `--reuid=${user}`, `--regid=${user}`, '--clear-groups',
@@ -51,6 +54,27 @@ function start(language, place) {
     stdout: 'piped',
     stderr: 'piped',
   }).spawn()
+}
+
+/** Stops the program when it holds more than `memoryMb` (see watch.sh). Ends with `end()`. */
+function watch(child) {
+  const watcher = new Deno.Command('/usr/bin/setpriv', {
+    args: [
+      '--inh-caps=-all', '--no-new-privs', '--',
+      '/bin/bash', WATCH, String(child.pid), String(limits.memoryMb),
+    ],
+    clearEnv: true,
+    cwd: '/',
+    stdin: 'piped',
+    stdout: 'null',
+    stderr: 'null',
+  }).spawn()
+  return {
+    end: async () => {
+      await watcher.stdin.close().catch(() => {})
+      await watcher.status
+    },
+  }
 }
 
 /**
@@ -73,6 +97,7 @@ async function clear(place) {
 async function run(request, place, signal) {
   const collector = new Collector(limits)
   const child = start(request.language, place)
+  const watcher = watch(child)
   const began = performance.now()
   let reason = null
   const stop = (why) => {
@@ -133,6 +158,7 @@ async function run(request, place, signal) {
   }
   const ended = await child.status
   clearTimeout(clock)
+  await watcher.end()
   // A process that the program left behind would keep the pipe open
   await clear(place)
   await Promise.race([listen, new Promise((resolve) => setTimeout(resolve, 500))])
@@ -149,7 +175,12 @@ async function run(request, place, signal) {
     crash: 'The program ended without a result.',
     cancelled: 'The run was cancelled.',
   }
-  const error = reason ? say[reason] : collector.error
+  let error = reason ? say[reason] : collector.error
+  // The interpreter noticed first. It still says where in the program that was.
+  if (!reason && ranOutOfMemory(error)) {
+    reason = 'memory'
+    error = `${say.memory}\n${error}`
+  }
   if (reason === 'crash' || reason === 'start') console.error(`run failed (${reason}): ${noise.trim()}`)
   return {
     status: reason ?? (error ? 'error' : 'ok'),

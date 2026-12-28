@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { Collector } from '../src/collect.js'
+import { Collector, ranOutOfMemory } from '../src/collect.js'
 import { base64Bytes, fileName, readLimits, readRequest } from '../src/limits.js'
 import { Places } from '../src/places.js'
 
@@ -13,6 +13,15 @@ test('limits stay between their bounds, whatever the settings say', () => {
   assert.equal(odd.atOnce, 4)
   assert.equal(odd.seconds, 1)
   assert.equal(odd.memoryMb, limits.memoryMb)
+})
+
+test('an error that says there was no more memory, and one that only speaks of it', () => {
+  const trace = 'Traceback (most recent call last):\n  File "program.py", line 2, in <module>\n'
+  for (const last of ['MemoryError', 'numpy._core._exceptions._ArrayMemoryError: Unable to allocate 15 MiB'])
+    assert.equal(ranOutOfMemory(trace + last), true)
+  assert.equal(ranOutOfMemory('RangeError: Array buffer allocation failed\n    at program.js:1:1'), true)
+  for (const other of [null, '', `${trace}ValueError: MemoryError`, 'RangeError: Invalid array length'])
+    assert.equal(ranOutOfMemory(other), false)
 })
 
 test('only plain file names', () => {
