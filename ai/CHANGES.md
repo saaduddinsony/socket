@@ -10,6 +10,11 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.6
+
+- Tokens of people are checked with a project's key pairs too, when it signs with one. The
+  algorithm is taken from the key, never from the token.
+
 ## 0.15.0-socket.5
 
 Changed:

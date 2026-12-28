@@ -30,6 +30,26 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Sign-in tokens, and ID tokens for apps** · **[image]**
+
+- **New: a project can sign the tokens of its users with a key pair** (ES256), next to its secret,
+  under Settings, JWT Keys, Sign-in tokens. Another server then checks a user's token with the
+  public address `/auth/v1/.well-known/jwks.json`, without a secret, and apps that use the project
+  as their login get the ID tokens of OpenID Connect. The `anon` and `service_role` keys stay with
+  the secret. Switching it on, making a new pair, off and end work like the steps for the secret,
+  and nobody is signed out. A project that does not switch it on is unchanged.
+- The data API, Storage, Realtime, the functions runtime and the AI service all check a user's
+  token with the key pair too, each taking the algorithm from the key and never from the token.
+  A third-party sign-in provider cannot publish a key under the project's own name.
+- The AI service is `0.15.0-socket.6`. A project of its own gets it with **Update services**.
+
+**Cloudflare cache** · **[image]**
+
+- **New: clear a project's Cloudflare cache from Project Settings, General.** Connect a zone with a
+  Cloudflare API token that has the Cache Purge permission, then clear the whole cache with one
+  button after a change. The token is kept with the project's other service keys, out of SQL,
+  access tokens and backups. It is never shown again, and only Cloudflare's own API is asked.
+
 **Code runner** · **[image]**
 
 - **Fixed: a program that needs more memory than it may have is stopped by itself.** Its answer says
@@ -94,9 +114,6 @@ untested; the pins are validated together.
 - **Changed: SQL of a read-only access token, of a sign-in that only reads, and of `/mcp` as it is by
   default runs under a database login of its own.** It lasts an hour, starts with `cli_login_`, and goes
   with the token. It takes one or several statements that read, as before.
-**Cloudflare cache** · **[image]**
-
-- **New: clear a project's Cloudflare cache from Project Settings, General.** Connect a zone with a Cloudflare API token that has the Cache Purge permission, then clear the whole cache with one button after a change. The token is kept with the project’s other service keys, out of SQL, access tokens and backups; it is never shown again and nothing but Cloudflare’s own API is ever asked.
 
 **AI, deleting an agent** · **[config]** · **[image]**
 
@@ -134,30 +151,6 @@ untested; the pins are validated together.
 - **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
   or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
   the same changes again and again, because the destination refuses one row, counts too.
-
-**Sign-in tokens, and ID tokens for apps** · **[image]**
-
-- **New: a project can sign the tokens of its users with a key pair** (ES256), next to its secret,
-  under Settings, JWT Keys, Sign-in tokens. Another server then checks a user's token with the
-  public address `/auth/v1/.well-known/jwks.json`, without a secret, and apps that use the project
-  as their login get the ID tokens of OpenID Connect. The `anon` and `service_role` keys stay with
-  the secret. Switching it on, making a new pair, off and end work like the steps for the secret,
-  and nobody is signed out. A project that does not switch it on is unchanged.
-- The data API, Storage, Realtime, the functions runtime and the AI service all check a user's
-  token with the key pair too, each taking the algorithm from the key and never from the token.
-  A third-party sign-in provider cannot publish a key under the project's own name.
-
-**Signing in to the dashboard after a restore** · **[image]**
-
-- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
-  0.23.0 when the backup of the first project was older than the last change of the server's own
-  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
-  minute after the restore, with the settings it had on the day of the backup, and its password
-  is the one in `.env` as always. Projects and their data were never affected.
-- A server that is in this state comes out of it with this update. On an older version, run
-  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
-- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
-  is wrong and what to do.
 
 **Replace a project's signing secret** · **[config]** · **[image]**
 
