@@ -136,12 +136,31 @@ right=$(req "$OK, $BAN" /rest/v1/)
 [ "$right" = 403 ] || fail "a right-hand banned entry was not believed ($right)"
 echo "   left-hand banned ignored ($left), right-hand banned blocked ($right)"
 
-# The ban survives a gateway redeploy (kept in the database, re-applied on the next sync).
+# The ban holds through a bare gateway restart with no dashboard action: the first project's
+# routes come back from the base file the moment the gateway starts, and its bans come back with
+# them (baked into the start config from kong.env). The banned address must never get through,
+# not even in the seconds before the helper's next push.
 docker compose restart kong >/dev/null
-for _ in $(seq 60); do curl -sS -m 5 -o /dev/null "$base/rest/v1/" 2>/dev/null && break; sleep 1; done
-studio DELETE /api/platform/projects/default/network-bans '{"ips":["198.51.100.250"]}' >/dev/null
-wait_rest "" banned
-echo "   still 403 after the gateway restarted"
+leaked='' back=''
+for _ in $(seq 60); do
+  case "$(req "$BAN" /rest/v1/)" in 2*) leaked=yes; break;; esac
+  case "$(req "$OK" /rest/v1/)" in 000 | 403 | 502 | 503) ;; *) back=yes;; esac
+  sleep 1
+done
+[ -z "$leaked" ] || fail "a banned address got through during or after the gateway restart"
+[ -n "$back" ] || fail "the first project did not come back after the restart"
+echo "   banned never got through the restart; first project back on its own"
+
+# A second project's routes also come back on their own, with nobody touching the dashboard.
+if [ -n "$ref2" ]; then
+  recovered=''
+  for _ in $(seq 40); do
+    case "$(req "$OK" "/projects/$ref2/rest/v1/")" in 000 | 404 | 502 | 503) ;; *) recovered=yes; break;; esac
+    sleep 1
+  done
+  [ -n "$recovered" ] || fail "a second project did not recover on its own after the restart"
+  echo "   second project recovered without any dashboard action"
+fi
 
 # A forged header from an untrusted source is not believed.
 echo 'SOCKET_TRUSTED_IPS=10.255.255.255/32' >>.env

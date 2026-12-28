@@ -372,7 +372,7 @@ services:
       # turned off for everyone else, see the last section of volumes/api/kong.yml.
       KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, kong-internal:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
-      KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
+      KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http,resty.ipmatcher
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       SUPABASE_ANON_KEY: ${ANON_KEY}
@@ -383,7 +383,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "15"
+      KONG_CONFIG_REVISION: "16"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}

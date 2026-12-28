@@ -335,7 +335,21 @@ ${denyLines}`
     .join('\n')
 }
 
+/**
+ * Removes the start-time default-ban plugin (socket-default-bans) from the base. That plugin only
+ * exists to enforce the first project's bans in the seconds between a gateway restart and the next
+ * push; the live configuration carries the bans as ip-restriction instead, so the pushed config
+ * must not also carry the baked plugin, or a lifted ban would linger in it.
+ */
+function stripDefaultBans(baseYaml) {
+  return baseYaml.replace(
+    /^[ \t]*# socket-default-bans:start\n[\s\S]*?\n[ \t]*# socket-default-bans:end\n/m,
+    ''
+  )
+}
+
 export function mergeKongConfig(baseYaml, projects, defaults = {}, copies = []) {
+  baseYaml = stripDefaultBans(baseYaml)
   const defaultKeys = (defaults.keys ?? []).map(assertDashboardKey)
   const defaultLegacy = defaults.legacy !== false
   if (

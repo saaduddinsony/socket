@@ -803,4 +803,17 @@ plugins:
     ])
     expect(merged).toContain("- '::ffff:203.0.113.5/128'")
   })
+
+  it('strips the start-time ban plugin from the real base and pushes ip-restriction instead', () => {
+    // The real base file carries the socket-default-bans pre-function (enforced only until the
+    // first push); the pushed config must drop it and carry the live ip-restriction.
+    expect(REAL_KONG).toContain('# socket-default-bans:start')
+    const banned = mergeKongConfig(REAL_KONG, [], { networkBans: ['203.0.113.5'] })
+    expect(banned).not.toContain('socket-default-bans')
+    expect(banned).not.toContain("[[${SOCKET_DEFAULT_BANS}]]")
+    expect(banned).toContain('name: ip-restriction')
+    // and with no bans the block is still gone, so a lifted ban cannot linger
+    const none = mergeKongConfig(REAL_KONG, [])
+    expect(none).not.toContain('socket-default-bans')
+  })
 })

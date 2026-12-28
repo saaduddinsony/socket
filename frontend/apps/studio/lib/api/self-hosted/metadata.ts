@@ -1727,12 +1727,16 @@ function syncGateway(projects: SocketProject[]): Promise<void> {
 async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   // Loaded here, not at the top, because network-bans reads the metadata schema this module sets up.
-  const { bansByProject } = await import('./network-bans')
+  const { bansByProject, kongDenyList } = await import('./network-bans')
   const bans = await bansByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
-  // Read by the gateway at its own start, before this helper call can reach it
+  // Read by the gateway at its own start, before this helper call can reach it. The first
+  // project's bans go here too, space-separated, so a bare gateway restart enforces them at once
+  // (its routes are in the base file and come back immediately); the push below replaces this
+  // start-time copy with the live one.
   writeServiceFile('kong', {
     SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+    SOCKET_DEFAULT_BANS: kongDenyList(bans.get('default') ?? []).join(' '),
   })
   await callProvisioner('POST', '/gateway', {
     // The first project's routes are in the base gateway file, so its bans travel with the defaults.

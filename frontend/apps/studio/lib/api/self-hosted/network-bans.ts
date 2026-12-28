@@ -318,3 +318,25 @@ export async function bannedIpv4(projectRef: string): Promise<string[]> {
     .filter((ban) => parseCidr(ban.cidr)?.version === 4)
     .map((ban) => ban.cidr)
 }
+
+const V4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(\/(\d{1,2}))?$/
+
+/**
+ * The deny list the gateway should enforce: each ban, and for each IPv4 one its IPv4-mapped IPv6
+ * form (::ffff:a.b.c.d), so a ban catches an IPv4 client that reaches a dual-stack listener in
+ * mapped form. (The provisioner expands the runtime-pushed list the same way; this one feeds the
+ * copy baked into kong.env, so the first project's bans survive a bare gateway restart.)
+ */
+export function kongDenyList(cidrs: string[]): string[] {
+  const out: string[] = []
+  for (const value of cidrs) {
+    if (!parseCidr(value)) continue
+    out.push(value)
+    const m = V4.exec(value)
+    if (m) {
+      const prefix = m[3] === undefined ? 32 : Number(m[3])
+      out.push(`::ffff:${m[1]}/${96 + prefix}`)
+    }
+  }
+  return out
+}
