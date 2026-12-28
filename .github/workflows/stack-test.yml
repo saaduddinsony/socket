@@ -122,6 +122,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/team.sh
 
+      - name: The query stop never reaches Socket's own connections
+        if: ${{ !cancelled() && !inputs.short }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/stop-session.sh
+
       - name: Check what used to work on the first project only
         if: ${{ !cancelled() && !inputs.short }}
         env:
