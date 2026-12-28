@@ -227,6 +227,7 @@ export function readCallerHeader(value: string | string[] | null | undefined): s
  *
  * Everything here is either harmless or authenticates the caller itself:
  * - the sign-in page and its two API routes, which is where the login is entered
+ * - the three addresses of a company sign-in, before and after the visit to the provider
  * - the page and route of an invitation link, which check the code in the link
  * - `/mcp` checks for a service role key or an access token
  * - `/v1` (the management API) checks for an access token
@@ -243,6 +244,10 @@ const PUBLIC_ROUTES = [
   /^\/_next\/data\/[^/]+\/join\.json$/,
   /^\/api\/platform\/organizations\/[^/]+\/members\/invitations\/[0-9a-f]{48}$/,
   /^\/api\/self-hosted\/sign-(in|out)$/,
+  // The company's own sign-in: whether there is one, the way to the provider, and the way back,
+  // which checks the provider's answer. Setting it up (the base /company-sign-in route) is NOT
+  // here: that needs an owner's login.
+  /^\/api\/self-hosted\/company-sign-in\/(available|start|callback)$/,
   /^\/api\/self-hosted\/gateway-check$/, // asked by Kong, see volumes/api/kong.yml
   // Icons and images the sign-in page shows
   /^\/(favicon|img)\/[^?]+\.(png|svg|ico|webp)$/,
