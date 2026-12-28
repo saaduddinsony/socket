@@ -54,8 +54,10 @@ export function projectKeyFiles(signing: Signing): Record<string, string> {
     'data-api': JSON.stringify({ keys }),
     // For SQL that signs tokens of its own
     'data-api.conf': `app.settings.jwt_secret = "${postgrestText(signing.current.secret)}"\n`,
-    // Realtime's management takes one secret, and starts with it
+    // Realtime's management takes one secret, and starts with it. The list is what it writes for
+    // the project on every start, so that it takes every accepted key from its first moment on.
     'realtime.env': renderEnvFile({
+      API_JWT_JWKS: JSON.stringify({ keys: keyList(signing) }),
       API_JWT_SECRET: older.secret,
       METRICS_JWT_SECRET: older.secret,
     }),
@@ -102,6 +104,19 @@ export function writeProjectKeys(signing: Signing): string[] {
   return Object.entries(projectKeyFiles(signing))
     .filter(([name, text]) => writeKeyFile(path.join(dir, name), text))
     .map(([name]) => name)
+}
+
+/** The secret that Realtime's management takes at its next start. Only another one needs a start. */
+export function realtimeStartsWith(): string | undefined {
+  const dir = keysDir()
+  if (!dir) return undefined
+  try {
+    const text = fs.readFileSync(path.join(dir, 'realtime.env'), 'utf8')
+    return /^API_JWT_SECRET=.*$/m.exec(text)?.[0]
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') return undefined
+    throw error
+  }
 }
 
 export const NEEDS_UPDATE =

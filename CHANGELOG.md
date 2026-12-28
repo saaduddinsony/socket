@@ -36,6 +36,12 @@ untested; the pins are validated together.
   so, and programs that run next to it keep theirs. The code runner is `1.0.1`; where it is switched
   on, the update replaces it.
 
+**Replace a project's signing secret** · **[image]**
+
+- **Fixed: Realtime takes every accepted key from the moment it starts.** The first project's Realtime
+  now gets the list of keys with its start. A step under Settings, JWT Keys could be taken back with
+  "Realtime does not take the key"; no key and no data was lost by that.
+
 **AI, a project's own Firecrawl** · **[image]**
 
 - **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets

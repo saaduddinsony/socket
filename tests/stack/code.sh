@@ -104,7 +104,7 @@ for each in "$runner" code-check-two; do
   [ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$each")" = "running 0" ] || fail "$each did not stay up"
 done
 # The programs were stopped at their own limit, and not by the kernel at the container's
-kills=$(docker exec code-check-two sh -c 'cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null' | sed -n 's/^oom_kill //p')
+kills=$(docker exec code-check-two sh -c 'cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || true' | sed -n 's/^oom_kill //p')
 [ "$kills" = 0 ] || fail "the kernel stopped $kills programs of code-check-two"
 docker rm -f code-check-two >/dev/null
 docker volume rm code-check-two >/dev/null

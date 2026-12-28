@@ -7,6 +7,7 @@ import {
   authKeysFile,
   canWriteProjectKeys,
   projectKeyFiles,
+  realtimeStartsWith,
   storageKeysEnv,
   writeProjectKeys,
 } from './files'
@@ -72,6 +73,13 @@ describe('the files services read', () => {
     })
   })
 
+  it('give Realtime every accepted key for its start', () => {
+    const list = (signing: typeof settled) =>
+      JSON.parse(/^API_JWT_JWKS='(.*)'$/m.exec(projectKeyFiles(signing)['realtime.env'])![1]).keys
+    expect(list(switched).map((key: { kid: string }) => key.kid)).toEqual([first.kid, next.kid])
+    expect(list(settled).map((key: { kid: string }) => key.kid)).toEqual([next.kid])
+  })
+
   it('hold nothing of a key that ended', () => {
     const all = [...Object.values(projectKeyFiles(settled)), authKeysFile(settled)].join('\n')
     expect(all).not.toContain(first.serviceKey)
@@ -90,8 +98,13 @@ describe('the files services read', () => {
       'keys.json',
     ])
     expect(writeProjectKeys(prepared)).toEqual([])
-    // Realtime needs no restart for this step
+    // Realtime needs no restart for this step, only for the next one
+    const startsWith = realtimeStartsWith()
+    expect(startsWith).toMatch(/^API_JWT_SECRET='odd /)
     expect(writeProjectKeys(switched)).toEqual(['data-api.conf', 'keys.json'])
+    expect(realtimeStartsWith()).toBe(startsWith)
+    writeProjectKeys(settled)
+    expect(realtimeStartsWith()).toBe(`API_JWT_SECRET='${next.secret}'`)
     vi.stubEnv('SOCKET_PROJECT_KEYS_DIR', path.join(folder, 'missing'))
     expect(canWriteProjectKeys()).toBe(false)
     expect(() => writeProjectKeys(prepared)).toThrow(/Update docker-compose.yml/)

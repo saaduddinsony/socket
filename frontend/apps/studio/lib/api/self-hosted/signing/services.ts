@@ -20,7 +20,14 @@ import { restoreRealtimeKeys } from '../realtime-config'
 import { restartService } from '../service-config'
 import { syncStorageService } from '../storage-config'
 import { applyOwnKeys } from '../third-party-auth'
-import { AUTH_KEYS_FILE, authKeysFile, NEEDS_UPDATE, writeKeyFile, writeProjectKeys } from './files'
+import {
+  AUTH_KEYS_FILE,
+  authKeysFile,
+  NEEDS_UPDATE,
+  realtimeStartsWith,
+  writeKeyFile,
+  writeProjectKeys,
+} from './files'
 import { acceptedKeys, type Signing, type SigningKey } from './state'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -48,10 +55,11 @@ const changesDataApi = (changed: string[]) => changed.some((name) => DATA_API_FI
 
 /** The services of the default project. All but Storage and Realtime take the keys at once. */
 async function applyToDefault(signing: Signing) {
+  const startedWith = realtimeStartsWith()
   const changed = writeProjectKeys(signing)
   if (changesDataApi(changed)) await reloadDataApi()
   await syncStorageService()
-  if (changed.includes('realtime.env')) await restartService('realtime')
+  if (realtimeStartsWith() !== startedWith) await restartService('realtime')
   await realtimeWithKeys(signing)
 }
 
@@ -144,10 +152,11 @@ async function putBack(signing: Signing) {
  */
 export async function keepKeys(signing: Signing): Promise<boolean> {
   if (currentStack().kind !== 'default') return putBack(signing)
+  const startedWith = realtimeStartsWith()
   const changed = writeProjectKeys(signing)
   writeAuthKeys('default', signing)
   if (changesDataApi(changed)) await reloadDataApi()
-  if (changed.includes('realtime.env')) await restartService('realtime')
+  if (realtimeStartsWith() !== startedWith) await restartService('realtime')
   return (await putBack(signing)) || changed.length > 0
 }
 

@@ -152,7 +152,15 @@ take() { # step, state after it
     [ "$(json "d['busy']" <<<"$view")" = None ] && break
     sleep 2
   done
-  [ "$(json "(d['busy'], d['error'], d['step'])" <<<"$view")" = "(None, None, '$2')" ] || fail "after \"$1\" the keys are: $view"
+  [ "$(json "(d['busy'], d['error'], d['step'])" <<<"$view")" = "(None, None, '$2')" ] && return 0
+  if [[ $view == *Realtime* ]]; then # when it started, who changed its settings, and what it refused
+    docker inspect -f 'Realtime started at {{.State.StartedAt}}, restarts {{.RestartCount}}' "$prefix-realtime" >&2 || true
+    docker logs --since 4m "$prefix-realtime" 2>&1 | grep -E 'Access RealtimeWeb|PUT |Sent 40|Disconnecting|JWT|error' |
+      sed -E 's/eyJ[A-Za-z0-9_.-]+/[key]/g' | cut -c1-240 | tail -n 60 >&2 || true
+    docker exec "$prefix-db" psql -X -U supabase_admin -d postgres -Atc \
+      "select external_id, updated_at, jsonb_array_length(coalesce(jwt_jwks->'keys', '[]')) from _realtime.tenants" >&2 || true
+  fi
+  fail "after \"$1\" the keys are: $view"
 }
 sees() { # what the function and SQL that signs tokens work with: the key and secret in use
   local wanted_key=$1 wanted_secret=$2 got attempt
