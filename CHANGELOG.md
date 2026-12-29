@@ -50,6 +50,12 @@ untested; the pins are validated together.
   button after a change. The token is kept with the project's other service keys, out of SQL,
   access tokens and backups. It is never shown again, and only Cloudflare's own API is asked.
 
+**AI, approving a tool** · **[image]**
+
+- **Fixed: a double click on Approve answers one question only.** Each question of a run now has an
+  id of its own, and an answer counts for the question it was given to. Apps that answer such
+  questions themselves send the `approval_id` of the `approval_requested` event back.
+
 **Code runner** · **[image]**
 
 - **Fixed: a program that needs more memory than it may have is stopped by itself.** Its answer says

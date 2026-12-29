@@ -207,9 +207,14 @@ code=$(mgmt -X POST -H "Authorization: Bearer $wtok" -H 'Content-Type: applicati
 { [ "$code" = 200 ] || [ "$code" = 201 ]; } || fail "a write token's write answered $code, expected 200/201"
 n=$(json 'd[0]["n"]' <"$work/mgmt")
 [ "$n" = 2 ] || fail "a write token's insert returned $n, expected 2"
-# A write token lacks api_keys_read, so the function secrets stay out of its reach.
+# A write token lacks api_keys_read: it sees the names of the function secrets and changes none.
+code=$(mgmt -X POST -H "Authorization: Bearer $wtok" -H 'Content-Type: application/json' \
+  -d '[{"name":"STACK_CHECK_W","value":"not-to-be-kept"}]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 403 ] || fail "a write token set a function secret ($code), expected 403"
 code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/secrets")
-[ "$code" = 403 ] || fail "a write token read the secrets ($code), expected 403"
+[ "$code" = 200 ] || fail "listing the names of the secrets answered $code, expected 200"
+if grep -q 'STACK_CHECK_W\|not-to-be-kept' "$work/mgmt"; then fail "the write token's secret was kept"; fi
+[ "$(json "[s['value'] for s in d if s['value']]" <"$work/mgmt")" = "[]" ] || fail "the list of secrets shows a value"
 # Every route Socket does not offer answers 501, not 404 or 200.
 code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/read-replicas")
 [ "$code" = 501 ] || fail "an unsupported /v1 route answered $code, expected 501"
@@ -231,7 +236,7 @@ code=$(mgmt -X DELETE -H "Authorization: Bearer $ftok" -H 'Content-Type: applica
 mgmt -H "Authorization: Bearer $ftok" "$base/v1/projects/$cli_ref/secrets" >/dev/null
 if grep -q STACK_CHECK "$work/mgmt"; then fail "the secret is still listed after a delete"; fi
 drop_token "$ftid"
-echo "/v1: write token writes but is refused secrets, 501 for unknown routes, full token manages secrets without leaking values"
+echo "/v1: write token writes but changes no secret, 501 for unknown routes, full token manages secrets without leaking values"
 
 step "Logs: what the services wrote can be read in the dashboard, without keys in it"
 # A key in an address is the usual way a secret ends up in a log

@@ -106,11 +106,14 @@ from ..services.tool_caller import ToolCaller
 from ..services.run_registry import (
     Delivery,
     RegistryUnavailable,
+    claim_approval,
     deliver_approval,
     get_active_run_context,
     get_active_run_owner,
     lookup_remote_run,
+    note_approval_gate,
     register_run,
+    restore_approval_gate,
     unregister_run,
 )
 from ..services.ai_provider_keys_resolver import (
@@ -121,6 +124,22 @@ from ._runtime_kb import validate_runtime_knowledge_bases
 from ._session_metadata import parse_session_metadata
 
 logger = logging.getLogger(__name__)
+
+
+def stamp_approval_gate(event: dict, stream_run_id: str) -> str:
+    """Note the opening approval gate under the run that will answer it, and stamp the event with the
+    gate id the client must echo back.
+
+    A sub-agent's approval question waits under the MEMBER's own run id (carried on the event by
+    sub_agents._signed), and the dashboard answers that run id, so the gate is noted there — not on
+    the parent stream's run id, where the member's answer would then find no gate and 404. A
+    top-level run's event carries no distinct run id, so the gate falls to the stream's run id.
+    """
+    gate_run_id = event.get("run_id") or stream_run_id
+    gate_id = note_approval_gate(gate_run_id)
+    event["approval_id"] = gate_id
+    return gate_id
+
 
 # Pre-op estimate: 1 agent_run base fee + headroom for ~50 internal ops
 # (tool calls, retrievals). Picked to match the spec's "few tool calls"
@@ -2561,6 +2580,13 @@ def run_agent_stream(agent_id: str):
                         yield f"data: {json.dumps({'event': event_type, **event})}\n\n"
                         continue
 
+                    # An approval gate is opening: stamp it with a fresh id the client must echo
+                    # back when it answers. A later decision that names a different id (a stale
+                    # double-click meant for a gate already answered) is refused, so it cannot
+                    # answer the next, unseen question.
+                    if event_type == "approval_requested":
+                        stamp_approval_gate(event, run_id)
+
                     # Terminal events: persist + forward
                     events_for_db.append(event)
                     try:
@@ -3357,7 +3383,21 @@ def approve_run(run_id: str):
     if not is_service_role_request() and (owner is None or owner != get_current_user_id()):
         return jsonify({"error": "Run not found or not waiting for approval"}), 404
     if context is not None:
-        context.set_approval_decision(data)
+        # Claim the waiting gate and consume it in one step, BEFORE waking the run. A double-click
+        # whose second press names the already-answered gate, or a second answer racing this one,
+        # does not claim and gets a 404, so it cannot answer the next, unseen question. An id-less
+        # answer claims only a single-gate run (older dashboards); a run that opened no tracked gate
+        # keeps the old behaviour.
+        claimed, claimed_id = claim_approval(run_id, data)
+        if not claimed:
+            return jsonify({"error": "Run not found or not waiting for approval"}), 404
+        try:
+            context.set_approval_decision(data)
+        except Exception:
+            # Put the gate back so the real answer can still land, unless a newer one has opened.
+            if claimed_id is not None:
+                restore_approval_gate(run_id, claimed_id)
+            raise
         return jsonify({"status": "resumed"})
     delivery = deliver_approval(run_id, remote, data)
     if delivery is Delivery.UNAVAILABLE:

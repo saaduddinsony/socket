@@ -14,6 +14,9 @@ Raise the count with every change to this folder, together with the two places i
 
 - Tokens of people are checked with a project's key pairs too, when it signs with one. The
   algorithm is taken from the key, never from the token.
+- Each approval question of a run has an id (`approval_id` in the `approval_requested` event). An
+  answer names it and counts for that question only. An answer without an id is taken while the run
+  has asked one question.
 
 ## 0.15.0-socket.5
 

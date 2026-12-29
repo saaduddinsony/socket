@@ -38,11 +38,13 @@ sessions=$(body_of "$answer")
 # There must be Socket's own connections, and every one of them must be marked unstoppable.
 own=$(echo "$sessions" | json "sum(1 for s in d['sessions'] if not s['stoppable'])")
 [ "$own" -ge 1 ] || fail "no unstoppable (Socket-owned) sessions were listed"
-bad=$(echo "$sessions" | json "','.join(str(s['pid']) for s in d['sessions'] if not s['stoppable'] and (s['username'] in ('authenticator','supabase_admin','supabase_auth_admin','supabase_storage_admin','supabase_realtime_admin') or s['applicationName'].startswith(('socket','realtime','PostgREST','pg_net','Logflare'))))")
+open=$(echo "$sessions" | json "','.join(str(s['pid']) for s in d['sessions'] if s['stoppable'] and (s['username'] in ('authenticator','supabase_admin','supabase_auth_admin','supabase_storage_admin','supabase_realtime_admin') or s['applicationName'].startswith(('socket','realtime','PostgREST','pg_net','Logflare'))))")
+[ -z "$open" ] || fail "these connections of Socket could be stopped: $open"
 echo "   $own session(s) marked unstoppable"
 
 # Hand the route a Socket-owned process number directly: it must refuse, not stop it.
-pick=$(echo "$sessions" | json "next((repr([s['pid'], s['startedAt'], s.get('queryStartedAt')]) for s in d['sessions'] if not s['stoppable']), 'None')")
+# One that stays open, such as PostgREST's: the dashboard's own come and go with each question.
+pick=$(echo "$sessions" | json "next((repr([s['pid'], s['startedAt'], s.get('queryStartedAt')]) for s in d['sessions'] if not s['stoppable'] and s['username'] in ('authenticator', 'supabase_auth_admin')), 'None')")
 [ "$pick" != None ] || fail "could not pick an unstoppable session to try"
 pid=$(python3 -c "import sys; v=eval(sys.argv[1]); print(v[0])" "$pick")
 started=$(python3 -c "import sys; v=eval(sys.argv[1]); print(v[1])" "$pick")

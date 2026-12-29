@@ -420,6 +420,8 @@ export type StreamRunEvent =
       event: 'approval_requested'
       /** The run to answer for, when it is not the one this stream belongs to */
       run_id?: string
+      /** Which question of the run this is, where the server names it: an answer that names it is taken for no other */
+      approval_id?: string
       agent_name?: string
       tool_name: string
       tool_input: Record<string, unknown>

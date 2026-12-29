@@ -64,6 +64,9 @@ ACK_POLL_SECONDS = 0.02
 ACK_TTL_SECONDS = 30
 # The approval hook reads only ``approved`` and ``reason``.
 REASON_MAX_CHARS = 2000
+# The gate id the client echoes back; our ids are 32-char hex, so a small bound
+# is ample while still keeping a cross-worker publish small.
+APPROVAL_ID_MAX_CHARS = 64
 # How long one listener iteration waits for a message; also the most a new
 # registration waits before its owner hash is written.
 LOOP_TIMEOUT_SECONDS = 0.1
@@ -87,15 +90,22 @@ def _text(value) -> str:
 
 
 def wire_decision(decision: dict) -> dict:
-    """The part of an approval body the approval hook reads, bounded in size.
+    """The part of an approval body the far worker needs, bounded in size.
 
     Only this goes to Redis: the request body is otherwise unbounded, and a
-    large publish on the shared Redis could make it drop the subscriber.
+    large publish on the shared Redis could make it drop the subscriber. The
+    approval hook reads ``approved`` and ``reason``; ``approval_id`` is carried
+    too so the owning worker can claim the right gate — without it, every answer
+    crossing workers looks id-less and, once a run has opened a second gate, is
+    refused. Only a string id is carried; anything else is treated as absent.
     """
     wire = {"approved": bool(decision.get("approved"))}
     reason = decision.get("reason")
     if reason is not None:
         wire["reason"] = str(reason)[:REASON_MAX_CHARS]
+    approval_id = decision.get("approval_id")
+    if isinstance(approval_id, str):
+        wire["approval_id"] = approval_id[:APPROVAL_ID_MAX_CHARS]
     return wire
 
 
@@ -132,6 +142,17 @@ class RunRegistry:
         self._lock = threading.Lock()
         self._runs: dict[str, ExecutionContext] = {}
         self._owners: dict[str, str | None] = {}
+        # The id of the approval gate each run is waiting at right now. Sent to the client in the
+        # approval_requested event; a decision that names a DIFFERENT id (a stale double-click aimed
+        # at a gate already answered) is refused.
+        self._approval_ids: dict[str, str] = {}
+        # How many approval gates each run has EVER opened (only ever goes up, per run). An id-less
+        # answer can claim a gate only while this is 1 -- the run has asked exactly one question in
+        # its whole life -- so an old dashboard that sends no id still works on a single-approval run,
+        # while two id-less answers fired fast at question 1 cannot slip through onto question 2 (by
+        # then a second gate has opened). claim_approval consumes the gate under the lock, so of two
+        # racing answers exactly one wins.
+        self._approval_gate_count: dict[str, int] = {}
         # Runs with no approval gate: a liveness record says they are alive
         # (for the stale-run cleanup) but they are never approval targets.
         self._live: set[str] = set()
@@ -229,6 +250,8 @@ class RunRegistry:
             known = approvable or run_id in self._live
             self._live.discard(run_id)
             self._owners.pop(run_id, None)
+            self._approval_ids.pop(run_id, None)
+            self._approval_gate_count.pop(run_id, None)
             self._dirty.discard(run_id)
             self._alive_dirty.discard(run_id)
             # Without a subscription the hash was either never written or is
@@ -243,6 +266,64 @@ class RunRegistry:
 
     def owner(self, run_id: str) -> str | None:
         return self._owners.get(run_id)
+
+    def note_approval_gate(self, run_id: str) -> str:
+        """Record a fresh id for the approval gate this run is now waiting at, and return it.
+
+        The id goes to the client in the ``approval_requested`` event; a later decision must carry
+        the same id (or none) to be accepted. Each gate gets its own id, so a decision meant for a
+        gate that has already been answered cannot answer the next one.
+        """
+        gate_id = uuid.uuid4().hex
+        with self._lock:
+            self._approval_ids[run_id] = gate_id
+            # Monotonic per run: once a second gate has opened, id-less answers are refused.
+            self._approval_gate_count[run_id] = self._approval_gate_count.get(run_id, 0) + 1
+        return gate_id
+
+    def approval_gate_id(self, run_id: str) -> str | None:
+        with self._lock:
+            return self._approval_ids.get(run_id)
+
+    def claim_approval(self, run_id: str, decision: dict) -> tuple[bool, str | None]:
+        """Atomically decide whether ``decision`` answers the gate the run is waiting at, and if so
+        consume that gate in the SAME lock so no other answer can claim it. Must be called before
+        ``set_approval_decision``: the caller sets the decision only when it claimed.
+
+        Returns ``(claimed, consumed_id)``. ``consumed_id`` is the gate id removed — pass it to
+        ``restore_approval_gate`` if setting the decision then fails — or ``None`` when nothing was
+        consumed (the legacy path, below). Anyone who does not claim gets ``(False, None)`` and must
+        answer the caller with a 404.
+
+        A decision that names an id claims only the gate waiting right now. A decision with NO id is
+        the older-dashboard path: it claims only while the run has opened exactly one gate in its
+        whole life and that gate is still waiting, so two id-less answers fired at the first question
+        cannot both win and cannot reach the second. A run that never went through
+        ``note_approval_gate`` (no gate instrumented) keeps the old behaviour: an id-less answer is
+        accepted and nothing is consumed.
+        """
+        requested = (decision or {}).get("approval_id")
+        with self._lock:
+            current = self._approval_ids.get(run_id)
+            count = self._approval_gate_count.get(run_id, 0)
+            if requested is None:
+                if count == 0:
+                    return True, None  # no gate was instrumented: legacy behaviour, nothing to claim
+                if count == 1 and current is not None:
+                    self._approval_ids.pop(run_id, None)
+                    return True, current  # the run's single, still-waiting gate
+                return False, None  # a second gate has opened, or this one is already answered
+            if current is not None and requested == current:
+                self._approval_ids.pop(run_id, None)
+                return True, current
+            return False, None
+
+    def restore_approval_gate(self, run_id: str, gate_id: str) -> None:
+        """Put a claimed gate id back after a failed ``set_approval_decision`` — but only if no newer
+        gate has opened since, so restoring never masks the next question."""
+        with self._lock:
+            if self._approval_ids.get(run_id) is None:
+                self._approval_ids[run_id] = gate_id
 
     def _ensure_listener(self) -> None:
         if not self._start_thread or self._stopped.is_set():
@@ -537,6 +618,14 @@ class RunRegistry:
         resumed = False
         if context is None:
             logger.info("Run registry: approval for run %s arrived after it ended", run_id)
+            self._acknowledge(payload.get("ack"), resumed=resumed)
+            return resumed
+        # Claim the gate and consume it in one step, BEFORE waking the run: a stale double-click, or
+        # a second answer racing this one, does not claim and is dropped (the approver hears "not
+        # resumed"), and the run keeps waiting for the real answer.
+        claimed, claimed_id = self.claim_approval(run_id, decision)
+        if not claimed:
+            logger.info("Run registry: approval for run %s did not claim a waiting gate; ignoring", run_id)
         else:
             # A failure here belongs to this decision, not to the channel: the
             # subscription stays, and the approver hears "not resumed".
@@ -544,6 +633,9 @@ class RunRegistry:
                 context.set_approval_decision(decision)
                 resumed = True
             except Exception:
+                # Put the gate back so the real answer can still land, unless a newer one opened.
+                if claimed_id is not None:
+                    self.restore_approval_gate(run_id, claimed_id)
                 logger.exception("Run registry: could not resume run %s", run_id)
         self._acknowledge(payload.get("ack"), resumed=resumed)
         return resumed
@@ -646,6 +738,26 @@ def get_active_run_owner(run_id: str) -> str | None:
 
 def unregister_run(run_id: str):
     _default.unregister(run_id)
+
+
+def note_approval_gate(run_id: str) -> str:
+    """Record and return a fresh id for the approval gate ``run_id`` is now waiting at."""
+    return _default.note_approval_gate(run_id)
+
+
+def approval_gate_id(run_id: str) -> str | None:
+    """The id of the gate ``run_id`` is waiting at right now, or None."""
+    return _default.approval_gate_id(run_id)
+
+
+def claim_approval(run_id: str, decision: dict) -> tuple[bool, str | None]:
+    """Atomically claim-and-consume the gate ``run_id`` is waiting at; returns (claimed, id)."""
+    return _default.claim_approval(run_id, decision)
+
+
+def restore_approval_gate(run_id: str, gate_id: str) -> None:
+    """Put a claimed gate id back if no newer gate has opened (after a failed set_approval_decision)."""
+    _default.restore_approval_gate(run_id, gate_id)
 
 
 def lookup_remote_run(run_id: str) -> RemoteRun | None:

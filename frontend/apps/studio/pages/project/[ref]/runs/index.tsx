@@ -702,7 +702,7 @@ const RunsPage: NextPageWithLayout = () => {
   const hasContentDeltaRef = useRef(false);
 
   const [pendingApproval, setPendingApproval] = useState<{
-    runId: string; toolName: string; toolInput: Record<string, unknown>; message: string;
+    runId: string; approvalId?: string; toolName: string; toolInput: Record<string, unknown>; message: string;
   } | null>(null);
   const [approvalResolved, setApprovalResolved] = useState<"approved" | "denied" | null>(null);
 
@@ -2252,24 +2252,26 @@ const RunsPage: NextPageWithLayout = () => {
                       </div>
                     ))}
                     {/* Approval card — shown inline when a run is paused for approval */}
-                    {pendingApproval && !approvalResolved && (
+                    {pendingApproval && (
                       <div ref={approvalRef} className="flex flex-col items-start scroll-mt-4">
                         <div className="max-w-[90%]">
                           <ApprovalCard
+                            key={pendingApproval.approvalId}
                             runId={pendingApproval.runId}
                             toolName={pendingApproval.toolName}
                             toolInput={pendingApproval.toolInput}
                             message={pendingApproval.message}
                             onApprove={async (runId, approved, reason) => {
-                              await runsApi.approve(token!, ref!, runId, { approved, reason });
+                              await runsApi.approve(token!, ref!, runId, { approved, reason, approval_id: pendingApproval.approvalId });
                               setApprovalResolved(approved ? "approved" : "denied");
-                              setPendingApproval(null);
+                              // The next question may have arrived before this answer was confirmed; don't clear it.
+                              setPendingApproval((current) => (current === pendingApproval ? null : current));
                             }}
                           />
                         </div>
                       </div>
                     )}
-                    {approvalResolved && (
+                    {approvalResolved && !pendingApproval && (
                       <div className="flex flex-col items-start">
                         <div className={`max-w-[90%] p-3 rounded-lg border text-sm ${
                           approvalResolved === "approved"
