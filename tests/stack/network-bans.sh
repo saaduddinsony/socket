@@ -93,6 +93,34 @@ else
   echo "could not create a second project ($(status_of "$answer")); testing the default project only"
 fi
 
+# Diagnosis: dump the live gateway config so we can see exactly what is applied to a request when
+# a single ban turns every client away. Kong's admin API answers on 127.0.0.1:8001 inside the
+# gateway container; the provisioner pushes config the same way.
+diag() {
+  echo "   [diag] live gateway plugins that could deny a request:"
+  local raw
+  raw=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/plugins?size=1000' 2>/dev/null) || {
+    echo "   [diag] kong admin unreachable"; return 0; }
+  local svcs rts
+  svcs=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/services?size=1000' 2>/dev/null || echo '{}')
+  rts=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/routes?size=1000' 2>/dev/null || echo '{}')
+  PLUGINS="$raw" SVCS="$svcs" RTS="$rts" python3 - <<'PY' || echo "   [diag] could not parse admin output"
+import json, os
+pl = json.loads(os.environ["PLUGINS"]).get("data", [])
+sv = {s["id"]: s.get("name") for s in json.loads(os.environ["SVCS"]).get("data", [])}
+rt = {r["id"]: (r.get("name") or r.get("paths")) for r in json.loads(os.environ["RTS"]).get("data", [])}
+for p in pl:
+    if p.get("name") not in ("ip-restriction", "pre-function"):
+        continue
+    svc = sv.get((p.get("service") or {}).get("id"), (p.get("service") or {}).get("id"))
+    route = rt.get((p.get("route") or {}).get("id"), (p.get("route") or {}).get("id"))
+    cfg = p.get("config", {})
+    extra = cfg.get("deny") if p["name"] == "ip-restriction" else f"access blocks={len(cfg.get('access') or [])}"
+    scope = "GLOBAL" if not svc and not route else f"service={svc} route={route}"
+    print(f"   [diag] {p['name']} {scope} {extra}")
+PY
+}
+
 # The ban-and-check suite for one project: ref is what the ban API names, prefix is its path root.
 suite() {
   local ref=$1 prefix=$2
@@ -100,6 +128,7 @@ suite() {
   [ "$(status_of "$(studio POST /api/platform/projects/$ref/network-bans "{\"ip\":\"$BAN\"}")")" = 201 ] ||
     fail "adding the ban on $ref failed"
   wait_rest "$prefix" banned
+  diag
 
   for path in /rest/v1/ /auth/v1/settings /storage/v1/bucket /graphql/v1 /realtime/v1/; do
     local allowed banned
@@ -107,7 +136,7 @@ suite() {
     banned=$(req "$BAN" "$prefix$path")
     [ "$allowed" = 404 ] && { echo "   $prefix$path: no route, skipped"; continue; }
     [ "$banned" = 403 ] || fail "$prefix$path let the banned address through ($banned)"
-    [ "$allowed" != 403 ] || fail "$prefix$path blocked $OK ($allowed)"
+    [ "$allowed" != 403 ] || { diag; fail "$prefix$path blocked $OK ($allowed)"; }
     echo "   $prefix$path: banned 403, allowed $allowed"
   done
 
