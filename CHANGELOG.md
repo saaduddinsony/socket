@@ -30,6 +30,13 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI, choosing a model** · **[image]**
+
+- **New: type any model name.** The settings that name a model for agents and Copilot suggest a list
+  and take any other name that your provider knows. A model that is no longer on the list keeps
+  working and can be saved again. Embedding models are still chosen from the list.
+- The AI service is `0.15.0-socket.7`. A project of its own gets it with **Update services**.
+
 **Sign-in tokens, and ID tokens for apps** · **[image]**
 
 - **New: a project can sign the tokens of its users with a key pair** (ES256), next to its secret,

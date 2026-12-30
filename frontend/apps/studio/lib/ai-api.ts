@@ -1829,6 +1829,10 @@ export interface SettingDef {
   min?: number
   max?: number
   choices?: string[]
+  // When set, choices are suggestions and a custom value may be typed (model pickers).
+  allow_custom?: boolean
+  // When set, the saved value is no longer one of the suggestions (e.g. a retired model) but is kept.
+  value_not_listed?: boolean
   subcategory?: string
 }
 

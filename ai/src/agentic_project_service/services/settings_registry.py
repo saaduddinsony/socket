@@ -131,6 +131,11 @@ class SettingDef:
     min: float | None = None
     max: float | None = None
     choices: list[str] = field(default_factory=list)
+    # When true, ``choices`` are suggestions, not the only allowed values: a value
+    # outside the list is accepted (a model the picker doesn't list, or a saved
+    # model that has since dropped off it). The model pickers set this; the
+    # embedding and enum pickers do not.
+    allow_custom: bool = False
 
 
 def _build_registry() -> dict[str, SettingDef]:
@@ -1446,6 +1451,13 @@ def _build_registry() -> dict[str, SettingDef]:
         ),
     ]
 
+    # Every model picker (the ones built from _LLM_MODEL_CHOICES) takes a free-text model id too:
+    # the list is a suggestion, so a model the picker doesn't carry still saves, and a saved model
+    # that later drops off the list keeps working. Embedding and enum pickers stay strict.
+    for d in defs:
+        if d.choices is _LLM_MODEL_CHOICES:
+            d.allow_custom = True
+
     return {d.key: d for d in defs}
 
 
@@ -1645,6 +1657,13 @@ def get_all_settings() -> dict:
             setting_dict["max"] = defn.max
         if defn.choices:
             setting_dict["choices"] = defn.choices
+        if defn.allow_custom:
+            # The picker offers the choices but also lets a custom value be typed.
+            setting_dict["allow_custom"] = True
+            # A saved value no longer on the list still works; flag it so the editor can show it as
+            # one the provider no longer lists rather than silently dropping it.
+            if not defn.secret and display_value and str(display_value) not in defn.choices:
+                setting_dict["value_not_listed"] = True
         if defn.subcategory:
             setting_dict["subcategory"] = defn.subcategory
 
@@ -1675,8 +1694,9 @@ def validate_setting(key: str, value: Any) -> tuple[bool, str]:
         if defn.max is not None and coerced > defn.max:
             return False, f"Value must be <= {defn.max}"
 
-    # Choices check
-    if defn.choices and str(value) not in defn.choices:
+    # Choices check. When allow_custom is set the choices are only suggestions, so a value outside
+    # the list is accepted (a model the picker doesn't list, or one that has dropped off it).
+    if defn.choices and not defn.allow_custom and str(value) not in defn.choices:
         return False, f"Value must be one of: {', '.join(defn.choices)}"
 
     return True, ""
