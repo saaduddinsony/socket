@@ -97,6 +97,12 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/sign-in.sh
 
+      - name: Sign in to the dashboard through a company OpenID provider
+        if: ${{ !inputs.short }}
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/company-sign-in.sh
+
       - name: Read everything a read-only login can see
         if: ${{ !inputs.short }}
         env:
