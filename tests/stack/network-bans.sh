@@ -101,14 +101,18 @@ diag() {
   local raw
   raw=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/plugins?size=1000' 2>/dev/null) || {
     echo "   [diag] kong admin unreachable"; return 0; }
-  local svcs rts
+  local svcs rts cons acls
   svcs=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/services?size=1000' 2>/dev/null || echo '{}')
   rts=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/routes?size=1000' 2>/dev/null || echo '{}')
-  PLUGINS="$raw" SVCS="$svcs" RTS="$rts" python3 - <<'PY' || echo "   [diag] could not parse admin output"
+  cons=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/consumers?size=1000' 2>/dev/null || echo '{}')
+  acls=$(docker exec default-kong wget -qO- 'http://127.0.0.1:8001/acls?size=1000' 2>/dev/null || echo '{}')
+  PLUGINS="$raw" SVCS="$svcs" RTS="$rts" CONS="$cons" ACLS="$acls" python3 - <<'PY' || echo "   [diag] could not parse admin output"
 import json, os
 pl = json.loads(os.environ["PLUGINS"]).get("data", [])
 sv = {s["id"]: s.get("name") for s in json.loads(os.environ["SVCS"]).get("data", [])}
 rt = {r["id"]: (r.get("name") or r.get("paths")) for r in json.loads(os.environ["RTS"]).get("data", [])}
+cons = {c["id"]: c.get("username") for c in json.loads(os.environ["CONS"]).get("data", [])}
+acls = json.loads(os.environ["ACLS"]).get("data", [])
 for p in pl:
     if p.get("name") not in ("ip-restriction", "pre-function"):
         continue
@@ -118,7 +122,42 @@ for p in pl:
     extra = cfg.get("deny") if p["name"] == "ip-restriction" else f"access blocks={len(cfg.get('access') or [])}"
     scope = "GLOBAL" if not svc and not route else f"service={svc} route={route}"
     print(f"   [diag] {p['name']} {scope} {extra}")
+# Every plugin attached to the rest services, so we can see whether key-auth/acl survived the push
+for p in pl:
+    svc = sv.get((p.get("service") or {}).get("id"))
+    if svc in ("rest-v1", "rest-v1-root"):
+        print(f"   [diag] {svc} has plugin: {p.get('name')}")
+# Consumers and their ACL groups: a dropped anon group would 403 every authenticated request
+print(f"   [diag] consumers: {sorted(v for v in cons.values() if v)}")
+for a in acls:
+    print(f"   [diag] acl: {cons.get((a.get('consumer') or {}).get('id'), '?')} -> {a.get('group')}")
 PY
+
+  # The address the gateway resolved for recent /rest/v1/ requests (its access log goes to stdout),
+  # so we can see whether the allowed client arrives as the address we expect.
+  echo "   [diag] gateway access-log lines for /rest/v1/ (resolved client address first):"
+  docker logs default-kong 2>&1 | grep -F '/rest/v1/' | tail -4 | sed 's/^/   [diag] /' || true
+
+  # The decisive test: build the exact deny list in this gateway's own ipmatcher and ask it to match
+  # a few addresses. If the allowed address matches, or adding the IPv4-mapped form flips the result,
+  # the mapped entry is corrupting the matcher rather than the real-ip resolution being at fault.
+  echo "   [diag] ipmatcher check inside the gateway (with and without the IPv4-mapped entry):"
+  local resty=resty
+  docker exec default-kong sh -c 'command -v resty' >/dev/null 2>&1 || resty=/usr/local/openresty/bin/resty
+  docker exec default-kong "$resty" -e '
+    local ok, ipm = pcall(require, "resty.ipmatcher")
+    if not ok then print("   [diag] ipmatcher not loadable: "..tostring(ipm)); os.exit(0) end
+    local function probe(label, list)
+      local m, err = ipm.new(list)
+      if not m then print("   [diag] "..label.." new() error: "..tostring(err)); return end
+      for _, ip in ipairs({"198.51.100.9", "203.0.113.5", "10.0.0.1"}) do
+        local r, e = m:match(ip)
+        print("   [diag] "..label.." match("..ip..") = "..tostring(r)..(e and (" err="..tostring(e)) or ""))
+      end
+    end
+    probe("v4+mapped", {"203.0.113.5", "::ffff:cb00:7105/128"})
+    probe("v4-only  ", {"203.0.113.5"})
+  ' 2>&1 | grep '\[diag\]' || echo "   [diag] could not run ipmatcher probe"
 }
 
 # The ban-and-check suite for one project: ref is what the ban API names, prefix is its path root.
