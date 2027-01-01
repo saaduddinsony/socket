@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { cliProfile, handleManagementRequest, managementRoutes } from './api'
 import { cliRefOf } from './cli-ref'
+import { currentStack } from '../project-stack'
 
 const mocks = vi.hoisted(() => ({
   verifyAccessToken: vi.fn(),
@@ -398,5 +399,55 @@ describe('the read routes', () => {
     mocks.getMigration.mockResolvedValueOnce({ data: undefined, error: undefined })
     const missing = await call('GET', 'projects/default/database/migrations/19990101000000')
     expect(missing.status).toBe(404)
+  })
+
+  // Every read route must answer from the project named in the address, never another project.
+  // The stack the dispatcher sets (getProjectStack(ref)) carries apiUrl `kong-of-<ref>` and the
+  // async-local currentStack() the handlers read, so here each backend answers per that ref and
+  // we assert a request for one project never sees the other's bucket, table or migration.
+  it('keeps each read route to the project in the address, never another (no cross-project leak)', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ)) // a token allowed both projects
+    // storage + openapi: serviceGet hits `${currentStack().apiUrl}...`, so the host names the ref
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const ref = new URL(url).host.replace(/^kong-of-/, '')
+        const body = url.includes('/storage/v1/bucket')
+          ? [{ id: ref, name: `bucket-of-${ref}` }]
+          : { openapi: '3.0.0', info: { title: `api-of-${ref}` } }
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+      })
+    )
+    // context + migrations go through one pg-meta URL, disambiguated by the per-project connection
+    // header; the async-local currentStack() proves which project the handler is running for
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [{ name: 'public' }]
+        : [{ schema: 'public', name: `todos-of-${currentStack().ref}` }]
+    )
+    mocks.getMigration.mockImplementation(async () => ({
+      data: { version: '1', name: `mig-of-${currentStack().ref}` },
+      error: undefined,
+    }))
+
+    for (const ref of ['default', SHOP]) {
+      const buckets = await call('GET', `projects/${ref}/storage/buckets`)
+      expect(buckets.body).toEqual([{ id: ref, name: `bucket-of-${ref}` }])
+
+      const openapi = await call('GET', `projects/${ref}/database/openapi`)
+      expect(openapi.body).toMatchObject({ info: { title: `api-of-${ref}` } })
+
+      const context = await call('GET', `projects/${ref}/database/context`)
+      expect(context.body.tables).toEqual([{ schema: 'public', name: `todos-of-${ref}` }])
+
+      const migration = await call('GET', `projects/${ref}/database/migrations/1`)
+      expect(migration.body).toMatchObject({ name: `mig-of-${ref}` })
+    }
+    // the SHOP requests must never have reached the default project's service host
+    const hosts = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([u]) => new URL(u as string).host
+    )
+    expect(hosts).toContain(`kong-of-${SHOP}`)
+    expect(new Set(hosts).size).toBe(2) // one host per project, never crossed
   })
 })
