@@ -132,8 +132,13 @@ const BLOCKED_SUFFIXES = [
 /**
  * Checks the shape of an address before anything is looked up. Returns the parsed address,
  * or throws UnsafeAddressError with a sentence that can be shown to the person signing in.
+ *
+ * `allowHost` is one exact host the server's owner named in an environment variable, for a
+ * company's own provider that runs on a private name (e.g. Keycloak inside the network). Only
+ * that host, matched exactly, skips the private-name check; the default still refuses private
+ * names, and nothing but the owner's env can set it.
  */
-export function checkPublicHttpsUrl(value: string): URL {
+export function checkPublicHttpsUrl(value: string, allowHost?: string): URL {
   let url: URL
   try {
     url = new URL(value)
@@ -149,6 +154,7 @@ export function checkPublicHttpsUrl(value: string): URL {
   if (net.isIP(host) || host.startsWith('[')) {
     throw new UnsafeAddressError('It must be a name, not a numeric address')
   }
+  if (allowHost !== undefined && host === allowHost.toLowerCase()) return url
   if (!host.includes('.') || host.endsWith('.')) {
     throw new UnsafeAddressError('It must be a full public name')
   }
@@ -175,7 +181,8 @@ const systemResolver: Resolver = (hostname) =>
  */
 export async function resolvePublic(
   hostname: string,
-  resolver: Resolver = systemResolver
+  resolver: Resolver = systemResolver,
+  allowPrivate = false
 ): Promise<LookupAddress[]> {
   let addresses: LookupAddress[]
   try {
@@ -184,7 +191,8 @@ export async function resolvePublic(
     throw new FetchFailedError('Its name could not be found')
   }
   if (addresses.length === 0) throw new FetchFailedError('Its name could not be found')
-  if (!addresses.every(({ address }) => isPublicAddress(address))) {
+  // `allowPrivate` is set only for the one host the server's owner named in its env (above).
+  if (!allowPrivate && !addresses.every(({ address }) => isPublicAddress(address))) {
     throw new UnsafeAddressError('It points at a private network')
   }
   return addresses
@@ -197,23 +205,38 @@ export type PublicJsonOptions = {
   resolver?: Resolver
   /** For tests: what makes the request. Receives the address that was checked. */
   transport?: typeof https.request
+  /**
+   * One exact host that may resolve to a private address, from the server owner's environment
+   * only (a company's own provider on a private name). Every other host stays public-only.
+   */
+  allowHost?: string
 }
 
 /**
- * GETs a JSON document from a public HTTPS address. No redirects are followed, the answer
- * must be a 200 with a JSON body below `maxBytes`, and the whole exchange has one deadline.
+ * Makes one guarded HTTPS request to a public address and returns a JSON answer. No redirects
+ * are followed, the answer must be a 200 with a JSON body below `maxBytes`, and the whole
+ * exchange has one deadline. The address is checked and pinned the same way for every method.
  */
-export async function fetchPublicJson(
+async function requestPublicJson(
   value: string,
   {
+    method = 'GET',
+    headers = {},
+    body,
     timeoutMs = 5000,
     maxBytes = 64 * 1024,
     resolver,
     transport = https.request,
-  }: PublicJsonOptions = {}
+    allowHost,
+  }: PublicJsonOptions & {
+    method?: 'GET' | 'POST'
+    headers?: Record<string, string>
+    body?: string
+  } = {}
 ): Promise<unknown> {
-  const url = checkPublicHttpsUrl(value)
-  const addresses = await resolvePublic(url.hostname, resolver)
+  const url = checkPublicHttpsUrl(value, allowHost)
+  const allowed = allowHost !== undefined && url.hostname.toLowerCase() === allowHost.toLowerCase()
+  const addresses = await resolvePublic(url.hostname, resolver, allowed)
   const pinned = addresses[0]
 
   return new Promise((resolve, reject) => {
@@ -234,8 +257,13 @@ export async function fetchPublicJson(
         servername: url.hostname,
         port: 443,
         path: `${url.pathname}${url.search}`,
-        method: 'GET',
-        headers: { accept: 'application/json', 'user-agent': 'socket-client-metadata' },
+        method,
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'socket-client-metadata',
+          ...(body !== undefined ? { 'content-length': Buffer.byteLength(body).toString() } : {}),
+          ...headers,
+        },
         // A new connection each time, to the address that was checked above. The name is
         // never resolved a second time, so it cannot change between the check and the use.
         agent: false,
@@ -278,6 +306,33 @@ export async function fetchPublicJson(
       timeoutMs
     )
     request.on('error', () => finish(new FetchFailedError('It could not be reached')))
-    request.end()
+    request.end(body)
+  })
+}
+
+/** GETs a JSON document from a public HTTPS address, through the guard above. */
+export function fetchPublicJson(
+  value: string,
+  options: PublicJsonOptions & { headers?: Record<string, string> } = {}
+): Promise<unknown> {
+  return requestPublicJson(value, options)
+}
+
+/**
+ * POSTs a form to a public HTTPS address and returns its JSON answer, through the same guard.
+ * For the OAuth token exchange: the body is application/x-www-form-urlencoded, and `headers`
+ * carries the client authentication (HTTP Basic). Nothing read here is ever logged.
+ */
+export function fetchPublicJsonPost(
+  value: string,
+  form: Record<string, string>,
+  options: PublicJsonOptions & { headers?: Record<string, string> } = {}
+): Promise<unknown> {
+  const body = new URLSearchParams(form).toString()
+  return requestPublicJson(value, {
+    ...options,
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...options.headers },
   })
 }

@@ -595,6 +595,10 @@ services:
       # Empty: the Supabase CLI is told there is none.
       SOCKET_DB_PUBLIC_HOST: ${SOCKET_DB_PUBLIC_HOST:-}
       SOCKET_SIGN_IN_URL: ${SOCKET_SIGN_IN_URL:-}
+      # One private host the dashboard may also reach for a company sign-in provider's discovery
+      # and JWKS, e.g. an internal Keycloak. Empty: only public provider hosts are reachable and
+      # private names are refused. See docs/company-sign-in.md.
+      SOCKET_COMPANY_SIGN_IN_ALLOWED_HOST: ${SOCKET_COMPANY_SIGN_IN_ALLOWED_HOST:-}
       # The log store behind the Logs page. Studio is the only way in to it, and Studio
       # asks for the dashboard login.
       SOCKET_LOGS_URL: http://logs:9428

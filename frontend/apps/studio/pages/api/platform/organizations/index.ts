@@ -7,7 +7,7 @@ import {
   InvalidOrganizationSlugError,
   OrganizationSlugTakenError,
 } from '@/lib/api/self-hosted/metadata'
-import { addOwner } from '@/lib/api/self-hosted/team/accounts'
+import { addOwner, assertMayBecomeOwner } from '@/lib/api/self-hosted/team/accounts'
 import { roleIn } from '@/lib/api/self-hosted/team/directory'
 import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
 
@@ -49,6 +49,9 @@ const handleCreate = async (req: NextApiRequest, res: NextApiResponse) => {
 
   try {
     const caller = await requireCaller(req)
+    // A passwordless company-only login would be locked out of an organization it owns while company
+    // sign-in may not open owner logins, so refuse before the organization is made.
+    await assertMayBecomeOwner(caller)
     const org = await createSocketOrganization({ name: name.trim(), slug })
     await addOwner(org.id, caller)
     audit(req, caller, {

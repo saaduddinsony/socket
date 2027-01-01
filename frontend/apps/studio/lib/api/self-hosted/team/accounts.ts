@@ -5,6 +5,16 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 
 import { ensureMetadataSchema, getSocketOrganizationBySlug, hashInvitationToken } from '../metadata'
+import {
+  accountGone,
+  blockCompanyAccounts,
+  claimCompanyAccount,
+  holderOfAccount,
+  isCompanyEmailBlocked,
+  readCompanySignIn,
+  subsOfAccount,
+  unblockCompanyEmail,
+} from '../dashboard-signin/store'
 import { openSecret, sealSecret } from '../project-settings'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
@@ -18,10 +28,19 @@ import {
   signRecord,
   storeSecret,
 } from '../server-keys'
+import { companyOwnerLoginsBlocked } from '../dashboard-signin/config'
 import { type Caller, getDirectory, invalidateDirectory, roleIn } from './directory'
 import { hashPassword, passwordProblem, verifyPassword } from './passwords'
 import { accountIsGenuine, memberIsGenuine, signAccount, signMember } from './records'
-import { atLeast, isRole, ROLE, type Role, roleName, SERVER_LOGIN_ID } from './roles'
+import {
+  atLeast,
+  isRole,
+  ROLE,
+  type Role,
+  roleName,
+  SERVER_LOGIN_ID,
+  SERVER_ORGANIZATION_ID,
+} from './roles'
 import { TeamError } from './team-error'
 import {
   hashRecoveryCode,
@@ -254,11 +273,28 @@ const twoStepPurpose = (id: string) => `dashboard-two-step:${id}`
 
 export const hasTwoStep = (account: Account) => !!account.totp_enabled_at && !!account.totp_secret
 
+/**
+ * A login that has no password of its own. These are the accounts company sign-in makes, which
+ * sign in only through the company provider. The server's own login is never one of these: its
+ * password lives in the server's settings, not in this row.
+ */
+const hasNoPassword = (account: Account) => !account.is_server_login && !account.password_hash
+
+const NO_PASSWORD_FOR_TWO_STEP =
+  'This login has no password, so two-step sign-in cannot be added to it. People who sign in through the company provider rely on its own two-step.'
+const NO_PASSWORD_FOR_ELEVATION =
+  'This person signs in through the company provider and has no password, so they would be locked out of an elevated login. Send them a password reset from the Team page so they can set one, or turn on "company sign-in may open owner logins", before making them an administrator or owner.'
+const NO_PASSWORD_TO_OWN =
+  'You sign in through the company provider and have no password, so you would be locked out of an organization you own. An owner must turn on "company sign-in may open owner logins", or send you a password reset, before you can create one.'
+
 /** Makes a new secret to scan. Nothing changes for signing in until a code confirms it. */
 export async function startTwoStep(id: string): Promise<{ secret: string; uri: string }> {
   const account = await getAccount(id)
   if (!account) throw new TeamError(404, 'This login no longer exists')
   if (hasTwoStep(account)) throw new TeamError(409, 'Two-step sign-in is already on')
+  // A passwordless login cannot be sent to a password at sign-in, so it must not gain a second step
+  // that would require one. Its company provider applies its own two-step.
+  if (hasNoPassword(account)) throw new TeamError(400, NO_PASSWORD_FOR_TWO_STEP)
 
   const secret = newTotpSecret()
   await saveAccount(id, { totp_pending_secret: sealSecret(secret, twoStepPurpose(id)) })
@@ -270,6 +306,7 @@ export async function confirmTwoStep(id: string, code: unknown): Promise<string[
   const account = await getAccount(id)
   if (!account) throw new TeamError(404, 'This login no longer exists')
   if (hasTwoStep(account)) throw new TeamError(409, 'Two-step sign-in is already on')
+  if (hasNoPassword(account)) throw new TeamError(400, NO_PASSWORD_FOR_TWO_STEP)
 
   const secret = openSecret(account.totp_pending_secret, twoStepPurpose(id))
   if (!secret) throw new TeamError(400, 'Start again: there is no code waiting to be confirmed')
@@ -488,6 +525,24 @@ function assertMayManage(actor: Caller, organizationId: number, ...roles: number
   }
 }
 
+/**
+ * Serializes, within this server process, the two changes that could together strand a passwordless
+ * login outside an elevated role: raising someone to administrator or owner (the role lives in the
+ * database) and turning off "company sign-in may open owner logins" (the choice lives in a file).
+ * Each runs to the end before the next begins, so the second always sees the first's result and its
+ * guard fires. Self-hosted Studio runs as one process, which is the boundary this guards; the file
+ * lock still protects the choice file itself across processes.
+ */
+let ownerChoiceChain: Promise<unknown> = Promise.resolve()
+export function withOwnerChoiceLock<T>(run: () => Promise<T>): Promise<T> {
+  const next = ownerChoiceChain.then(run, run)
+  ownerChoiceChain = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
+
 export async function changeMemberRole(
   actor: Caller,
   slug: string,
@@ -501,13 +556,24 @@ export async function changeMemberRole(
   }
   assertMayManage(actor, organization.id, member.role_id, role)
 
-  await query({
-    query: `UPDATE _socket_metadata.organization_members SET role_id = $1, project_scoped_roles = '[]'::jsonb, signature = $3 WHERE id = $2`,
-    parameters: [role, member.id, signMember({ ...member, role_id: role })],
+  // The guard and the write run under the owner-choice lock, so turning owner logins off cannot slip
+  // between the check and the write and leave a passwordless login elevated while it is off.
+  return withOwnerChoiceLock(async () => {
+    // A passwordless (company-only) login must not be raised to an elevated role while company sign-in
+    // may not open owner logins: it would then be sent at sign-in to a password it does not have.
+    if (atLeast(role, ROLE.ADMINISTRATOR) && companyOwnerLoginsBlocked()) {
+      const account = await getAccount(member.gotrue_id)
+      if (account && hasNoPassword(account)) throw new TeamError(400, NO_PASSWORD_FOR_ELEVATION)
+    }
+
+    await query({
+      query: `UPDATE _socket_metadata.organization_members SET role_id = $1, project_scoped_roles = '[]'::jsonb, signature = $3 WHERE id = $2`,
+      parameters: [role, member.id, signMember({ ...member, role_id: role })],
+    })
+    retireRecords([member.signature])
+    invalidateDirectory()
+    return withoutSignature({ ...member, role_id: role })
   })
-  retireRecords([member.signature])
-  invalidateDirectory()
-  return withoutSignature({ ...member, role_id: role })
 }
 
 /** Removes a member. A login that is left without any organization is deleted with it. */
@@ -523,6 +589,26 @@ export async function removeMember(
   }
   // Anyone may leave by themselves
   if (member.gotrue_id !== actor.id) assertMayManage(actor, organization.id, member.role_id)
+
+  // Record the block BEFORE anything is deleted, and so that company sign-in cannot re-admit
+  // them on their own (this holds for someone who leaves by themselves too). If the record
+  // cannot be written while company sign-in is set up, the removal fails rather than leaving a
+  // path back in. Where company sign-in was never set up, there is nothing to block, so a write
+  // problem does not stop the removal.
+  const companySignInConfigured = !!readCompanySignIn().provider
+  try {
+    // Blocks the address and every provider account bound to this login, and drops any account
+    // waiting on it, in one write, so no address change or held account brings the person back.
+    blockCompanyAccounts(member.gotrue_id, subsOfAccount(member.gotrue_id), member.primary_email)
+  } catch (error) {
+    if (companySignInConfigured) {
+      throw new TeamError(
+        503,
+        'The removal was not completed: the record that stops a removed person from signing back in through your company provider could not be written. Try again.'
+      )
+    }
+    console.error('Could not record a removed address (company sign-in is not set up):', error)
+  }
 
   await query({
     query: `DELETE FROM _socket_metadata.organization_members WHERE id = $1`,
@@ -777,6 +863,19 @@ export async function acceptInvitation(
     passwordHash = await hashPassword(input.password as string)
   }
 
+  // A role-granting invitation (one that does not set a password) would leave an existing
+  // passwordless login holding an elevated role, which company sign-in then sends to a password it
+  // does not have. Refuse it here, before the link is spent, while owner logins may not be opened.
+  if (
+    existing &&
+    !invitation.resets_password &&
+    atLeast(invitation.role_id, ROLE.ADMINISTRATOR) &&
+    hasNoPassword(existing) &&
+    companyOwnerLoginsBlocked()
+  ) {
+    throw new TeamError(400, NO_PASSWORD_FOR_ELEVATION)
+  }
+
   // Claim the invitation before anything changes, so that a link cannot be used twice at once
   const claimed = await query({
     query: `UPDATE _socket_metadata.organization_invitations SET status = 'accepted'
@@ -807,6 +906,9 @@ export async function acceptInvitation(
       email: invitation.invited_email,
       role_id: invitation.role_id,
     })
+    // An explicit invitation is an owner choosing to let this address in, so it may sign in with
+    // the company provider again.
+    unblockCompanyEmail(invitation.invited_email)
   }
   invalidateDirectory()
   return { accountId, organizationSlug: invitation.organization_slug, created: isNew }
@@ -847,6 +949,262 @@ async function createAccount(
     ],
   })
   return id
+}
+
+/**
+ * A dashboard login with no password, for someone a company identity provider vouches for. They
+ * sign in only through that provider, never with a password, so password_hash stays null. Signed
+ * like any other account, so the directory believes it.
+ */
+async function createPasswordlessAccount(
+  email: string,
+  names: { first_name?: unknown; last_name?: unknown }
+): Promise<string> {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 100) : '')
+  const id = randomUUID()
+  // A row with this address that Socket did not write is nobody's login, and in the way
+  await query({
+    query: `DELETE FROM _socket_metadata.dashboard_users
+            WHERE email = $1 AND gotrue_id <> '${SERVER_LOGIN_ID}'`,
+    parameters: [email],
+  })
+  await query({
+    query: `INSERT INTO _socket_metadata.dashboard_users
+              (gotrue_id, email, first_name, last_name, password_hash, signature)
+            VALUES ($1, $2, $3, $4, NULL, $5)`,
+    parameters: [
+      id,
+      email,
+      text(names.first_name),
+      text(names.last_name),
+      signAccount({
+        id,
+        email,
+        username: null,
+        password_hash: null,
+        totp_secret: null,
+        totp_enabled_at: null,
+        sessions_valid_from_ms: 0,
+      }),
+    ],
+  })
+  return id
+}
+
+/**
+ * Thrown when company sign-in will not open a session and the person must finish with their
+ * password (and second step): an account with two-step sign-in on, or an administrator or owner
+ * login while the owner option is off. The callback turns this into a redirect to the password
+ * sign-in, which asks for the code too. Separate from a plain failure so the message can say so.
+ */
+export class UsePasswordInstead extends TeamError {
+  constructor(message: string) {
+    super(403, message)
+  }
+}
+
+/**
+ * Thrown when a provider account has the address of a login that another provider account already
+ * opens, or that a different account opened before. Only an owner knows whether it is the same
+ * person, so the account is held on the Company sign-in page and nobody is signed in meanwhile. The
+ * callback turns this into a neutral marker on the sign-in page.
+ */
+export class OtherAccount extends TeamError {
+  constructor(message: string) {
+    super(403, message)
+  }
+}
+
+/**
+ * The addresses of logins that have no password but hold an administrator or owner role in some
+ * organization. Turning off "company sign-in may open owner logins" while one of these exists would
+ * lock them out, so the setting's guard names them. Only genuine (server-signed) roles count.
+ */
+export async function elevatedPasswordlessEmails(): Promise<string[]> {
+  const rows = await query<MemberRow>({
+    query: `${MEMBER_QUERY} WHERE m.role_id <= $1 AND u.password_hash IS NULL
+              AND coalesce(u.is_server_login, false) = false`,
+    parameters: [ROLE.ADMINISTRATOR],
+  })
+  const emails = new Set<string>()
+  for (const member of believedMembers(rows)) emails.add(member.primary_email)
+  return [...emails]
+}
+
+/** One genuine (server-signed) membership of a person: which organization and at what role. */
+type GenuineMembership = { organization_id: number; role_id: number }
+
+/**
+ * Every genuine membership the person holds, across all organizations. A row Socket did not sign
+ * is dropped (it "gives nobody anything"). This does not catch: a read that fails throws, so the
+ * caller refuses rather than treating a database error as "no membership".
+ */
+export async function genuineMembershipsOf(memberId: string): Promise<GenuineMembership[]> {
+  const rows = await query<MemberRow>({
+    query: `${MEMBER_QUERY} WHERE (m.gotrue_id = $1 OR m.id::text = $1)`,
+    parameters: [memberId],
+  })
+  return believedMembers(rows).map((row) => ({
+    organization_id: row.organization_id,
+    role_id: row.role_id,
+  }))
+}
+
+/** What company sign-in should do with an existing account, given its genuine memberships. */
+export type CompanyLoginOutcome =
+  | { outcome: 'ok' }
+  | { outcome: 'add_baseline' }
+  | { outcome: 'use_password'; reason: 'two_step' | 'elevated_role' }
+
+/**
+ * The decision for an account that already has a login, kept pure so it can be tested without a
+ * database. Two-step wins over everything: such a person finishes with their password and code.
+ * Otherwise, unless the owner has turned owner logins on, a person whose highest genuine role in
+ * ANY organization is administrator or owner is sent to their password, so taking over the provider
+ * cannot open an elevated login. A domain rule's role is added only for a person with no genuine
+ * membership in the server organization yet; an existing server-organization member keeps the role
+ * they were already given.
+ */
+export function companyLoginDecision(input: {
+  hasTwoStep: boolean
+  memberships: GenuineMembership[]
+  allowOwnerLogins: boolean
+}): CompanyLoginOutcome {
+  if (input.hasTwoStep) return { outcome: 'use_password', reason: 'two_step' }
+  if (!input.allowOwnerLogins && input.memberships.length > 0) {
+    // A lower role number is more powerful, so the smallest is the highest role anywhere.
+    const highest = Math.min(...input.memberships.map((m) => m.role_id))
+    if (atLeast(highest, ROLE.ADMINISTRATOR)) {
+      return { outcome: 'use_password', reason: 'elevated_role' }
+    }
+  }
+  const inServerOrg = input.memberships.some((m) => m.organization_id === SERVER_ORGANIZATION_ID)
+  return inServerOrg ? { outcome: 'ok' } : { outcome: 'add_baseline' }
+}
+
+/**
+ * The account that company sign-in should sign in, given a provider-verified email and the role
+ * a domain rule grants. A new address becomes a passwordless account in the server organization
+ * at that role. An address that already has a login keeps the login and, crucially, the role it
+ * was already given: a domain rule only grants a baseline to people new to the dashboard, so it
+ * can never raise a member above their invitation nor lower an owner or administrator. The caller
+ * has already checked, against the identity provider, that the address belongs to the company.
+ */
+export async function ensureCompanyMember(
+  email: string,
+  names: { first_name?: unknown; last_name?: unknown },
+  role: Role,
+  options: { allowOwnerLogins?: boolean; issuer?: string; sub?: string } = {}
+): Promise<string> {
+  const address = normalizeEmail(email)
+  const { issuer, sub } = options
+  const bindable = typeof issuer === 'string' && issuer !== '' && typeof sub === 'string' && sub !== ''
+  // An owner who removed this person meant it: a domain rule must not bring them back. Only an
+  // explicit invitation (which clears the block) lets the address in again.
+  if (isCompanyEmailBlocked(address)) {
+    throw new TeamError(403, 'This address was removed from the dashboard and must be invited again.')
+  }
+  // The account decides, not its address: a login keeps signing in with the provider account bound
+  // to it even if that account's address changes, and a new address does not open a login that
+  // somebody else had under it. Fall back to the address only for an account not bound yet.
+  let existing = bindable ? await getAccountByHolder(issuer, sub) : null
+  if (!existing) existing = await getAccountByLogin(address)
+  if (existing?.is_server_login) {
+    throw new TeamError(409, 'That address is the server login and cannot be used for company sign-in.')
+  }
+  if (existing) {
+    // Reads the person's genuine memberships everywhere, then decides. The read throws on failure,
+    // so a database error refuses rather than quietly opening a login.
+    const decision = companyLoginDecision({
+      hasTwoStep: hasTwoStep(existing),
+      memberships: await genuineMembershipsOf(existing.id),
+      allowOwnerLogins: options.allowOwnerLogins === true,
+    })
+    if (decision.outcome === 'use_password') {
+      throw new UsePasswordInstead(
+        decision.reason === 'two_step'
+          ? 'This account uses two-step sign-in. Sign in with your password and code.'
+          : 'Company sign-in is turned off for administrator and owner logins. Sign in with your password.'
+      )
+    }
+    if (bindable) {
+      // The claim compares and writes inside one lock, so two provider accounts arriving together
+      // for the same address cannot both open this login: the first binds, the rest wait.
+      const outcome = claimCompanyAccount(existing.id, issuer, sub, address, {
+        issuer,
+        sub,
+        email: existing.email,
+        name: displayName(names),
+        at: new Date().toISOString(),
+      })
+      if (outcome === 'waiting') {
+        throw new OtherAccount(
+          'Another account at your provider has the address of this login. An owner can let it in on the Company sign-in page.'
+        )
+      }
+    }
+    if (decision.outcome === 'ok') return existing.id
+    // No genuine server-organization membership yet (a row Socket did not sign does not count):
+    // give the baseline the domain rule grants.
+    await saveMember({
+      organization_id: SERVER_ORGANIZATION_ID,
+      gotrue_id: existing.id,
+      email: existing.email,
+      role_id: role,
+    })
+    return existing.id
+  }
+  // A brand-new login. A removed person's provider account cannot open one under a new address.
+  if (bindable && accountGone(issuer, sub) !== null) {
+    throw new TeamError(403, 'This address was removed from the dashboard and must be invited again.')
+  }
+  const id = await createPasswordlessAccount(address, names)
+  await saveMember({
+    organization_id: SERVER_ORGANIZATION_ID,
+    gotrue_id: id,
+    email: address,
+    role_id: role,
+  })
+  if (bindable) {
+    const outcome = claimCompanyAccount(id, issuer, sub, address, {
+      issuer,
+      sub,
+      email: address,
+      name: displayName(names),
+      at: new Date().toISOString(),
+    })
+    // A brand-new login cannot already hold this account, so a claim only waits if another login
+    // took the account in the same instant; hand that to an owner rather than open a second login.
+    if (outcome === 'waiting') {
+      throw new OtherAccount(
+        'Another account at your provider has this address. An owner can let it in on the Company sign-in page.'
+      )
+    }
+  }
+  return id
+}
+
+/** The name to show on the waiting list, from the provider's given and family names. */
+function displayName(names: { first_name?: unknown; last_name?: unknown }): string {
+  const parts = [names.first_name, names.last_name].filter((p): p is string => typeof p === 'string' && p !== '')
+  return parts.join(' ').trim()
+}
+
+/** The account a provider account is bound to, if that login still exists. */
+async function getAccountByHolder(issuer: string, sub: string): Promise<Account | null> {
+  const id = holderOfAccount(issuer, sub)
+  return id ? getAccount(id) : null
+}
+
+/**
+ * Refuses a passwordless (company-only) caller from creating an organization they would own, while
+ * company sign-in may not open owner logins: they would otherwise be locked out of the owner login
+ * they just made. Call it before the organization is created. The server login is always exempt.
+ */
+export async function assertMayBecomeOwner(caller: Caller): Promise<void> {
+  if (caller.isServerLogin || !companyOwnerLoginsBlocked()) return
+  const account = await getAccount(caller.id)
+  if (account && hasNoPassword(account)) throw new TeamError(400, NO_PASSWORD_TO_OWN)
 }
 
 /** After someone made an organization: they own it. The server login owns all of them anyway. */
