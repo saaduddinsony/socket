@@ -47,8 +47,30 @@ runs no SQL and gets no database login. Give it away as carefully as the dashboa
 it can delete projects and read their secret keys. Tokens made before it existed gained
 nothing from it.
 
-`database_read` reads every table, including `auth.users`. Give a token to a tool
-only if you would let that tool see the data.
+A read-only database connection (the one behind `db query --remote --read-only`, the
+default MCP, and an app signed in read-only) reads a project's tables, but not the data
+that unlocks accounts or access: the password and token columns of `auth.users`, the
+session, token and key tables, the workflow tables, and the migration SQL (the
+`statements` column of `supabase_migrations.schema_migrations`). The rest of each of
+those rows stays readable. Name the columns you need rather than `select *`, so a query
+is not refused for a closed one. A view or materialized view over closed data is closed to
+a read-only connection too, since a view reads with its owner's rights, whether it reads a
+closed column by name or through the whole row. What cannot be recognised, because the
+closed value has been copied into an open-looking place, is: a SECURITY DEFINER function
+that returns closed data, a materialized view or table physically filled from such a
+function or from closed data, and a default, trigger or expression that writes a closed
+value into an open column. Grant execute on such a function, and let such a copy be made,
+only for roles you would trust with the data itself. One timing note: a read-only login
+keeps whatever a view granted it until the next read-only login is created, which re-runs
+the grant check and drops a view that has since been changed to expose closed data; closing
+that gap the instant the view changes would need a DDL event trigger, which this does not
+add, and changing a granted view needs rights over that view in the first place.
+Give a token to a tool only if you would let that tool see the data it can read.
+
+With a read-only token the CLI does only some of its commands: `link`, `projects list`,
+`gen types`, and `db query --remote --read-only`. `migration list`, `db pull`, `db diff`,
+`db push` and `db dump` all need a token with `database_write` — the CLI opens a
+write-capable connection for them and does not fall back to a read-only one.
 
 Tokens created by earlier versions (they start with `skt_`) keep working with full
 access to all projects. The Supabase CLI does not accept them; create a new one for it.
@@ -89,7 +111,7 @@ answers to a twenty-letter form, which is the one `supabase projects list` shows
 | `supabase db query --linked` with changes | write | |
 | `supabase db push` | write and a database connection | See below |
 | `supabase db pull`, `supabase db diff` | write and a database connection | Also need Docker on your computer, as on Supabase |
-| `supabase migration list --linked` | write and a database connection | |
+| `supabase migration list --linked` | write and a database connection | The CLI opens a write-capable connection; a read-only token is refused |
 | `supabase functions list` | read | |
 | `supabase functions deploy --use-api`, `download`, `delete` | secret keys | See "Server functions" below |
 | `supabase secrets list` | read | Names only. Socket never sends a value or its digest back |
@@ -148,6 +170,19 @@ encrypted unless you have set up TLS for Postgres yourself.
 
 For now this covers the first project. A project with its own stack has no database
 address outside the server yet; use `gen types` and `db query` there, which need none.
+
+**Roles in a pulled migration.** The first `db pull` of a project writes down every database role that
+Supabase's own projects don't have: yours, the logins of AI agents, and `socket_net_cron`, the group
+that may send requests and schedule jobs. Another Socket project has that group already. Write its
+`CREATE ROLE "socket_net_cron" ...` line in the migration like this once, and it runs anywhere:
+
+```sql
+do $$ begin
+  if not exists (select from pg_roles where rolname = 'socket_net_cron') then
+    create role socket_net_cron nologin;
+  end if;
+end $$;
+```
 
 ## AI tools over MCP
 

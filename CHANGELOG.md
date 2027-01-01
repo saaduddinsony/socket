@@ -53,7 +53,72 @@ untested; the pins are validated together.
 - **Changed: litellm, which talks to the model providers, is 1.114.2** (was 1.103.2). Five older
   models left the suggestions: Claude Opus 4 and Sonnet 4 of May 2025, Kimi K3, Qwen3 235B and
   Mistral Large 2512 through OpenRouter. They still work when typed or already saved.
-- The AI service is `0.15.0-socket.10`. A project of its own gets it with **Update services**.
+- The AI service is `0.15.0-socket.11`. A project of its own gets it with **Update services**.
+
+**Backups** · **[image]**
+
+- **Fixed: a backup from before a change to the AI tables can be restored.** In the first project the
+  restore ended with "project-api was not ready" and put the earlier data back. In a project of its
+  own the AI service answered with errors until it was started again. The same goes for `restore-backup.sh`.
+- **Fixed: a backup that names a database role the server doesn't have can be restored.** It stopped
+  with "role does not exist" on another server, and on the same one after a role was deleted, such as
+  the login of an agent with a database tool. The role is made again, and can't sign in until you
+  give it a password: `alter role my_role login password '...';`
+- **Fixed: a move to Postgres 17 no longer stops at a leftover login** of the Supabase command line tool.
+  The project stayed on 15 with everything in it.
+
+**Branches** · **[image]**
+
+- **Fixed: a project with database roles of its own can have branches**, and so can one whose agents
+  have a database tool. The roles come along without a password and can't sign in.
+- **Fixed: a project with a schema whose name has a space in it can have branches.** The branch
+  stopped with "schema already exists".
+
+**Imports, uploads and branches** · **[image]**, and **[config]** only for `list-open-to-api.sh`
+
+- **Changed: a dump that names the API's roles brings its own rights.** In an import from a Supabase or
+  Socket database, an uploaded dump of one and a branch, `anon`, `authenticated` and `service_role` may
+  do with each table and function what they may do in the source. What you make afterwards follows the
+  project's default rights, and in a branch those of its parent.
+- A plain Postgres database, a dump without rights and a script written by hand are loaded as before.
+- **Changed: merging a branch states the rights of what it adds**, functions included, so a new table or
+  function has the same ones in the project.
+- **New: `list-open-to-api.sh`** lists what a project's API can reach without a rule of yours in
+  between, and changes nothing. Run it once on a project you imported, branched or loaded from a dump.
+
+**AI, headers of MCP servers, HTTP tools and hooks** · **[image]**
+
+- **Changed: the headers of an agent's MCP servers, HTTP tools and HTTP hooks are stored encrypted.**
+  The ones you have are moved when the AI service starts, and keep working. The dashboard and the API
+  show that a header is set, not its value.
+- **Changed: a header belongs to the address it was saved for.** Enter it again when you change the
+  address. A redirect to another address goes without it.
+- **Changed: a hook whose saved header can't be read stops the call** and says which header to enter
+  again.
+- **New: the agent pages show which headers are set** on MCP servers, HTTP tools and hooks, and let you
+  replace them. A hook can have headers in the dashboard too.
+- **Fixed: an HTTP tool made in the dashboard can be called.** Its address was saved under a name that
+  the AI service didn't read. Tools you already have are corrected when the AI service starts, so an
+  agent that has one switched on can use it from then on.
+
+**Read-only access** · **[image]**
+
+- **Changed: read-only connections read a project's own tables by name.** Columns and tables that hold
+  sign-in data, keys and workflow settings are closed to them, and so are views over those. Name the
+  columns you need in place of `select *`. See `docs/supabase-cli.md`.
+- **New: the group `socket_net_cron`** holds the right to send requests and schedule jobs (the schemas
+  `net` and `cron`). Your own roles join it by themselves when a read-only connection is made. To add
+  a role that you just made at once: `grant socket_net_cron to my_role;`
+
+**Joined servers** · **[image]**
+
+- **Fixed: the links to joined servers stay up when a connection breaks off.**
+
+**Logs** · **[image]**
+
+- **Changed: the database log leaves out the values of statements that set passwords or keys.** Other
+  statements and errors are kept word for word. The log is read a statement at a time, so a long
+  statement is treated as one.
 
 **Sign-in tokens, and ID tokens for apps** · **[image]**
 

@@ -181,7 +181,7 @@ Under **Database > Backups** you can:
 
 **Going back to any minute.** Between two backups a mistake can still cost hours. Turn on **Go back to any minute** on the same page, per project: the database then saves every change it makes (with WAL-G), and you can put the project back to any second since, or open that moment in a new project. It restarts the database once when turned on. Changes are kept for 7 days (`SOCKET_PITR_DAYS`) and may use up to 10 GB of disk per project (`SOCKET_PITR_MAX_GB`). When that space is full, saving pauses and the page says so; the disk is never filled. Saved changes stay on the server, so off-server copies still come from backups.
 
-**Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
+**Restoring on another server.** Install Socket there, open **Database > Backups**, enter the same storage details and the backup key of the old server, and restore. Tables, users and their passwords, Vault secrets and files come back. So do database roles you made, which can't sign in until you give them a password. The new server keeps its own API keys; the page shows the old server's keys in case your apps still carry them.
 
 When the dashboard is not reachable, a backup on the server can also be restored from the command line. Without a name it lists the backups:
 
@@ -202,6 +202,13 @@ If files were already copied without them, this checks every file against the da
 ```bash
 ./repair-storage-files.sh         # check
 ./repair-storage-files.sh --fix   # repair
+```
+
+To see what a project's API can reach without a rule of yours in between, for example after you imported or uploaded a database, run this. It only lists, with a statement to close each:
+
+```bash
+bash list-open-to-api.sh                  # the first project
+bash list-open-to-api.sh --project <id>   # another one
 ```
 
 ---
@@ -229,6 +236,8 @@ The server checks the role on every request. Things to know before you hand out 
 **Two-step sign-in** is under **Account > Security**: scan the code with an authenticator app and keep the ten recovery codes. Once it is on for the server login, scripts can no longer send that login as a `Basic` header.
 
 **Audit log**: **Organization settings > Audit Logs** shows sign-ins, failed sign-ins, changes, refused requests, views of API keys and SQL that changed something, with who, when and from which address, for 365 days.
+
+**Logs**: the Logs page of a project shows the last 7 days (`SOCKET_LOG_RETENTION_DAYS` in `.env`); older lines go by themselves. To remove certain lines sooner, start the `logs` service once with `-delete.enable`, run a delete task (`POST /delete/run_task?filter=…`) and take the flag away again. The database log leaves out the values of statements that set passwords or keys and keeps everything else as the database wrote it. That includes error details such as "Failing row contains (…)", so data of your own tables can appear in that project's logs.
 
 **Locked out?** Run this on the server. It never deletes a login or any data:
 

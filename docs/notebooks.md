@@ -7,8 +7,9 @@ Open **Notebooks** in the sidebar of a project.
 
 ## Queries only read
 
-A query in a notebook runs as the database's read-only user. Running somebody's notebook
-again can never change your data. Turn on **Allow changes** on the page to run its queries
+A query in a notebook runs under a short-lived, read-only database login scoped to the
+project's own data, so it can read but not write and cannot reach credential or session
+data. Running somebody's notebook again can never change your data. Turn on **Allow changes** on the page to run its queries
 with the same rights as the SQL Editor. The switch is off again the next time the page is
 opened.
 
