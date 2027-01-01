@@ -1,11 +1,27 @@
 // What the admin API does. The routes in pages/api/socket/v1 check the key and
 // the method, and call in here.
 
+import {
+  AuthConfigError,
+  getAuthConfig,
+  isAuthConfigWritable,
+  updateAuthConfig,
+} from '../auth-config'
+import { AUTH_FIELDS } from '../auth-config.fields'
+import { grantAllows, verifyAccessToken, type AccessTokenGrant } from '../access-tokens'
 import { functionsStatus } from '../functions/runner'
+import {
+  createFunction,
+  getFunction,
+  listFunctions,
+  listSecrets,
+  updateFunction,
+} from '../functions/store'
 import { runSqlScript } from '../pg-tools'
 import { ENSURE_READ_GROUP } from '../read-scope-shared'
 import { ensureReadGroup } from '../management/login-role'
-import { currentStack } from '../project-stack'
+import { recordAudit } from '../team/audit'
+import { currentStack, runWithDefaultStack } from '../project-stack'
 import { listAnalyticsBuckets, listVectorBuckets } from '../special-buckets'
 import { executeProjectSql } from '../project-role'
 import {
@@ -18,9 +34,12 @@ import {
   syncSequencesSql,
   type BundleTable,
   type ImportMode,
+  type ParsedBundle,
 } from './bundle'
+import { exportSignIn, planSignIn, type SignInAnswer } from './bundle-auth'
 import { exportBundle, readTables, type ExportOptions } from './bundle-export'
-import { ContractInputError } from './caller'
+import { planFunctions, type FunctionsAnswer, type KeptFunction } from './bundle-functions'
+import { ContractAccessError, ContractInputError } from './caller'
 import { buildCapabilities, type CapabilityFacts } from './capabilities'
 
 async function query<T>(sql: string, parameters?: unknown[], readOnly = true): Promise<T[]> {
@@ -125,8 +144,29 @@ export async function applySchema(sql: unknown, dryRun: boolean) {
 // Bundle
 // ---------------------------------------------------------------------------
 
+/** The project's server functions with their files, and the names of its secrets */
+async function readFunctions(): Promise<{ functions: KeptFunction[]; secrets: string[] }> {
+  const { ref } = currentStack()
+  const [list, secrets] = await Promise.all([listFunctions(ref), listSecrets(ref)])
+  const functions = await Promise.all(list.map(({ slug }) => getFunction(ref, slug)))
+  return {
+    functions: functions.filter((found) => found !== null),
+    secrets: secrets.map(({ name }) => name),
+  }
+}
+
 export async function exportProject(options: ExportOptions) {
-  return exportBundle({ ...options, authSettings: (await readAuthSettings()) ?? {} })
+  const [authSettings, { functions, secrets }] = await Promise.all([
+    readAuthSettings(),
+    readFunctions(),
+  ])
+  return exportBundle({
+    ...options,
+    authSettings: authSettings ?? {},
+    signIn: exportSignIn(getAuthConfig(), AUTH_FIELDS),
+    functions,
+    secretNames: secrets,
+  })
 }
 
 export function schemasOf(value: unknown): string[] | undefined {
@@ -149,8 +189,163 @@ export function importModeOf(value: unknown): ImportMode {
   throw new ContractInputError('mode is "create" or "replace"')
 }
 
-export async function importProject(envelope: unknown, mode: ImportMode, dryRun: boolean) {
+/**
+ * The database has changed by now, and that stays. So one function that cannot be written
+ * does not hide what became of the others: the answer names it, and it can be sent again.
+ */
+async function saveFunctions({ write, answer }: ReturnType<typeof planFunctions>) {
+  const { ref } = currentStack()
+  const failed: FunctionsAnswer['failed'] = []
+  for (const one of write) {
+    try {
+      if (!(await updateFunction(ref, one.slug, one))) await createFunction(ref, one)
+    } catch (error) {
+      failed.push({
+        slug: one.slug,
+        why: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+  const missed = new Set(failed.map(({ slug }) => slug))
+  return {
+    ...answer,
+    written: answer.written.filter((slug) => !missed.has(slug)),
+    failed,
+  }
+}
+
+async function saveAuthAfter(
+  bundle: ParsedBundle,
+  mode: ImportMode,
+  grant: AccessTokenGrant | null
+): Promise<SignInAnswer> {
+  const plan = await planAuth(bundle, mode, true)
+  if (!grant) return named(plan.answer)
+  try {
+    const answer = saveAuth(plan)
+    if (answer.changed.length > 0) {
+      recordAudit({
+        actorId: `token:${grant.id}`,
+        actorEmail: `token "${grant.name}"`,
+        action: 'auth.update',
+        method: 'POST',
+        path: '/socket/v1/admin/import',
+        status: 200,
+        projectRef: currentStack().ref,
+      })
+    }
+    return answer
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    const names = Object.keys(plan.write)
+    return {
+      ...plan.answer,
+      changed: [],
+      left_out: [...plan.answer.left_out, ...names.map((name) => ({ name, why }))],
+    }
+  }
+}
+
+/** The sign-in settings that the bundle brings, looked at with the functions that are there now */
+async function planAuth(bundle: ParsedBundle, mode: ImportMode, imported: boolean) {
+  const rows = await query<{ name: string }>(
+    `select distinct n.nspname || '.' || p.proname as name from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace where n.nspname <> 'pg_catalog'`
+  )
+  const here = new Set(rows.map(({ name }) => name))
+  const arrives = (schema: string, name: string) => {
+    const word = (text: string) => `"?${text.replace(/[^A-Za-z0-9_]/g, '\\$&')}"?`
+    return new RegExp(`function\\s+${word(schema)}\\s*\\.\\s*${word(name)}\\s*\\(`, 'i').test(
+      bundle.postgresSql ?? ''
+    )
+  }
+  return planSignIn(
+    bundle.signIn,
+    {
+      config: getAuthConfig(),
+      fields: AUTH_FIELDS,
+      has: (schema, name) =>
+        imported || !bundle.schema.schemas.includes(schema)
+          ? here.has(`${schema}.${name}`)
+          : arrives(schema, name),
+    },
+    mode
+  )
+}
+
+/** One setting that the Auth service would refuse does not stop the others */
+function saveAuth({ write, answer }: ReturnType<typeof planSignIn>): SignInAnswer {
+  const names = Object.keys(write)
+  if (names.length === 0) return answer
+  const refused = new Map<string, string>()
+  if (!isAuthConfigWritable()) {
+    for (const name of names) refused.set(name, 'The sign-in settings are read-only on this server')
+  } else {
+    try {
+      updateAuthConfig(write)
+    } catch (error) {
+      if (!(error instanceof AuthConfigError)) throw error
+      for (const name of names) {
+        try {
+          updateAuthConfig({ [name]: write[name] })
+        } catch (one) {
+          if (!(one instanceof AuthConfigError)) throw one
+          refused.set(name, one.message)
+        }
+      }
+    }
+  }
+  return {
+    ...answer,
+    changed: answer.changed.filter((name) => !refused.has(name)),
+    left_out: [...answer.left_out, ...[...refused].map(([name, why]) => ({ name, why }))],
+  }
+}
+
+/**
+ * The key of a project changes what is in the project. Who may sign in there is for the people
+ * who run it, so an import changes those settings only with an access token of theirs beside
+ * the key. One that does not fit stops the import before anything is written.
+ */
+export async function settingsGrant(
+  token: string | string[] | undefined
+): Promise<AccessTokenGrant | null> {
+  const sent = (Array.isArray(token) ? token[0] : token)?.trim()
+  if (!sent) return null
+  const grant = await runWithDefaultStack(() => verifyAccessToken(sent))
+  if (!grant) {
+    throw new ContractAccessError(
+      401,
+      'This access token is not valid here, or no longer. Nothing was imported.'
+    )
+  }
+  if (!grantAllows(grant, 'settings_write', currentStack().ref)) {
+    throw new ContractAccessError(
+      403,
+      'This access token may not change the settings of this project. Nothing was imported.'
+    )
+  }
+  return grant
+}
+
+/** Without a grant the settings are named, and stay as they are */
+const named = (answer: SignInAnswer): SignInAnswer => ({
+  ...answer,
+  changed: [],
+  waiting: answer.changed,
+})
+
+export async function importProject(
+  envelope: unknown,
+  mode: ImportMode,
+  dryRun: boolean,
+  settings: AccessTokenGrant | null = null
+) {
   const bundle = parseBundle(envelope)
+  // Functions are not kept in the project's database, so everything that can be wrong with
+  // them is looked at before the database changes
+  const functions = planFunctions(bundle.functions, await readFunctions(), mode)
+  const planned = await planAuth(bundle, mode, false)
   // A bundle's grants name the read-scope group, which is cluster-global, so it has to exist before
   // they run. Ensuring it first is a no-op once it exists; in a dry run it is rolled back with the rest.
   await runSqlScript(`${ENSURE_READ_GROUP}\n${importSql(bundle, mode)}`, { dryRun })
@@ -163,6 +358,9 @@ export async function importProject(envelope: unknown, mode: ImportMode, dryRun:
       console.error('Read-group refresh after import failed; a read will refresh it:', err)
     }
   }
+  const written = dryRun ? functions.answer : await saveFunctions(functions)
+  const looked = settings ? planned.answer : named(planned.answer)
+  const auth = dryRun ? looked : await saveAuthAfter(bundle, mode, settings)
   return {
     imported: !dryRun,
     dry_run: dryRun,
@@ -173,7 +371,10 @@ export async function importProject(envelope: unknown, mode: ImportMode, dryRun:
       policies: bundle.policies.length,
       buckets: bundle.buckets.length,
       seeded_tables: bundle.seeds.map((seed) => `${seed.table.schema}.${seed.table.name}`),
+      functions: written.written.length + written.unchanged.length,
     },
+    functions: written,
+    auth,
   }
 }
 
@@ -250,7 +451,7 @@ export async function readRows(tableName: unknown, after: unknown, limit: unknow
       ? `where (${columns}) > (${types.map((type, index) => `$${index + 1}::${type}`).join(', ')})`
       : ''
     found = await query(
-      `select to_jsonb(t) as row from ${name} t ${where} order by ${columns} limit ${size + 1}`,
+      `select to_jsonb(the_row) as row from ${name} the_row ${where} order by ${columns} limit ${size + 1}`,
       cursor ? (cursor as unknown[]) : undefined
     )
   } else {
@@ -259,7 +460,7 @@ export async function readRows(tableName: unknown, after: unknown, limit: unknow
       throw new ContractInputError('"after" is not a cursor for this table')
     }
     found = await query(
-      `select to_jsonb(t) as row from ${name} t order by ctid limit ${size + 1} offset ${offset}`
+      `select to_jsonb(the_row) as row from ${name} the_row order by ctid limit ${size + 1} offset ${offset}`
     )
     const more = found.length > size
     const page = found.slice(0, size).map((entry) => entry.row)

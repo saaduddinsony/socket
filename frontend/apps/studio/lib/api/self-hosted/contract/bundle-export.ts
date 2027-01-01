@@ -21,6 +21,8 @@ import {
   type PolicyAction,
   type PostgresOnly,
 } from './bundle'
+import type { SignInConfig } from './bundle-auth'
+import { functionFiles, type KeptFunction } from './bundle-functions'
 import { BUNDLE_FORMAT, SOCKET_RELEASE } from './version'
 
 /** A bundle is a text document. Rows beyond these limits travel through the rows API instead. */
@@ -216,6 +218,11 @@ export type ExportOptions = {
   projectName?: string
   /** Sign-in settings to put in the bundle. They hold no secrets. */
   authSettings?: Record<string, unknown>
+  /** The settings that travel, as bundle-auth.ts picked them */
+  signIn?: SignInConfig
+  /** The project's server functions, and the names of their secrets */
+  functions?: KeptFunction[]
+  secretNames?: string[]
 }
 
 export async function exportBundle(options: ExportOptions = {}): Promise<BundleEnvelope> {
@@ -328,8 +335,13 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
     'policies/policies.json': json(policies),
     'storage/buckets.json': json(buckets),
     'realtime/tables.json': json(realtime),
-    'functions/functions.json': json([]),
+    // Like the buckets, they belong to the project as a whole
+    ...functionFiles(
+      whole ? (options.functions ?? []) : [],
+      whole ? (options.secretNames ?? []) : []
+    ),
     'auth/settings.json': json(options.authSettings ?? {}),
+    ...(whole ? { 'auth/config.json': json(options.signIn ?? {}) } : {}),
   }
 
   const seedSkipped: string[] = []
@@ -340,7 +352,7 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
       const name = `"${table.schema.replace(/"/g, '""')}"."${table.name.replace(/"/g, '""')}"`
       const order = table.primary_key.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ')
       const found = await rows<{ row: unknown }>(
-        `select to_jsonb(t) as row from ${name} t ${order ? `order by ${order}` : ''}
+        `select to_jsonb(the_row) as row from ${name} the_row ${order ? `order by ${order}` : ''}
          limit ${SEED_ROWS_PER_TABLE + 1}`
       )
       if (found.length === 0) continue
@@ -371,6 +383,8 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
       policies: policies.length,
       functions: functions.length,
       buckets: buckets.length,
+      server_functions: whole ? (options.functions ?? []).length : 0,
+      server_functions_left_out: [],
       seed: !!options.seed,
       seed_skipped: seedSkipped,
     },

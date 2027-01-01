@@ -75,11 +75,14 @@ export function contractRoute(
         await handler(req, res)
       } catch (error) {
         if (res.headersSent) return void res.end()
+        if (error instanceof ContractAccessError) {
+          return fail(res, error.status, error.message, error.code)
+        }
         const known = error as { name?: string; message?: string; code?: string }
         const status =
           known?.name === 'BundleError' || known?.name === 'ContractInputError'
             ? 400
-            : known?.name === 'PgToolError' || known?.name === 'PgMetaDatabaseError'
+            : ['PgToolError', 'PgMetaDatabaseError', 'BundleConflictError'].includes(known?.name ?? '')
               ? 422
               : 500
         const message =
@@ -98,6 +101,19 @@ export function databaseMessage(output: string | undefined): string {
     .filter((line) => line.trim() && !/^(NOTICE|WARNING|INFO|DEBUG):/.test(line))
   const first = lines.findIndex((line) => /^(ERROR|FATAL):/.test(line))
   return (first === -1 ? lines : lines.slice(first)).join('\n').replace(/^ERROR:\s*/, '')
+}
+
+/** An access token that came beside the key of the project, and does not fit */
+export class ContractAccessError extends Error {
+  readonly code: string
+  constructor(
+    readonly status: 401 | 403,
+    message: string
+  ) {
+    super(message)
+    this.name = 'ContractAccessError'
+    this.code = status === 401 ? 'unauthorized' : 'forbidden'
+  }
 }
 
 export class ContractInputError extends Error {

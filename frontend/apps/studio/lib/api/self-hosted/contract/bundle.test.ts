@@ -322,6 +322,8 @@ describe('socket.toml', () => {
       policies: 2,
       functions: 1,
       buckets: 0,
+      server_functions: 2,
+      server_functions_left_out: ['old'],
       seed: true,
       seed_skipped: ['public.big'],
     },
@@ -332,7 +334,13 @@ describe('socket.toml', () => {
     expect(read[''].format).toBe(1)
     expect(read.project).toEqual({ name: 'Shop "one"', ref: 'default' })
     expect(read.source.engine).toBe('postgres')
-    expect(read.contents).toMatchObject({ schemas: ['public', 'app'], seed: true, tables: 3 })
+    expect(read.contents).toMatchObject({
+      schemas: ['public', 'app'],
+      seed: true,
+      tables: 3,
+      server_functions: 2,
+      server_functions_left_out: ['old'],
+    })
   })
 
   it('says which line it cannot read', () => {
@@ -426,10 +434,33 @@ describe('the import script', () => {
     expect(sql).toContain('CREATE TABLE app.notes ();')
     expect(sql).toContain('reset search_path;')
     expect(sql).not.toContain('drop schema')
+    // What is closed where the dump comes from stays closed: nothing gets a right by being new
+    expect(sql.indexOf('revoke all on')).toBeGreaterThan(-1)
+    expect(sql.indexOf('revoke all on')).toBeLessThan(sql.indexOf('CREATE TABLE app.notes ();'))
+    expect(sql.lastIndexOf('alter default privileges in schema %I grant')).toBeGreaterThan(
+      sql.indexOf('CREATE TABLE app.notes ();')
+    )
     // The dump made this one already
     expect(sql).not.toContain('"in_dump"')
     // Policies on files live outside the dump
     expect(sql).toContain('create policy "files" on "storage"."objects"')
+  })
+
+  it('puts back who may use later things, unless the bundle replaces that', () => {
+    const back = (bundle: Record<string, string>, mode: 'create' | 'replace') =>
+      importSql(parseBundle({ files: bundle }), mode).includes('schema %I grant %s')
+    const from = (edition: string, dump: string) => ({
+      ...files,
+      'socket.toml': `${files['socket.toml']}edition = "${edition}"\n`,
+      'schema/postgres.sql': dump,
+    })
+    const says = 'ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT ALL ON TABLES TO anon;\n'
+    for (const edition of ['full', 'php']) {
+      for (const dump of ['', says]) expect(back(from(edition, dump), 'create')).toBe(true)
+      expect(back(from(edition, says), 'replace')).toBe(false)
+    }
+    expect(back(from('full', ''), 'replace')).toBe(false)
+    expect(back(from('php', ''), 'replace')).toBe(true)
   })
 
   it('installs the extensions of the project, not those of the install', () => {
@@ -451,8 +482,11 @@ describe('the import script', () => {
 
   it('drops only the schemas of the bundle when replacing', () => {
     const sql = importSql(parseBundle({ files }), 'replace')
-    expect(sql.startsWith('drop schema if exists "app" cascade;\n\ncreate schema "app";')).toBe(true)
-    expect(sql.match(/drop schema/g)).toHaveLength(1)
+    expect(sql).toContain("foreach place in array array['app']::text[]")
+    // An extension that lives in the schema stays, and so do columns elsewhere that use its types
+    expect(sql).toContain('select 1 from pg_extension')
+    expect(sql).toContain('These columns in other schemas use types')
+    expect(sql.indexOf('drop schema')).toBeLessThan(sql.indexOf('CREATE TABLE app.notes ();'))
   })
 
   it('builds the tables itself when the bundle came from another engine', () => {

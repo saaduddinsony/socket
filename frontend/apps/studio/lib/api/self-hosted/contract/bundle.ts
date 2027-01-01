@@ -7,9 +7,11 @@
 //   schema/postgres-only.json  what only a Postgres install can run
 //   policies/policies.json   who may read and write which rows
 //   storage/buckets.json     file buckets
-//   auth/settings.json       sign-in settings, without secrets
+//   auth/settings.json       how people can sign in, as the Auth service tells every app
+//   auth/config.json         sign-in settings, without secrets
 //   realtime/tables.json     tables that announce their changes
-//   functions/functions.json server functions
+//   functions/functions.json server functions, whose files lie in functions/<name>/
+//   functions/secrets.json   the names of the secrets they can read, never the values
 //   seed/<schema>.<table>.ndjson  rows, one JSON object a line
 //
 // A bundle never holds a key, a password or a secret.
@@ -17,6 +19,7 @@
 // Everything in this file is pure: text in, text out. Reading a database into a bundle is
 // bundle-export.ts, and writing one into a database is bundle-import.ts.
 
+import { DEFAULT_RIGHTS_OFF, restoreDefaultRights, snapshotDefaultRights } from '../default-rights'
 import { BUNDLE_FORMAT } from './version'
 
 export type BundleFiles = Record<string, string>
@@ -146,6 +149,9 @@ export type BundleManifest = {
     policies: number
     functions: number
     buckets: number
+    server_functions: number
+    /** Functions this install keeps and does not hand on */
+    server_functions_left_out: string[]
     seed: boolean
     seed_skipped: string[]
   }
@@ -578,6 +584,8 @@ export function writeManifest(manifest: BundleManifest): string {
     `policies = ${manifest.contents.policies}`,
     `functions = ${manifest.contents.functions}`,
     `buckets = ${manifest.contents.buckets}`,
+    `server_functions = ${manifest.contents.server_functions}`,
+    `server_functions_left_out = ${tomlList(manifest.contents.server_functions_left_out)}`,
     `seed = ${manifest.contents.seed}`,
     `seed_skipped = ${tomlList(manifest.contents.seed_skipped)}`,
     '',
@@ -621,6 +629,7 @@ const SAFE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_. -]*)*
 export type ParsedBundle = {
   format: number
   sourceEngine: string
+  sourceEdition: string
   schema: BundleSchema
   postgresSql: string | null
   policies: BundlePolicy[]
@@ -628,6 +637,10 @@ export type ParsedBundle = {
   realtimeTables: { schema: string; table: string }[]
   extensions: { name: string; schema: string }[]
   seeds: { table: BundleTable; path: string; ndjson: string }[]
+  /** Read by bundle-auth.ts */
+  signIn: unknown
+  /** Read by bundle-functions.ts, which knows what the install has */
+  functions: { list: unknown; secrets: unknown; files: BundleFiles }
 }
 
 function readJson<T>(files: BundleFiles, path: string, fallback: T): T {
@@ -684,6 +697,7 @@ export function parseBundle(envelope: unknown): ParsedBundle {
   return {
     format,
     sourceEngine: String(manifest.source?.engine ?? 'postgres'),
+    sourceEdition: String(manifest.source?.edition ?? ''),
     schema,
     postgresSql: files['schema/postgres.sql'] ?? null,
     policies: readJson<BundlePolicy[]>(files, 'policies/policies.json', []),
@@ -691,6 +705,12 @@ export function parseBundle(envelope: unknown): ParsedBundle {
     realtimeTables: readJson<{ schema: string; table: string }[]>(files, 'realtime/tables.json', []),
     extensions: readJson<PostgresOnly>(files, 'schema/postgres-only.json', {}).extensions ?? [],
     seeds,
+    signIn: readJson<unknown>(files, 'auth/config.json', {}),
+    functions: {
+      list: readJson<unknown>(files, 'functions/functions.json', []),
+      secrets: readJson<unknown>(files, 'functions/secrets.json', []),
+      files,
+    },
   }
 }
 
@@ -730,6 +750,92 @@ const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 export type ImportMode = 'create' | 'replace'
 
+const names = (schemas: string[]) => schemas.map(quoteLiteral).join(', ')
+
+/** A dump that says who may use what is made later */
+const STATES_RIGHTS = /^alter default privileges\b/im
+
+/** The schemas that are there before the import */
+const schemasHere = (schemas: string[]) =>
+  `create temporary table socket_import_here on commit drop as select nspname as schema from pg_namespace where nspname in (${names(schemas)});`
+
+/**
+ * In "create", a schema that was here keeps its own rights for what is made later, and a new one
+ * takes those of the dump. This takes away what the dump said about the first kind.
+ */
+const RIGHTS_OF_DUMP_OFF = `do $rights$
+declare item record;
+begin
+  for item in select distinct n.nspname as schema, d.defaclobjtype as kind, rights.grantee
+    from pg_default_acl d
+    join pg_namespace n on n.oid = d.defaclnamespace
+    join pg_temp.socket_import_here here on here.schema = n.nspname
+    cross join lateral aclexplode(d.defaclacl) as rights
+    where d.defaclrole = current_user::regrole and d.defaclobjtype in ('r', 'S', 'f', 'T')
+  loop
+    execute format('alter default privileges in schema %I revoke all on %s from %s', item.schema,
+      case item.kind when 'r' then 'tables' when 'S' then 'sequences' when 'f' then 'functions' when 'T' then 'types' end,
+      case item.grantee when 0 then 'public' else item.grantee::regrole::text end);
+  end loop;
+end $rights$;`
+
+/**
+ * Takes away what a bundle brings again. An extension can live in such a schema, "vector" does
+ * in "public", and dropping the schema would take the extension along, and with it every column
+ * of its types: the vectors of the AI tables. Then only the project's own things go.
+ */
+const replaceSchemas = (schemas: string[]) => `do $replace$
+declare
+  item record;
+  place text;
+  found text;
+begin
+  select string_agg(format('%I.%I.%I', n.nspname, c.relname, a.attname), ', ') into found
+  from pg_attribute a
+  join pg_class c on c.oid = a.attrelid and c.relkind in ('r', 'p', 'm')
+  join pg_namespace n on n.oid = c.relnamespace and n.nspname not in (${names(schemas)})
+  join pg_type t on t.oid = a.atttypid and t.typnamespace in (select oid from pg_namespace where nspname in (${names(schemas)}))
+  where not a.attisdropped
+    and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.deptype = 'e'
+      and d.objid = case when t.typelem <> 0 and t.typlen = -1 then t.typelem else t.oid end);
+  if found is not null then
+    raise exception 'These columns in other schemas use types of a schema that would be made again, and would be lost: %', found;
+  end if;
+
+  foreach place in array array[${names(schemas)}]::text[] loop
+    if not exists (select 1 from pg_extension e join pg_namespace n on n.oid = e.extnamespace where n.nspname = place) then
+      execute format('drop schema if exists %I cascade', place);
+      execute format('create schema %I', place);
+      -- A dump describes the grants on "public" as changes from how Postgres ships it
+      if place = 'public' then grant usage on schema public to public; end if;
+      continue;
+    end if;
+    for item in
+      select 1 as step, case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' when 'f' then 'foreign table' else 'table' end as kind,
+        format('%I.%I', place, c.relname) as name
+      from pg_class c
+      where c.relnamespace = place::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')
+        and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+        -- The sequence of an identity column goes with its table, and cannot go alone
+        and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'i' and c.relkind = 'S')
+      union all
+      select 2, 'routine', format('%I.%I(%s)', place, p.proname, pg_get_function_identity_arguments(p.oid))
+      from pg_proc p
+      where p.pronamespace = place::regnamespace
+        and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+      union all
+      select 3, 'type', format('%I.%I', place, t.typname)
+      from pg_type t
+      left join pg_class c on c.oid = t.typrelid
+      where t.typnamespace = place::regnamespace and (t.typtype in ('e', 'd', 'r') or c.relkind = 'c')
+        and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')
+      order by 1, 2, 3
+    loop
+      execute format('drop %s if exists %s cascade', item.kind, item.name);
+    end loop;
+  end loop;
+end $replace$;`
+
 /**
  * The one script that writes a bundle into a Postgres database. It runs as one
  * transaction: either all of the bundle arrives or none of it.
@@ -752,14 +858,8 @@ export function importSql(bundle: ParsedBundle, mode: ImportMode): string {
     }
   }
 
-  if (mode === 'replace') {
-    for (const schema of userSchemas) {
-      sql.push(`drop schema if exists ${quoteIdent(schema)} cascade;`)
-      sql.push(`create schema ${quoteIdent(schema)};`)
-      // A dump describes the grants on "public" as changes from how Postgres ships it
-      if (schema === 'public') sql.push('grant usage on schema public to public;')
-    }
-  }
+  if (userSchemas.length > 0) sql.push(snapshotDefaultRights(userSchemas))
+  if (mode === 'replace' && userSchemas.length > 0) sql.push(replaceSchemas(userSchemas))
 
   const fromPostgres = bundle.sourceEngine === 'postgres'
   if (fromPostgres) {
@@ -775,6 +875,7 @@ export function importSql(bundle: ParsedBundle, mode: ImportMode): string {
     }
   }
   if (bundle.postgresSql !== null && fromPostgres) {
+    if (userSchemas.length > 0) sql.push(schemasHere(userSchemas), DEFAULT_RIGHTS_OFF)
     sql.push(bundle.postgresSql)
     // The dump clears the search path for itself. What follows needs the usual one back.
     sql.push('reset search_path;')
@@ -833,6 +934,17 @@ end`,
     sql.push(`set local session_replication_role = 'origin';`)
   }
 
+  if (userSchemas.length > 0) {
+    const dump = fromPostgres ? bundle.postgresSql : null
+    if (mode === 'create') {
+      if (dump !== null) sql.push(RIGHTS_OF_DUMP_OFF)
+      sql.push(restoreDefaultRights())
+    } else if (dump === null || (bundle.sourceEdition === 'php' && !STATES_RIGHTS.test(dump))) {
+      // "replace" takes the rights of the dump. These two kinds of bundle say nothing about
+      // what is made later, so the ones from before stay.
+      sql.push(restoreDefaultRights())
+    }
+  }
   sql.push(`notify pgrst, 'reload schema';`)
   return sql.filter(Boolean).join('\n\n')
 }

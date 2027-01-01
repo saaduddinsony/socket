@@ -135,6 +135,10 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       'admin.schema_apply': yes(),
       'admin.export': yes(),
       'admin.import': yes(),
+      // Export and import carry the server functions too, with the names of their secrets
+      'admin.bundle_functions': yes(),
+      // and the sign-in settings, without their secrets
+      'admin.bundle_auth': yes(),
       'admin.rows': yes(),
       'admin.users': facts.auth ? yes() : no(authDown),
       'backups': yes('Database and uploaded files'),
