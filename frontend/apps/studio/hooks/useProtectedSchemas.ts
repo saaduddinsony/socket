@@ -1,4 +1,4 @@
-import { QUEUES_SCHEMA } from '@supabase/pg-meta'
+import { INTERNAL_SCHEMAS } from '@/lib/constants/internal-schemas'
 import { uniq, uniqBy } from 'lodash'
 import { useMemo } from 'react'
 
@@ -14,34 +14,11 @@ import {
 import { useFDWsQuery } from '@/data/fdw/fdws-query'
 
 /**
- * A list of system schemas that users should not interact with
+ * A list of system schemas that users should not interact with. Defined once in
+ * @/lib/constants/internal-schemas (shared with the self-hosted management API) and re-exported
+ * here so existing importers keep working.
  */
-export const INTERNAL_SCHEMAS = [
-  '_socket_guard',
-  '_socket_metadata',
-  'auth',
-  'cron',
-  'etl',
-  'extensions',
-  'information_schema',
-  'net',
-  'pgsodium',
-  'pgsodium_masks',
-  'pgboss_v12',
-  'pgbouncer',
-  'pgtle',
-  'pgmq',
-  'realtime',
-  'storage',
-  'storage_catalog',
-  'storage_vectors',
-  'supabase_functions',
-  'supabase_migrations',
-  'vault',
-  'graphql',
-  'graphql_public',
-  QUEUES_SCHEMA,
-]
+export { INTERNAL_SCHEMAS }
 
 /**
  * Get the list of schemas used by FDWs like Iceberg, S3 Vectors, etc.

@@ -387,6 +387,60 @@ describe('the read routes', () => {
     expect(body.tables).toEqual([{ schema: 'public', name: 'todos' }])
   })
 
+  // Every internal schema a real Socket stack creates must be hidden, so the list can't drift again.
+  // This set was captured from a running stack (supabase/postgres:15.8.1.085 + Socket's db init)
+  // plus the schemas the app's own migrations add at runtime (_socket_metadata, supabase_functions,
+  // net, cron). Only a project's own schemas (public, and any the user made) may come back.
+  it('hides every internal schema a fresh stack creates, including ai', async () => {
+    const FRESH_STACK_INTERNAL = [
+      'ai',
+      '_socket_metadata',
+      '_socket_guard',
+      'supabase_functions',
+      'supabase_migrations',
+      'net',
+      'cron',
+      'auth',
+      'storage',
+      'storage_catalog',
+      'storage_vectors',
+      'realtime',
+      'vault',
+      'extensions',
+      'graphql',
+      'graphql_public',
+      'pgbouncer',
+      'pgsodium',
+      'pgsodium_masks',
+      'pgboss_v12',
+      'pgmq',
+      'pgtle',
+      'etl',
+      'information_schema',
+      'pg_catalog',
+      'pg_toast',
+      '_analytics',
+      '_realtime',
+    ]
+    const userSchemas = ['public', 'app']
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [...FRESH_STACK_INTERNAL, ...userSchemas].map((name) => ({ name }))
+        : FRESH_STACK_INTERNAL.concat(userSchemas).map((schema) => ({ schema, name: 't' }))
+    )
+    const { status, body } = await call('GET', 'projects/default/database/context')
+    expect(status).toBe(200)
+    // none of the internal schemas survive — in particular `ai` (the reviewer's finding)
+    const returnedSchemas = body.schemas.map((s: { name: string }) => s.name)
+    expect(returnedSchemas).toEqual(userSchemas)
+    expect(returnedSchemas).not.toContain('ai')
+    expect(body.tables.map((t: { schema: string }) => t.schema)).toEqual(userSchemas)
+    // guard against future drift: every fresh-stack internal schema is in the hidden set
+    for (const internal of FRESH_STACK_INTERNAL) {
+      expect(returnedSchemas).not.toContain(internal)
+    }
+  })
+
   it('returns one migration, or 404 when there is none', async () => {
     mocks.getMigration.mockResolvedValueOnce({
       data: { version: '20260101000000', name: 'init', statements: ['create table t()'] },

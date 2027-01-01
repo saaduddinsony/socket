@@ -4,6 +4,7 @@
 
 import { fetchGet } from '@/data/fetchers'
 import { PG_META_URL } from '@/lib/constants'
+import { INTERNAL_SCHEMAS } from '@/lib/constants/internal-schemas'
 import { ResponseError } from '@/types'
 
 import { getMigration } from '../migrations'
@@ -11,26 +12,14 @@ import { currentStack } from '../project-stack'
 import { pgMetaHeaders } from '../util'
 import { ManagementError, type Route } from './types'
 
-// Schemas Socket keeps to itself: the list the type generator hides, plus Socket's own metadata
-// and Postgres's catalogs. database/context never names a table in any of these.
-const HIDDEN_SCHEMAS = new Set([
-  'auth',
-  'cron',
-  'extensions',
-  'graphql',
-  'graphql_public',
-  'net',
-  'pgboss_v12',
-  'pgsodium',
-  'pgsodium_masks',
-  'realtime',
-  'storage',
-  'supabase_functions',
-  'supabase_migrations',
-  'vault',
+// Schemas Socket keeps to itself: the dashboard's own protected-schema list (the one source, so the
+// two never drift — it already covers the `ai` service, _socket_metadata, the queue and storage
+// internals, etc.), plus the supabase analytics/realtime internals and Postgres's own catalogs that
+// are not a project's data. database/context never names a table in any of these.
+const HIDDEN_SCHEMAS = new Set<string>([
+  ...INTERNAL_SCHEMAS,
   '_analytics',
   '_realtime',
-  '_socket_metadata',
   'information_schema',
   'pg_catalog',
   'pg_toast',
