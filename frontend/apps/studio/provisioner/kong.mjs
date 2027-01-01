@@ -1,6 +1,7 @@
 // Adds the routes and keys of project stacks to the gateway's configuration.
 // Pure functions: the text goes in, the text comes out.
 
+import { assertDomain, DOMAIN_CHECK_PATH } from './edge.mjs'
 import { assertProjectAlias, assertProjectRef, projectNames } from './spec.mjs'
 
 const REST_HEADERS = [
@@ -110,6 +111,11 @@ export function readSignInGuard(baseYaml) {
   return match ? match[1] : ''
 }
 
+// The custom domains of each project in the configuration being written. Kept here and not
+// passed to service(), so that every service of a project gets its domain routes, also the
+// ones other parts of the helper add.
+const domainsOfRef = new Map()
+
 function service(ref, aliases, name, url, path, plugins) {
   // The project's own ID first, then the IDs people gave it: all lead to the same service.
   // A path that ends in a dollar sign is a pattern and must be quoted.
@@ -117,15 +123,73 @@ function service(ref, aliases, name, url, path, plugins) {
     .map((id) => `/projects/${id}${path}`)
     .map((full) => `          - ${path.endsWith('$') ? quote(full) : full}`)
     .join('\n')
+  // On a domain of its own the project needs no ID in the address
+  const hosts = domainsOfRef.get(ref) ?? []
+  const domainRoute = hosts.length
+    ? `
+      - name: p-${ref}-${name}-domain
+        strip_path: true
+        hosts:
+${list('          ', hosts)}
+        paths:
+          - ${path.endsWith('$') ? quote(path) : path}`
+    : ''
   return `  - name: p-${ref}-${name}
     url: ${url}
     routes:
       - name: p-${ref}-${name}-route
         strip_path: true
         paths:
-${paths}
+${paths}${domainRoute}
     plugins:
 ${plugins.join('\n')}`
+}
+
+/**
+ * Everything else on a project's domain answers "not found". Without this the domain
+ * would also show the dashboard and the default project's API.
+ */
+function domainRoot(ref, hosts) {
+  return `  - name: p-${ref}-domain-root
+    url: http://127.0.0.1:9
+    routes:
+      - name: p-${ref}-domain-root
+        hosts:
+${list('          ', hosts)}
+        paths:
+          - /
+    plugins:
+      - name: pre-function
+        config:
+          access:
+            - |
+              return kong.response.exit(404, { message = 'Not found' })`
+}
+
+export const DOMAIN_CHECK_SERVICE = 'socket-domain-check'
+
+/**
+ * Answers on every custom domain with a value only this server knows. Studio asks for it
+ * through the domain to see whether the domain arrives at this server.
+ */
+function domainCheckService({ token, domains }) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{32,64}$/.test(token)) {
+    throw new Error('The domain check value is not valid')
+  }
+  return `  - name: ${DOMAIN_CHECK_SERVICE}
+    url: http://127.0.0.1:9
+    routes:
+      - name: ${DOMAIN_CHECK_SERVICE}
+        hosts:
+${list('          ', domains.map(assertDomain))}
+        paths:
+          - ${DOMAIN_CHECK_PATH}
+    plugins:
+      - name: pre-function
+        config:
+          access:
+            - |
+              return kong.response.exit(200, { socket = '${token}' })`
 }
 
 /** Lets only the service key of the project through. */
@@ -148,19 +212,29 @@ export function readCorsOrigin(baseYaml) {
 
 /**
  * @param {string} baseYaml  the gateway's configuration as it was started
- * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[]}[]} projects
+ * @param {{ref: string, anonKey: string, serviceKey: string, aliases?: string[], domains?: string[]}[]} projects
+ * @param {{domainCheck?: {token: string, domains: string[]}}} [extra] every custom domain of the
+ *        server, the default project's included, and the value to answer the check with
  */
-export function mergeKongConfig(baseYaml, projects) {
-  if (!projects.length) return baseYaml
+export function mergeKongConfig(baseYaml, projects, { domainCheck } = {}) {
+  if (!projects.length && !domainCheck?.domains?.length) return baseYaml
   const origin = readCorsOrigin(baseYaml)
   const signInGuard = readSignInGuard(baseYaml)
   const consumers = []
   const acls = []
   const services = []
   const seen = new Set()
+  const seenDomains = new Set()
+  domainsOfRef.clear()
 
   for (const project of projects) {
     const ref = assertProjectRef(project.ref)
+    const domains = [...new Set(project.domains ?? [])].map(assertDomain)
+    for (const domain of domains) {
+      if (seenDomains.has(domain)) throw new Error(`The domain ${domain} is listed twice`)
+      seenDomains.add(domain)
+    }
+    domainsOfRef.set(ref, domains)
     if (seen.has(ref)) throw new Error(`Project ${ref} is listed twice`)
     seen.add(ref)
     const aliases = [...new Set(project.aliases ?? [])].map(assertProjectAlias)
@@ -227,7 +301,9 @@ export function mergeKongConfig(baseYaml, projects) {
         fileHeaders(),
       ])
     )
+    if (domains.length) services.push(domainRoot(ref, domains))
   }
+  if (domainCheck?.domains?.length) services.push(domainCheckService(domainCheck))
 
   let merged = baseYaml
   for (const [key, items] of [

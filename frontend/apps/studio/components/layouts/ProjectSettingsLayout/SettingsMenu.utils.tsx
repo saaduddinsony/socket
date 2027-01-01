@@ -27,6 +27,12 @@ export const useGenerateSettingsMenu = () => {
           disabled: !isProjectActive,
         },
         {
+          name: 'Custom Domains',
+          key: 'custom-domains',
+          url: `/project/${ref}/settings/custom-domains`,
+          items: [],
+        },
+        {
           name: 'Compute & Cluster Nodes',
           key: 'compute-and-disk',
           url: `/project/${ref}/settings/compute-and-disk`,

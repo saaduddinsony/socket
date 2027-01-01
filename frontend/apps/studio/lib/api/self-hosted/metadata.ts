@@ -13,6 +13,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { removeProjectBackups, runBackupIfDue } from './backups'
+import { domainsForGateway, removeCustomDomainsOfProject } from './custom-domains'
 import { projectIdProblem, suggestProjectId } from './project-id'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
@@ -1149,6 +1150,7 @@ async function listStackProjects(): Promise<SocketProject[]> {
 
 /** Tells the gateway the routes and keys of every project stack. Cheap when nothing changed. */
 async function syncGateway(projects: SocketProject[]) {
+  const domains = await domainsForGateway()
   await callProvisioner('POST', '/gateway', {
     projects: projects
       .filter((project) => !project.removed_at)
@@ -1158,8 +1160,18 @@ async function syncGateway(projects: SocketProject[]) {
         serviceKey: project.service_role_key,
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
+        // Domains of its own, where its API answers without an ID in the address
+        domains: domains.byRef[project.ref] ?? [],
       })),
+    domainCheck: domains.check,
   })
+}
+
+/** After a custom domain was added, checked or removed: the gateway learns it now. */
+export async function syncGatewayNow(): Promise<void> {
+  if (!provisionerConfigured()) return
+  await ensureMetadataSchema()
+  await syncGateway(await listStackProjects())
 }
 
 /** The status of one project as it is now, for the pages that wait for a project to start. */
@@ -1189,7 +1201,9 @@ export async function syncProjectStacks(): Promise<void> {
   if (!provisionerConfigured()) return
   await ensureMetadataSchema()
   const projects = await listStackProjects()
-  if (projects.length === 0) return
+  // A server with only the default project still has gateway routes of its own once that
+  // project has a custom domain
+  if (projects.length === 0 && !(await domainsForGateway()).check) return
 
   // Routes first: a project is only reported ready once its API can be reached
   await syncGateway(projects)
@@ -1332,6 +1346,8 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
     })
     if (error) throw new Error(error.message || 'Failed to delete project')
     stackCache.delete(ref)
+    // Its domains are free for another project from now on
+    await removeCustomDomainsOfProject(ref).catch(() => {})
     await syncProjectStacks().catch(() => {})
     return true
   }
@@ -1358,6 +1374,7 @@ export async function deleteSocketProject(ref: string): Promise<boolean> {
   if (error) {
     throw new Error(error.message || 'Failed to delete project')
   }
+  await removeCustomDomainsOfProject(ref).catch(() => {})
 
   return true
 }

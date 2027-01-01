@@ -1,4 +1,5 @@
 import { runBackupIfDue } from './backups'
+import { runCustomDomains } from './custom-domains'
 import { runProjectBackupsIfDue, syncProjectStacks } from './metadata'
 import { recordSample } from './metrics'
 import { loadSignedOutSessions } from './signed-out-sessions'
@@ -28,6 +29,7 @@ export function startScheduler() {
     syncProjectStacks().catch((error) =>
       console.error('Could not check the project stacks:', error)
     )
+    runCustomDomains().catch((error) => console.error('Could not check the custom domains:', error))
   }, TICK)
   shared.__socketScheduler.unref()
 }

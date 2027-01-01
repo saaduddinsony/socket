@@ -7,7 +7,8 @@ import { existsSync } from 'node:fs'
 import http from 'node:http'
 
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
-import { mergeKongConfig } from './kong.mjs'
+import { syncEdge } from './edge-run.mjs'
+import { DOMAIN_CHECK_SERVICE, mergeKongConfig } from './kong.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertBackupName,
@@ -175,19 +176,23 @@ async function removeProject(ref, withData) {
 
 let appliedHash = null
 
-async function syncGateway(projects) {
+async function syncGateway(projects, domainCheck) {
   const first = projects[0]
-  const hash = crypto.createHash('sha256').update(JSON.stringify(projects)).digest('hex')
+  const hasDomains = !!domainCheck?.domains?.length
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([projects, hasDomains ? domainCheck : null]))
+    .digest('hex')
   if (hash === appliedHash) {
     // The gateway forgets project routes when it restarts
-    if (!first) return { applied: false }
+    if (!first && !hasDomains) return { applied: false }
     const check = await execIn(KONG, [
       'wget',
       '-qO-',
-      `http://127.0.0.1:8001/services/p-${first.ref}-rest`,
+      `http://127.0.0.1:8001/services/${first ? `p-${first.ref}-rest` : DOMAIN_CHECK_SERVICE}`,
     ])
     if (check.exitCode === 0) return { applied: false }
-  } else if (!first && appliedHash === null) {
+  } else if (!first && !hasDomains && appliedHash === null) {
     return { applied: false }
   }
 
@@ -195,7 +200,9 @@ async function syncGateway(projects) {
   if (base.exitCode !== 0 || !base.output.includes('services:')) {
     throw new HttpError(502, 'The gateway configuration could not be read')
   }
-  const encoded = Buffer.from(mergeKongConfig(base.output, projects)).toString('base64')
+  const encoded = Buffer.from(
+    mergeKongConfig(base.output, projects, { domainCheck: hasDomains ? domainCheck : undefined })
+  ).toString('base64')
   const target = '/tmp/socket-kong.yml'
   await execIn(KONG, ['sh', '-c', `: > ${target}.b64`])
   for (let at = 0; at < encoded.length; at += 60000) {
@@ -346,7 +353,30 @@ async function route(request) {
   if (method === 'POST' && url.pathname === '/gateway') {
     const body = await readBody(request)
     if (!Array.isArray(body.projects)) throw new HttpError(400, 'projects must be a list')
-    return [200, await syncGateway(body.projects)]
+    return [200, await syncGateway(body.projects, body.domainCheck)]
+  }
+
+  // The container that answers for custom domains. Called with the domains that Studio saw
+  // pointing at this server; an empty list removes it.
+  if (method === 'POST' && url.pathname === '/edge') {
+    const body = await readBody(request)
+    if (!Array.isArray(body.domains)) throw new HttpError(400, 'domains must be a list')
+    const { network } = await baseStack()
+    try {
+      return [
+        200,
+        await syncEdge({
+          prefix: PREFIX,
+          gateway: KONG,
+          stackNetwork: network,
+          domains: body.domains,
+          standby: body.standby === true,
+        }),
+      ]
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof DockerError) throw error
+      throw new HttpError(400, error.message)
+    }
   }
 
   if (url.pathname === '/update') {

@@ -76,6 +76,7 @@
         "DOCKER_SOCKET",
         "PROVISIONER_PORT",
         "SOCKET_DEFAULT_PREFIX",
+        "SOCKET_WEBHOOK_ALLOW_INTERNAL",
         "KONG_CONTAINER",
         "JWT_SECRET",
         "API_EXTERNAL_URL",

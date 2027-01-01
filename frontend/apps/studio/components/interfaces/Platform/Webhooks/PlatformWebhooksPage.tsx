@@ -1,5 +1,5 @@
 import { useParams } from 'common'
-import { EllipsisVertical, Pencil, RotateCw, Trash2 } from 'lucide-react'
+import { EllipsisVertical, Pencil, RotateCw, Send, Trash2 } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { parseAsString, parseAsStringLiteral, useQueryState } from 'nuqs'
 import { useEffect, useMemo, useState } from 'react'
@@ -26,12 +26,8 @@ import { Input } from 'ui-patterns/DataInputs/Input'
 import { PageContainer } from 'ui-patterns/PageContainer'
 import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
 
-import { PLATFORM_WEBHOOKS_MOCK_DATA } from './PlatformWebhooks.mock'
-import {
-  filterWebhookDeliveries,
-  filterWebhookEndpoints,
-  usePlatformWebhooksMockStore,
-} from './PlatformWebhooks.store'
+import { usePlatformWebhooksStore } from './PlatformWebhooks.remote'
+import { filterWebhookDeliveries, filterWebhookEndpoints } from './PlatformWebhooks.store'
 import type { WebhookScope } from './PlatformWebhooks.types'
 import { getWebhookEndpointDisplayName } from './PlatformWebhooks.utils'
 import { PlatformWebhooksDeliveryDetailsSheet } from './PlatformWebhooksDeliveryDetailsSheet'
@@ -70,12 +66,17 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   const {
     endpoints,
     deliveries,
+    eventTypes,
+    isLoading,
+    error: loadError,
     createEndpoint,
     updateEndpoint,
     deleteEndpoint,
     regenerateSecret,
     retryDelivery,
-  } = usePlatformWebhooksMockStore(scope)
+    sendTestEvent,
+    isSendingTest,
+  } = usePlatformWebhooksStore(scope)
   const [deliveryId, setDeliveryId] = useQueryState('deliveryId', parseAsString)
   const [panel, setPanel] = useQueryState('panel', parseAsStringLiteral(PANEL_VALUES))
   const [search, setSearch] = useQueryState(
@@ -104,7 +105,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   const fallbackHref =
     scope === 'organization' ? `/org/${slug}/general` : `/project/${ref}/settings/general`
 
-  const eventTypeOptions = PLATFORM_WEBHOOKS_MOCK_DATA[scope].eventTypes
+  const eventTypeOptions = useMemo(() => eventTypes.map((event) => event.type), [eventTypes])
   const webhooksHref =
     scope === 'organization' ? `/org/${slug}/webhooks` : `/project/${ref}/settings/webhooks`
 
@@ -148,6 +149,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
   }, [fallbackHref, platformWebhooksEnabled, router])
 
   useEffect(() => {
+    if (isLoading || loadError) return
     if (
       shouldHandleEndpointNotFound({
         endpointId,
@@ -158,7 +160,7 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
       toast('Endpoint not found')
       router.replace(webhooksHref)
     }
-  }, [endpointId, pendingCreatedEndpointId, selectedEndpoint, router, webhooksHref])
+  }, [endpointId, isLoading, loadError, pendingCreatedEndpointId, selectedEndpoint, router, webhooksHref])
 
   useEffect(() => {
     if (!pendingCreatedEndpointId) return
@@ -204,39 +206,38 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
     return index >= 0 ? index + 1 : null
   }, [deliveries, selectedDelivery, selectedEndpoint])
 
+  // What was really sent, and what really came back
   const deliveryEventPayload = useMemo(() => {
-    if (!selectedEndpoint || !selectedDelivery) return ''
-    return JSON.stringify(
-      {
-        endpoint_id: selectedEndpoint.id,
-        endpoint_url: selectedEndpoint.url,
-        event_type: selectedDelivery.eventType,
-        event_id: selectedDelivery.id,
-        attempted_at: selectedDelivery.attemptAt,
-        scope,
-      },
-      null,
-      2
-    )
-  }, [scope, selectedDelivery, selectedEndpoint])
+    if (!selectedDelivery) return ''
+    return JSON.stringify(selectedDelivery.payload ?? null, null, 2)
+  }, [selectedDelivery])
 
   const deliveryResponsePayload = useMemo(() => {
-    if (!selectedEndpoint || !selectedDelivery) return ''
-    return JSON.stringify(
-      {
-        endpoint_id: selectedEndpoint.id,
-        delivery_id: selectedDelivery.id,
-        status: selectedDelivery.status,
-        response_code: selectedDelivery.responseCode ?? null,
-      },
-      null,
-      2
-    )
-  }, [selectedDelivery, selectedEndpoint])
+    if (!selectedDelivery) return ''
+    if (selectedDelivery.status === 'pending' && !selectedDelivery.attempts) {
+      return 'Not sent yet. Deliveries go out within a minute.'
+    }
+    const lines = [
+      selectedDelivery.responseCode ? `Status ${selectedDelivery.responseCode}` : null,
+      selectedDelivery.error,
+      selectedDelivery.attempts ? `Attempts: ${selectedDelivery.attempts}` : null,
+      selectedDelivery.nextAttemptAt && selectedDelivery.status === 'pending'
+        ? `Next attempt: ${new Date(selectedDelivery.nextAttemptAt).toLocaleString()}`
+        : null,
+      selectedDelivery.responseBody ? `\n${selectedDelivery.responseBody}` : null,
+    ]
+    return lines.filter(Boolean).join('\n')
+  }, [selectedDelivery])
 
-  const handleDeleteEndpoint = () => {
+  const failed = (error: unknown) => toast.error((error as Error).message)
+
+  const handleDeleteEndpoint = async () => {
     if (!endpointPendingDelete) return
-    deleteEndpoint(endpointPendingDelete.id)
+    try {
+      await deleteEndpoint(endpointPendingDelete.id)
+    } catch (error) {
+      return failed(error)
+    }
     if (endpointPendingDelete.id === endpointId) {
       router.push(webhooksHref)
       setDeliverySearch('')
@@ -245,47 +246,72 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
     toast.success('Endpoint deleted')
   }
 
-  const handleUpsertEndpoint = (values: EndpointFormValues) => {
-    if (panel === 'create') {
-      const { endpointId: createdEndpointId, signingSecret } = createEndpoint(
-        toEndpointPayload(values)
-      )
-      setPendingCreatedEndpointId(createdEndpointId)
-      setPendingSigningSecretReveal(scope, {
-        endpointId: createdEndpointId,
-        signingSecret,
-      })
-      router.push(`${webhooksHref}/${encodeURIComponent(createdEndpointId)}`)
-      setSigningSecretReveal({ signingSecret })
-      setPanel(null)
-      setEditEnabledOverride(null)
-      toast.success('Endpoint created')
-      return
-    }
+  const handleUpsertEndpoint = async (values: EndpointFormValues) => {
+    try {
+      if (panel === 'create') {
+        const { endpointId: createdEndpointId, signingSecret } = await createEndpoint(
+          toEndpointPayload(values)
+        )
+        setPendingCreatedEndpointId(createdEndpointId)
+        setPendingSigningSecretReveal(scope, {
+          endpointId: createdEndpointId,
+          signingSecret,
+        })
+        router.push(`${webhooksHref}/${encodeURIComponent(createdEndpointId)}`)
+        setSigningSecretReveal({ signingSecret })
+        setPanel(null)
+        setEditEnabledOverride(null)
+        toast.success('Endpoint created')
+        return
+      }
 
-    if (panel === 'edit' && selectedEndpoint) {
-      updateEndpoint(selectedEndpoint.id, toEndpointPayload(values))
-      setPanel(null)
-      setEditEnabledOverride(null)
-      toast.success('Endpoint updated')
+      if (panel === 'edit' && selectedEndpoint) {
+        await updateEndpoint(selectedEndpoint.id, toEndpointPayload(values))
+        setPanel(null)
+        setEditEnabledOverride(null)
+        toast.success('Endpoint updated')
+      }
+    } catch (error) {
+      failed(error)
     }
   }
 
-  const handleRegenerateSecret = () => {
+  const handleRegenerateSecret = async () => {
     if (!selectedEndpoint) return
-    const nextSecret = regenerateSecret(selectedEndpoint.id)
-    if (!nextSecret) return
-    setSigningSecretReveal({ signingSecret: nextSecret })
-    setShowRegenerateSecretConfirm(false)
-    toast.success('Signing secret regenerated')
+    try {
+      const nextSecret = await regenerateSecret(selectedEndpoint.id)
+      setSigningSecretReveal({ signingSecret: nextSecret })
+      setShowRegenerateSecretConfirm(false)
+      toast.success('Signing secret regenerated')
+    } catch (error) {
+      failed(error)
+    }
   }
 
-  const handleRetryDelivery = (deliveryId: string) => {
+  const handleRetryDelivery = async (deliveryId: string) => {
     const delivery = deliveries.find((item) => item.id === deliveryId)
     if (!delivery || delivery.status === 'success') return
+    try {
+      const sent = await retryDelivery(deliveryId)
+      if (sent.status === 'success') toast.success('The delivery arrived')
+      else toast.error(sent.error ?? 'The delivery failed again')
+    } catch (error) {
+      failed(error)
+    }
+  }
 
-    retryDelivery(deliveryId)
-    toast.success('Delivery queued for retry')
+  const handleSendTest = async () => {
+    if (!selectedEndpoint) return
+    try {
+      const sent = await sendTestEvent(selectedEndpoint.id)
+      if (sent.status === 'success') {
+        toast.success(`The test arrived (status ${sent.responseCode})`)
+      } else {
+        toast.error(sent.error ?? 'The test did not arrive')
+      }
+    } catch (error) {
+      failed(error)
+    }
   }
 
   const handleCopy = (value: string, label: string) => {
@@ -340,6 +366,14 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
                 <DropdownMenuContent align="end" side="bottom" className="w-48">
                   <DropdownMenuItem
                     className="gap-x-2"
+                    disabled={isSendingTest}
+                    onClick={handleSendTest}
+                  >
+                    <Send size={14} className="text-foreground-lighter" />
+                    <span>Send test event</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="gap-x-2"
                     onClick={() => setShowRegenerateSecretConfirm(true)}
                   >
                     <RotateCw size={14} className="text-foreground-lighter" />
@@ -364,7 +398,13 @@ export const PlatformWebhooksPage = ({ scope, endpointId }: PlatformWebhooksPage
       <PageContainer size="default">
         <PageSection>
           <PageSectionContent>
-            {!selectedEndpoint ? (
+            {loadError ? (
+              <Admonition
+                type="warning"
+                title="The webhooks could not be read"
+                description={loadError.message}
+              />
+            ) : !selectedEndpoint ? (
               <PlatformWebhooksEndpointList
                 filteredEndpoints={filteredEndpoints}
                 search={search}

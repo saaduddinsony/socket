@@ -1,5 +1,6 @@
 export { PlatformWebhooksPage } from './PlatformWebhooksPage'
 export { usePlatformWebhooksMockStore } from './PlatformWebhooks.store'
+export { usePlatformWebhooksStore } from './PlatformWebhooks.remote'
 export {
   generateWebhookEndpointName,
   getWebhookEndpointDisplayName,

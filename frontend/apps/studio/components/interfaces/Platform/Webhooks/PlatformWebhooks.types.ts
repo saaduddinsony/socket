@@ -27,6 +27,13 @@ export interface WebhookDelivery {
   status: WebhookDeliveryStatus
   responseCode?: number
   attemptAt: string
+  /** What was sent (self-hosted: kept on the server) */
+  payload?: unknown
+  /** The start of what the receiver answered */
+  responseBody?: string | null
+  error?: string | null
+  attempts?: number
+  nextAttemptAt?: string | null
 }
 
 export interface PlatformWebhooksMockSeed {

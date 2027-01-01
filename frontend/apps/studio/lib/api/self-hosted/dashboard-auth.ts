@@ -122,6 +122,7 @@ const PUBLIC_ROUTES = [
   /^\/_next\/data\/[^/]+\/sign-in\.json$/,
   /^\/api\/self-hosted\/sign-(in|out)$/,
   /^\/api\/self-hosted\/gateway-check$/, // asked by Kong, see volumes/api/kong.yml
+  /^\/api\/self-hosted\/domain-ask$/, // asked by Socket's edge: is this a custom domain here?
   // Icons and images the sign-in page shows
   /^\/(favicon|img)\/[^?]+\.(png|svg|ico|webp)$/,
   /^\/[a-z0-9-]+\.(png|ico|svg)$/,

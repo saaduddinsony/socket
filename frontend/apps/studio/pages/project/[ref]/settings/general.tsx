@@ -10,9 +10,11 @@ import {
 import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/DeleteProjectPanel/DeleteProjectPanel'
 import { General } from '@/components/interfaces/Settings/General/General'
 import { PauseStackProjectPanel } from '@/components/interfaces/Settings/General/PauseStackProjectPanel'
+import { TransferProjectSelfHosted } from '@/components/interfaces/Settings/General/TransferProjectPanel/TransferProjectSelfHosted'
 import DefaultLayout from '@/components/layouts/DefaultLayout'
 import SettingsLayout from '@/components/layouts/ProjectSettingsLayout/SettingsLayout'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PLATFORM } from '@/lib/constants'
 import type { NextPageWithLayout } from '@/types'
 
 const ProjectSettings: NextPageWithLayout = () => {
@@ -35,6 +37,7 @@ const ProjectSettings: NextPageWithLayout = () => {
       <PageContainer size="small">
         <General />
         <PauseStackProjectPanel />
+        {!isBranch && !IS_PLATFORM && <TransferProjectSelfHosted />}
         {!isBranch && <DeleteProjectPanel />}
       </PageContainer>
     </>
