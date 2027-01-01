@@ -303,6 +303,103 @@ class TestSaveAndResolve:
         # the sealed header is dropped, never sent as the literal mask to the new host
         assert real["headers"] == []
 
+class TestHeaderStatusForEditor:
+    """The editor-only annotation get_workflow attaches so the Studio can hint at the block."""
+
+    def test_sealed_readable_plain_address(self, client, mock_auth, auth_headers, app):
+        from agentic_project_service.services.workflow_block_secrets import header_status_for_editor
+
+        wid = _make_workflow(app)
+        bid = str(uuid.uuid4())
+        client.put(
+            f"/api/workflows/{wid}/graph",
+            json={"blocks": [_api_block(bid)], "edges": []},
+            headers=auth_headers,
+        )
+        with app.app_context():
+            cfg = _stored_config(app, wid, bid)
+            status = header_status_for_editor(wid, bid, "api_call", cfg)
+        assert status == {
+            "has_sealed_headers": True,
+            "needs_reentry": False,
+            "address_is_reference": False,
+        }
+
+    def test_reference_address_is_flagged(self, client, mock_auth, auth_headers, app):
+        from agentic_project_service.services.workflow_block_secrets import header_status_for_editor
+
+        wid = _make_workflow(app)
+        bid = str(uuid.uuid4())
+        block = _api_block(bid, url="https://<Start.host>/v1")
+        client.put(
+            f"/api/workflows/{wid}/graph",
+            json={"blocks": [block], "edges": []},
+            headers=auth_headers,
+        )
+        with app.app_context():
+            cfg = _stored_config(app, wid, bid)
+            status = header_status_for_editor(wid, bid, "api_call", cfg)
+        assert status["has_sealed_headers"] is True
+        assert status["address_is_reference"] is True
+
+    def test_address_moved_needs_reentry(self, client, mock_auth, auth_headers, app):
+        from agentic_project_service.db import db
+        from agentic_project_service.services.workflow_block_secrets import header_status_for_editor
+
+        wid = _make_workflow(app)
+        bid = str(uuid.uuid4())
+        client.put(
+            f"/api/workflows/{wid}/graph",
+            json={"blocks": [_api_block(bid)], "edges": []},
+            headers=auth_headers,
+        )
+        with app.app_context():
+            cfg = _stored_config(app, wid, bid)
+            cfg["url"] = "https://moved.example.net/v1"  # address moved since the header was entered
+            db.session.execute(
+                text(
+                    "UPDATE ai.workflow_blocks SET config = CAST(:c AS jsonb) "
+                    "WHERE workflow_id = :w AND id = :b"
+                ),
+                {"c": json.dumps(cfg), "w": wid, "b": bid},
+            )
+            db.session.commit()
+            status = header_status_for_editor(wid, bid, "api_call", cfg)
+        assert status["has_sealed_headers"] is True
+        assert status["needs_reentry"] is True
+
+    def test_visible_only_header_has_no_status(self, client, mock_auth, auth_headers, app):
+        from agentic_project_service.services.workflow_block_secrets import header_status_for_editor
+
+        wid = _make_workflow(app)
+        bid = str(uuid.uuid4())
+        # a pure reference holds no typed secret, so nothing is sealed
+        block = _api_block(bid, header_value="Bearer <Start.token>")
+        client.put(
+            f"/api/workflows/{wid}/graph",
+            json={"blocks": [block], "edges": []},
+            headers=auth_headers,
+        )
+        with app.app_context():
+            cfg = _stored_config(app, wid, bid)
+            assert header_status_for_editor(wid, bid, "api_call", cfg) is None
+
+    def test_get_workflow_carries_header_status(self, client, mock_auth, auth_headers, app):
+        wid = _make_workflow(app)
+        bid = str(uuid.uuid4())
+        client.put(
+            f"/api/workflows/{wid}/graph",
+            json={"blocks": [_api_block(bid)], "edges": []},
+            headers=auth_headers,
+        )
+        resp = client.get(f"/api/workflows/{wid}", headers=auth_headers)
+        assert resp.status_code == 200
+        block = next(b for b in resp.get_json()["blocks"] if b["id"] == bid)
+        assert block["header_status"]["has_sealed_headers"] is True
+        assert block["header_status"]["needs_reentry"] is False
+
+
+class TestSaveAndResolveMore:
     def test_row_copy_under_new_block_id_is_unreadable(self, client, mock_auth, auth_headers, app):
         from agentic_project_service.db import db
         from agentic_project_service.services.workflow_block_secrets import resolve_block_headers

@@ -29,6 +29,14 @@ export interface WorkflowListResponse {
   offset: number
 }
 
+// Editor-only hint the backend attaches to a block whose headers are stored sealed (encrypted off
+// the graph). Absent when a block has no sealed header.
+export interface BlockHeaderStatus {
+  has_sealed_headers: boolean
+  needs_reentry: boolean
+  address_is_reference: boolean
+}
+
 export interface WorkflowBlock {
   id: string
   type: string
@@ -36,6 +44,7 @@ export interface WorkflowBlock {
   position: { x: number; y: number }
   config: Record<string, unknown>
   enabled: boolean
+  header_status?: BlockHeaderStatus
 }
 
 export interface WorkflowEdge {

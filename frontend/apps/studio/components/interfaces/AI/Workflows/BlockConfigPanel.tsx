@@ -19,6 +19,11 @@ interface BlockConfigPanelProps {
       blockType: string;
       label: string;
       config: Record<string, unknown>;
+      headerStatus?: {
+        has_sealed_headers: boolean;
+        needs_reentry: boolean;
+        address_is_reference: boolean;
+      };
     };
   };
   onUpdate: (nodeId: string, config: Record<string, unknown>) => void;
@@ -429,6 +434,48 @@ export function BlockConfigPanel({
               the old way off once no block needs it.
             </p>
           </div>
+        </div>
+      ) : null}
+
+      {/* Socket: sealed-header hints — the header value lives encrypted off the graph. Shown at the
+          block so an operator sees it here, not only in a run's log. */}
+      {node.data.headerStatus?.has_sealed_headers ? (
+        <div className="px-4 py-3 border-b border-default space-y-2">
+          {node.data.headerStatus.needs_reentry ? (
+            <div className="rounded border border-warning-500 bg-warning-200 px-3 py-2">
+              <p className="text-xs font-medium text-warning-600">Re-enter this header</p>
+              <p className="text-xs text-foreground-light mt-1">
+                This block&apos;s stored header secret can&apos;t be read right now — the encryption
+                key changed, or the block&apos;s address was moved since the header was entered. The
+                block won&apos;t send the header until you type it in again here; a run fails closed
+                until then.
+              </p>
+            </div>
+          ) : null}
+          {node.data.headerStatus.address_is_reference ? (
+            <div className="rounded border border-default bg-surface-200 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <Info className="h-3.5 w-3.5 text-foreground-muted" />
+                <p className="text-xs font-medium text-foreground">Header follows the address</p>
+              </div>
+              <p className="text-xs text-foreground-light mt-1">
+                This block&apos;s address comes from another block&apos;s output, so this header is
+                sent to whatever address that block gives at run time.
+              </p>
+            </div>
+          ) : null}
+          {!node.data.headerStatus.needs_reentry &&
+          !node.data.headerStatus.address_is_reference ? (
+            <div className="rounded border border-default bg-surface-200 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <Info className="h-3.5 w-3.5 text-foreground-muted" />
+                <p className="text-xs text-foreground-light">
+                  This header is stored encrypted and never shown again. Leave it as set to keep it,
+                  or type a new value to replace it.
+                </p>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

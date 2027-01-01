@@ -252,6 +252,17 @@ def get_workflow(workflow_id: str):
     blocks = load_blocks(workflow_id)
     edges = load_edges(workflow_id)
 
+    # Socket: tell the editor, per block, about its sealed headers (set/needs re-entry/reference
+    # address) so it can hint at the block rather than leaving it to surface only in a run's log.
+    from ..services.workflow_block_secrets import header_status_for_editor
+
+    for block in blocks:
+        status = header_status_for_editor(
+            workflow_id, block["id"], block["type"], block.get("config") or {}
+        )
+        if status is not None:
+            block["header_status"] = status
+
     return jsonify(
         {
             "id": str(row[0]),

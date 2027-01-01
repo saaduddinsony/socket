@@ -372,6 +372,7 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
         blockType: block.type,
         label: block.name,
         config: cfg,
+        headerStatus: block.header_status,
       },
     };
   });

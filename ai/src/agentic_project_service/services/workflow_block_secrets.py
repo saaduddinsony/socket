@@ -197,6 +197,44 @@ def resolve_block_headers(
     return new_config, resolved, unreadable
 
 
+def header_status_for_editor(
+    workflow_id: str, block_id: str, block_type: str, config: dict
+) -> dict | None:
+    """What the Studio editor shows about a block's sealed headers, WITHOUT running the block.
+
+    Returns ``None`` for a block that carries no sealed header (nothing to hint). Otherwise a dict:
+
+    - ``has_sealed_headers``: the graph holds at least one header stored encrypted off the graph.
+    - ``needs_reentry``: the block has sealed headers whose stored value can't be read right now —
+      no row, the encryption key changed, or the block's address moved since it was entered. This is
+      the same fail-closed signal the runner uses (``resolve_block_headers`` unreadable), so the
+      editor can warn at the block instead of leaving it to surface only in a run's log.
+    - ``address_is_reference``: the block's address is, or contains, a reference to another block's
+      output (e.g. ``https://<Start.host>/…``), so a sealed header is sent to whatever address that
+      reference resolves to at run time. The editor surfaces this next to the header.
+
+    Read-only: one indexed lookup per block that actually has a sealed header; blocks without one
+    cost nothing. Not called on the run path.
+    """
+    if block_type not in BLOCK_TYPES_WITH_HEADERS:
+        return None
+    headers = (config or {}).get("headers")
+    if headers in (None, "", [], {}):
+        return None
+    _, masked_in_graph = map_headers(
+        headers,
+        lambda _n, v: (v, v if isinstance(v, str) and HEADER_SET_MASK in v else None),
+    )
+    if not masked_in_graph:
+        return None  # headers are all visible references / never-secret names: nothing sealed
+    _, _, unreadable = resolve_block_headers(workflow_id, block_id, block_type, config)
+    return {
+        "has_sealed_headers": True,
+        "needs_reentry": bool(unreadable),
+        "address_is_reference": address_key(block_type, config or {}).startswith("ref:"),
+    }
+
+
 # --- start-up self-heal: seal headers already saved in graphs -------------------------------------
 # Like services.mcp_header_migration: runs on every start, idempotent, fails closed (leaves plaintext
 # in place if the key is missing — the runner refuses to send an unreadable header meanwhile).
