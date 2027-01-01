@@ -8,6 +8,19 @@ import http from 'node:http'
 
 import { demux, docker, DockerError, dockerRaw, execIn, inspectContainer } from './docker.mjs'
 import { mergeKongConfig } from './kong.mjs'
+import { majorOfImage, NEWEST_POSTGRES, assertPostgresMajor, postgresImage } from './postgres.mjs'
+import {
+  imageConfig,
+  postgresStatus,
+  pullImage,
+  removeOld,
+  settleUpgrade,
+  startUpgrade,
+  undoUpgrade,
+  UpgradeError,
+  upgradeLeftovers,
+  upgradeRunning,
+} from './postgres-upgrade.mjs'
 import {
   assertBackupName,
   assertRepo,
@@ -65,6 +78,34 @@ async function baseStack() {
   return { base, network }
 }
 
+/**
+ * The Postgres image of a new project. A project on the version the default database runs
+ * uses the very image of that database, as before; any other version uses Socket's image
+ * for it.
+ */
+async function projectPostgres(base, wanted = NEWEST_POSTGRES) {
+  const major = assertPostgresMajor(wanted)
+  const baseImage = base.db.Config.Image
+  if (majorOfImage(baseImage) === major) return { major, image: baseImage, baseImageConfig: null }
+  const baseImageConfig = (await imageConfig(base.db.Image)) || (await imageConfig(baseImage)) || {}
+  return { major, image: postgresImage(major, process.env), baseImageConfig }
+}
+
+/** The running containers of a project that hold connections to its database. */
+async function projectDependents(ref) {
+  const filters = encodeURIComponent(
+    JSON.stringify({ label: [`socket.project=${ref}`], status: ['running'] })
+  )
+  const { data } = await docker('GET', `/containers/json?filters=${filters}`)
+  const databaseNames = new Set([
+    projectNames(ref).db,
+    ...upgradeLeftovers(projectNames(ref).db).containers,
+  ])
+  return (data ?? [])
+    .map((container) => String(container.Names?.[0] || '').replace(/^\//, ''))
+    .filter((name) => name && !databaseNames.has(name))
+}
+
 async function waitHealthy(name, seconds) {
   const deadline = Date.now() + seconds * 1000
   for (;;) {
@@ -91,14 +132,23 @@ async function removeContainers(ref) {
   for (const role of [...PROJECT_ROLES].reverse()) {
     await docker('DELETE', `/containers/${names[role]}?force=true`, undefined, { allow: [404] })
   }
+  // A database kept from before an upgrade, or a copy that was being built
+  for (const name of upgradeLeftovers(names.db).containers) {
+    await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  }
 }
 
-async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
+async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb, postgresVersion }) {
   const job = { state: 'running', step: 'Reading the default stack' }
   jobs.set(ref, job)
   const createdVolumes = []
   try {
     const { base, network } = await baseStack()
+    const postgres = await projectPostgres(base, postgresVersion)
+    if (postgres.image !== base.db.Config.Image) {
+      job.step = `Downloading Postgres ${postgres.major}`
+      await pullImage(postgres.image)
+    }
     const containers = buildProjectContainers({
       ref,
       base,
@@ -106,6 +156,7 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
       secrets,
       apiExternalUrl,
       dbMemoryMb,
+      postgres,
     })
 
     for (const volume of projectVolumes(ref)) {
@@ -119,6 +170,14 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
       await docker('POST', `/containers/create?name=${name}`, body)
       await docker('POST', `/containers/${name}/start`)
       await waitHealthy(name, role === 'db' ? 240 : 120)
+      if (role === 'db' && postgres.major >= 17) {
+        // The Postgres 15 image turned GraphQL on by itself. Newer ones leave that to the
+        // user, and a Socket project answers GraphQL from its first day.
+        await execIn(name, [
+          'psql', '-X', '-q', '-U', 'supabase_admin', '-d', 'postgres', '-c',
+          'create extension if not exists pg_graphql with schema graphql',
+        ]).catch(() => {})
+      }
     }
     job.state = 'done'
     job.step = 'Ready'
@@ -148,11 +207,19 @@ async function projectStatus(ref) {
   }
   const volumes = {}
   for (const volume of projectVolumes(ref)) volumes[volume] = await volumeExists(volume)
-  return { ref, containers, volumes, job: jobs.get(ref) ?? null }
+  const postgres = containers.db ? await postgresStatus(names.db).catch(() => null) : null
+  return { ref, containers, volumes, postgres, job: jobs.get(ref) ?? null }
+}
+
+function assertNoUpgrade(ref) {
+  if (upgradeRunning(projectNames(ref).db)) {
+    throw new HttpError(409, `The database of project ${ref} is being upgraded. Wait until that has finished.`)
+  }
 }
 
 async function setRunning(ref, running) {
   const names = projectNames(ref)
+  assertNoUpgrade(ref)
   const order = running ? PROJECT_ROLES : [...PROJECT_ROLES].reverse()
   for (const role of order) {
     const { status } = await docker(
@@ -169,9 +236,10 @@ async function setRunning(ref, running) {
 }
 
 async function removeProject(ref, withData) {
+  assertNoUpgrade(ref)
   await removeContainers(ref)
   if (!withData) return
-  for (const volume of projectVolumes(ref)) {
+  for (const volume of [...projectVolumes(ref), ...upgradeLeftovers(projectNames(ref).db).volumes]) {
     await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
   }
 }
@@ -340,6 +408,24 @@ async function existingProjectRefs() {
   return projectRefsFromContainerNames((data ?? []).flatMap((container) => container.Names ?? []))
 }
 
+async function settleAll() {
+  const filters = encodeURIComponent(JSON.stringify({ name: ['^/socket-'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  const refs = new Set()
+  for (const name of (data ?? []).flatMap((container) => container.Names ?? [])) {
+    const match = /^\/?socket-([a-z][a-z0-9]{3,39})-db(-next|-pg\d+)?$/.exec(String(name))
+    if (match) refs.add(match[1])
+  }
+  for (const ref of refs) {
+    try {
+      const result = await settleUpgrade(projectNames(ref).db)
+      if (result.settled) console.log(`Project ${ref}: an unfinished upgrade was tidied up (${result.action})`)
+    } catch (error) {
+      console.error(`Project ${ref}: an unfinished upgrade could not be tidied up: ${error.message}`)
+    }
+  }
+}
+
 async function route(request) {
   const url = new URL(request.url, 'http://provisioner')
   const parts = url.pathname.split('/').filter(Boolean)
@@ -388,13 +474,42 @@ async function route(request) {
     }
     // Fail on bad input now, not in the background
     const { base, network } = await baseStack()
-    buildProjectContainers({ ...body, ref, base, network })
+    const postgres = await projectPostgres(base, body.postgresVersion)
+    buildProjectContainers({ ...body, ref, base, network, postgres })
     void createProject({ ...body, ref })
     return [202, { ref, started: true }]
   }
 
   const ref = assertProjectRef(parts[1])
   if (method === 'GET' && parts.length === 2) return [200, await projectStatus(ref)]
+  if (parts[2] === 'postgres') {
+    const live = projectNames(ref).db
+    const dependents = () => projectDependents(ref)
+    try {
+      if (method === 'GET' && parts.length === 3) {
+        return [200, { ref, ...(await postgresStatus(live, { check: url.searchParams.get('check') === '1' })) }]
+      }
+      if (method === 'POST' && parts[3] === 'upgrade') {
+        const body = await readBody(request)
+        if (jobs.get(ref)?.state === 'running')
+          throw new HttpError(409, `Project ${ref} is still being created`)
+        return [202, { ref, job: await startUpgrade({ live, mode: body.mode, dependents }) }]
+      }
+      if (method === 'POST' && parts[3] === 'undo') {
+        return [200, { ref, job: await undoUpgrade({ live, dependents }) }]
+      }
+      if (method === 'POST' && parts[3] === 'remove-old') {
+        return [200, { ref, ...(await removeOld({ live })) }]
+      }
+    } catch (error) {
+      if (error instanceof UpgradeError) {
+        const failure = new HttpError(error.status, error.message)
+        failure.details = error.details
+        throw failure
+      }
+      throw error
+    }
+  }
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
   if (method === 'POST' && parts[2] === 'start')
@@ -424,10 +539,12 @@ export function startProvisioner({ jwtSecret = process.env.JWT_SECRET, port = PO
       send(status, body)
     } catch (error) {
       const status = error instanceof HttpError || error instanceof DockerError ? error.status : 400
-      send(status || 500, { error: error.message })
+      send(status || 500, { error: error.message, ...(error.details ? { details: error.details } : {}) })
     }
   })
   server.listen(port, '0.0.0.0')
+  // An upgrade that this service was restarted in the middle of is put right again
+  void settleAll().catch((error) => console.error(`Could not look for unfinished upgrades: ${error.message}`))
   return server
 }
 

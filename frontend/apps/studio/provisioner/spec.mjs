@@ -4,6 +4,8 @@
 // names, secrets and volumes. Copying keeps a project on the same versions and
 // settings as the server it runs on, whatever release that server was installed from.
 
+import { majorOfImage, portableConfig } from './postgres.mjs'
+
 export const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 
 export function assertProjectRef(ref) {
@@ -72,6 +74,8 @@ function networking(network, name) {
  * @param {{jwtSecret: string, anonKey: string, serviceKey: string, dbPassword: string}} input.secrets
  * @param {string} input.apiExternalUrl  the public address of the default API
  * @param {number} [input.dbMemoryMb]
+ * @param {{image: string, baseImageConfig: object}} [input.postgres]  another Postgres image than the
+ *   default database runs, with the `Config` of the default database's image
  * @returns {{role: string, name: string, body: object}[]}  in the order they must start
  */
 export function buildProjectContainers({
@@ -81,6 +85,7 @@ export function buildProjectContainers({
   secrets,
   apiExternalUrl,
   dbMemoryMb = 512,
+  postgres,
 }) {
   const names = projectNames(ref)
   const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
@@ -111,8 +116,21 @@ export function buildProjectContainers({
     },
   })
 
-  // Database: the same start scripts as the default database, its own data
-  const dbEnv = envToMap(base.db.Config.Env)
+  // Database: the same start scripts as the default database, its own data. On another
+  // Postgres image than the default database's, that image keeps its own environment
+  // and entrypoint: the old image's would not fit it.
+  const otherImage = postgres?.image && postgres.image !== base.db.Config.Image
+  const dbSource = otherImage
+    ? {
+        ...base.db,
+        Config: {
+          ...base.db.Config,
+          ...portableConfig(base.db.Config, postgres.baseImageConfig || {}),
+          Image: postgres.image,
+        },
+      }
+    : base.db
+  const dbEnv = envToMap(dbSource.Config.Env)
   dbEnv.set('PGPASSWORD', dbPassword)
   dbEnv.set('POSTGRES_PASSWORD', dbPassword)
   dbEnv.set('JWT_SECRET', jwtSecret)
@@ -125,7 +143,7 @@ export function buildProjectContainers({
         !mount.Destination.endsWith('ai-schema.sql')
     )
     .map((mount) => `${mount.Source}:${mount.Destination}:ro,z`)
-  const db = common('db', base.db, dbEnv, {
+  const db = common('db', dbSource, dbEnv, {
     Binds: [
       ...scripts,
       `${names.dbData}:/var/lib/postgresql/data`,
@@ -133,6 +151,9 @@ export function buildProjectContainers({
     ],
     Memory: Math.round(dbMemoryMb) * 1024 * 1024,
   })
+
+  const dbMajor = majorOfImage(dbSource.Config.Image)
+  if (dbMajor) db.body.Labels['socket.postgres'] = String(dbMajor)
 
   const authEnv = envToMap(base.auth.Config.Env)
   const defaultPublicUrl = authEnv.get('API_EXTERNAL_URL') || ''
