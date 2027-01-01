@@ -1,10 +1,4 @@
-import {
-  geoGraticule10,
-  geoOrthographic,
-  geoPath,
-  type GeoPath,
-  type GeoPermissibleObjects,
-} from 'd3-geo'
+import { geoDistance, geoEquirectangular, geoInterpolate, geoOrthographic, geoPath, type GeoPath } from 'd3-geo'
 import { LocateFixed, MapPin, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import {
@@ -19,15 +13,18 @@ import {
 } from 'react'
 import { Button, cn } from 'ui'
 
-import { createEarthRenderer, EARTH_TEXTURE_PATH, type EarthRenderer } from './ServerGlobe.earth'
 import { nearestPlace, searchPlaces } from './ServerGlobe.places'
 import MapData from '../Settings/Infrastructure/InfrastructureConfiguration/MapData.json'
 import {
   clampZoom,
   decodeLand,
+  globeView,
   isFacingViewer,
+  placeVector,
+  placeVectors,
   rotateByDrag,
   rotationFacing,
+  spherePoints,
   turnTowards,
   wrapTurn,
   type GlobeRotation,
@@ -59,6 +56,11 @@ interface ServerGlobeProps {
   placeSource?: 'detected' | 'approximate'
   /** What a found place was found from, shown as a hint. */
   placeFoundVia?: string
+  /**
+   * Pairs of server ids that really exchange data, drawn as a line between the two. Leave
+   * it out when there is one server: the globe never draws a line that stands for nothing.
+   */
+  links?: [string, string][]
 }
 
 export interface PlaceInput {
@@ -68,52 +70,77 @@ export interface PlaceInput {
 }
 
 interface Palette {
-  oceanLit: string
-  oceanShade: string
+  ballLit: string
+  ballShade: string
+  /** The dots that make up the land. */
+  dot: string
+  /** The land as one shape, only where the dots cannot be worked out. */
   land: string
-  coast: string
-  grid: string
   rim: string
   glow: string
-  highlight: string
-  shadow: string
-  /** Air around the photographed Earth: red, green, blue and strength, each 0..1. */
-  air: [number, number, number, number]
-  /** Greys of the photographed Earth: water, the darkest land, the brightest land. */
-  tone: [number, number, number]
+  link: string
 }
 
 // The canvas cannot read Tailwind tokens, so the two themes are spelled out here.
+// Black, white and greys only: the server's green dot is the one colour on the globe.
 const PALETTES: Record<'dark' | 'light', Palette> = {
   dark: {
-    oceanLit: '#242424',
-    oceanShade: '#070707',
-    land: '#7a7a7a',
-    coast: 'rgba(0, 0, 0, 0.45)',
-    grid: 'rgba(255, 255, 255, 0.07)',
-    rim: 'rgba(255, 255, 255, 0.22)',
-    glow: 'rgba(255, 255, 255, 0.13)',
-    highlight: 'rgba(255, 255, 255, 0.10)',
-    shadow: 'rgba(0, 0, 0, 0.62)',
-    air: [0.75, 0.75, 0.75, 0.3],
-    tone: [0.09, 0.3, 0.92],
+    ballLit: '#1d1d1d',
+    ballShade: '#080808',
+    dot: '#e2e2e2',
+    land: '#6f6f6f',
+    rim: 'rgba(255, 255, 255, 0.16)',
+    glow: 'rgba(255, 255, 255, 0.09)',
+    link: 'rgba(255, 255, 255, 0.85)',
   },
   light: {
-    oceanLit: '#ffffff',
-    oceanShade: '#dcdcdc',
-    land: '#1f1f1f',
-    coast: 'rgba(255, 255, 255, 0.30)',
-    grid: 'rgba(0, 0, 0, 0.08)',
-    rim: 'rgba(0, 0, 0, 0.24)',
-    glow: 'rgba(0, 0, 0, 0.10)',
-    highlight: 'rgba(255, 255, 255, 0.16)',
-    shadow: 'rgba(0, 0, 0, 0.26)',
-    air: [0.55, 0.55, 0.55, 0.3],
-    tone: [0.97, 0.16, 0.6],
+    ballLit: '#ffffff',
+    ballShade: '#e4e4e4',
+    dot: '#1a1a1a',
+    land: '#8a8a8a',
+    rim: 'rgba(0, 0, 0, 0.12)',
+    glow: 'rgba(0, 0, 0, 0.07)',
+    link: 'rgba(0, 0, 0, 0.85)',
   },
 }
 
+// How many points the ball is sampled at. About a third fall on land and become dots.
+const DOT_SAMPLES = 16000
+// The land is first painted flat at this size, to ask quickly whether a point is on land.
+const MASK_WIDTH = 720
+const MASK_HEIGHT = 360
+
+/** The land dots as x, y, z on a ball of radius 1, or null where a canvas cannot be read. */
+function landDots(land: LandGeometry): Float32Array | null {
+  if (typeof document === 'undefined') return null
+  const mask = document.createElement('canvas')
+  mask.width = MASK_WIDTH
+  mask.height = MASK_HEIGHT
+  const context = mask.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
+  const flat = geoEquirectangular()
+    .translate([MASK_WIDTH / 2, MASK_HEIGHT / 2])
+    .scale(MASK_WIDTH / (2 * Math.PI))
+  context.fillStyle = '#000'
+  context.beginPath()
+  geoPath(flat, context)(land)
+  context.fill()
+  let pixels: Uint8ClampedArray
+  try {
+    pixels = context.getImageData(0, 0, MASK_WIDTH, MASK_HEIGHT).data
+  } catch {
+    return null
+  }
+  const onLand = spherePoints(DOT_SAMPLES).filter(([longitude, latitude]) => {
+    const x = Math.min(MASK_WIDTH - 1, Math.floor(((longitude + 180) / 360) * MASK_WIDTH))
+    const y = Math.min(MASK_HEIGHT - 1, Math.floor(((90 - latitude) / 180) * MASK_HEIGHT))
+    return pixels[(y * MASK_WIDTH + x) * 4 + 3] > 127
+  })
+  return onLand.length > 0 ? placeVectors(onLand) : null
+}
+
 const START_ROTATION: GlobeRotation = [-20, -18]
+// One turn in about a minute and a half: slow enough to read a label as it passes.
 const IDLE_SPIN_DEGREES_PER_MS = 0.004
 const KEY_STEP_DEGREES = 12
 
@@ -152,6 +179,7 @@ export function ServerGlobe({
   onRemoveLocation,
   placeSource,
   placeFoundVia,
+  links,
 }: ServerGlobeProps) {
   const foundHint =
     placeSource === 'detected'
@@ -164,8 +192,6 @@ export function ServerGlobe({
 
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const earthCanvasRef = useRef<HTMLCanvasElement>(null)
-  const earthRef = useRef<EarthRenderer | null>(null)
   const pinRefs = useRef(new Map<string, HTMLDivElement>())
   const reducedMotionRef = useRef(false)
   const stateRef = useRef<GlobeState>({
@@ -191,11 +217,13 @@ export function ServerGlobe({
   const [draftPoint, setDraftPoint] = useState<LonLat | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  // The photographed Earth when the browser can draw it, the drawn globe when it cannot.
-  const [earthReady, setEarthReady] = useState(false)
+  // Worked out once the globe is open, so the project home does not pay for it before.
+  const [dots, setDots] = useState<Float32Array | null>(null)
 
   const land = useMemo(() => decodeLand(MapData as unknown as WorldTopology), [])
-  const graticule = useMemo(() => geoGraticule10(), [])
+  useEffect(() => {
+    setDots(landDots(land))
+  }, [land])
 
   const placed = useMemo(
     () => servers.filter((server): server is GlobeServer & { coordinates: LonLat } => !!server.coordinates),
@@ -237,12 +265,25 @@ export function ServerGlobe({
       .scale(radius)
       .rotate(state.rotation)
       .clipAngle(90)
-    const earth = earthReady ? earthRef.current : null
-    if (earth) {
-      earth.render({ width, height, ratio, radius, rotation: state.rotation, glow: palette.air, tone: palette.tone })
-    } else {
-      drawGlobe(context, geoPath(projection, context), { cx, cy, radius, palette, land, graticule })
+    // A line only between two servers that are both on the globe.
+    const lines: [LonLat, LonLat][] = []
+    if (!editing) {
+      ;(links ?? []).forEach(([from, to]) => {
+        const a = placed.find((server) => server.id === from)
+        const b = placed.find((server) => server.id === to)
+        if (a && b && a !== b) lines.push([a.coordinates, b.coordinates])
+      })
     }
+    drawGlobe(context, geoPath(projection, context), {
+      cx,
+      cy,
+      radius,
+      palette,
+      land,
+      dots,
+      rotation: state.rotation,
+      lines,
+    })
     // Pins are ordinary elements laid over the canvas, moved here with the globe.
     shown.forEach((server) => {
       const pin = pinRefs.current.get(server.id)
@@ -252,7 +293,7 @@ export function ServerGlobe({
       pin.style.opacity = visible ? '1' : '0'
       if (point) pin.style.transform = `translate3d(${point[0]}px, ${point[1]}px, 0)`
     })
-  }, [earthReady, graticule, land, palette, shown])
+  }, [dots, editing, land, links, palette, placed, shown])
 
   const step = useCallback(
     (time: number) => {
@@ -346,35 +387,6 @@ export function ServerGlobe({
     return () => observer.disconnect()
   }, [draw])
 
-  // The picture of the Earth is fetched here, which is only once the globe view is open.
-  useEffect(() => {
-    const canvas = earthCanvasRef.current
-    if (!canvas) return
-    let cancelled = false
-    const image = new Image()
-    image.onload = () => {
-      if (cancelled) return
-      const renderer = createEarthRenderer(canvas, image)
-      if (!renderer) return
-      earthRef.current = renderer
-      setEarthReady(true)
-    }
-    image.src = EARTH_TEXTURE_PATH
-    // A lost graphics context cannot draw any more, so the drawn globe takes over.
-    const handleLost = () => {
-      earthRef.current = null
-      setEarthReady(false)
-    }
-    canvas.addEventListener('webglcontextlost', handleLost)
-    return () => {
-      cancelled = true
-      image.onload = null
-      canvas.removeEventListener('webglcontextlost', handleLost)
-      earthRef.current?.dispose()
-      earthRef.current = null
-    }
-  }, [])
-
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)')
     const apply = () => {
@@ -394,14 +406,14 @@ export function ServerGlobe({
     return () => query.removeEventListener('change', apply)
   }, [])
 
-  // Face the server when its place is known. Without one the globe turns slowly instead,
-  // so it is plain that nothing is pinned.
+  // Open on the server when its place is known, then turn slowly, as an idle globe does,
+  // until someone takes hold of it. The button in the corner turns it back to the server.
   useEffect(() => {
     const state = stateRef.current
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (homeLongitude !== undefined && homeLatitude !== undefined) {
       const facing = rotationFacing([homeLongitude, homeLatitude])
-      state.spinning = false
+      state.spinning = !reduced && !state.touched
       if (reduced) {
         state.rotation = facing
         state.target = null
@@ -421,10 +433,9 @@ export function ServerGlobe({
   useEffect(() => {
     const element = containerRef.current
     const state = stateRef.current
-    const unplaced = homeLongitude === undefined
     const allow = (visible: boolean) => {
       state.spinning =
-        visible && active && unplaced && !reducedMotionRef.current && !state.drag && !state.touched
+        visible && active && !editing && !reducedMotionRef.current && !state.drag && !state.touched
       if (state.spinning) wakeRef.current()
     }
     allow(active)
@@ -434,7 +445,7 @@ export function ServerGlobe({
     })
     observer.observe(element)
     return () => observer.disconnect()
-  }, [active, homeLongitude])
+  }, [active, editing])
 
   // A pinch on a trackpad (or Ctrl and the wheel) zooms. A plain wheel is left alone, so
   // scrolling the page over the globe keeps scrolling the page.
@@ -672,14 +683,6 @@ export function ServerGlobe({
   return (
     <div ref={containerRef} className="relative h-full w-full select-none overflow-hidden">
       <canvas
-        ref={earthCanvasRef}
-        aria-hidden
-        className={cn(
-          'pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-300',
-          earthReady ? 'opacity-100' : 'opacity-0'
-        )}
-      />
-      <canvas
         ref={canvasRef}
         role="application"
         aria-label={description}
@@ -870,77 +873,114 @@ function drawGlobe(
     radius,
     palette,
     land,
-    graticule,
+    dots,
+    rotation,
+    lines,
   }: {
     cx: number
     cy: number
     radius: number
     palette: Palette
     land: LandGeometry
-    graticule: GeoPermissibleObjects
+    dots: Float32Array | null
+    rotation: GlobeRotation
+    lines: [LonLat, LonLat][]
   }
 ) {
-  // Thin halo of air around the globe.
-  const glow = context.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.16)
+  // A soft halo around the ball.
+  const glow = context.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.14)
   glow.addColorStop(0, palette.glow)
   glow.addColorStop(1, 'rgba(128, 128, 128, 0)')
   context.fillStyle = glow
   context.beginPath()
-  context.arc(cx, cy, radius * 1.16, 0, Math.PI * 2)
+  context.arc(cx, cy, radius * 1.14, 0, Math.PI * 2)
   context.fill()
 
-  // Ocean, lit from the upper left.
-  const ocean = context.createRadialGradient(
-    cx - radius * 0.38,
-    cy - radius * 0.42,
-    radius * 0.05,
+  // The ball itself: plain, lit from the upper left, darker towards its edge.
+  const ball = context.createRadialGradient(
+    cx - radius * 0.3,
+    cy - radius * 0.35,
+    radius * 0.1,
     cx,
     cy,
     radius
   )
-  ocean.addColorStop(0, palette.oceanLit)
-  ocean.addColorStop(1, palette.oceanShade)
-  context.fillStyle = ocean
+  ball.addColorStop(0, palette.ballLit)
+  ball.addColorStop(0.6, palette.ballLit)
+  ball.addColorStop(1, palette.ballShade)
+  context.fillStyle = ball
   context.beginPath()
   context.arc(cx, cy, radius, 0, Math.PI * 2)
   context.fill()
 
-  context.beginPath()
-  path(graticule)
-  context.strokeStyle = palette.grid
-  context.lineWidth = 0.6
-  context.stroke()
+  const view = globeView(rotation)
 
-  context.beginPath()
-  path(land)
-  context.fillStyle = palette.land
-  context.fill()
-  context.strokeStyle = palette.coast
-  context.lineWidth = 0.5
-  context.stroke()
-
-  // The same light over the land, so the whole thing reads as a ball and not a disc.
-  const shade = context.createRadialGradient(
-    cx - radius * 0.38,
-    cy - radius * 0.42,
-    0,
-    cx,
-    cy,
-    radius * 1.02
-  )
-  shade.addColorStop(0, palette.highlight)
-  shade.addColorStop(0.45, 'rgba(128, 128, 128, 0)')
-  shade.addColorStop(1, palette.shadow)
-  context.fillStyle = shade
-  context.beginPath()
-  context.arc(cx, cy, radius, 0, Math.PI * 2)
-  context.fill()
+  if (dots) {
+    // Land as dots. They are sorted into three strengths by how far round the ball they
+    // sit, and each strength is filled in one go, which keeps a phone at full speed.
+    const size = Math.max(0.55, Math.min(2.6, radius * 0.0075))
+    const round = size >= 1.1
+    const strengths = [0.3, 0.6, 1]
+    for (let pass = 0; pass < 3; pass++) {
+      context.beginPath()
+      for (let i = 0; i < dots.length; i += 3) {
+        const [right, up, towards] = view(dots[i], dots[i + 1], dots[i + 2])
+        if (towards <= 0.04) continue
+        const band = towards < 0.22 ? 0 : towards < 0.45 ? 1 : 2
+        if (band !== pass) continue
+        const x = cx + right * radius
+        const y = cy - up * radius
+        if (round) {
+          context.moveTo(x + size, y)
+          context.arc(x, y, size, 0, Math.PI * 2)
+        } else {
+          context.rect(x - size, y - size, size * 2, size * 2)
+        }
+      }
+      context.globalAlpha = strengths[pass]
+      context.fillStyle = palette.dot
+      context.fill()
+    }
+    context.globalAlpha = 1
+  } else {
+    context.beginPath()
+    path(land)
+    context.fillStyle = palette.land
+    context.fill()
+  }
 
   context.beginPath()
   context.arc(cx, cy, radius, 0, Math.PI * 2)
   context.strokeStyle = palette.rim
   context.lineWidth = 1
   context.stroke()
+
+  // Lines between servers rise off the ball in the middle, higher the further apart the
+  // two are. The part behind the ball is left out.
+  lines.forEach(([from, to]) => {
+    const along = geoInterpolate(from, to)
+    const lift = 0.06 + 0.28 * (geoDistance(from, to) / Math.PI)
+    const steps = 56
+    context.beginPath()
+    let drawing = false
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      const height = 1 + lift * Math.sin(Math.PI * t)
+      const [x, y, z] = placeVector(along(t) as LonLat)
+      const [right, up, towards] = view(x * height, y * height, z * height)
+      const visible = towards > 0 || Math.hypot(right, up) > 1
+      if (!visible) {
+        drawing = false
+        continue
+      }
+      if (drawing) context.lineTo(cx + right * radius, cy - up * radius)
+      else context.moveTo(cx + right * radius, cy - up * radius)
+      drawing = true
+    }
+    context.strokeStyle = palette.link
+    context.lineWidth = 1
+    context.stroke()
+  })
 }
 
 function globeRadius(width: number, height: number): number {

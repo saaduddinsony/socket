@@ -131,3 +131,59 @@ describe('isFacingViewer', () => {
     expect(isFacingViewer([0, 0], [80, 0])).toBe(true)
   })
 })
+
+describe('the dotted globe', () => {
+  it('spreads points evenly: as many in the north as in the south, none stacked', async () => {
+    const { spherePoints } = await import('./ServerGlobe.utils')
+    const points = spherePoints(2000)
+    expect(points).toHaveLength(2000)
+    const north = points.filter((point) => point[1] > 0).length
+    expect(north).toBe(1000)
+    points.forEach(([longitude, latitude]) => {
+      expect(Math.abs(longitude)).toBeLessThanOrEqual(180)
+      expect(Math.abs(latitude)).toBeLessThanOrEqual(90)
+    })
+    // A band of the same height holds the same number of points anywhere on the ball
+    const band = (low: number, high: number) =>
+      points.filter((point) => {
+        const height = Math.sin((point[1] * Math.PI) / 180)
+        return height >= low && height < high
+      }).length
+    expect(band(0, 0.2)).toBe(band(0.6, 0.8))
+  })
+
+  it('places a point where the map projection places it, for any turn and tilt', async () => {
+    const { geoOrthographic } = await import('d3-geo')
+    const { globeView, placeVector } = await import('./ServerGlobe.utils')
+    const places: [number, number][] = [
+      [103.82, 1.35],
+      [90.41, 23.81],
+      [-74.01, 40.71],
+      [151.21, -33.87],
+      [0, 0],
+    ]
+    const rotations: [number, number][] = [
+      [0, 0],
+      [-103, -1],
+      [40, -30],
+      [170, 35],
+    ]
+    rotations.forEach((rotation) => {
+      const projection = geoOrthographic().translate([0, 0]).scale(1).rotate(rotation).clipAngle(null as never)
+      const view = globeView(rotation)
+      places.forEach((place) => {
+        const [right, up] = view(...placeVector(place))
+        const expected = projection(place) as [number, number]
+        expect(right).toBeCloseTo(expected[0], 6)
+        expect(-up).toBeCloseTo(expected[1], 6)
+      })
+    })
+  })
+
+  it('knows which half of the ball faces the viewer', async () => {
+    const { globeView, placeVector } = await import('./ServerGlobe.utils')
+    const view = globeView([-103.82, -1.35])
+    expect(view(...placeVector([103.82, 1.35]))[2]).toBeCloseTo(1, 6)
+    expect(view(...placeVector([-76.18, -1.35]))[2]).toBeCloseTo(-1, 6)
+  })
+})

@@ -116,3 +116,54 @@ export function turnTowards(
   const delta = wrapTurn(to[0] - from[0])
   return [wrapTurn(from[0] + delta * t), clampTilt(from[1] + (to[1] - from[1]) * t)]
 }
+
+/**
+ * Points spread evenly over a ball, along a Fibonacci spiral. The dotted globe keeps the
+ * ones that fall on land. Evenly spread points give dots the same distance apart at the
+ * equator and near the poles, which a grid of latitude and longitude lines does not.
+ */
+export function spherePoints(count: number): LonLat[] {
+  const points: LonLat[] = []
+  const golden = Math.PI * (3 - Math.sqrt(5))
+  for (let i = 0; i < count; i++) {
+    const height = 1 - ((i + 0.5) / count) * 2
+    const longitude = wrapTurn(((i * golden) % (Math.PI * 2)) * (180 / Math.PI))
+    points.push([longitude, Math.asin(height) * (180 / Math.PI)])
+  }
+  return points
+}
+
+/** A place as a point on a ball of radius 1: x towards 0°E on the equator, z towards the north pole. */
+export function placeVector(place: LonLat): [number, number, number] {
+  const longitude = (place[0] * Math.PI) / 180
+  const latitude = (place[1] * Math.PI) / 180
+  const across = Math.cos(latitude)
+  return [across * Math.cos(longitude), across * Math.sin(longitude), Math.sin(latitude)]
+}
+
+/** The points as one flat list of x, y, z, which is quick to walk through on every frame. */
+export function placeVectors(places: LonLat[]): Float32Array {
+  const vectors = new Float32Array(places.length * 3)
+  places.forEach((place, i) => vectors.set(placeVector(place), i * 3))
+  return vectors
+}
+
+/**
+ * Turns the globe and looks at it from the front, the way d3's orthographic projection
+ * does for `rotate(rotation)`. Returns a function for speed: the angles are worked out
+ * once and then used for thousands of dots. It gives [right, up, towards the viewer] for
+ * a ball of radius 1, so a point is on the visible half when the third number is above 0.
+ */
+export function globeView(rotation: GlobeRotation) {
+  const turn = (rotation[0] * Math.PI) / 180
+  const tilt = (rotation[1] * Math.PI) / 180
+  const cosTurn = Math.cos(turn)
+  const sinTurn = Math.sin(turn)
+  const cosTilt = Math.cos(tilt)
+  const sinTilt = Math.sin(tilt)
+  return (x: number, y: number, z: number): [number, number, number] => {
+    const forward = x * cosTurn - y * sinTurn
+    const right = x * sinTurn + y * cosTurn
+    return [right, z * cosTilt + forward * sinTilt, forward * cosTilt - z * sinTilt]
+  }
+}
