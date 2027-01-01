@@ -2,7 +2,7 @@
 
 import os
 from celery import Celery
-from celery.signals import worker_ready
+from celery.signals import worker_process_init, worker_ready
 
 # Flask app instance for task context (lazy loaded)
 _flask_app = None
@@ -97,6 +97,22 @@ def init_celery(app):
 
 # Single Celery instance — never recreated
 celery_app = _create_celery()
+
+
+@worker_process_init.connect
+def _init_worker_process(**kwargs):
+    """Build the Flask app once per worker process at start-up, so every install()
+    in create_app — above all the fitz shim that replaces PyMuPDF — is in place before
+    any task runs. Without it a task's first ``import fitz`` in a fresh process would fail
+    and the vendored extractor would silently fall back to counting pages by regex. Fires in
+    each prefork child; harmless (idempotent) on the threads pool, where it runs once."""
+    get_flask_app()
+
+
+@worker_ready.connect
+def _ensure_app_ready(**kwargs):
+    """Belt-and-suspenders for pools where worker_process_init does not fire per worker."""
+    get_flask_app()
 
 
 @worker_ready.connect

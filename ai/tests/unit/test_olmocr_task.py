@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import asyncio
 
-import fitz
 import pytest
 from unittest.mock import MagicMock
 from types import SimpleNamespace
+
+from tests.support.pdfgen import make_text_pdf
 
 from agentic_project_service.tasks import extraction as ext_mod
 from agentic_project_service.services import olmocr as olmocr_mod
@@ -21,12 +22,7 @@ from agentic_project_service.services.olmocr_extract import OlmOCRExtractionFail
 
 
 def _make_pdf(pages: int) -> bytes:
-    doc = fitz.open()
-    for i in range(pages):
-        doc.new_page(width=612, height=792).insert_text((72, 144), f"page {i + 1}")
-    data = doc.tobytes()
-    doc.close()
-    return data
+    return make_text_pdf([f"page {i + 1}" for i in range(pages)])
 
 
 class _Storage:

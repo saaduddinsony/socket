@@ -48,8 +48,6 @@ of the libraries it needs: GNU C Library (LGPL 2.1), Brotli (MIT) and libsodium 
 
 The AI service image (ghcr.io/saaduddinsony/socket-ai) also carries, unmodified, Python
 libraries that came with powabase-ai and that it still uses, each under its own licence:
-  PyMuPDF, dual licensed under the GNU Affero General Public License 3.0 or an Artifex
-    commercial licence. https://github.com/pymupdf/pymupdf
   pglast, under the GNU General Public License, version 3.0 or later.
     https://github.com/lelit/pglast
   psycopg and psycopg-binary, under the GNU Lesser General Public License, version 3.0 only.

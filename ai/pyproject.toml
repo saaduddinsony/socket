@@ -83,6 +83,13 @@ dev = [
     "pytest-timeout>=2.3.0",
 ]
 
+[tool.uv]
+# Socket ships no PyMuPDF (AGPL-3.0 / commercial). The vendored powabase-agentic hard-requires
+# pymupdf, but the extractor now uses the fitz shim (services.fitz_shim over pypdfium2 + pdfplumber,
+# both permissive). Override that requirement with a marker that is false on every target platform so
+# pymupdf is never resolved or installed — in the image or anywhere else.
+override-dependencies = ["pymupdf; platform_system == 'SocketNoPyMuPDF'"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentic_project_service"]
 

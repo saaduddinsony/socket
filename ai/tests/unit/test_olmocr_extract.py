@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import asyncio
 
-import fitz  # PyMuPDF — fixture authoring only; the extractor renders with pypdfium2
 import pytest
 from agentic.ingest.models import RawContent
+
+from tests.support.pdfgen import make_text_pdf
 
 from agentic_project_service.services import olmocr as olmocr_mod
 from agentic_project_service.services import olmocr_extract
@@ -22,13 +23,7 @@ from agentic_project_service.services.olmocr_extract import (
 
 
 def _make_pdf(pages: int) -> bytes:
-    doc = fitz.open()
-    for i in range(pages):
-        page = doc.new_page(width=612, height=792)
-        page.insert_text((72, 144), f"page {i + 1} text")
-    data = doc.tobytes()
-    doc.close()
-    return data
+    return make_text_pdf([f"page {i + 1} text" for i in range(pages)])
 
 
 def _png_longest_side(png: bytes) -> int:

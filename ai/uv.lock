@@ -13,6 +13,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+overrides = [{ name = "pymupdf", marker = "platform_system == 'SocketNoPyMuPDF'" }]
+
 [[package]]
 name = "agentic-project-service"
 version = "0.15.0"
@@ -2540,7 +2543,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pydantic", version = "2.12.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
-    { name = "pymupdf" },
+    { name = "pymupdf", marker = "platform_system == 'SocketNoPyMuPDF'" },
     { name = "python-dateutil" },
     { name = "pyyaml" },
     { name = "requests" },

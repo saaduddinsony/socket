@@ -127,6 +127,12 @@ def create_app(testing: bool = False):
     """
     app = Flask(__name__)
 
+    # Socket: the vendored extractor uses pypdfium2 + pdfplumber in place of PyMuPDF (AGPL), which
+    # Socket does not ship. Register the shim before any extraction can import fitz.
+    from .services import fitz_shim
+
+    fitz_shim.install()
+
     # Socket: provider keys sent with one run never reach a log or a table.
     from .services.run_request import install_redaction
 

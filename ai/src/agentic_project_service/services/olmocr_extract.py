@@ -27,7 +27,6 @@ from __future__ import annotations
 import io
 import logging
 import os
-import threading
 import time
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -37,6 +36,7 @@ from agentic.ingest.models import Derivative, ExtractionResult, RawContent
 
 from . import olmocr
 from .outbound import AddressNotAllowed
+from .pdfium_lock import PDFIUM_LOCK
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +53,9 @@ RETRY_BACKOFF_CAP_SECONDS = float(os.environ.get("OLMOCR_RETRY_BACKOFF_CAP_SECON
 _PDF_MIME = "application/pdf"
 _IMAGE_MIMES = ("image/png", "image/jpeg", "image/jpg", "image/webp")
 
-# pypdfium2 is not thread-safe; one lock serialises every pypdfium2 call (open, render, close).
-_PDFIUM_LOCK = threading.Lock()
+# pypdfium2 is not thread-safe; one shared lock (services.pdfium_lock) serialises every pypdfium2
+# call in the process — this renderer and the PyMuPDF-replacement shim alike.
+_PDFIUM_LOCK = PDFIUM_LOCK
 
 
 class OlmOCRExtractionFailed(Exception):
