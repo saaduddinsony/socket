@@ -68,7 +68,7 @@ describe('moving in quietly', () => {
     await gone()
     await apply(made)
     const answer = await quiet({ table: 'conf_quiet.people', rows: [{ id: 1, name: 'Ann' }, { id: 2, name: 'Ben', boss: 1 }] })
-    expect(answer).toMatchObject({ quiet: true, inserted: 2, skipped: 0, waiting: [] })
+    expect(answer).toMatchObject({ quiet: true, inserted: 2, skipped: 0, waiting: [], parts: [{ table: 'conf_quiet.people', silenced: ['change', 'tell', 'tell_once'] }] })
     expect(await told()).toEqual([])
     expect(await read('conf_quiet.people')).toMatchObject([{ id: 1, name: 'Ann', shout: 'ANN' }, { id: 2, name: 'Ben', boss: 1, shout: 'BEN' }])
     // The next one wakes them again

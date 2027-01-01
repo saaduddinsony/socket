@@ -78,6 +78,8 @@ export type BundleTable = {
   checks: { name: string; expression: string }[]
   indexes: { name: string; definition: string }[]
   row_security: boolean
+  /** The table whose rows these are, when this is a part of it */
+  part_of?: string
 }
 
 export type BundleSchema = {
@@ -216,7 +218,11 @@ const POSTGRES_TYPES: Record<Exclude<NeutralType, 'enum' | 'other'>, string> = {
 // ---------------------------------------------------------------------------
 
 export const quoteIdent = (name: string) => `"${String(name).replace(/"/g, '""')}"`
-export const quoteLiteral = (value: string) => `'${String(value).replace(/'/g, "''")}'`
+/** A text in SQL. With a backslash in it, it says how it is to be read, so that no setting of a database changes what it means */
+export const quoteLiteral = (value: string) => {
+  const text = String(value).replace(/'/g, "''")
+  return text.includes('\\') ? ` E'${text.replace(/\\/g, '\\\\')}'` : `'${text}'`
+}
 export const qualified = (schema: string, name: string) => `${quoteIdent(schema)}.${quoteIdent(name)}`
 
 /** A dollar quote whose tag does not occur in the text it wraps */
@@ -379,6 +385,8 @@ const keyAction = (value: string | undefined) => {
 export function tablesSql(schema: BundleSchema, { fromPostgres }: { fromPostgres: boolean }): string {
   const sql: string[] = []
   for (const name of schema.schemas) sql.push(`create schema if not exists ${quoteIdent(name)};`)
+  // How a table was split cannot be said here, so it comes as one
+  const tables = schema.tables.filter((table) => !table.part_of)
 
   for (const type of schema.enums) {
     sql.push(
@@ -386,7 +394,7 @@ export function tablesSql(schema: BundleSchema, { fromPostgres }: { fromPostgres
     )
   }
 
-  for (const table of schema.tables) {
+  for (const table of tables) {
     const lines = table.columns.map((column) => {
       const parts = [quoteIdent(column.name), columnType(column, fromPostgres)]
       if (column.generated && column.default) {
@@ -419,7 +427,7 @@ export function tablesSql(schema: BundleSchema, { fromPostgres }: { fromPostgres
   }
 
   // Keys between tables come last, when every table they point at exists
-  for (const table of schema.tables) {
+  for (const table of tables) {
     for (const key of table.foreign_keys) {
       sql.push(
         `alter table ${qualified(table.schema, table.name)} add constraint ${quoteIdent(key.name)} ` +
@@ -453,13 +461,14 @@ export function grantsSql(schema: BundleSchema, policies: BundlePolicy[]): strin
   for (const name of schema.schemas) {
     sql.push(`grant usage on schema ${quoteIdent(name)} to anon, authenticated, service_role;`)
   }
-  for (const table of schema.tables) {
+  const tables = schema.tables.filter((table) => !table.part_of)
+  for (const table of tables) {
     const name = qualified(table.schema, table.name)
     sql.push(`revoke all on ${name} from anon, authenticated;`)
     sql.push(`grant all on ${name} to service_role;`)
   }
   for (const policy of policies) {
-    if (!schema.tables.some((t) => t.schema === policy.schema && t.name === policy.table)) continue
+    if (!tables.some((t) => t.schema === policy.schema && t.name === policy.table)) continue
     const roles = policy.rule?.who ?? policy.roles
     const everyone = roles.length === 0 || roles.includes('public')
     const to = everyone
@@ -644,6 +653,8 @@ export type ParsedBundle = {
   realtimeTables: { schema: string; table: string }[]
   extensions: { name: string; schema: string }[]
   seeds: { table: BundleTable; path: string; ndjson: string }[]
+  /** Materialized views that the other install closed on the way out */
+  closedViews: string[]
   /** Read by bundle-auth.ts */
   signIn: unknown
   /** Read by bundle-functions.ts, which knows what the install has */
@@ -705,6 +716,9 @@ export function parseBundle(envelope: unknown): ParsedBundle {
     format,
     sourceEngine: String(manifest.source?.engine ?? 'postgres'),
     sourceEdition: String(manifest.source?.edition ?? ''),
+    closedViews: Array.isArray(manifest.contents?.closed_materialized_views)
+      ? manifest.contents.closed_materialized_views.filter((name): name is string => typeof name === 'string')
+      : [],
     schema,
     postgresSql: files['schema/postgres.sql'] ?? null,
     policies: readJson<BundlePolicy[]>(files, 'policies/policies.json', []),

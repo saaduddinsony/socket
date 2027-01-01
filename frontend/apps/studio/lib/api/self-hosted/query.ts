@@ -25,6 +25,8 @@ export type QueryOptions = {
   /** Of that login, when it is not the one of Socket's own logins */
   password?: string
   searchPath?: string
+  /** Numbers with a floating point whole. Without it the database writes 15 digits of 17, and 6 of 9 */
+  exactNumbers?: boolean
   headers?: HeadersInit
 }
 
@@ -41,13 +43,14 @@ export async function executeQuery<T = unknown>({
   login,
   password,
   searchPath,
+  exactNumbers = false,
   headers,
 }: QueryOptions): Promise<WrappedResult<T[]>> {
   assertSelfHosted()
 
   const connectionString = login
     ? `${stackConnectionString(login, currentStack(), password)}${searchPath ? `?options=${encodeURIComponent(`-c search_path=${searchPath}`)}` : ''}`
-    : getConnectionString({ readOnly, asOwner })
+    : getConnectionString({ readOnly, asOwner, exactNumbers })
   const connectionStringEncrypted = encryptString(connectionString)
 
   const requestBody: { query: string; parameters?: unknown[] } = { query }

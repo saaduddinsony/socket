@@ -1,0 +1,23 @@
+-- One of each kind of view, and its neighbours
+create schema conf_shape; grant usage on schema conf_shape to anon, authenticated, service_role;
+create table conf_shape.closed (id int primary key, secret text); alter table conf_shape.closed enable row level security;
+create policy "first" on conf_shape.closed for select to authenticated using (id = 1);
+create view conf_shape.v_plain as select id from conf_shape.closed;
+create view conf_shape.v_true with (security_invoker = true) as select id from conf_shape.closed;
+create view conf_shape.v_on with (security_invoker = on) as select id from conf_shape.closed;
+create view conf_shape.v_one with (security_invoker = 1) as select id from conf_shape.closed;
+create view conf_shape.v_bare with (security_invoker) as select id from conf_shape.closed;
+create view conf_shape.v_off with (security_invoker = false) as select id from conf_shape.closed;
+create view conf_shape.v_barrier with (security_barrier = true, security_invoker = yes) as select id from conf_shape.closed;
+create view conf_shape.v_check with (security_invoker = true) as select id from conf_shape.closed where id < 100 with local check option;
+create view conf_shape.v_over as select id from conf_shape.v_true;
+create view conf_shape.v_over_inv with (security_invoker = true) as select id from conf_shape.v_plain;
+create materialized view conf_shape.m_all as select id from conf_shape.closed;
+create function conf_shape.f_definer() returns bigint language sql stable security definer set search_path = '' as 'select count(*) from conf_shape.closed';
+create function conf_shape.f_invoker() returns bigint language sql stable set search_path = '' as 'select count(*) from conf_shape.closed';
+create function conf_shape.f_shut() returns bigint language sql stable security definer set search_path = '' as 'select count(*) from conf_shape.closed'; revoke execute on function conf_shape.f_shut() from public, anon, authenticated;
+create table conf_shape.cols (id int primary key, seen text, hidden text); alter table conf_shape.cols enable row level security; create policy "all" on conf_shape.cols for select using (true);
+create table conf_shape.forced (id int primary key); alter table conf_shape.forced enable row level security; alter table conf_shape.forced force row level security;
+create table conf_shape.open_one (id int primary key); alter table conf_shape.open_one disable row level security;
+grant select on all tables in schema conf_shape to anon, authenticated; revoke all on conf_shape.cols from anon; grant select (id, seen) on conf_shape.cols to anon;
+alter default privileges in schema conf_shape revoke all on tables from anon; alter default privileges in schema conf_shape grant select on tables to authenticated; alter default privileges in schema conf_shape revoke execute on functions from public, anon, authenticated;

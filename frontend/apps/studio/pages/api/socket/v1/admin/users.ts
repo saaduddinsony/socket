@@ -1,7 +1,8 @@
 import { readUsers, writeUsers } from '@/lib/api/self-hosted/contract/admin'
 import { contractRoute } from '@/lib/api/self-hosted/contract/caller'
+import { exactBody } from '@/lib/api/self-hosted/contract/exact-json'
 
-export const config = { api: { bodyParser: { sizeLimit: '8mb' }, responseLimit: false } }
+export const config = { api: { bodyParser: false, responseLimit: false } }
 
 /**
  * GET  /socket/v1/admin/users?limit=500&after=<next>
@@ -13,5 +14,6 @@ export default contractRoute({ needs: 'service', methods: ['GET', 'POST'] }, asy
   if (req.method === 'GET') {
     return res.status(200).json(await readUsers(req.query.after, req.query.limit))
   }
-  res.status(200).json(await writeUsers(req.body?.users, req.body?.quiet === true))
+  const body = await exactBody(req)
+  res.status(200).json(await writeUsers(body.users, body.quiet === true))
 })

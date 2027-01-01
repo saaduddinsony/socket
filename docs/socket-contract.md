@@ -90,7 +90,7 @@ Every route needs the service key. The anon key is answered with 403.
 | `GET /socket/v1/admin/settings` | How the project is set up: API address and schemas, sign-in settings, database version. No keys or passwords. |
 | `POST /socket/v1/admin/schema/apply` | Runs `{ "sql": "..." }` as one transaction: all of it, or none. `"dry_run": true` checks it against the database and rolls it back. |
 | `GET /socket/v1/admin/export` | The project as a bundle. `?seed=true` adds the rows of small tables. `?schemas=a,b` exports only those schemas, without server functions. |
-| `POST /socket/v1/admin/import` | Writes a bundle into the project as one transaction. `?dry_run=true` checks it. `?mode=replace` first drops the schemas the bundle brings. |
+| `POST /socket/v1/admin/import` | Writes a bundle into the project as one transaction. `?dry_run=true` checks it, and so does `"dry_run": true` beside `files`. `?mode=replace` first drops the schemas the bundle brings. |
 | `GET /socket/v1/admin/rows` | One page of a table, past row security: `?table=schema.table&limit=1000&after=<next>`. |
 | `POST /socket/v1/admin/rows` | Inserts `{ "table": "...", "rows": [...], "on_conflict": "error" \| "skip" }`. With `"quiet": true` no trigger runs: see below. |
 | `GET /socket/v1/admin/users` | One page of users with their password hashes: `?limit=500&after=<next>`. |
@@ -133,6 +133,8 @@ Notes:
     counted from 0. Send it again once the other row is there. A move is finished when nothing
     waits, and until then no row in the database points at nothing.
   - Two rows that point at each other go in when they are on one page, also from two tables.
+  - For each table the answer names the triggers that stayed quiet, under `silenced`. Some have to be
+    made up for, such as one that keeps a list of who changed what.
   - Otherwise a page goes in whole or not at all. If somebody takes a row away while a page that
     points at it is on its way, the page is refused with code `23503`. Send it again.
   - Where the database lets nobody but its administrator keep triggers quiet for one connection,
@@ -300,6 +302,26 @@ The answer says what happened, and a dry run says it before:
 
 An install has this when its capabilities document has `admin.bundle_auth`. An older one leaves
 the settings out, and a bundle without the file changes none.
+
+### Whose rights a view looks with
+
+On Postgres a view shows all of its rows to whoever may read it, unless it was made with
+`security_invoker`. In the edition for shared hosting a view never shows more than its reader may
+see in the tables. So a bundle from there says `security_invoker = true` for each view, and
+nothing opens on the way.
+
+The other way round, such an install shows less through a view that was made without the word. The
+answer of the import names those in `closed_views`.
+
+A materialized view has no such word on Postgres. On MySQL and MariaDB it looks with its reader's
+rights, so a bundle from there brings it without the right to read it. `closed_views` and
+`closed_materialized_views` in `socket.toml` name it, and a `grant select` opens it again.
+
+### Tables in parts
+
+`schema/postgres.sql` has a table that is split with `partition by`, and each of its parts.
+`schema/tables.json` lists the parts too, with `"part_of": "<schema>.<table>"`. The rows of a part
+are rows of the whole table, so copy the rows of the whole table and leave the parts out.
 
 ### Moving a bundle to and from a folder
 

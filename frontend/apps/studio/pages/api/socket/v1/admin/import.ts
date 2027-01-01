@@ -13,5 +13,7 @@ export const config = { api: { bodyParser: { sizeLimit: '8mb' } } }
 export default contractRoute({ needs: 'service', methods: ['POST'] }, async (req, res) => {
   const mode = importModeOf(req.query.mode)
   const settings = await settingsGrant(req.headers['x-socket-access-token'])
-  res.status(200).json(await importProject(req.body, mode, req.query.dry_run === 'true', settings))
+  // A trial that is asked for in the wrong place must not be the real thing
+  const dryRun = req.query.dry_run === 'true' || req.body?.dry_run === true
+  res.status(200).json(await importProject(req.body, mode, dryRun, settings))
 })

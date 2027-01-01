@@ -30,7 +30,14 @@ export type QuietAnswer = {
   inserted: number[]
   skipped: number[]
   waiting: { part: number; row: number; link: string; to: string }[]
+  silenced: string[][]
 }
+
+/** The triggers that somebody wrote and that run when a row is made in this table, or in a part of it */
+export const silencedSql = (...tables: string[]) => `(select coalesce(jsonb_agg(distinct t.tgname::text), '[]'::jsonb) from pg_trigger t
+    where t.tgrelid in (select unnest(array[${tables.map((name) => `${quoteLiteral(name)}::regclass`).join(', ')}])
+      union select tree.relid from unnest(array[${tables.map((name) => `${quoteLiteral(name)}::regclass`).join(', ')}]) p cross join lateral pg_partition_tree(p) tree)
+    and not t.tgisinternal and t.tgtype & 4 <> 0 and t.tgenabled in ('O', 'A'))`
 
 const NUMBER = '"socket:n"'
 const page = (index: number) => `socket_page_${index + 1}`
@@ -111,6 +118,18 @@ const WAKE = `if slow then
     end loop;
   end if;`
 
+/**
+ * Postgres can't pass over rows that are there already when a key of the table is looked at only at
+ * the end of a transaction. For such a table, this gives the condition that leaves those rows out.
+ */
+const HERE = `here := array(select (
+      select string_agg(format('not exists (select 1 from %s h where %s)', p.id, k.same), ' and ')
+      from (select string_agg(format('h.%1$I = p.%1$I', a.attname), ' and ') as same
+        from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
+        where c.conrelid = p.id and c.contype in ('p', 'u') group by c.oid) k
+      where exists (select 1 from pg_constraint c where c.conrelid = p.id and c.contype in ('p', 'u', 'x') and c.condeferrable)
+    ) from unnest(pages) with ordinality p(id, n) order by p.n);`
+
 export function quietRowsSql(parts: QuietPart[], onConflict: 'error' | 'skip'): string {
   const sql: string[] = [`set local lock_timeout = '${WAIT_FOR_A_TABLE}';`]
   const writes: string[] = []
@@ -125,9 +144,17 @@ export function quietRowsSql(parts: QuietPart[], onConflict: 'error' | 'skip'): 
       `analyze pg_temp.${page(index)};`
     )
     writes.push(
-      `came_${index} as (insert into ${name} (${list}) overriding system value select ${list} from pg_temp.${page(index)} order by ${NUMBER}` +
-        `${onConflict === 'skip' ? ' on conflict do nothing' : ''} returning *)`,
-      `kept_${index} as (insert into pg_temp.${arrived(index)} select * from came_${index})`
+      quoteLiteral(
+        `came_${index} as (insert into ${name} (${list}) overriding system value select ${list} from pg_temp.${page(index)} p`
+      ),
+      ...(onConflict === 'skip' ? [`coalesce(' where ' || here[${index + 1}], '')`] : []),
+      quoteLiteral(` order by ${NUMBER}`),
+      ...(onConflict === 'skip'
+        ? [`case when here[${index + 1}] is null then ' on conflict do nothing' else '' end`]
+        : []),
+      quoteLiteral(
+        ` returning *), kept_${index} as (insert into pg_temp.${arrived(index)} select * from came_${index})${index < parts.length - 1 ? ', ' : ''}`
+      )
     )
   })
   sql.push(
@@ -141,11 +168,13 @@ export function quietRowsSql(parts: QuietPart[], onConflict: 'error' | 'skip'): 
   slow boolean;
   gone bigint;
   total bigint;
+  here text[];
 begin
   ${LINKS}
   ${KEEP_OUT}
   ${SILENCE}
-  execute ${quoteLiteral(`with ${writes.join(',\n')} select 1`)};
+  ${onConflict === 'skip' ? HERE : ''}
+  execute 'with ' || ${writes.join(' || ')} || ' select 1';
   ${WAKE}
 end`)};`
   )
@@ -154,6 +183,7 @@ end`)};`
   sql.push(`select jsonb_build_object(
   'inserted', jsonb_build_array(${parts.map((_, index) => count(arrived(index))).join(', ')}),
   'skipped', jsonb_build_array(${parts.map((_, index) => `${count(page(index))} - ${count(arrived(index))}`).join(', ')}),
+  'silenced', jsonb_build_array(${parts.map(({ table }) => silencedSql(nameOf(table))).join(', ')}),
   'waiting', coalesce((select jsonb_agg(jsonb_build_object('part', part - 1, 'row', row, 'link', link, 'to', target) order by part, row) from pg_temp.socket_waiting), '[]'::jsonb)
 ) as answer;`)
   return sql.join('\n')

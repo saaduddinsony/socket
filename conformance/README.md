@@ -38,7 +38,7 @@ project's keys.
 **Run it against a test project, never against one with real data.** The suite creates
 tables, functions and policies named `conf_*` in the `public` schema, a schema named
 `conf_bundle`, policies named `conf_*` on `storage.objects` and `realtime.messages`, buckets
-and server functions named `conf-*`, schemas named `conf_folder` and `conf_beside`, and users at `@conformance.test`. It drops and
+and server functions named `conf-*`, schemas named `conf_folder`, `conf_beside` and `conf_shape`, and users at `@conformance.test`. It drops and
 creates them again on every run.
 
 An install from before the admin API has no way to load the test project over HTTP. For
@@ -58,12 +58,16 @@ results:
 
 ```
 fixture/schema/postgres.sql   the test project
+fixture/doors/                a small project with row rules, and what PostgREST and Postgres answer about it
+fixture/shape/                one of each kind of view, and folders with them as each edition writes them
 tests/rest.test.mjs           Data API: reading, filters, writing, related tables, row security, functions
 tests/auth.test.mjs           Auth: users, passwords, tokens, links, signup settings
 tests/storage.test.mjs        Storage: buckets, files, policies, signed addresses, images
+tests/doors.test.mjs          the ways round a project's row rules, as a visitor and as two people signed in
 tests/realtime.test.mjs       Realtime: broadcast, presence, table changes, replay of missed messages
 tests/socket.test.mjs         capabilities, admin API, project bundle
 tests/bundle.test.mjs         the bundle as a folder: what differs, server functions, sign-in settings, what an import leaves as it is
+tests/shape.test.mjs          what a move keeps: views and whose rights they look with, row rules, rights
 tests/ai.test.mjs             AI routes: only the service key is let through
 tests/tools.test.mjs          management API and MCP: who is let in, read only by default
 tests/sign-in.test.mjs        Sign in with Socket: what apps are told, who can approve, a sign-in from start to end

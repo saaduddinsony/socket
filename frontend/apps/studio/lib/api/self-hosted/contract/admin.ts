@@ -42,17 +42,18 @@ import { exportBundle, readTables, type ExportOptions } from './bundle-export'
 import { planFunctions, type FunctionsAnswer, type KeptFunction } from './bundle-functions'
 import { ContractAccessError, ContractInputError } from './caller'
 import { buildCapabilities, type CapabilityFacts } from './capabilities'
-import { parseForUse } from './exact-json'
+import { parseExact, parseForUse } from './exact-json'
 import {
   assertQuietParts,
   QUIET_USERS,
   quietRowsSql,
+  silencedSql,
   type QuietAnswer,
   type QuietPart,
 } from './quiet'
 
 async function query<T>(sql: string, parameters?: unknown[], readOnly = true): Promise<T[]> {
-  const { data, error } = await executeProjectSql<T>({ query: sql, parameters, readOnly })
+  const { data, error } = await executeProjectSql<T>({ query: sql, parameters, readOnly, exactNumbers: true })
   if (error) throw error
   return data ?? []
 }
@@ -384,6 +385,8 @@ export async function importProject(
     },
     functions: written,
     auth,
+    // Each shows all of its rows to whoever may read it, and where it comes from it did not
+    closed_views: bundle.closedViews,
   }
 }
 
@@ -514,7 +517,7 @@ export async function writeQuietRows(body: QuietBody) {
   const full = parts.flatMap((part, index) => (part.rows.length > 0 ? [{ part, index }] : []))
   const [{ answer }] =
     full.length === 0
-      ? [{ answer: { inserted: [], skipped: [], waiting: [] } as QuietAnswer }]
+      ? [{ answer: { inserted: [], skipped: [], waiting: [], silenced: [] } as QuietAnswer }]
       : await query<{ answer: QuietAnswer }>(
           quietRowsSql(
             full.map(({ part }) => part),
@@ -533,6 +536,8 @@ export async function writeQuietRows(body: QuietBody) {
       table: `${table.schema}.${table.name}`,
       inserted: count(answer.inserted, index),
       skipped: count(answer.skipped, index),
+      // An owner may count on one of these, such as a list of who changed what
+      silenced: answer.silenced[full.findIndex((one) => one.index === index)] ?? [],
     })),
     // Not written yet: what they point at is not here. The caller sends them again.
     waiting: answer.waiting.map((one) => ({ ...one, part: full[one.part].index })),
@@ -605,8 +610,9 @@ export async function readUsers(after: unknown, limit: unknown) {
   const passkeys = here
     ? '(select count(*)::int from auth.webauthn_credentials w where w.user_id = u.id)'
     : '0'
+  // Each user is handed on as the text that Postgres wrote, so that no number in their details loses a digit
   const found = await query<{
-    user: Record<string, unknown>
+    user: string
     second_steps: string[] | null
     passkeys: number
   }>(
@@ -622,7 +628,7 @@ export async function readUsers(after: unknown, limit: unknown) {
             'identity_data', i.identity_data, 'last_sign_in_at', i.last_sign_in_at,
             'created_at', i.created_at, 'updated_at', i.updated_at) order by i.created_at)
           from auth.identities i where i.user_id = u.id), '[]'::jsonb)
-      ) as "user",
+      )::text as "user",
       (select jsonb_agg(distinct f.factor_type) from auth.mfa_factors f
         where f.user_id = u.id and f.status = 'verified') as second_steps,
       ${passkeys} as passkeys
@@ -640,7 +646,8 @@ export async function readUsers(after: unknown, limit: unknown) {
       ...(entry.second_steps ? { second_steps: entry.second_steps } : {}),
       ...(entry.passkeys > 0 ? { passkeys: entry.passkeys } : {}),
     }
-    return Object.keys(left).length > 0 ? { ...entry.user, left_behind: left } : entry.user
+    const user = parseExact(entry.user) as Record<string, unknown>
+    return Object.keys(left).length > 0 ? { ...user, left_behind: left } : user
   })
   const last = users[users.length - 1]
   return { users, next: more && last ? encodeCursor(last.id) : null }
@@ -654,11 +661,14 @@ export async function writeUsers(users: unknown, quiet = false) {
   if (users.length > USERS_PAGE_MAX) {
     throw new ContractInputError(`Send at most ${USERS_PAGE_MAX} users at a time`)
   }
-  const ids = new Set(users.length === 0 ? [] : await insertUsers(users, quiet))
+  const { ids: came, silenced } = users.length === 0 ? { ids: [], silenced: [] } : await insertUsers(users, quiet)
+  const ids = new Set(came)
   const arrived = users.filter((user) => ids.has(String(user.id).toLowerCase()))
   const without = (left: (behind: Record<string, unknown>) => boolean) =>
     arrived.filter((user) => left(user.left_behind ?? {})).map((user) => user.id)
   return {
+    // What the triggers named here do for a new user, nobody did for these
+    ...(quiet ? { quiet: true, silenced } : {}),
     imported: ids.size,
     skipped: users.length - ids.size,
     // They had more than a password where they come from, and have only that here
@@ -668,9 +678,9 @@ export async function writeUsers(users: unknown, quiet = false) {
 }
 
 /** The ids of those who arrived. Users and their sign-ins go in together or not at all. */
-async function insertUsers(users: unknown[], quiet: boolean): Promise<string[]> {
+async function insertUsers(users: unknown[], quiet: boolean): Promise<{ ids: string[]; silenced: string[] }> {
   const payload = `${quoteLiteral(JSON.stringify(users))}::jsonb`
-  const [{ ids }] = await query<{ ids: string[] | null }>(
+  const [{ ids, silenced }] = await query<{ ids: string[] | null; silenced: string[] }>(
     `${quiet ? QUIET_USERS : ''}
      create temporary table socket_users on commit drop as select null::uuid as id limit 0;
      with arrived as (
@@ -700,9 +710,9 @@ async function insertUsers(users: unknown[], quiet: boolean): Promise<string[]> 
      where (u.value->>'id')::uuid in (select id from pg_temp.socket_users)
        and i.provider is not null and i.provider_id is not null
      on conflict do nothing;
-     select jsonb_agg(id) as ids from pg_temp.socket_users;`,
+     select jsonb_agg(id) as ids, ${silencedSql('auth.users', 'auth.identities')} as silenced from pg_temp.socket_users;`,
     undefined,
     false
   )
-  return ids ?? []
+  return { ids: ids ?? [], silenced }
 }

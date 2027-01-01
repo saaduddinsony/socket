@@ -30,12 +30,15 @@ const OWN_SEARCH_PATH = `options=${encodeURIComponent('-c search_path=pg_catalog
 export function getConnectionString({
   readOnly,
   asOwner = false,
+  exactNumbers = false,
 }: {
   readOnly: boolean
   asOwner?: boolean
+  exactNumbers?: boolean
 }) {
-  if (readOnly) return stackConnectionString(POSTGRES_USER_READ_ONLY)
-  if (asOwner) return stackConnectionString(POSTGRES_USER_OWNER)
+  const exact = exactNumbers ? `?options=${encodeURIComponent('-c extra_float_digits=3')}` : ''
+  if (readOnly) return `${stackConnectionString(POSTGRES_USER_READ_ONLY)}${exact}`
+  if (asOwner) return `${stackConnectionString(POSTGRES_USER_OWNER)}${exact}`
   return `${stackConnectionString(POSTGRES_USER_READ_WRITE)}?${OWN_SEARCH_PATH}`
 }
 

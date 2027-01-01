@@ -275,6 +275,33 @@ describe('tables from a neutral description', () => {
   })
 })
 
+describe('tables in parts', () => {
+  const table = {
+    schema: 'public',
+    columns: [{ name: 'id', type: 'integer', native_type: 'integer', nullable: false, default: null, identity: null, generated: false, portable: true }],
+    primary_key: [],
+    foreign_keys: [],
+    unique: [],
+    checks: [],
+    indexes: [],
+    row_security: true,
+  } as const
+  const schema = {
+    schemas: ['public'],
+    enums: [],
+    tables: [
+      { ...table, name: 'sales' },
+      { ...table, name: 'sales_old', part_of: 'public.sales' },
+    ],
+  } as unknown as Parameters<typeof tablesSql>[0]
+
+  it('come as one table from a folder without SQL', () => {
+    const sql = tablesSql(schema, { fromPostgres: false }) + grantsSql(schema, [])
+    expect(sql).toContain('create table "public"."sales"')
+    expect(sql).not.toContain('sales_old')
+  })
+})
+
 describe('rows', () => {
   it('inserts seed rows without the computed columns and moves the counter', () => {
     const sql = seedSql(notes, '{"id":5,"owner":"u","body":"a $seed$ b"}\n\n{"id":6,"owner":"u","body":null}\n')

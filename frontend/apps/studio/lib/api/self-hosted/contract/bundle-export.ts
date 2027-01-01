@@ -32,7 +32,7 @@ export const SEED_ROWS_PER_TABLE = 5000
 export const SEED_BYTES_TOTAL = 4 * 1024 * 1024
 
 async function rows<T>(query: string, parameters?: unknown[]): Promise<T[]> {
-  const { data, error } = await executeProjectSql<T>({ query, parameters, readOnly: true })
+  const { data, error } = await executeProjectSql<T>({ query, parameters, readOnly: true, exactNumbers: true })
   if (error) throw error
   return data ?? []
 }
@@ -49,6 +49,7 @@ type TableRow = {
   schema: string
   name: string
   row_security: boolean
+  part_of?: string | null
   columns: (Omit<BundleColumn, 'type' | 'portable'> & { is_enum: boolean })[]
   constraints: {
     name: string
@@ -74,6 +75,9 @@ const KEY_ACTIONS: Record<string, string> = {
 
 const TABLES_SQL = `
 select n.nspname as schema, c.relname as name, c.relrowsecurity as row_security,
+  case when c.relispartition then (
+    select pn.nspname || '.' || p.relname from pg_class p join pg_namespace pn on pn.oid = p.relnamespace
+    where p.oid = pg_partition_root(c.oid)) end as part_of,
   (select coalesce(json_agg(json_build_object(
       'name', a.attname,
       'native_type', format_type(a.atttypid, a.atttypmod),
@@ -105,7 +109,9 @@ select n.nspname as schema, c.relname as name, c.relrowsecurity as row_security,
     from pg_constraint con
     left join pg_class rc on rc.oid = con.confrelid
     left join pg_namespace rn on rn.oid = rc.relnamespace
-    where con.conrelid = c.oid) as constraints,
+    where con.conrelid = c.oid
+      -- Postgres keeps a link to a split table once more for each part of it
+      and not exists (select 1 from pg_constraint up where up.oid = con.conparentid and up.conrelid = con.conrelid)) as constraints,
   (select coalesce(json_agg(json_build_object(
       'name', ic.relname, 'definition', pg_get_indexdef(i.indexrelid)) order by ic.relname), '[]'::json)
     from pg_index i
@@ -155,6 +161,7 @@ export function toBundleTable(row: TableRow): BundleTable {
       .map((constraint) => ({ name: constraint.name, expression: constraint.definition })),
     indexes: row.indexes,
     row_security: row.row_security,
+    ...(row.part_of ? { part_of: row.part_of } : {}),
   }
 }
 
@@ -244,7 +251,7 @@ async function webhooksWithKeys(schemas: string[]): Promise<MayHoldKey[]> {
      from pg_trigger t
      join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
      join pg_proc p on p.oid = t.tgfoid join pg_namespace o on o.oid = p.pronamespace
-     where not t.tgisinternal and n.nspname = any($1::text[])
+     where not t.tgisinternal and t.tgparentid = 0 and n.nspname = any($1::text[])
        and o.nspname = 'supabase_functions' and p.proname = 'http_request'
      order by 1, 2, 3`,
     [schemas]
@@ -300,7 +307,7 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
          from pg_trigger t
          join pg_class c on c.oid = t.tgrelid
          join pg_namespace n on n.oid = c.relnamespace
-         where not t.tgisinternal and n.nspname = any($1::text[])
+         where not t.tgisinternal and t.tgparentid = 0 and n.nspname = any($1::text[])
          order by 1, 2, 3`,
         [schemas]
       ),
@@ -378,6 +385,8 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
   if (options.seed) {
     let bytes = 0
     for (const table of tables) {
+      // Its rows are in the file of the whole table
+      if (table.part_of) continue
       const label = `${table.schema}.${table.name}`
       const name = `"${table.schema.replace(/"/g, '""')}"."${table.name.replace(/"/g, '""')}"`
       const order = table.primary_key.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ')

@@ -220,6 +220,7 @@ describe('bundle: server functions', () => {
     await requires(context, 'admin.bundle_functions')
     await removeFunction()
     const { status, json } = await post('?dry_run=true', only(bundle))
+    expect((await post('', { ...only(bundle), dry_run: true })).json.dry_run).toBe(true)
     expect(status).toBe(200)
     expect(json.functions).toMatchObject({ written: [SLUG], unchanged: [], skipped: [] })
     expect((await admin(`/functions/${SLUG}`)).status).toBe(404)
