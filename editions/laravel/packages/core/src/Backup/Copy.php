@@ -250,6 +250,7 @@ final class Copy
         $this->project->useCatalog(null);
         // A backup from before package 34 holds them in the open
         (new \Socket\Core\Ai\Headers($this->project))->seal();
+        (new \Socket\Core\Ai\Sealed($this->project))->seal();
         // One from before package 36 has user names with the saved queries
         (new \Socket\Core\Dashboard\Content($this->project))->claim();
         $this->bringFiles();

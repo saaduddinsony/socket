@@ -131,10 +131,22 @@ describe('the management API', () => {
     assert.equal((await v1(manage, 'PATCH', `${at}/config/auth`, { no_such_thing: true })).status, 400)
     assert.equal((await v1(manage, 'PATCH', `${at}/postgrest`, { max_rows: 500, db_schema: 'public' })).json.max_rows, 500)
     assert.equal((await v1(manage, 'PATCH', `${at}/postgrest`, { db_schema: 'public,auth' })).status, 400)
+    if (mysql) {
+      // Terraform plans to replace a project whose region is another one than it gave
+      const shop = await v1(manage, 'POST', '/projects', { name: 'Shop', organization_id: 'default-org-slug', region: 'eu-west-1', db_pass: 'a-long-Password-of-16' })
+      assert.deepEqual([shop.status, shop.json.region, shop.json.name], [201, 'eu-west-1', 'Shop'], shop.text)
+      assert.equal((await v1(manage, 'GET', `/projects/${shop.json.id}`)).json.region, 'eu-west-1')
+      assert.equal((await v1(manage, 'DELETE', `/projects/${shop.json.id}`)).status, 200)
+    }
+    assert.equal((await v1(manage, 'POST', '/projects', { name: 'Shop', organization_id: 'default-org-slug', region: 'The Moon' })).status, 400)
     const made = await v1(manage, 'POST', `${at}/api-keys`, { type: 'secret', name: 'from_terraform' })
     assert.equal(made.status, 201, made.text)
     assert.match(made.json.api_key, /^sb_secret_/)
     assert.equal((await v1(read, 'GET', `${at}/api-keys/${made.json.id}`)).status, 404, 'a token that reads does not learn that it is there')
+    const renamed = await v1(manage, 'PATCH', `${at}/api-keys/${made.json.id}`, { name: 'another_name', description: 'for the shop' })
+    assert.deepEqual([renamed.status, renamed.json.name, renamed.json.description, renamed.json.id], [200, 'another_name', 'for the shop', made.json.id], renamed.text)
+    for (const body of [{ name: 'anon' }, { name: 'a b' }, {}]) assert.equal((await v1(manage, 'PATCH', `${at}/api-keys/${made.json.id}`, body)).status, 400)
+    assert.ok((await v1(read, 'PATCH', `${at}/api-keys/${made.json.id}`, { name: 'by_a_reader' })).status >= 400)
     assert.equal((await v1(manage, 'DELETE', `${at}/api-keys/${made.json.id}`)).status, 200)
     assert.equal((await v1(manage, 'POST', `${at}/database/query`, { query: 'select 1' })).status, 403, 'it runs no SQL')
   })

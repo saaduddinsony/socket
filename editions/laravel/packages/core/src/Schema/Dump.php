@@ -233,6 +233,9 @@ final class Dump
         foreach ($schemas as $schema) {
             $sql[] = 'create schema if not exists '.self::id($schema).';';
             $sql[] = 'grant usage on schema '.self::id($schema).' to anon, authenticated, service_role;';
+            if (isset($this->catalog->comments[$schema])) {
+                $sql[] = 'comment on schema '.self::id($schema).' is '.self::text($this->catalog->comments[$schema]).';';
+            }
         }
         $in = fn (string $key) => in_array(explode('.', $key, 2)[0], $schemas, true);
         foreach ($this->sorted($this->catalog->enums) as $key => $values) {

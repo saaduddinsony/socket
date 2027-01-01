@@ -38,6 +38,7 @@ final class Veil
         'socket.function_schedules' => ['body', 'last_error'],
         'socket.api_keys' => ['key_hash', 'key_sealed'],
         'socket.content' => ['name', 'description', 'owner', 'content'],
+        'socket.notebooks' => ['name', 'description', 'content'],
         'socket.audit' => ['actor_id', 'actor_email', 'actor_role', 'action', 'method', 'path', 'status', 'project_ref', 'ip', 'detail'],
         'socket.webhook_endpoints' => ['project_ref', 'name', 'url_sealed', 'description', 'disabled_reason', 'event_types', 'secret_sealed', 'created_by'],
         'socket.webhook_deliveries' => ['event_type', 'payload', 'response_body', 'error'],

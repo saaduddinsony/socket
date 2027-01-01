@@ -75,6 +75,9 @@ final class Setup
                     (new \Socket\Core\Dashboard\Audit($project))->seal(20);
                     (new \Socket\Core\Dashboard\Content($project))->claim();
                 }
+                if ($number === 11) {
+                    (new \Socket\Core\Ai\Sealed($project))->seal();
+                }
                 if (isset(self::wishes()[$number])) {
                     try {
                         $run(self::wishes()[$number]);

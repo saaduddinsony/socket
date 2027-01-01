@@ -19,6 +19,7 @@ import {
   type WaitingPullRequest,
 } from '@/data/branches/socket-branching'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import type { NextPageWithLayout } from '@/types'
 
 const formatDate = (value: string | null | undefined) =>
@@ -133,9 +134,11 @@ function WaitingRow({ entry, projectRef }: { entry: WaitingPullRequest; projectR
         <p className="break-words text-sm text-foreground-light">
           {entry.author ? `Opened by ${entry.author}. ` : ''}None of its SQL has run. Read the files
           on GitHub first: once you say yes, the SQL files of commit {entry.sha.slice(0, 7)} run on
-          a branch of this server. They cannot touch production&apos;s data, read files or start
-          programs, but they can use extensions that call other servers. A newer commit will ask
-          again.
+          a branch of this server.{' '}
+          {IS_PHP_EDITION
+            ? 'On MySQL and MariaDB they reach nothing but that branch. On Postgres they run as the database user that owns production too, so read them as if they ran there.'
+            : "They cannot touch production's data, read files or start programs, but they can use extensions that call other servers."}{' '}
+          A newer commit will ask again.
         </p>
       ) : (
         <p className="break-words text-sm text-foreground-light">
@@ -342,7 +345,7 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                   <span className="block text-foreground-light">
                     {autoRunOwn
                       ? 'On: everyone who may push to the repository can have SQL run on a branch of this server without your yes. Pull requests from copies of the repository still ask.'
-                      : 'Off: every pull request asks. Turn this on only if everyone who may push to the repository may also run SQL on this server.'}
+                      : `Off: every pull request asks. Turn this on only if everyone who may push to the repository may also run SQL on this server.${IS_PHP_EDITION ? ' It is not possible where Socket runs on Postgres.' : ''}`}
                   </span>
                 </span>
               </label>
@@ -376,8 +379,10 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                   onChange={(event) => setMaxBranches(event.target.value)}
                 />
                 <p className="text-xs text-foreground-lighter">
-                  Each branch uses about 250 MB of memory and counts toward the number of projects
-                  this server may hold. Further pull requests wait for a free place.
+                  {IS_PHP_EDITION
+                    ? 'Each branch is a copy of the tables without their rows.'
+                    : 'Each branch uses about 250 MB of memory and counts toward the number of projects this server may hold.'}{' '}
+                  Further pull requests wait for a free place.
                 </p>
               </div>
 

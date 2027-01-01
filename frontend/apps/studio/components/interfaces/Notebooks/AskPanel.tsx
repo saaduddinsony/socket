@@ -19,6 +19,7 @@ import {
   useNotebookAskAvailableQuery,
   useNotebookAskMutation,
 } from '@/data/notebooks/notebooks-query'
+import { IS_PHP_EDITION } from '@/lib/edition'
 import type { NotebookCell } from '@/lib/notebooks/notebook'
 
 interface AskPanelProps {
@@ -72,8 +73,12 @@ export const AskPanel = ({ projectRef, open, cells, target, onClose, onAccept }:
           {status && !status.available && (
             <Admonition
               type="note"
-              title="This server has no AI key yet"
-              description="Set OPENAI_API_KEY in the settings of your Socket install and start it again. Everything else in notebooks works without it."
+              title={IS_PHP_EDITION ? 'This project has no AI key yet' : 'This server has no AI key yet'}
+              description={`${
+                IS_PHP_EDITION
+                  ? 'Add the key of an AI provider in Settings, LLM Provider Keys.'
+                  : 'Set OPENAI_API_KEY in the settings of your Socket install and start it again.'
+              } Everything else in notebooks works without it.`}
             />
           )}
           {status?.available && (
@@ -103,7 +108,7 @@ export const AskPanel = ({ projectRef, open, cells, target, onClose, onAccept }:
               />
               <div className="flex items-start justify-between gap-4">
                 <p className="text-xs text-foreground-lighter">
-                  Sent to OpenAI with your key: the question, this notebook, and the names of your
+                  Sent to {IS_PHP_EDITION ? 'your AI provider' : 'OpenAI'} with your key: the question, this notebook, and the names of your
                   tables and columns. Never rows.
                 </p>
                 <Button

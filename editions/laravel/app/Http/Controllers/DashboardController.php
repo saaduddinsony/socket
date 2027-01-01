@@ -7,6 +7,7 @@ use App\Dashboard\Accounts;
 use App\Dashboard\Branches;
 use App\Dashboard\Management;
 use App\Dashboard\Mcp;
+use App\Dashboard\PullRequests;
 use App\Dashboard\Tokens;
 use App\Dashboard\Webhooks;
 use App\Dashboard\Rules;
@@ -187,7 +188,7 @@ final class DashboardController
             if ($who === null) {
                 return ProjectApi::failed('Unauthorized', 401, 'unauthorized');
             }
-            $reply = app(Branches::class)->answer($method, $m[1], $m[2] ?? '', $body);
+            $reply = $m[1] !== '' && str_starts_with($m[2] ?? '', '/github') ? app(PullRequests::class)->answer($method, $m[1], $m[2], $body) : app(Branches::class)->answer($method, $m[1], $m[2] ?? '', $body);
         } elseif (preg_match('#^/platform/project-api/([a-z0-9-]+)(/.*)$#', $path, $m)) {
             if ($who === null) {
                 return ProjectApi::failed('Unauthorized', 401, 'unauthorized');

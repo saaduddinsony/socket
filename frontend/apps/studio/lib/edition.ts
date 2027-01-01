@@ -5,10 +5,10 @@
 export const IS_PHP_EDITION = process.env.NEXT_PUBLIC_SOCKET_EDITION === "php";
 
 const LEFT_OUT = [
-  /^\/project\/[^/]+\/(notebooks|branches\/pull-requests|compute|infrastructure)\b/,
+  /^\/project\/[^/]+\/(compute|infrastructure)\b/,
   /^\/project\/[^/]+\/database\/(pipelines|mysql-connectors|backups\/(pitr|restore-to-new-project)|pooler|copies|postgres-version|replication|roles)\b/,
   /^\/project\/[^/]+\/auth\/(overview|performance)\b/,
-  /^\/project\/[^/]+\/integrations\/(stripe_sync_engine|vercel|terraform|[a-z0-9_]+_wrapper)\b/,
+  /^\/project\/[^/]+\/integrations\/[a-z0-9_]+_wrapper\b/,
   /^\/project\/[^/]+\/storage\/(analytics|vectors|s3)\b/,
   /^\/project\/[^/]+\/settings\/(compute-and-disk|infrastructure|integrations|log-drains|addons)\b/,
   /^\/project\/[^/]+\/observability\/(query-insights|query-performance|connections|database)\b/,

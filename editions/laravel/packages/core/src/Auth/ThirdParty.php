@@ -71,7 +71,29 @@ final class ThirdParty
             }
         }
 
-        return $claims === null || $claims['iss'] !== $issuer['issuer'] ? null : ['role' => 'authenticated'] + $claims;
+        return $claims === null || $claims['iss'] !== $issuer['issuer'] || ! self::fits(self::apps($issuer), $claims) ? null : ['role' => 'authenticated'] + $claims;
+    }
+
+    /**
+     * Whether a token is for one of the apps that the owner named. Without "aud" the app stands in "azp", as at Clerk,
+     * or in "client_id", as in the access tokens of Cognito. An "aud" that names somebody else is never made up for by those.
+     *
+     * @param  list<string>  $apps
+     */
+    private static function fits(array $apps, array $claims): bool
+    {
+        if ($apps === []) {
+            return true;
+        }
+        $for = isset($claims['aud']) ? (is_array($claims['aud']) && array_is_list($claims['aud']) ? $claims['aud'] : [$claims['aud']]) : [$claims['azp'] ?? $claims['client_id'] ?? null];
+
+        return array_intersect($apps, array_filter($for, is_string(...))) !== [];
+    }
+
+    /** @return list<string> */
+    private static function apps(array $issuer): array
+    {
+        return json_decode($issuer['made_for'] ?? '[]', true) ?: [];
     }
 
     /** Whether a token is from one of the services and has run out, so that the app gets a new one */
@@ -159,6 +181,18 @@ final class ThirdParty
         };
     }
 
+    /** @return string as the database holds it */
+    private static function given(mixed $apps): string
+    {
+        $apps = array_values(array_unique(array_filter(array_map(fn ($one) => is_string($one) ? trim($one) : $one, is_array($apps) ? $apps : [$apps]), fn ($one) => $one !== '' && $one !== null)));
+        foreach ($apps as $one) {
+            is_string($one) && mb_strlen($one) <= 255 && ! preg_match('/[\x00-\x1f\x7f]/', $one) || throw new Fail(400, 'bad_input', 'made_for must be a list of texts, as they stand in "aud" of the tokens');
+        }
+        count($apps) <= self::MOST || throw new Fail(400, 'bad_input', 'made_for takes at most '.self::MOST.' apps');
+
+        return Json::encode($apps);
+    }
+
     private static function read(string $url, string $what): array
     {
         try {
@@ -175,6 +209,7 @@ final class ThirdParty
         if (! empty($body['custom_jwks']) || empty($body['oidc_issuer_url'])) {
             throw new Fail(400, 'bad_input', 'Add a service by the address of its issuer. Socket reads the keys there, so they stay current when the service changes them.');
         }
+        $for = self::given($body['made_for'] ?? []);
         $base = rtrim(self::address($body['oidc_issuer_url'], 'The issuer'), '/');
         $about = self::read("{$base}/.well-known/openid-configuration", 'the description of the service');
         // Tokens carry the name exactly as the service writes it, with or without a slash at the end
@@ -194,14 +229,24 @@ final class ThirdParty
         if (count($all) >= self::MOST) {
             throw new Fail(409, 'too_many', 'A project accepts at most '.self::MOST.' services');
         }
-        $this->own->insert(self::ISSUERS, ['id' => $id = Uuid::v4(), 'type' => self::kind($issuer), 'issuer' => $issuer, 'jwks_url' => $url, 'jwks' => Json::encode(['keys' => $keys])]);
+        $this->own->insert(self::ISSUERS, ['id' => $id = Uuid::v4(), 'type' => self::kind($issuer), 'issuer' => $issuer, 'jwks_url' => $url, 'jwks' => Json::encode(['keys' => $keys]), 'made_for' => $for]);
+
+        return $this->own->one(self::ISSUERS, ['id' => $id]);
+    }
+
+    private function change(?string $id, array $body): array
+    {
+        $row = $id === null ? null : $this->own->one(self::ISSUERS, ['id' => $id]);
+        $row ?? throw new Fail(404, 'not_found', 'There is no such service');
+        array_key_exists('made_for', $body) || throw new Fail(400, 'bad_input', 'Only made_for can be changed. For anything else remove the service and add it again.');
+        $this->own->update(self::ISSUERS, ['id' => $id], ['made_for' => self::given($body['made_for']), 'updated_at' => Time::now()]);
 
         return $this->own->one(self::ISSUERS, ['id' => $id]);
     }
 
     private function show(array $row): array
     {
-        return ['id' => $row['id'], 'type' => $row['type'], 'oidc_issuer_url' => $row['issuer'], 'jwks_url' => $row['jwks_url'], 'resolved_jwks' => ['keys' => $this->keys($row)],
+        return ['id' => $row['id'], 'type' => $row['type'], 'oidc_issuer_url' => $row['issuer'], 'jwks_url' => $row['jwks_url'], 'made_for' => self::apps($row), 'resolved_jwks' => ['keys' => $this->keys($row)],
             'resolved_at' => Time::zulu($row['resolved_at']), 'inserted_at' => Time::zulu($row['inserted_at']), 'updated_at' => Time::zulu($row['updated_at'])];
     }
 
@@ -210,6 +255,7 @@ final class ThirdParty
         return match (true) {
             $method === 'GET' && $id === '' => Reply::json(array_map($this->show(...), $this->own->all(self::ISSUERS, [], 'inserted_at'))),
             $method === 'POST' && $id === '' => Reply::json($this->show($this->add($body)), 201),
+            $method === 'PATCH' && $id !== '' => Reply::json($this->show($this->change(Uuid::normal($id), $body))),
             $method === 'DELETE' && $id !== '' => Uuid::normal($id) !== null && $this->own->delete(self::ISSUERS, ['id' => Uuid::normal($id)]) > 0 ? Reply::json(new \stdClass) : throw new Fail(404, 'not_found', 'There is no such service'),
             default => throw new Fail(405, 'method_not_allowed', 'Method not allowed'),
         };

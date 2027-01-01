@@ -43,6 +43,11 @@ location / { try_files $uri $uri/ /socket/index.php?$query_string; }
 If Socket cannot write to its folder, or the account's disk space is used up, it says so on the page
 and works again as soon as it can.
 
+**To move to another hosting account**, take along the database, the folder `socket` and this folder, and enter
+the new database login in its `config.php`, and the address if it changes. Socket finds the folder beside the
+new website by itself. `config.php` holds the keys: without it nobody can read the Vault, encrypted backups,
+sealed keys or the activity log any more. Keep a copy of it in a safe place.
+
 ### Scheduled jobs
 
 The last page of the setup shows the command for the host's cron entry, to run once a minute. With
@@ -145,7 +150,7 @@ An owner makes access tokens under Account > Access Tokens, for some projects or
 four levels: read, write, secret keys, or everything. A token never may do more than the role that its
 maker has now, and it ends when that person is removed from the team. It is shown once.
 
-A token that only reads runs SQL and sees the rows of every table. The database keeps password hashes,
+A token that only reads runs SQL and sees the rows of all your project's own tables. The database keeps password hashes,
 two-step seeds, one-time codes and keys from it, and also scheduled commands, the code of functions, what
 goes to other services, the activity log and saved queries. What you write into a function in the database,
 a trigger or a policy, it can read, and a webhook is such a trigger. Put keys into the Vault instead.
@@ -177,6 +182,23 @@ jq -n --rawfile query supabase/migrations/20260101_books.sql '{name: "books", $q
     -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' -d @-
 ```
 
+**Terraform** and OpenTofu keep projects, keys and settings in files, as in [its guide](terraform.md). Checked with
+Terraform 1.14 and version 1.13 of Supabase's provider. Here the S3 switch of Storage can be set too. Destroying a project erases its
+tables at once, without the 7 days of the full edition, and sets its uploaded files aside. On Postgres a new project needs
+a database user that may create databases.
+
+**An app on Vercel** gets the address and the keys of a project with one press, under **Integrations > Vercel**, as in
+[its guide](vercel.md). The token is sealed in Socket's settings, and comes into no backup.
+
+**Stripe data** is copied into the schema `stripe` of a project, under **Integrations > Stripe Sync Engine**, with the same tables
+as in [its guide](stripe.md). Canceled subscriptions and the lines of checkouts come too. The host's scheduled command does the
+copying in portions, so the first copy of a large shop takes a while. Without that command it goes on only while somebody has the
+page open or Stripe sends something. Deleting a project ends the connection at once.
+
+**Notebooks** keep queries, charts and notes on one page, as in [their guide](notebooks.md). Here they are kept in the project's own
+database, and come into its backups. **Ask** uses the project's own key of an AI provider, and the model that is chosen for the
+Copilot.
+
 **AI coding tools** connect to `/mcp`, or to `/projects/<ID>/mcp` for another project, with a token. The
 address only reads unless it says `?read_only=false`, and a token that only reads cannot be talked into
 more. Without a token, a tool sends you to your dashboard. There you see what it asks for and press Allow, as
@@ -205,7 +227,8 @@ work as in the full edition. So do these:
 - **With an Ethereum or Solana wallet**, by `supabase.auth.signInWithWeb3`. Switch it on beside the other providers.
 - **With the tokens of another service:** Clerk, Firebase, Auth0, Amazon Cognito, WorkOS or any that speaks OpenID
   Connect, under **Authentication > Third-party auth**. Their users are signed-in users for your policies,
-  whatever role their token names.
+  whatever role their token names. If the same account there serves other apps too, enter yours under
+  **Made for**: only tokens made for it are accepted then. Left empty, the tokens of every app of that account are.
 - **Your project as the login of other apps** (OAuth 2.1 and OpenID Connect), under **Authentication > OAuth
   Server**. Register the app there, and make the page on your site that asks for consent.
 - **Mails about changes:** a new password, address or phone, or another way to sign in, if you switch
@@ -252,7 +275,8 @@ Provider Keys**, sealed. Nothing runs on the host but the conversation itself, s
 - **Tools:** read and write chosen tables, read and write files, ask an address on the web, search the web
   and read a page. Addresses of the host itself and of its network are refused. You can add tools of your
   own, by address, and MCP servers. An agent sees no table until you choose it. A run says which of its
-  tools could not be used, and why, such as an MCP server that is away.
+  tools could not be used, and why, such as an MCP server that is away. The headers of your tools, of hooks and
+  of MCP servers are kept encrypted, go only to the address they were entered for, and are never shown again.
 - **Hooks:** rules, or an address of yours, look at a question, at each use of a tool and at the answer,
   and let it pass, change it, stop it, or wait for somebody's yes.
 - **From an app:** `POST /api/agents/<agent>/run/stream` with the service key, from a server and never from
@@ -305,6 +329,9 @@ those of the full edition.
 - **By hand:** press **Run**, or call `POST /api/workflows/<ID>/execute` from your own server.
 - **By a webhook:** a workflow that begins with a webhook block has an address and a secret, which the caller sends
   as `Authorization: Bearer <secret>`. It answers once it is deployed, or a single time while you test it.
+- **Headers of a request block** are kept encrypted, and the editor shows dots for them afterwards. They go only to
+  the address they were entered for: after a change of the address, enter them again. A value that only refers to
+  another block stays readable. Put no keys into the address or the body, which are kept as you write them.
 - **By the clock:** switch on a schedule in the first block and deploy the workflow. The cron entry starts it, to the minute.
 
 Blocks run one after another, and what depends on a block that failed is left out, unless a condition stands
@@ -366,8 +393,16 @@ A merge carries tables, columns, rules, indexes, views, functions, triggers, pol
 types, sequences, live updates, queues and storage buckets. It leaves a bucket that is gone from the
 branch, because its files would go with it, and says so.
 
+**A branch for each pull request.** Connect a GitHub repository under **Branches > Pull requests**, with a fine-grained token for
+that repository alone: read access to Contents and Pull requests, and write access to Commit statuses if the result is to show on
+the pull request. Once a minute the host's scheduled command looks for open pull requests. Each gets a branch, and the SQL files
+that it adds to the migrations folder run there. Nothing runs before an administrator says yes to that very commit. On MySQL and
+MariaDB you can let pull requests from the repository's own branches run without asking. On Postgres each one asks, because its
+SQL runs as the database user that owns production too: read the files as if they ran there. A branch goes when its pull request is
+closed or merged, and production changes only when you merge a branch in the dashboard.
+
 On Postgres a branch needs a database of its own, which Socket makes if the database user may do that
-(the right `CREATEDB`). Branches for pull requests on GitHub are not there yet.
+(the right `CREATEDB`).
 
 ## Vectors in your own tables
 
@@ -402,8 +437,7 @@ extension, which the host has to offer. On MySQL and MariaDB, Socket counts the 
 
 ### Not there yet
 
-Copying Stripe's data into a project, the links to Vercel and Terraform, a branch for each pull request on GitHub,
-notebooks, and the block of a workflow that waits for somebody's yes. The dashboard of this edition does not show them.
+The block of a workflow that waits for somebody's yes. The dashboard of this edition does not show it.
 
 Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
 your own, with the full edition.

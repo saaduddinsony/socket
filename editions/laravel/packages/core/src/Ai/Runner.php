@@ -400,7 +400,7 @@ final class Runner
     /** @return list<array> */
     private function hooks(?string $agent): array
     {
-        return $agent === null ? [] : array_map(fn ($row) => ['config' => json_decode($row['config'], true) ?: []] + $row, $this->own->all('ai.hooks', ['agent_id' => $agent, 'enabled' => $this->project->db->mysql ? 1 : 'true'], 'position, created_at, id'));
+        return $agent === null ? [] : (new Sealed($this->project))->hooks($this->own->all('ai.hooks', ['agent_id' => $agent, 'enabled' => $this->project->db->mysql ? 1 : 'true'], 'position, created_at, id'));
     }
 
     /** Somebody took this long to answer, or a member of the team waited for them */

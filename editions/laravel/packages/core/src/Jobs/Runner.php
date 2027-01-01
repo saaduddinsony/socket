@@ -57,6 +57,19 @@ final class Runner
             $clock = @filemtime($project->path('jobs.cron'));
             self::study($project, $early ? 45 : ($clock === false || $clock < time() - 180 ? 6 : 0));
         }
+        if ($project->copying) {
+            self::copy($project, function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request') ? 30 : 4);
+        }
+    }
+
+    /** Copies data from Stripe, for about so many seconds */
+    private static function copy(Project $project, int $seconds): void
+    {
+        try {
+            (new \Socket\Core\Stripe\Stripe($project))->tick($seconds);
+        } catch (\Throwable $error) {
+            $project->host?->log('stripe', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+        }
     }
 
     /** Reads documents, and puts them into knowledge bases, for about so many seconds */
@@ -97,6 +110,7 @@ final class Runner
                 $this->project->host?->log('ai', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
             }
             self::study($this->project, 50);
+            self::copy($this->project, 50);
             try {
                 (new Away($this->project))->tick();
             } catch (\Throwable $error) {

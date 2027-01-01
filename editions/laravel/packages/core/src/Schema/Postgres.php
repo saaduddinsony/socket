@@ -68,6 +68,7 @@ final class Postgres
             }
         }
         $catalog->schemas = $this->db->column('select nspname from pg_namespace as n where '.self::NOT_OURS." order by nspname <> 'public', oid");
+        $catalog->comments = array_column($this->db->all("select nspname, obj_description(oid, 'pg_namespace') as said from pg_namespace as n where nspname <> 'public' and obj_description(oid, 'pg_namespace') is not null and ".self::NOT_OURS), 'said', 'nspname');
         $kept = array_diff_key($old->extensions, array_flip(array_keys(array_filter($old->extensions, fn ($item) => empty($item['stands_in'])))));
         $catalog->extensions = $kept;
         foreach ($this->db->all("select e.extname, n.nspname from pg_extension as e join pg_namespace as n on n.oid = e.extnamespace where e.extname <> 'plpgsql' order by e.extname") as $row) {

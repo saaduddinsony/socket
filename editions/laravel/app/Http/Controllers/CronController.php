@@ -31,6 +31,11 @@ final class CronController
             @touch($project->path('jobs.cron'));
         }
 
+        try {
+            app(\App\Dashboard\PullRequests::class)->tick();
+        } catch (\Throwable $error) {
+            app(\App\Socket\Host::class)->log('branches', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine(), 'ref' => 'default']);
+        }
         app()->instance('socket.ref', 'default');
         try {
             app(\App\Dashboard\Webhooks::class)->tick();

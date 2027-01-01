@@ -101,7 +101,8 @@ final class Hooks
             [$no, $message, $modified] = match ($hook['type']) {
                 'rule' => $this->rule(self::rules($config), $input, $what),
                 'approval' => $this->person($what['tool_name'] ?? $event, $input, (string) ($config['message'] ?? ''), (int) ($config['timeout'] ?? $config['timeout_seconds'] ?? 300)),
-                default => $this->server($config, $event, $what, $blocks),
+                // A gate that cannot be asked stays shut, unless its owner wants it otherwise
+                default => isset($hook['wrong']) ? [$blocks && ($config['on_error'] ?? 'deny') !== 'allow', $hook['wrong'], []] : $this->server($config, $event, $what, $blocks),
             };
             $modified = $blocks ? array_intersect_key($modified, $what) : [];
             ($this->emit)(array_filter(['type' => 'hook_result', 'hook_event' => $event, 'hook_type' => $hook['type'], 'hook_id' => $hook['id'], 'tool_name' => $what['tool_name'] ?? null, 'message' => $message], fn ($one) => $one !== null && $one !== '')

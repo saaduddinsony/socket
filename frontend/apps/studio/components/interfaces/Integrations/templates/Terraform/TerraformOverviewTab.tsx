@@ -8,6 +8,7 @@ import { CodeBlock } from 'ui-patterns/CodeBlock'
 import { IntegrationOverviewTab } from '../../Integration/IntegrationOverviewTab'
 import { projectExample, providerExample, settingsExample } from './terraform-examples'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const Step = ({
   title,
@@ -72,7 +73,11 @@ export const TerraformOverviewTab = () => {
           <Admonition
             type="default"
             title="What Terraform cannot do here"
-            description="Edge Functions, preview branches, third-party sign-in, instance sizes, network restrictions and a new database password are refused with a message. A project Terraform destroys keeps its data on this server for 7 days."
+            description={`Edge Functions, preview branches, third-party sign-in, instance sizes, network restrictions and a new database password are refused with a message. ${
+              IS_PHP_EDITION
+                ? 'A project that Terraform destroys loses its tables at once. Make a backup first if you want to keep them.'
+                : 'A project Terraform destroys keeps its data on this server for 7 days.'
+            }`}
           />
         </div>
       }

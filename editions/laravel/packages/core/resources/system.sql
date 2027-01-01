@@ -1304,3 +1304,21 @@ create index copilot_changes_session on socket.copilot_changes (session_id, crea
 -- step 9
 -- The activity log was kept as it is, and saved queries under the user name of whoever saved them. Dashboard\Audit seals
 -- the log now, and Dashboard\Content writes down the person instead of the name.
+
+-- step 10
+-- Pages of queries, charts and notes that people run again
+create table socket.notebooks (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  description text not null,
+  content text not null,
+  cell_count integer not null,
+  version integer not null default 1,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- step 11
+-- The headers of web tools, hooks and workflow steps, and the secrets of webhooks, were kept as they are. Ai\Sealed seals them now.
+-- Which apps of another sign-in service the tokens have to be made for. None: any of its apps.
+alter table auth.third_party_issuers add column made_for text;

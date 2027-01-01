@@ -236,7 +236,7 @@ final class Teams
     /** @return list<array> those that work, as Hooks takes them */
     private function rows(string $team): array
     {
-        return array_map(fn ($row) => ['config' => json_decode($row['config'], true) ?: []] + $row, $this->own->all('ai.hooks', ['orchestration_id' => $team, 'enabled' => $this->project->db->mysql ? 1 : 'true'], 'position, created_at, id'));
+        return (new \Socket\Core\Ai\Sealed($this->project))->hooks($this->own->all('ai.hooks', ['orchestration_id' => $team, 'enabled' => $this->project->db->mysql ? 1 : 'true'], 'position, created_at, id'));
     }
 
     private function hooks(string $method, array $team, ?string $id, array $body, array $raw): ?Reply

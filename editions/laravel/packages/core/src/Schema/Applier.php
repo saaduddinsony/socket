@@ -531,6 +531,10 @@ final class Applier
             $this->moveTable($table, $node['to'], $table['name']);
         }
         $this->catalog->schemas = array_map(fn ($schema) => $schema === $node['name'] ? $node['to'] : $schema, $this->catalog->schemas);
+        if (isset($this->catalog->comments[$node['name']])) {
+            $this->catalog->comments[$node['to']] = $this->catalog->comments[$node['name']];
+            unset($this->catalog->comments[$node['name']]);
+        }
     }
 
     private function createEnum(array $node): void
@@ -2236,6 +2240,15 @@ final class Applier
             $this->columnMust($table, $name);
             $table['columns'][$name]['comment'] = $node['text'];
             $this->put($table);
+        } elseif ($node['on'] === 'schema') {
+            if (Catalog::isClosed($node['name']) && ! $this->system) {
+                return;
+            }
+            $this->schemaMustExist($node['name']);
+            unset($this->catalog->comments[$node['name']]);
+            if ($node['text'] !== null && $node['name'] !== 'public') {
+                $this->catalog->comments[$node['name']] = $node['text'];
+            }
         }
     }
 
@@ -2403,6 +2416,7 @@ final class Applier
             throw new SqlError("schema \"{$name}\" does not exist", '3F000');
         }
         $this->ownSchema($name);
+        unset($this->catalog->comments[$name]);
         $tables = $this->catalog->of($name);
         $functions = array_filter(array_keys($this->catalog->functions), fn ($key) => str_starts_with($key, "{$name}."));
         if (! $node['cascade'] && ($tables !== [] || $functions !== [])) {

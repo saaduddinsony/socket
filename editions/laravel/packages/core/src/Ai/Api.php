@@ -189,7 +189,7 @@ final class Api
 
     private function tools(string $method, string $path, array $body, array $raw): ?Reply
     {
-        $shown = fn (array $row) => ['id' => $row['id'], 'name' => $row['name'], 'description' => $row['description'], 'type' => $row['type'], 'input_schema' => Sessions::value($row['input_schema'], new \stdClass), 'config' => Sessions::value($row['config'], new \stdClass), 'created_at' => Time::json($row['created_at'])];
+        $shown = fn (array $row) => ['id' => $row['id'], 'name' => $row['name'], 'description' => $row['description'], 'type' => $row['type'], 'input_schema' => Sessions::value($row['input_schema'], new \stdClass), 'config' => Sealed::shown('tool', Sessions::value($row['config'], new \stdClass)), 'created_at' => Time::json($row['created_at'])];
         if ($path === '' && $method === 'GET') {
             return Reply::json(['tools' => [
                 ...array_map(fn ($tool) => ['id' => null, 'name' => $tool['name'], 'description' => $tool['description'], 'type' => 'builtin', 'input_schema' => $tool['input_schema'], 'config' => new \stdClass], array_values(Tools::own())),
@@ -241,8 +241,12 @@ final class Api
             }
         }
         $now = Time::now();
+        $id ??= Uuid::v4();
+        if (isset($set['config'])) {
+            $set['config'] = (new Sealed($this->project))->close('tool', $id, $set['config'], $row['config'] ?? null);
+        }
         if ($row === null) {
-            $this->own->insert('ai.tools', ['id' => $id = Uuid::v4()] + $set + ['config' => '{}', 'created_at' => $now, 'updated_at' => $now]);
+            $this->own->insert('ai.tools', ['id' => $id] + $set + ['config' => '{}', 'created_at' => $now, 'updated_at' => $now]);
         } elseif ($set !== []) {
             $this->own->update('ai.tools', ['id' => $id], $set + ['updated_at' => $now]);
             // The agents know their tools by name

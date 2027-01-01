@@ -20,6 +20,7 @@ use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Storage\Away;
 use Socket\Core\Storage\S3;
+use Socket\Core\Stripe\Stripe;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Seal;
 use Socket\Core\Support\Time;
@@ -182,6 +183,9 @@ final class ProjectApi
         if (preg_match('#^/content(?:/(.*))?$#', $path, $m)) {
             return $this->content($method, $m[1] ?? '');
         }
+        if (preg_match('#^/notebooks(/.+)?$#', $path, $m)) {
+            return (new Notebooks($this->project, $this->who))->answer($method, $m[1] ?? '', $this->body);
+        }
         if (preg_match('#^/logs(?:/(chart))?$#', $path, $m)) {
             if (! $this->who->atLeast(Who::DEVELOPER) && (! isset($m[1]) || (string) $param('search') !== '')) {
                 throw new Fail(403, 'forbidden', 'Members who may only look cannot read or search the logs');
@@ -220,7 +224,7 @@ final class ProjectApi
             'POST /signing-keys' => $this->signing(fn (Signing $signing) => $signing->take((string) (is_string($this->body['action'] ?? null) ? $this->body['action'] : ''))),
             'GET /config/storage-link-key' => Reply::json($this->linkKey()),
             'POST /config/storage-link-key' => $this->newLinkKey(),
-            'GET /branches/merges', 'GET /pipelines', 'GET /notebooks', 'GET /webhooks' => Reply::json([]),
+            'GET /branches/merges', 'GET /pipelines', 'GET /webhooks' => Reply::json([]),
             'GET /metrics' => Reply::json(Traffic::metrics($this->project, (string) $this->request->param('range'))),
             'GET /infra-monitoring' => Reply::json(['data' => [], 'series' => new \stdClass]),
             'GET /copies' => Reply::json(['copies' => [], 'servers' => []]),
@@ -228,7 +232,12 @@ final class ProjectApi
             'GET /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => $cloudflare->view()),
             'POST /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => ($this->body['action'] ?? '') === 'purge' ? $cloudflare->purge() : $cloudflare->connect($this->body['zone'] ?? null, $this->body['token'] ?? null)),
             'DELETE /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => $cloudflare->forget()),
-            'GET /integrations/vercel' => Reply::json(['connected' => false]),
+            'GET /integrations/stripe' => $this->stripe(fn (Stripe $stripe) => null),
+            'POST /integrations/stripe' => $this->stripe(fn (Stripe $stripe) => ($this->body['action'] ?? '') === 'sync' ? $stripe->startNow() : $stripe->install($this->body['stripeSecretKey'] ?? null)),
+            'DELETE /integrations/stripe' => $this->stripe(fn (Stripe $stripe) => $stripe->uninstall()),
+            'GET /integrations/vercel' => $this->vercel(fn (Vercel $vercel) => $param('list') === 'projects' ? Reply::json($vercel->projects((string) $param('search'))) : null),
+            'POST /integrations/vercel' => $this->vercel($this->vercelStep(...)),
+            'DELETE /integrations/vercel' => $this->vercel(fn (Vercel $vercel) => $vercel->forget($param('remove') === 'true')),
             'POST /api-keys/temporary' => Reply::json(['api_key' => $this->temporaryKey((int) ($param('authorization_exp') ?? 300))]),
             default => null,
         };
@@ -286,6 +295,46 @@ final class ProjectApi
         $this->admin();
 
         return Reply::json((new Away($this->project))->answer($this->body));
+    }
+
+    /** @param \Closure(Vercel):?Reply $do what to answer, or nothing for the state after it */
+    private function vercel(\Closure $do): Reply
+    {
+        $this->admin();
+        $vercel = new Vercel($this->project);
+
+        return $do($vercel) ?? Reply::json($vercel->view(), headers: ['cache-control' => 'no-store']);
+    }
+
+    private function vercelStep(Vercel $vercel): ?Reply
+    {
+        switch ($this->body['action'] ?? null) {
+            case 'teams':
+                return Reply::json($vercel->teams($this->body['token'] ?? null));
+            case 'connect':
+                $vercel->connect($this->body['token'] ?? null, $this->body['teamId'] ?? null);
+
+                return null;
+            case 'send':
+                $others = $vercel->send($this->body);
+                if ($others === null) {
+                    return null;
+                }
+                $message = 'The Vercel project already has '.implode(', ', $others).', set by someone else. Send again and choose to replace '.(count($others) === 1 ? 'it' : 'them').'.';
+
+                return Reply::json(['message' => $message, 'error' => ['message' => $message], 'variables' => $others], 409);
+            default:
+                throw new Fail(400, 'refused', 'action must be teams, connect or send');
+        }
+    }
+
+    private function stripe(\Closure $do): Reply
+    {
+        $this->admin();
+        $stripe = new Stripe($this->project);
+        $do($stripe);
+
+        return Reply::json($stripe->view(), headers: ['cache-control' => 'no-store']);
     }
 
     private function cloudflare(\Closure $do): Reply
@@ -493,8 +542,8 @@ final class ProjectApi
             }
             if ($method === 'DELETE') {
                 if ($ids !== []) {
-                    // Folders are everybody's. What others keep in them for themselves stays, outside of a folder.
-                    $mine = array_column($read(['folder_id' => $ids]), 'id');
+                    // Folders are everybody's. Only what is the person's own goes along. All else stays, outside of a folder.
+                    $mine = array_column(array_filter($read(['folder_id' => $ids]), fn ($row) => $row['owner'] === Content::owner($this->who)), 'id');
                     $mine === [] || $this->own->delete('socket.content', ['id' => $mine]);
                     $this->own->update('socket.content', ['folder_id' => $ids], ['folder_id' => null]);
                     $this->own->delete('socket.content_folders', ['id' => $ids]);
@@ -895,6 +944,8 @@ final class ProjectApi
             if ($method === 'DELETE') {
                 $this->admin();
                 $this->own->delete('socket.api_keys', ['id' => $m[1]]);
+            } elseif ($method === 'PATCH') {
+                $row = $this->renameKey($row);
             }
 
             return Reply::json($this->showKey($row, $this->request->param('reveal') === 'true' && $this->who->atLeast(Who::DEVELOPER)));
@@ -929,6 +980,33 @@ final class ProjectApi
             'inserted_at' => Time::zulu($row['inserted_at']), 'updated_at' => Time::zulu($row['updated_at']), 'secret_jwt_template' => $secret ? ['role' => 'service_role'] : null];
     }
 
+    private function keyName(mixed $name, ?string $of = null): string
+    {
+        if (! is_string($name) || ! preg_match('/^[a-z_][a-z0-9_]{3,63}$/D', $name) || in_array($name, ['anon', 'service_role'], true)) {
+            throw new Fail(400, 'invalid_name', 'A key name has 4 to 64 characters: lowercase letters, digits and underscores, not starting with a digit.');
+        }
+        $other = $this->own->one('socket.api_keys', ['name' => $name]);
+
+        return $other === null || $other['id'] === $of ? $name : throw new Fail(409, 'taken', "There is already a key \"{$name}\"");
+    }
+
+    /** Another name or description. The key itself stays what it is. */
+    private function renameKey(array $row): array
+    {
+        $this->admin();
+        $new = [];
+        if (array_key_exists('name', $this->body)) {
+            $new['name'] = $this->keyName($this->body['name'], $row['id']);
+        }
+        if (array_key_exists('description', $this->body)) {
+            $new['description'] = is_string($this->body['description']) ? mb_substr($this->body['description'], 0, 1000) : null;
+        }
+        $new !== [] || throw new Fail(400, 'nothing_to_change', 'Send a name or a description');
+        $this->own->update('socket.api_keys', ['id' => $row['id']], $new + ['updated_at' => Time::now()]);
+
+        return $new + $row;
+    }
+
     private function makeKey(): array
     {
         $type = $this->body['type'] ?? null;
@@ -936,12 +1014,7 @@ final class ProjectApi
         if (! in_array($type, ['publishable', 'secret'], true)) {
             throw new Fail(400, 'invalid_type', 'A key is publishable or secret');
         }
-        if (! is_string($name) || ! preg_match('/^[a-z_][a-z0-9_]{3,63}$/D', $name) || in_array($name, ['anon', 'service_role'], true)) {
-            throw new Fail(400, 'invalid_name', 'A key name has 4 to 64 characters: lowercase letters, digits and underscores, not starting with a digit.');
-        }
-        if ($this->own->one('socket.api_keys', ['name' => $name]) !== null) {
-            throw new Fail(409, 'taken', "There is already a key \"{$name}\"");
-        }
+        $name = $this->keyName($name);
         $id = Uuid::v4();
         $key = "sb_{$type}_".rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
         $this->own->insert('socket.api_keys', ['id' => $id, 'type' => $type, 'name' => $name, 'description' => is_string($this->body['description'] ?? null) ? mb_substr($this->body['description'], 0, 1000) : null, 'key_hash' => hash('sha256', $key), 'key_sealed' => Seal::close($this->project, "api-key:{$id}", $key)]);

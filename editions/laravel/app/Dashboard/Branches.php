@@ -126,7 +126,7 @@ final class Branches
         return [
             'id' => $branch['id'], 'name' => $branch['name'], 'project_ref' => $ref, 'parent_project_ref' => $branch['of'], 'git_branch' => $branch['git_branch'], 'is_default' => false, 'status' => $branch['status'],
             'preview_project_status' => in_array($branch['status'], self::MAKING, true) ? 'COMING_UP' : 'ACTIVE_HEALTHY', 'persistent' => true, 'with_data' => $branch['with_data'], 'kind' => 'stack', 'status_detail' => $branch['detail'], 'merged_at' => $branch['merged_at'] ?? null,
-            'pr_number' => null, 'pr_url' => null, 'db_schema' => 'public', 'subdomain' => null, 'custom_domain' => null, 'ssl_status' => 'active', 'api_url' => $url, 'created_at' => $entry['created_at'], 'updated_at' => $branch['updated_at'],
+            'pr_number' => $branch['pr']['number'] ?? null, 'pr_url' => $branch['pr']['state']['url'] ?? null, 'db_schema' => 'public', 'subdomain' => null, 'custom_domain' => null, 'ssl_status' => 'active', 'api_url' => $url, 'created_at' => $entry['created_at'], 'updated_at' => $branch['updated_at'],
         ];
     }
 
@@ -151,6 +151,19 @@ final class Branches
         return "branch:{$what}:{$ref}";
     }
 
+    /** @return array<int,array{id:string,name:string,status:string,detail:?string,ref:string,number:int,state:?array}> the branches made for pull requests, by their numbers */
+    public function ofPullRequests(string $of): array
+    {
+        $list = [];
+        foreach ($this->all($of) as $one) {
+            if ($one['pr_number'] !== null) {
+                $list[$one['pr_number']] = ['id' => $one['id'], 'name' => $one['name'], 'status' => $one['status'], 'detail' => $one['status_detail'], 'ref' => $one['project_ref'], 'number' => $one['pr_number'], 'state' => $this->entry($one['project_ref'])['branch']['pr']['state'] ?? null];
+            }
+        }
+
+        return $list;
+    }
+
     private function isCutOff(array $branch): bool
     {
         if (! in_array($branch['status'], self::MAKING, true) || strtotime($branch['updated_at']) > time() - 90) {
@@ -167,7 +180,11 @@ final class Branches
 
     // ------------------------------------------------------------------ making one
 
-    public function create(string $of, string $name, ?string $git, bool $data): string
+    /**
+     * @param  ?array{number:int,state:array}  $pull  the pull request it is for
+     * @param  bool  $now  whether nobody waits for an answer, so that the rest follows at once
+     */
+    public function create(string $of, string $name, ?string $git, bool $data, ?array $pull = null, bool $now = false): string
     {
         if (! preg_match(self::NAME, $name) || strtolower($name) === 'main') {
             throw new Fail(400, 'invalid_name', 'A branch name has 1 to 40 letters, digits, "-" and "_", starts with a letter or digit, and is not "main".');
@@ -189,12 +206,12 @@ final class Branches
             }
             $ref = $this->projects->create(mb_substr($parent['name'], 0, 50)." ({$name})", branch: [
                 'of' => $of, 'id' => 'br_'.bin2hex(random_bytes(8)), 'name' => $name, 'git_branch' => mb_substr($git ?: $name, 0, 200), 'with_data' => $data, 'status' => 'CREATING_PROJECT', 'detail' => 'Making the tables of the branch', 'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            ]);
+            ] + ($pull === null ? [] : ['pr' => $pull]));
         } finally {
             $db->unlock($lock);
         }
         $this->tell('project.branch_created', $of, $this->entry($ref)['branch']);
-        $this->projects->find($of)->host->later(fn () => $this->make($ref));
+        $now ? $this->make($ref) : $this->projects->find($of)->host->later(fn () => $this->make($ref));
 
         return $ref;
     }

@@ -83,6 +83,26 @@ test('a forged, foreign or old token is refused', async () => {
   const old = await notes(token({ exp: 1000 }))
   assert.deepEqual([old.status, old.json.code], [401, 'PGRST303'])
 })
+test('its tokens can be held to some of its apps', async () => {
+  const set = (made_for, which = id) => boss.as('PATCH', `${at}/${which}`, { body: { made_for } })
+  const fits = async (claims) => (await notes(token(claims))).status
+  const none = { aud: undefined }
+  assert.deepEqual((await boss.as('GET', at)).json[0].made_for, [])
+  // Nobody said anything: every app of the service, as before
+  for (const claims of [{}, none, { aud: ['x'] }]) assert.equal(await fits(claims), 200)
+  const answer = await set([' app ', 'https://app.example.com', 'app', ''])
+  assert.deepEqual([answer.status, answer.json.made_for], [200, ['app', 'https://app.example.com']], answer.text)
+  for (const claims of [{}, { aud: ['x', 'app'] }, { ...none, azp: 'https://app.example.com' }, { ...none, client_id: 'app' }]) assert.equal(await fits(claims), 200, JSON.stringify(claims))
+  for (const claims of [{ aud: 'other' }, { aud: 'APP' }, { aud: [] }, { aud: '' }, { aud: { app: 'app' } }, { aud: [['app']] }, { aud: 'other', azp: 'app', client_id: 'app' }, none, { ...none, azp: 'other', client_id: 'app' }, { ...none, azp: ['app'] }, { ...none, azp: null, client_id: null }]) assert.equal(await fits(claims), 401, JSON.stringify(claims))
+  // Live channels, files and the functions ask the same place
+  assert.ok((await socket.send('GET', '/storage/v1/object/authenticated/box/a.txt', { headers: { ...socket.anon, authorization: `Bearer ${token({ aud: 'other' })}` } })).status >= 400)
+  for (const [body, status] of [[['a', 7], 400], [Array.from({ length: 11 }, (_, n) => `a${n}`), 400], [['a\u0001b'], 400], ['x'.repeat(256), 400], [{ a: { b: 1 } }, 400]]) assert.equal((await set(body)).status, status, JSON.stringify(body))
+  assert.equal((await boss.as('PATCH', `${at}/${id}`, { body: { oidc_issuer_url: 'https://other.example.com' } })).status, 400)
+  assert.equal((await set(['a'], '00000000-0000-4000-8000-000000000000')).status, 404)
+  assert.deepEqual((await boss.as('GET', at)).json[0].made_for, ['app', 'https://app.example.com'])
+  assert.deepEqual((await set([])).json.made_for, [])
+  assert.equal(await fits({ aud: 'other' }), 200)
+})
 test('files, live channels and functions know the same people', async () => {
   await socket.sql(`insert into storage.buckets (id, name) values ('box', 'box'); create policy put on storage.objects for all to authenticated using (bucket_id = 'box' and owner_id = (auth.jwt() ->> 'sub')) with check (bucket_id = 'box')`)
   const headers = { ...socket.anon, authorization: `Bearer ${token()}`, 'content-type': 'text/plain' }

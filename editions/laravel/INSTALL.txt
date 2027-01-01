@@ -12,6 +12,11 @@ the folder "socket".
 A newer version: upload its zip to the same place and extract it over the old one. Your database,
 files, settings and keys stay as they are.
 
+To another hosting account: take along the database, the folder "socket", and Socket's own folder beside
+public_html, whose name begins with ".socket-" (File Manager shows it with "Show Hidden Files"). Then
+enter the new database login in its config.php. Without that file nobody can read the Vault, encrypted
+backups, sealed keys or the activity log any more, so keep a copy of it in a safe place.
+
 Functions in TypeScript run only on a server that has Deno. They reach the internet and their own
 project. Deno cannot be kept out of ranges of IPv6 addresses yet, so they stay off on a server with
 an address in an inner network of IPv6. This turns them on there, and lets them reach that network:

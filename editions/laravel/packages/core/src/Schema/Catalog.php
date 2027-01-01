@@ -28,6 +28,9 @@ final class Catalog
 
     public array $schemas = ['public'];
 
+    /** @var array<string,string> schema => what somebody wrote about it */
+    public array $comments = [];
+
     /** @var array<string,array> */
     public array $tables = [];
 
@@ -76,7 +79,7 @@ final class Catalog
     /** What Postgres::print() said when the catalog was read, to see whether it still holds */
     public string $print = '';
 
-    private const PARTS = ['schemas', 'tables', 'enums', 'types', 'composites', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
+    private const PARTS = ['schemas', 'comments', 'tables', 'enums', 'types', 'composites', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
 
     public static function fromArray(array $data, int $version = 0): self
     {

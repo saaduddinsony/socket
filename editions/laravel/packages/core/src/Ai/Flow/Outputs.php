@@ -101,7 +101,7 @@ final class Outputs
         return array_key_exists('output', $said) ? $said['output'] : ($said['route'] ?? null);
     }
 
-    private const WORDS = '/<([^<>\r\n]{1,400})>|\{\{\s*variables\.([^{}\r\n]{1,400}?)\s*\}\}/';
+    public const WORDS = '/<([^<>\r\n]{1,400})>|\{\{\s*variables\.([^{}\r\n]{1,400}?)\s*\}\}/';
 
     /** A text with every reference replaced. One that is a reference and nothing else keeps what kind of value it is. */
     public function fill(string $text): mixed

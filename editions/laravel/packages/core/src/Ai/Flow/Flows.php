@@ -4,6 +4,7 @@ namespace Socket\Core\Ai\Flow;
 
 use Socket\Core\Ai\Knowledge\Lists;
 use Socket\Core\Ai\Refused;
+use Socket\Core\Ai\Sealed;
 use Socket\Core\Ai\Sessions;
 use Socket\Core\Ai\Settings;
 use Socket\Core\Data\Own;
@@ -153,10 +154,21 @@ final class Flows
         return [
             'blocks' => array_map(fn ($row) => [
                 'id' => (string) $row['id'], 'type' => $row['type'], 'name' => (string) $row['name'], 'position' => ['x' => (float) $row['position_x'], 'y' => (float) $row['position_y']],
-                'config' => $shown ? Sessions::value($row['config'], new \stdClass) : (json_decode($row['config'], true) ?: []), 'enabled' => (bool) $row['enabled'],
+                'config' => $shown ? $this->open($row) : (json_decode($row['config'], true) ?: []), 'enabled' => (bool) $row['enabled'],
             ], $this->own->all('ai.workflow_blocks', ['workflow_id' => $id], 'place, id')),
             'edges' => array_map(fn ($row) => ['id' => $row['id'], 'source' => (string) $row['source_block_id'], 'target' => (string) $row['target_block_id'], 'sourceHandle' => $row['source_handle'], 'targetHandle' => $row['target_handle'], 'condition' => $row['condition']], $this->own->all('ai.workflow_edges', ['workflow_id' => $id], 'place, id')),
         ];
+    }
+
+    /** The config of a block for the editor: headers by name, and the secret of a webhook, which somebody has to copy */
+    private function open(array $row): mixed
+    {
+        $config = Sealed::shown('block', Sessions::value($row['config'], new \stdClass));
+        if ($config instanceof \stdClass && isset($config->webhook_secret)) {
+            $config->webhook_secret = (new Sealed($this->project))->secret($row['workflow_id'], $row['webhook_id'], $config->webhook_secret) ?? '';
+        }
+
+        return $config;
     }
 
     private function save(array $row, array $body, array $raw): Reply
@@ -197,6 +209,17 @@ final class Flows
             $this->project->db->one($this->project->sql('select id from {ai.workflows} where id = ? for update'), [$row['id']]) ?? self::bad('Workflow not found', 'WORKFLOW_NOT_FOUND', 404);
             foreach ($hooks === [] ? [] : $this->own->all('ai.workflow_blocks', ['webhook_id' => array_keys($hooks)]) as $other) {
                 $other['workflow_id'] === $row['id'] || self::bad('Another workflow has a webhook with this webhook_id. Give this one a new one.');
+            }
+            $old = array_column($this->own->all('ai.workflow_blocks', ['workflow_id' => $row['id'], 'type' => ['general_api', 'webhook']]), null, 'id');
+            $calls = array_column(array_filter($old, fn ($one) => $one['type'] === 'general_api'), 'config');
+            $sealed = new Sealed($this->project);
+            foreach ($blocks as $id => $block) {
+                $before = ($old[$id]['type'] ?? null) === $block['type'] ? $old[$id]['config'] : null;
+                $blocks[$id]['config'] = match ($block['type']) {
+                    'general_api' => $sealed->close('block', $row['id'], $block['config'], $before, $calls),
+                    'webhook' => $sealed->webhook($row['id'], $block['config'], $before),
+                    default => $block['config'],
+                };
             }
             $this->own->delete('ai.workflow_edges', ['workflow_id' => $row['id']]);
             $this->own->delete('ai.workflow_blocks', ['workflow_id' => $row['id']]);
@@ -327,7 +350,7 @@ final class Flows
     {
         $id = Uuid::normal(rawurldecode($id)) ?? self::bad('Invalid webhook ID');
         $block = $this->own->one('ai.workflow_blocks', ['webhook_id' => $id, 'type' => 'webhook']) ?? self::bad('Webhook not found', 'WORKFLOW_NOT_FOUND', 404);
-        $secret = json_decode($block['config'], true)['webhook_secret'] ?? '';
+        $secret = (new Sealed($this->project))->secret($block['workflow_id'], $id, json_decode($block['config'], true)['webhook_secret'] ?? '');
         $sent = preg_match('/^bearer\s(.*)$/iDs', $request->header('authorization'), $m) ? trim($m[1]) : (string) $request->param('token', '');
         if (! is_string($secret) || $secret === '' || ! hash_equals($secret, $sent)) {
             throw new Refused(401, ['error' => 'Unauthorized']);

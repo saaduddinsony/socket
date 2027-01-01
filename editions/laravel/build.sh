@@ -26,7 +26,10 @@ cp "$here/../../LICENSE" "$here/../../NOTICE" "$top/system/"
 php -r 'require $argv[1]."/vendor/autoload.php"; App\Socket\Needless::pack($argv[1]);' "$top/system"
 find "$top/system" -type d -empty -not -path '*/bootstrap/cache' -delete
 cp "$here/INSTALL.txt" "$top/"
-if [ -n "$dashboard" ]; then cp -R "$dashboard" "$top/system/dashboard"; fi
+if [ -n "$dashboard" ]; then
+  for part in pages.json redirects.json socket-dashboard.js pglite; do [ -e "$dashboard/$part" ] || { echo "$dashboard has no $part: make it with dashboard/build.sh" >&2; exit 1; }; done
+  cp -R "$dashboard" "$top/system/dashboard"
+fi
 # Hosts refuse to run a file that others may write to
 find "$top" -type d -exec chmod 755 {} +
 find "$top" -type f -exec chmod 644 {} +

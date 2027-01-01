@@ -1258,6 +1258,8 @@ final class DdlParser extends Parser
         $name = null;
         if ($kind === 'table' || $kind === 'view') {
             $name = $this->parseQualified();
+        } elseif ($kind === 'schema') {
+            $name = $this->parseName();
         } elseif ($kind === 'column') {
             $name = [$this->parseName()];
             while ($this->takeOp('.')) {

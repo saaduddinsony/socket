@@ -94,7 +94,7 @@ final class Copilot implements Keeper
 
         return match ($method.' '.($m[4] ?? $m[2] ?? '')) {
             'GET messages' => Reply::json(['messages' => array_map(fn ($row) => [
-                'id' => $row['id'], 'session_id' => $row['session_id'], 'role' => $row['role'], 'content' => $row['content'], 'workflow_diff' => Sessions::value($row['workflow_diff'], null), 'pre_snapshot' => Sessions::value($row['pre_snapshot'], null), 'created_at' => Time::json($row['created_at']),
+                'id' => $row['id'], 'session_id' => $row['session_id'], 'role' => $row['role'], 'content' => $row['content'], 'workflow_diff' => Sessions::value($row['workflow_diff'], null), 'pre_snapshot' => Sessions::value((new Sealed($this->project))->read($row['id'], $row['pre_snapshot']), null), 'created_at' => Time::json($row['created_at']),
             ], $this->own->all('ai.copilot_messages', ['session_id' => $id], 'created_at, id'))]),
             'POST snapshot' => $this->snapshot($id, $m[3], $body, $request),
             'POST chat' => $this->chat($session, $body, $request),
@@ -133,7 +133,7 @@ final class Copilot implements Keeper
         strlen($text) <= self::MOST_SENT && ! str_contains($text, '\u0000') || self::bad('pre_snapshot is too large');
         $message = Uuid::normal($message);
         $message !== null && $this->own->one('ai.copilot_messages', ['id' => $message, 'session_id' => $session]) !== null || self::bad('Message not found', 404);
-        $this->own->update('ai.copilot_messages', ['id' => $message], ['pre_snapshot' => $text]);
+        $this->own->update('ai.copilot_messages', ['id' => $message], ['pre_snapshot' => (new Sealed($this->project))->text($message, $text)]);
 
         return Reply::json(['ok' => true]);
     }

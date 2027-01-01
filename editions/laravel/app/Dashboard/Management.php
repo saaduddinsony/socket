@@ -43,22 +43,10 @@ final class Management
 
     public function __construct(private Install $install, private Projects $projects, private AccountApi $account, private Tokens $tokens) {}
 
-    /** The twenty small letters that the command line takes for a project's ID. The same ID always gives the same. */
+    /** The twenty small letters that the command line takes for a project's ID */
     public static function letters(string $ref): string
     {
-        if (preg_match('/^[a-z]{20}$/D', $ref)) {
-            return $ref;
-        }
-        $letters = '';
-        $digest = hash('sha256', "socket-project:{$ref}", true);
-        foreach (str_split($digest) as $byte) {
-            // Only whole numbers of alphabets, so that every letter is as likely as the others
-            if (ord($byte) < 234) {
-                $letters .= chr(97 + ord($byte) % 26);
-            }
-        }
-
-        return strlen($letters) >= 20 ? substr($letters, 0, 20) : substr($letters.self::letters($ref.':'.bin2hex($digest)), 0, 20);
+        return Project::letters($ref);
     }
 
     /** What the command line needs to know of this install. It holds no secret. */
@@ -125,7 +113,7 @@ final class Management
     {
         $letters = self::letters($ref);
 
-        return ['id' => $letters, 'ref' => $letters, 'socket_ref' => $ref, 'organization_id' => AccountApi::SLUG, 'organization_slug' => AccountApi::SLUG, 'name' => $entry['name'], 'region' => 'local', 'created_at' => $entry['created_at'], 'status' => 'ACTIVE_HEALTHY',
+        return ['id' => $letters, 'ref' => $letters, 'socket_ref' => $ref, 'organization_id' => AccountApi::SLUG, 'organization_slug' => AccountApi::SLUG, 'name' => $entry['name'], 'region' => $entry['region'] ?? 'local', 'created_at' => $entry['created_at'], 'status' => 'ACTIVE_HEALTHY',
             'database' => ['host' => '', 'version' => '', 'postgres_engine' => $version, 'release_channel' => 'ga']];
     }
 
@@ -157,7 +145,19 @@ final class Management
                 if (($this->body['organization_slug'] ?? $this->body['organization_id'] ?? null) !== AccountApi::SLUG) {
                     throw new Fail(400, 'invalid_organization', 'There is no such organization here. It has: '.AccountApi::SLUG.'.');
                 }
+                // A label: every project runs on this server. Terraform wants it back as it gave it.
+                $region = $this->body['region'] ?? $this->body['region_selection']['code'] ?? null;
+                if ($region !== null && (! is_string($region) || ! preg_match('/^[a-z][a-z0-9-]{1,39}$/D', $region))) {
+                    throw new Fail(400, 'invalid_region', 'region must be a region code such as us-east-1');
+                }
                 $ref = $this->account->makeProject(['name' => $this->body['name']]);
+                if ($region !== null) {
+                    $this->install->change(function (array $config) use ($ref, $region) {
+                        $config['projects'][$ref]['region'] = $region;
+
+                        return $config;
+                    });
+                }
 
                 return Reply::json($this->show($ref, array_column($this->projects->all(), null, 'ref')[$ref]), 201);
         }
@@ -252,7 +252,7 @@ final class Management
             case 'GET /config/storage':
             case 'PATCH /config/storage':
                 $this->needs($method === 'GET' ? 'projects_read' : 'settings_write');
-                $wanted = array_keys(array_filter((array) ($this->body['features'] ?? []), fn ($feature, $name) => $name !== 'imageTransformation' && ($feature['enabled'] ?? false) === true, ARRAY_FILTER_USE_BOTH));
+                $wanted = array_keys(array_filter((array) ($this->body['features'] ?? []), fn ($feature, $name) => ! in_array($name, ['imageTransformation', 's3Protocol'], true) && ($feature['enabled'] ?? false) === true, ARRAY_FILTER_USE_BOTH));
                 if ($wanted !== []) {
                     throw new Fail(400, 'invalid_setting', 'Not in this edition yet: '.implode(', ', $wanted).'. Nothing was saved.');
                 }
@@ -358,9 +358,11 @@ final class Management
         $key = array_values(array_filter($all, fn ($key) => $key['id'] === $id && $key['type'] !== 'legacy'))[0] ?? throw new Fail(404, 'not_found', 'There is no such key in this project.');
         if ($method === 'DELETE') {
             $this->ask($project, 'v1', 'DELETE', "/api-keys/{$id}");
+        } elseif ($method === 'PATCH') {
+            $key = $this->ask($project, 'v1', 'PATCH', "/api-keys/{$id}", $this->body);
         }
 
-        return in_array($method, ['GET', 'DELETE'], true) ? Reply::json($shown($key)) : throw new Fail(501, 'not_implemented', 'A key cannot be renamed in this edition. Make another one.');
+        return in_array($method, ['GET', 'DELETE', 'PATCH'], true) ? Reply::json($shown($key)) : null;
     }
 
     // ------------------------------------------------------------------ functions

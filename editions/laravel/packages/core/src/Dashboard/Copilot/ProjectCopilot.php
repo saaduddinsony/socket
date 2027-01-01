@@ -147,7 +147,21 @@ final class ProjectCopilot implements Keeper
     /** @return array{models:list<array{id:string,label:string,available:bool}>,auto:?string} */
     private function models(): array
     {
-        $keys = array_column((new Own($this->project))->all('ai.ai_provider_keys'), 'provider');
+        return self::usable($this->project);
+    }
+
+    /** The model for a question outside the chat: the one chosen for the Copilot, or the best there is a key for */
+    public static function modelFor(Project $project): ?string
+    {
+        $known = self::usable($project);
+        $chosen = (new Store($project, ''))->settings()['model'];
+
+        return in_array(['id' => $chosen, 'available' => true], array_map(fn ($one) => ['id' => $one['id'], 'available' => $one['available']], $known['models']), true) ? $chosen : $known['auto'];
+    }
+
+    private static function usable(Project $project): array
+    {
+        $keys = array_column((new Own($project))->all('ai.ai_provider_keys'), 'provider');
         $models = array_map(fn ($one) => ['id' => $one['value'], 'label' => $one['label'], 'available' => in_array(Models::of($one['value'])[0], $keys, true)], Settings::resource()['copilot']);
         $usable = array_column(array_filter($models, fn ($one) => $one['available']), 'id');
 

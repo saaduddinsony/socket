@@ -350,7 +350,7 @@ final class Agents
     /** @param string $of agent_id, or orchestration_id for those of a team */
     public function hooks(string $method, string $of, string $owner, ?string $id, array $body, array $raw): ?Reply
     {
-        $shown = fn (array $row) => ['id' => $row['id'], $of => $row[$of], 'event' => $row['event'], 'matcher' => $row['matcher'], 'type' => $row['type'], 'config' => Sessions::value($row['config'], new \stdClass), 'enabled' => (bool) $row['enabled'], 'position' => (int) $row['position'], 'created_at' => Time::json($row['created_at'])];
+        $shown = fn (array $row) => ['id' => $row['id'], $of => $row[$of], 'event' => $row['event'], 'matcher' => $row['matcher'], 'type' => $row['type'], 'config' => Sealed::shown('hook', Sessions::value($row['config'], new \stdClass)), 'enabled' => (bool) $row['enabled'], 'position' => (int) $row['position'], 'created_at' => Time::json($row['created_at'])];
         if ($id === null && $method === 'GET') {
             return Reply::json(['hooks' => array_map($shown, $this->own->all('ai.hooks', [$of => $owner], 'position, created_at, id'))]);
         }
@@ -369,6 +369,7 @@ final class Agents
             self::bad("config.url: {$wrong}");
         }
         $row = ['id' => Uuid::v4(), $of => $owner, 'event' => $body['event'], 'matcher' => self::text($body, 'matcher', 255, false), 'type' => $body['type'], 'config' => self::object($raw['config'], 'config'), 'enabled' => ($body['enabled'] ?? true) !== false, 'position' => is_int($body['position'] ?? null) ? $body['position'] : 0, 'created_at' => Time::now()];
+        $row['type'] !== 'http' || $row['config'] = (new Sealed($this->project))->close('hook', $row['id'], $row['config']);
         $this->own->insert('ai.hooks', ['enabled' => $this->project->db->mysql ? (int) $row['enabled'] : ($row['enabled'] ? 'true' : 'false')] + $row);
 
         return Reply::json($shown($row), 201);

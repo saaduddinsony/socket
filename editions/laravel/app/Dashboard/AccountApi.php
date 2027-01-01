@@ -555,6 +555,12 @@ final class AccountApi
                 throw new Fail(400, 'default_project', 'Cannot delete the default project');
             }
             $entry = $this->install->get('projects')[$ref];
+            try {
+                isset($entry['branch']) || ($project = $this->projects->find($ref)) === null || (new \Socket\Core\Stripe\Stripe($project))->forget();
+            } catch (\Throwable $error) {
+                // Stripe out of reach does not keep a project alive
+                \Illuminate\Support\Facades\Log::warning($error->getMessage());
+            }
             $this->projects->remove($ref);
             Webhooks::tell('project.deleted', ['project' => Webhooks::about($entry)], $ref);
             app(Webhooks::class)->removeOf($ref);

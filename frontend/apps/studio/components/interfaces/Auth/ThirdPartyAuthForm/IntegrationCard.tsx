@@ -3,6 +3,7 @@ import Image from 'next/image'
 import { Badge, Button } from 'ui'
 
 import { AWS_IDP_REGIONS } from './AwsRegionSelector'
+import { MadeFor } from './MadeFor'
 import {
   getIntegrationType,
   getIntegrationTypeIcon,
@@ -127,6 +128,7 @@ export const IntegrationCard = ({
           </div>
 
           <IntegrationTypeContent type={type} integration={integration} />
+          {IS_PHP_EDITION && <MadeFor integration={integration} disabled={!canUpdateConfig} />}
           <div>
             {/* TODO: this should be a configure integration where it would show the sheet and the user can disable or delete the integration
               but there's no "edit integration" endpoing for now. */}

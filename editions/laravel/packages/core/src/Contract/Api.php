@@ -59,6 +59,10 @@ final class Api
 
             return Reply::json((new Capabilities($this->project))->document(), 200, ['cache-control' => 'no-store']);
         }
+        if ($path === '/stripe/webhook') {
+            // Stripe has no key of this project. It signs what it sends.
+            return $method === 'POST' ? (new \Socket\Core\Stripe\Stripe($this->project))->receive($this->request) : throw new Fail(405, 'method_not_allowed', 'Stripe sends its messages here with POST');
+        }
         $access->service($this->request);
         $body = in_array($method, ['POST', 'PUT', 'DELETE'], true) ? $this->request->fields() : [];
         $param = $this->request->param(...);

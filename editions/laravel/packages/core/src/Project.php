@@ -24,6 +24,9 @@ final class Project
     /** Whether documents may wait to be read, so that it begins right after the answer */
     public bool $studying = false;
 
+    /** Whether Stripe data waits to be copied, so that it goes on right after the answer */
+    public bool $copying = false;
+
     /**
      * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,signing?:array,url:string,site_url?:string,data_dir:string}  $config
      * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage
@@ -44,6 +47,24 @@ final class Project
     public function ref(): string
     {
         return $this->config['ref'];
+    }
+
+    /** The twenty small letters that the command line takes for a project's ID. The same ID always gives the same. */
+    public static function letters(string $ref): string
+    {
+        if (preg_match('/^[a-z]{20}$/D', $ref)) {
+            return $ref;
+        }
+        $letters = '';
+        $digest = hash('sha256', "socket-project:{$ref}", true);
+        foreach (str_split($digest) as $byte) {
+            // Only whole numbers of alphabets, so that every letter is as likely as the others
+            if (ord($byte) < 234) {
+                $letters .= chr(97 + ord($byte) % 26);
+            }
+        }
+
+        return strlen($letters) >= 20 ? substr($letters, 0, 20) : substr($letters.self::letters($ref.':'.bin2hex($digest)), 0, 20);
     }
 
     /** The public address of the project, without a slash at the end */

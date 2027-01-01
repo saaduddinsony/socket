@@ -7,6 +7,7 @@ use Socket\Core\Ai\Api;
 use Socket\Core\Ai\Database;
 use Socket\Core\Ai\Keys;
 use Socket\Core\Ai\Runner;
+use Socket\Core\Ai\Sealed;
 use Socket\Core\Ai\Sessions;
 use Socket\Core\Ai\Settings;
 use Socket\Core\Data\Own;
@@ -34,7 +35,7 @@ final class Blocks
     /** How deep this request is already */
     public static int $depth = 0;
 
-    public function __construct(private Project $project, private Settings $settings, private Keys $keys, private Outputs $outputs, private string $execution) {}
+    public function __construct(private Project $project, private Settings $settings, private Keys $keys, private Outputs $outputs, private string $execution, private string $workflow = '') {}
 
     /**
      * @param  list<string>  $before  the blocks that led here
@@ -301,6 +302,12 @@ final class Blocks
     {
         $url = $this->word($config, 'url');
         $url !== '' || throw new Failed('This block has no address yet');
+        try {
+            // Before anything is filled in, so that nothing from outside is taken for something sealed
+            $config = (new Sealed($this->project))->needed('block', $this->workflow, $config);
+        } catch (\RuntimeException $error) {
+            throw new Failed($error->getMessage());
+        }
         $method = strtoupper($this->word($config, 'method', 'GET'));
         in_array($method, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'], true) || throw new Failed("\"{$method}\" is not a method that this block knows");
         $query = $this->table($config, 'params');

@@ -4,6 +4,7 @@ namespace Socket\Core\Ai\Flow;
 
 use Socket\Core\Ai\Keys;
 use Socket\Core\Ai\LlmError;
+use Socket\Core\Ai\Sealed;
 use Socket\Core\Ai\Sessions;
 use Socket\Core\Ai\Settings;
 use Socket\Core\Ai\Stopped;
@@ -33,6 +34,8 @@ final class Run
 
     private string $id = '';
 
+    private string $workflow = '';
+
     private float $marked = 0;
 
     private Outputs $outputs;
@@ -52,6 +55,7 @@ final class Run
     {
         $this->send = $send;
         $this->id = Uuid::v4();
+        $this->workflow = $workflow['id'];
         $until = microtime(true) + $seconds;
         if ($this->project->db->mysql) {
             $this->project->db->raw('set session wait_timeout = 7200');
@@ -112,7 +116,7 @@ final class Run
         }
         $wait = array_map(fn ($id) => count($into[$id] ?? []), array_combine(array_keys($byId), array_keys($byId)));
         $ready = array_keys(array_filter($wait, fn ($count) => $count === 0));
-        $work = new Blocks($this->project, $this->settings, new Keys($this->project), $this->outputs, $this->id);
+        $work = new Blocks($this->project, $this->settings, new Keys($this->project), $this->outputs, $this->id, $this->workflow);
         $failures = [];
         $done = 0;
         while ($ready !== []) {
@@ -212,7 +216,7 @@ final class Run
                 $cells = $value['cells'] ?? null;
                 $made[$name] = is_array($cells) && is_string($cells['Key'] ?? null) && preg_match(self::SECRET, $cells['Key']) ? ['cells' => ['Value' => '***'] + $cells] : self::plain($value);
             } else {
-                $made[$name] = is_string($name) && is_string($value) && $value !== '' && preg_match(self::SECRET, $name) ? '***' : $value;
+                $made[$name] = Sealed::is($value) || (is_string($name) && is_string($value) && $value !== '' && preg_match(self::SECRET, $name)) ? '***' : $value;
             }
         }
 

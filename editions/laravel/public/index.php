@@ -20,7 +20,13 @@ $root = is_dir(__DIR__.'/system/bootstrap') ? __DIR__.'/system' : dirname(__DIR_
 $about = $root.'/package.php';
 $unpacked = is_file($about) ? (string) @file_get_contents($about) : '';
 if ($unpacked !== '') {
-    foreach ((array) require $about as $said) {
+    try {
+        $known = (array) require $about;
+    } catch (Throwable $error) {
+        // It is being written at this moment. The next request looks again.
+        $known = [];
+    }
+    foreach ($known as $said) {
         if (strpos($unpacked, "'".$said."'") === false) {
             @ini_set('opcache.enable', '0');
             function_exists('opcache_reset') && @opcache_reset();

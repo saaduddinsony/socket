@@ -151,14 +151,18 @@ describe('saved queries', () => {
     assert.equal(ok(await dev.as('GET', `${content}/item/${shared}`)).content.sql, 'select 2')
   })
 
-  test('a folder that somebody deletes takes along only what they can see', async () => {
+  test('a folder that somebody deletes takes along only what is their own', async () => {
     const { admin, dev } = people
     const { id } = ok(await admin.as('POST', `${content}/folders`, { body: { name: 'f' } }))
     await save(dev, 'of-dev-too', { folder_id: id })
+    await save(dev, 'shared-by-dev', { folder_id: id, visibility: 'project' })
     await save(admin, 'goes', { folder_id: id })
+    await save(admin, 'goes-too', { folder_id: id, visibility: 'project' })
     ok(await admin.as('DELETE', `${content}/folders?ids=${id}`))
     assert.ok((await sees(dev)).includes('of-dev-too'))
-    assert.ok(!(await sees(admin)).includes('goes'))
+    for (const who of [dev, admin]) assert.deepEqual((await sees(who)).filter((name) => /goes|shared-by/.test(name)), ['shared-by-dev'])
+    const all = ok(await dev.as('GET', `${content}/folders`)).data
+    assert.deepEqual([all.folders.length, all.contents.some((one) => one.name === 'shared-by-dev')], [0, true], 'it stands outside of a folder now')
   })
 
   test('it stays with the person, not with the name', async () => {

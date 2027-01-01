@@ -135,7 +135,13 @@ final class Tools
 
             return;
         }
-        $config = json_decode($tool['config'] ?? '{}', true) ?: [];
+        try {
+            $config = (new Sealed($this->project))->needed('tool', $tool['id'], json_decode($tool['config'] ?? '{}', true) ?: []);
+        } catch (\RuntimeException $error) {
+            $this->missing[] = ['tool' => $tool['name'], 'why' => $error->getMessage()];
+
+            return;
+        }
         $schema = json_decode($tool['input_schema'] ?? '{}');
         $this->add(self::name($tool['name']), $tool['description'], $schema instanceof \stdClass ? get_object_vars($schema) : [], $given, $rules,
             fn (array $arguments) => Web::own($config, $arguments, (int) ($config['timeout_seconds'] ?? $this->settings->get('CUSTOM_TOOL_TIMEOUT')), (int) $this->settings->get('MAX_TOOL_OUTPUT_LENGTH'), $this->project->url()));
