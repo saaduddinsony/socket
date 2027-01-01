@@ -1,15 +1,32 @@
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import ConfirmationModal from 'ui-patterns/Dialogs/ConfirmationModal'
 
+import { type BucketHistory, historyKeys, historyRequest } from '../FileHistory/FileHistory.utils'
 import { STORAGE_ROW_TYPES } from '../Storage.constants'
 import { useStorageExplorerStateSnapshot } from '@/state/storage-explorer'
 
 export const ConfirmDeleteModal = () => {
   const [deleting, setDeleting] = useState(false)
-  const { selectedItemsToDelete, deleteFolder, deleteFiles, setSelectedItemsToDelete } =
-    useStorageExplorerStateSnapshot()
+  const {
+    projectRef,
+    selectedBucket,
+    selectedItemsToDelete,
+    deleteFolder,
+    deleteFiles,
+    setSelectedItemsToDelete,
+  } = useStorageExplorerStateSnapshot()
 
   const visible = selectedItemsToDelete.length > 0
+
+  // In a bucket that keeps old versions a delete can be taken back
+  const bucketId = selectedBucket?.id
+  const { data: history } = useQuery({
+    queryKey: historyKeys.bucket(projectRef, bucketId),
+    queryFn: () => historyRequest<BucketHistory>(projectRef, bucketId!, 'versioning'),
+    enabled: visible && !!projectRef && !!bucketId,
+  })
+  const keepsVersions = history?.available === true && history.status === 'ENABLED'
   const multipleFiles = selectedItemsToDelete.length > 1
 
   const title = multipleFiles
@@ -54,11 +71,19 @@ export const ConfirmDeleteModal = () => {
       onCancel={() => setSelectedItemsToDelete([])}
       onConfirm={onDeleteSelectedFiles}
       variant="destructive"
-      alert={{
-        base: { variant: 'destructive' },
-        title: 'This action cannot be undone',
-        description,
-      }}
+      alert={
+        keepsVersions
+          ? {
+              base: { variant: 'default' },
+              title: 'This bucket keeps old versions',
+              description: `${description} You can bring deleted files back under File history, until they are removed there or by the clean-up rule.`,
+            }
+          : {
+              base: { variant: 'destructive' },
+              title: 'This action cannot be undone',
+              description,
+            }
+      }
     />
   )
 }

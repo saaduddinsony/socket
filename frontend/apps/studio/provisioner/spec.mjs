@@ -29,6 +29,21 @@ export function projectNames(ref) {
 }
 
 export const PROJECT_ROLES = ['db', 'auth', 'rest', 'storage']
+
+/**
+ * What storage needs in a database that only an administrator may give, run as
+ * supabase_admin once the database is up and before storage starts. One statement per
+ * entry, each safe to repeat. The storage-prepare service of docker-compose.yml runs the
+ * same list for the default project: keep the two the same (tests/ checks it).
+ */
+export function storagePrepareSql(database) {
+  const name = String(database || 'postgres')
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('Unexpected database name')
+  return [
+    // Old versions of files: storage's job queue makes a schema of its own
+    `GRANT CREATE ON DATABASE "${name}" TO supabase_storage_admin`,
+  ]
+}
 const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData']
 
 export function projectVolumes(ref) {

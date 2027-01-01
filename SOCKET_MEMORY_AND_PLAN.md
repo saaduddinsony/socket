@@ -69,7 +69,7 @@
 | `kong` | `kong:2.8.1` | Central API gateway on port `8000` |
 | `auth` | `supabase/gotrue:v2.184.0` | GoTrue authentication, JWT, OAuth, MFA |
 | `rest` | `postgrest/postgrest:v14.1` | Auto-generated REST API directly over PostgreSQL |
-| `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs |
+| `storage` | `supabase/storage-api:v1.112.8` | Bucket-based object storage with presigned URLs, old versions of files and clean-up rules |
 | `imgproxy` | `darthsim/imgproxy:v3.30.1` | Dynamic image resizing and WebP conversion |
 | `meta` | `supabase/postgres-meta:v0.95.1` | Schema introspection and Table Editor backplane |
 | `realtime` | `supabase/realtime:v2.190.20` | WebSocket CDC broadcasts |
@@ -169,6 +169,17 @@ Only `postgres` and `service_role` have rights on these tables. `anon` and `auth
 - **Release notes**: written by hand in `release-notes/<version>.md`, for people who run Socket. The Release workflow refuses to run without the file and puts the pull request list below it. The dashboard shows the first lines after an update.
 - **Update test**: `tests/stack/update.sh` installs the checkout as release 99.0.0 through the same API as the button. The stack test runs it on x86 and ARM after `check.sh`.
 - **Limits**: projects with their own stack keep their service versions; the backup before an update is of the default database; rows written to the Storage and Realtime tables between the backup and a going-back are lost; releases are protected by HTTPS and a checksum, not by a signature.
+
+### Old Versions of Stored Files and Clean-up Rules
+- **What it is**: the same feature as Supabase's object versioning and lifecycle policies (public alpha since December 2026), with the same API, so `supabase-js` 2.116 or later works against a Socket project. The pinned Storage image already contains it; Socket switches it on (`STORAGE_VERSIONING_ENABLED` and `PG_QUEUE_ENABLE` on the `storage` service) and adds the dashboard.
+- **Off until asked for**: a bucket keeps versions only after someone turns it on for that bucket (off, on, paused; never back to off). While it is on, replacing or deleting a file keeps the earlier one. No bucket has a clean-up rule until one is saved.
+- **The database step** (`storage-prepare` in `docker-compose.yml`): Storage's job queue runs the rules and makes a schema of its own (`pgboss_v12`) when it starts. Postgres asks for the right to create schemas in the database even when the schema exists, so the one-shot service grants it to `supabase_storage_admin` before storage starts. It only adds, can be repeated, and a failed statement is reported and never stops storage. The helper runs the same statements for a project with its own stack (`storagePrepareSql` in `provisioner/spec.mjs`); `tests/test_storage_versions_wiring.py` keeps the two lists the same. Other features that need something in the database for Storage add a line to both.
+- **Dashboard** (`components/interfaces/Storage/FileHistory/`, routes `pages/api/platform/storage/[ref]/buckets/[id]/versioning.ts`, `versions.ts`, `deleted.ts`, `cleanup.ts`, logic in `lib/api/self-hosted/storage-versions.ts`): "File history" in the file explorer's toolbar turns versions on or pauses them, lists deleted files with "Bring back", and holds the clean-up rule. The details pane of a file lists its old versions with download, restore and delete.
+- **Rules that protect data**:
+  - Restore copies the old version onto its own path. Nothing is deleted: what was current moves into the history and the restored version stays there. It is refused while the bucket is paused, because the copy could then overwrite content that has no version.
+  - Deleting a version needs its id, and the current content of a file is refused. Bringing a file back removes only an entry that marks a delete, checked on the server.
+  - A clean-up rule only ever deletes old versions, never current files. The form asks the server what the rule would delete right now (`POST cleanup`, a read-only count), and an enabled rule cannot be saved before that was shown for the same values. The dashboard edits one rule; rules set through the API are counted and not overwritten without a warning.
+- **Limits**: a project stack created before this release runs Storage without the switch, and the dashboard says "not available" there instead of offering it (its containers keep the settings they were created with). Storage applies rules about once a day. Version operations over the S3 protocol are not supported by Storage yet. Old versions are files in the same volume and rows in the same table as current files, so a backup covers them exactly as it covers files.
 
 ### Not Built Yet, and What the Dashboard Shows Instead
 The rule: a control that does not do its work is left out, or the page says what is missing. No success message without the work behind it.

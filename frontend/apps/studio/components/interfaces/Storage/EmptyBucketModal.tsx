@@ -62,7 +62,7 @@ export const EmptyBucketModal = ({ visible, bucket, onClose }: EmptyBucketModalP
           type="destructive"
           className="rounded-none border-x-0 border-t-0"
           title="This action cannot be undone"
-          description="The contents of your bucket cannot be recovered once deleted."
+          description="The contents of your bucket cannot be recovered once deleted. That includes every old version and deleted file the bucket keeps."
         />
         <DialogSection>
           <p className="text-sm">

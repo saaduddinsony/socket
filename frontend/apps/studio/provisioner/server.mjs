@@ -23,6 +23,7 @@ import {
   projectNames,
   projectVolumes,
   PROJECT_ROLES,
+  storagePrepareSql,
 } from './spec.mjs'
 
 const PORT = Number(process.env.PROVISIONER_PORT || 3002)
@@ -93,6 +94,24 @@ async function removeContainers(ref) {
   }
 }
 
+/**
+ * Runs the storage-prepare statements in a project's database. A statement that fails is
+ * logged and the project still starts, like the default stack's storage-prepare service.
+ */
+async function prepareStorageDatabase(container, env = []) {
+  const database =
+    (env.find((line) => line.startsWith('POSTGRES_DB=')) || '').slice('POSTGRES_DB='.length) ||
+    'postgres'
+  for (const statement of storagePrepareSql(database)) {
+    const result = await execIn(container, [
+      'psql', '-X', '-q', '-U', 'supabase_admin', '-d', database, '-v', 'ON_ERROR_STOP=1', '-c', statement,
+    ]).catch((error) => ({ exitCode: 1, output: error.message }))
+    if (result.exitCode !== 0) {
+      console.error(`storage-prepare: FAILED in ${container}: ${statement}: ${result.output.trim()}`)
+    }
+  }
+}
+
 async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
   const job = { state: 'running', step: 'Reading the default stack' }
   jobs.set(ref, job)
@@ -119,6 +138,7 @@ async function createProject({ ref, secrets, apiExternalUrl, dbMemoryMb }) {
       await docker('POST', `/containers/create?name=${name}`, body)
       await docker('POST', `/containers/${name}/start`)
       await waitHealthy(name, role === 'db' ? 240 : 120)
+      if (role === 'db') await prepareStorageDatabase(name, body.Env)
     }
     job.state = 'done'
     job.step = 'Ready'

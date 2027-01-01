@@ -671,6 +671,37 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Runs once per `up`, after the database is ready and before storage starts.
+  # Storage needs a few things in the database that only an administrator may
+  # give. One statement per line, each safe to repeat. A statement that fails is
+  # reported and never stops storage from starting. The helper runs the same
+  # statements for a project with its own stack (STORAGE_PREPARE_SQL in
+  # frontend/apps/studio/provisioner/spec.mjs): keep the two lists the same.
+  # No dollar signs in the script except compose's own variables.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        run() {
+          psql -X -q -v ON_ERROR_STOP=1 -c "$$1" || echo "storage-prepare: FAILED: $$1"
+        }
+        # Old versions of files: storage's job queue makes a schema of its own
+        run 'GRANT CREATE ON DATABASE "${POSTGRES_DB}" TO supabase_storage_admin'
+        echo "storage-prepare: done"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
@@ -700,6 +731,8 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -717,6 +750,11 @@ services:
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
+      # Old versions of files and clean-up rules. A bucket keeps versions only
+      # after it is switched on for that bucket, and no bucket has a clean-up
+      # rule until one is saved. The rules are run by storage's job queue.
+      STORAGE_VERSIONING_ENABLED: "true"
+      PG_QUEUE_ENABLE: "true"
 
   imgproxy:
     container_name: default-imgproxy

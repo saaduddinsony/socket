@@ -7,6 +7,7 @@ import {
   Columns,
   Edit2,
   FolderPlus,
+  History,
   List,
   LoaderCircle,
   RefreshCw,
@@ -45,6 +46,7 @@ import {
 } from 'ui'
 import { Input } from 'ui-patterns/DataInputs/Input'
 
+import { BucketHistorySheet } from '../FileHistory/BucketHistorySheet'
 import { STORAGE_SORT_BY, STORAGE_SORT_BY_ORDER, STORAGE_VIEWS } from '../Storage.constants'
 import { useStoragePreference } from './useStoragePreference'
 import { onboardingAnchor, ONBOARDING_ANCHORS } from '@/components/interfaces/AI/GuideBubbles/onboarding-anchors'
@@ -214,6 +216,7 @@ export const FileExplorerHeader = ({
 
   const [isPathDialogOpen, setIsPathDialogOpen] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false)
 
   const uploadButtonRef = useRef<HTMLInputElement | null>(null)
   const previousBreadcrumbs = useRef<string[] | null>(null)
@@ -509,6 +512,19 @@ export const FileExplorerHeader = ({
               >
                 Create folder
               </ButtonTooltip>
+              <ButtonTooltip
+                icon={<History size={16} strokeWidth={2} />}
+                type="text"
+                onClick={() => setIsHistoryOpen(true)}
+                tooltip={{
+                  content: {
+                    side: 'bottom',
+                    text: 'Old versions, deleted files and the clean-up rule of this bucket',
+                  },
+                }}
+              >
+                File history
+              </ButtonTooltip>
             </div>
 
             <div className="h-6 shrink-0 border-r border-control" />
@@ -547,6 +563,17 @@ export const FileExplorerHeader = ({
           </div>
         </div>
       </div>
+
+      {isHistoryOpen && (
+        <BucketHistorySheet
+          open
+          projectRef={projectRef}
+          bucketId={selectedBucket.id}
+          canWrite={canUpdateStorage}
+          onOpenChange={setIsHistoryOpen}
+          onFilesChanged={() => refetchAllOpenedFolders()}
+        />
+      )}
 
       <NavigateDialog
         open={isPathDialogOpen}

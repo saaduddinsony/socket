@@ -11,8 +11,10 @@ import {
   DropdownMenuTrigger,
 } from 'ui'
 
+import { FileVersions } from '../FileHistory/FileVersions'
 import { URL_EXPIRY_DURATION } from '../Storage.constants'
 import { StorageItem } from '../Storage.types'
+import { getPathAlongOpenedFolders } from './StorageExplorer.utils'
 import { useCopyUrl } from './useCopyUrl'
 import { useFetchFileUrlQuery } from './useFetchFileUrlQuery'
 import { ButtonTooltip } from '@/components/ui/ButtonTooltip'
@@ -115,7 +117,10 @@ const PreviewFile = ({ item }: { item: StorageItem }) => {
 
 export const PreviewPane = () => {
   const {
+    projectRef,
     selectedBucket,
+    openedFolders,
+    refetchAllOpenedFolders,
     selectedFilePreview: file,
     setSelectedItemsToDelete,
     setSelectedFilePreview,
@@ -134,6 +139,9 @@ export const PreviewPane = () => {
   const mimeType = file.metadata ? file.metadata.mimetype : undefined
   const createdAt = file.created_at ? new Date(file.created_at).toLocaleString() : 'Unknown'
   const updatedAt = file.updated_at ? new Date(file.updated_at).toLocaleString() : 'Unknown'
+  const pathInBucket = [getPathAlongOpenedFolders({ openedFolders, selectedBucket }, false), file.name]
+    .filter((part) => !!part)
+    .join('/')
 
   return (
     <Transition
@@ -275,6 +283,19 @@ export const PreviewPane = () => {
           >
             Delete file
           </ButtonTooltip>
+          {!file.isCorrupted && (
+            <FileVersions
+              key={pathInBucket}
+              projectRef={projectRef}
+              bucketId={selectedBucket.id}
+              path={pathInBucket}
+              canWrite={canUpdateFiles}
+              onFilesChanged={() => {
+                setSelectedFilePreview(undefined)
+                refetchAllOpenedFolders()
+              }}
+            />
+          )}
         </div>
       </div>
     </Transition>
