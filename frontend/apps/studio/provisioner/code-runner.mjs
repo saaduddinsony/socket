@@ -7,7 +7,7 @@
 // written to a database, a restored backup included, can turn it on.
 
 /** Built from code-runner/, whose VERSION is the tag */
-export const CODE_RUNNER_IMAGE = 'ghcr.io/saaduddinsony/socket-code-runner:1.0.1'
+export const CODE_RUNNER_IMAGE = 'ghcr.io/saaduddinsony/socket-code-runner:1.1.0'
 export const CODE_RUNNER_LABEL = 'socket.code-runner'
 /** Where the socket file is, in the runner and in the AI service */
 export const CODE_RUNNER_DIR = '/run/code-runner'
@@ -80,8 +80,9 @@ export function buildCodeRunner(ref, settings) {
         ReadonlyRootfs: true,
         IpcMode: 'none',
         CapDrop: ['ALL'],
-        // To start a program as another user, and to stop it. A program itself has none.
-        CapAdd: ['SETUID', 'SETGID', 'KILL'],
+        // To start a program as another user, and to stop it; and CHOWN, so the supervisor can
+        // give the socket to the AI service's user. A program itself has none of these.
+        CapAdd: ['SETUID', 'SETGID', 'KILL', 'CHOWN'],
         SecurityOpt: ['no-new-privileges:true'],
         Memory: memory,
         // The same number: nothing of a program goes to the server's swap

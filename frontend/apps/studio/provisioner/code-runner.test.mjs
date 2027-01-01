@@ -23,7 +23,7 @@ describe('the code runner of a project', () => {
       ReadonlyRootfs: true,
       IpcMode: 'none',
       CapDrop: ['ALL'],
-      CapAdd: ['SETUID', 'SETGID', 'KILL'],
+      CapAdd: ['SETUID', 'SETGID', 'KILL', 'CHOWN'],
       SecurityOpt: ['no-new-privileges:true'],
       Binds: ['socket-acmeshop-code-runner:/run/code-runner'],
       Memory: 896 * 1024 * 1024,

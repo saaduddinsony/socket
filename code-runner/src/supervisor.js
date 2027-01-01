@@ -23,7 +23,10 @@ const RUN = new URL('run.js', import.meta.url).pathname
 const PYODIDE = new URL('../pyodide', import.meta.url).pathname
 const WATCH = new URL('watch.sh', import.meta.url).pathname
 const DENO = Deno.execPath()
-/** Each place has a user of its own, so two programs at once cannot touch each other. */
+/** The AI service's user, the same fixed number its image runs as. The socket is given to it. */
+const AI_SERVICE_USER = 10001
+/** Each place has a user of its own, so two programs at once cannot touch each other. Well above
+ * AI_SERVICE_USER, so a program can never be the user the socket is given to. */
 const userOf = (place) => 20001 + place
 
 function start(language, place) {
@@ -292,9 +295,11 @@ try {
 // service of the same project, and both have to stay: the container has no network, and the
 // folder of this file is shared with that service alone. tests/stack/code.sh checks them.
 const server = Deno.serve({ path: SOCKET, onListen() {} }, answer)
-// For root only, which the AI service is in its own container. The users that programs run
-// as can't open it, and only the AI service has the folder it is in, read-only.
+// The AI service runs as this user (a fixed number shared with its image), so the socket is
+// given to it, 0600. The programs this runner executes are put on users from userOf (20001 and
+// up), so they cannot open it; and only the AI service has the folder it is in, read-only.
 Deno.chmodSync(SOCKET, 0o600)
+Deno.chownSync(SOCKET, AI_SERVICE_USER, AI_SERVICE_USER)
 console.log(`code runner ${VERSION}: ready, ${limits.atOnce} at once`)
 for (const name of ['SIGTERM', 'SIGINT']) {
   Deno.addSignalListener(name, () => {
