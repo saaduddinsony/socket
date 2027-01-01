@@ -9,13 +9,22 @@ import {
   withRowLimit,
 } from './notebooks'
 import { cellsFromAnswer } from './notebooks-ask'
+import { executeProjectSql } from './project-role'
 import { executeQuery } from './query'
+import { executeReadOnlySql } from './read-only-sql'
 import { PgMetaDatabaseError } from './types'
 import { newSqlCell } from '@/lib/notebooks/notebook'
 
 vi.mock('./metadata', () => ({ ensureMetadataSchema: vi.fn() }))
 vi.mock('./query', () => ({ executeQuery: vi.fn() }))
-vi.mock('./project-role', async () => ({ executeProjectSql: (await import('./query')).executeQuery }))
+// Both paths delegate to the executeQuery mock so the row-limit and result handling still run;
+// the spies let a test check which path a cell took (reader vs owner).
+vi.mock('./project-role', async () => ({
+  executeProjectSql: vi.fn(async (o: any) => (await import('./query')).executeQuery(o)),
+}))
+vi.mock('./read-only-sql', async () => ({
+  executeReadOnlySql: vi.fn(async ({ caller, ...o }: any) => (await import('./query')).executeQuery(o)),
+}))
 
 const query = vi.mocked(executeQuery)
 const ID = '11111111-1111-4111-8111-111111111111'
@@ -37,6 +46,8 @@ const answer = (rules: [RegExp, unknown[]][]) =>
 
 beforeEach(() => {
   query.mockReset()
+  vi.mocked(executeProjectSql).mockClear()
+  vi.mocked(executeReadOnlySql).mockClear()
   answer([])
 })
 
@@ -79,10 +90,16 @@ describe('storing notebooks', () => {
 })
 
 describe('running a query', () => {
-  it('runs as the read-only user unless changes are allowed', async () => {
+  it('runs read-only cells through the scoped reader and change cells as the owner', async () => {
     await runCell('select 1', false)
+    expect(vi.mocked(executeReadOnlySql)).toHaveBeenCalledWith(
+      expect.objectContaining({ caller: 'notebook' })
+    )
+    expect(vi.mocked(executeProjectSql)).not.toHaveBeenCalled()
     await runCell('select 1', true)
-    expect(query.mock.calls.map(([options]) => options.readOnly)).toEqual([true, false])
+    expect(vi.mocked(executeProjectSql)).toHaveBeenCalledWith(
+      expect.objectContaining({ readOnly: false })
+    )
   })
 
   it('cuts off a long answer and says so', async () => {

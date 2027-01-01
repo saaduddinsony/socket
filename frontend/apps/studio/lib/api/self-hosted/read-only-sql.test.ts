@@ -89,6 +89,24 @@ describe('SQL that only reads', () => {
     expect(mocks.executeQuery).toHaveBeenCalledTimes(1)
   })
 
+  it('tells the caller a denied view exposes closed data', async () => {
+    mocks.executeQuery.mockResolvedValue({
+      data: undefined,
+      error: new PgMetaDatabaseError('permission denied for view v_example', '42501', 400, ''),
+    })
+    expect((await ask()).error?.message).toContain('This view shows columns that are closed')
+  })
+
+  it('tells the caller to name open columns when a table read is denied', async () => {
+    mocks.executeQuery.mockResolvedValue({
+      data: undefined,
+      error: new PgMetaDatabaseError('permission denied for table users', '42501', 400, ''),
+    })
+    const message = (await ask()).error?.message
+    expect(message).toContain('name the columns you need')
+    expect(message).not.toContain('This view shows columns')
+  })
+
   it('tries again next time when no login could be made', async () => {
     mocks.createReader.mockRejectedValueOnce(new Error('no'))
     expect((await ask()).error?.message).toBe('no')

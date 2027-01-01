@@ -7,6 +7,7 @@ import { ensureMetadataSchema } from './metadata'
 import { runWithDefaultStack } from './project-stack'
 import { executeProjectSql } from './project-role'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
+import { executeReadOnlySql } from './read-only-sql'
 import { databaseMark } from './server-keys'
 import { PgMetaDatabaseError } from './types'
 import {
@@ -207,10 +208,12 @@ export type CellResult = {
 export async function runCell(sql: unknown, allowChanges: boolean): Promise<CellResult> {
   if (typeof sql !== 'string' || !sql.trim()) throw new NotebookError(400, 'This cell is empty')
   const started = Date.now()
-  const { data, error } = await executeProjectSql<Record<string, unknown>>({
-    query: withRowLimit(sql, MAX_ROWS + 1),
-    readOnly: !allowChanges,
-  })
+  const query = withRowLimit(sql, MAX_ROWS + 1)
+  // Read-only cells run as a scoped reader login that cannot reach secrets, not the shared
+  // read-only user (which carries pg_read_all_data). Cells with changes run as the project owner.
+  const { data, error } = allowChanges
+    ? await executeProjectSql<Record<string, unknown>>({ query, readOnly: false })
+    : await executeReadOnlySql<Record<string, unknown>>({ query, caller: 'notebook' })
   if (error) {
     if (error instanceof PgMetaDatabaseError) throw error
     // The tools service answers without a database error when it gave up waiting

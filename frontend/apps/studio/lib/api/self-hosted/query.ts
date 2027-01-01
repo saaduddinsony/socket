@@ -4,7 +4,15 @@ import { constructHeaders } from '../apiHelpers'
 import { currentStack, stackConnectionString } from './project-stack'
 import { databaseErrorSchema, PgMetaDatabaseError, WrappedResult } from './types'
 import { assertSelfHosted, encryptString, getConnectionString } from './util'
+import { POSTGRES_USER_READ_ONLY } from './constants'
 import { PG_META_URL } from '@/lib/constants/index'
+
+// A read refused because the connection lacks a privilege: a table or schema the read group has not
+// been granted yet (made since the last refresh, or in a database not refreshed yet). Matched by the
+// SQLSTATE 42501 (insufficient_privilege) alone — pg-meta always carries the code, so a function that
+// merely raises the words "permission denied" with its own code is not mistaken for this.
+const isMissingPrivilege = (error: unknown) =>
+  error instanceof PgMetaDatabaseError && error.code === '42501'
 
 export type QueryOptions = {
   query: string
@@ -47,36 +55,54 @@ export async function executeQuery<T = unknown>({
     requestBody.parameters = parameters
   }
 
-  return await Sentry.startSpan({ name: 'pg-meta.query', op: 'db.query' }, async (span) => {
-    const response = await fetch(`${PG_META_URL}/query`, {
-      method: 'POST',
-      headers: constructHeaders({
-        ...headers,
-        'Content-Type': 'application/json',
-        'x-connection-encrypted': connectionStringEncrypted,
-      }),
-      body: JSON.stringify(requestBody),
+  const attempt = () =>
+    Sentry.startSpan({ name: 'pg-meta.query', op: 'db.query' }, async (span) => {
+      const response = await fetch(`${PG_META_URL}/query`, {
+        method: 'POST',
+        headers: constructHeaders({
+          ...headers,
+          'Content-Type': 'application/json',
+          'x-connection-encrypted': connectionStringEncrypted,
+        }),
+        body: JSON.stringify(requestBody),
+      })
+
+      try {
+        const result = await response.json()
+
+        if (!response.ok) {
+          const { message, code, formattedError } = databaseErrorSchema.parse(result)
+          span.setAttribute('db.error', 1)
+          span.setAttribute('db.status_code', response.status)
+          const error = new PgMetaDatabaseError(message, code, response.status, formattedError)
+          return { data: undefined, error } as WrappedResult<T[]>
+        }
+
+        span.setAttribute('db.status_code', response.status)
+        return { data: result, error: undefined } as WrappedResult<T[]>
+      } catch (error) {
+        span.setAttribute('db.error', 1)
+        if (error instanceof Error) {
+          return { data: undefined, error } as WrappedResult<T[]>
+        }
+        throw error
+      }
     })
 
+  let result = await attempt()
+  // A connection as the read-only group may be refused for a privilege the group is missing because a
+  // table or schema was made since it was last refreshed, or the database has not been refreshed yet.
+  // Refresh the group's grants once and try again, so every path that reads as the group heals on its
+  // own rather than depending on setup having run first. Other connections keep their own handling.
+  const asReadOnlyUser = readOnly || login === POSTGRES_USER_READ_ONLY
+  if (asReadOnlyUser && isMissingPrivilege(result.error)) {
     try {
-      const result = await response.json()
-
-      if (!response.ok) {
-        const { message, code, formattedError } = databaseErrorSchema.parse(result)
-        span.setAttribute('db.error', 1)
-        span.setAttribute('db.status_code', response.status)
-        const error = new PgMetaDatabaseError(message, code, response.status, formattedError)
-        return { data: undefined, error }
-      }
-
-      span.setAttribute('db.status_code', response.status)
-      return { data: result, error: undefined }
-    } catch (error) {
-      span.setAttribute('db.error', 1)
-      if (error instanceof Error) {
-        return { data: undefined, error }
-      }
-      throw error
+      const { refreshReadGroupGrants } = await import('./management/login-role')
+      await refreshReadGroupGrants()
+    } catch {
+      // best effort: the retry still runs, and a real refusal stays refused
     }
-  })
+    result = await attempt()
+  }
+  return result
 }

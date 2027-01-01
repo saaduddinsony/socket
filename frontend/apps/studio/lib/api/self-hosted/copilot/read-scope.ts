@@ -10,23 +10,31 @@
 // writes that down for a view. The view is made for a moment and never kept.
 
 import { POSTGRES_USER_READ_ONLY } from '../constants'
+import { closedSchemaSql, closedTableSql } from '../read-scope-shared'
 import { currentStack } from '../project-stack'
 import { executeQuery } from '../query'
 import { assertReadOnlyAccess } from '../read-only-access'
+import { PgMetaDatabaseError } from '../types'
 import { CopilotError } from './copilot-error'
 import { SECRET_COLUMN } from './safe-text'
 import type { KeptColumn } from './store'
 
+// The read-only connection that inspects the query is scoped to the project's own data, so a query
+// that reads a closed table is refused by Postgres while it is being inspected, before the closed
+// relation can be named. Turn that into Copilot's own refusal rather than a raw database error.
+const isReadRefused = (error: unknown) =>
+  error instanceof PgMetaDatabaseError && error.code === '42501'
+
 export const READER = 'socket_copilot_reader'
 const SEARCH_PATH = 'public,extensions'
 
-/** Schemas of Postgres' extensions, of Socket and of its services that no query may read */
-const CLOSED_SCHEMA = `(n.nspname ~ '^_' OR n.nspname IN ('vault', 'pgsodium', 'pgsodium_masks', 'cron', 'net',
-  'supabase_functions', 'supabase_migrations', 'pgbouncer', 'storage_vectors', 'storage_catalog'))`
-/** Tables of the services that hold nothing but sessions and secrets */
-const CLOSED_TABLE = `(n.nspname || '.' || c.relname IN ('ai.ai_provider_keys', 'auth.refresh_tokens',
-  'auth.one_time_tokens', 'auth.flow_state', 'auth.mfa_factors', 'auth.mfa_challenges', 'auth.sessions',
-  'auth.oauth_authorizations', 'auth.oauth_client_states'))`
+/**
+ * Schemas of Postgres' extensions, of Socket and of its services that no query may read, and the
+ * tables of the services that hold nothing but sessions and secrets. The lists live in
+ * read-scope-shared so the read-only database logins close exactly the same things.
+ */
+const CLOSED_SCHEMA = closedSchemaSql('n.nspname')
+const CLOSED_TABLE = closedTableSql('n.nspname', 'c.relname')
 
 /**
  * What may be read of Postgres' own tables. The rest is closed: definitions, statistics, settings
@@ -330,7 +338,14 @@ async function lookAt(query: string, kept: KeptColumn[]): Promise<Look> {
     query: `SELECT $1::int AS one FROM (\n${query}\n) AS asked LIMIT 0`,
     parameters: [1],
   })
-  if (single.error) throw single.error
+  if (single.error) {
+    if (isReadRefused(single.error)) {
+      throw refuse(
+        'This query reads a table or column that is closed to Copilot, which holds secrets or session data. Read other tables, and name the columns you need.'
+      )
+    }
+    throw single.error
+  }
   // Not committed: the view is gone when the connection ends
   const { data, error } = await executeQuery<Look>({
     ...asReadOnly,
@@ -339,7 +354,14 @@ async function lookAt(query: string, kept: KeptColumn[]): Promise<Look> {
       SET LOCAL search_path = pg_catalog;
       ${LOOK(kept)}`,
   })
-  if (error) throw error
+  if (error) {
+    if (isReadRefused(error)) {
+      throw refuse(
+        'This query reads a table or column that is closed to Copilot, which holds secrets or session data. Read other tables, and name the columns you need.'
+      )
+    }
+    throw error
+  }
   if (!data[0]) throw new Error('The database did not say what this query reads.')
   return data[0]
 }

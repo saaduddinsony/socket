@@ -13,9 +13,9 @@ SELECT
     WHEN c.relreplident = 'f' THEN 'FULL'
     ELSE 'NOTHING'
   END AS replica_identity,
-  pg_total_relation_size(format('%I.%I', nc.nspname, c.relname)) :: int8 AS bytes,
+  pg_total_relation_size(c.oid) :: int8 AS bytes,
   pg_size_pretty(
-    pg_total_relation_size(format('%I.%I', nc.nspname, c.relname))
+    pg_total_relation_size(c.oid)
   ) AS size,
   pg_stat_get_live_tuples(c.oid) AS live_rows_estimate,
   pg_stat_get_dead_tuples(c.oid) AS dead_rows_estimate,

@@ -70,10 +70,12 @@ export async function getStoredServerLocation(
   serverId: string = MAIN_SERVER_ID
 ): Promise<LocationInput | null> {
   await ensureMetadataSchema()
+  // Socket's own metadata schema (_socket_metadata) is closed to the read-only group, so this fixed
+  // internal read runs on the ordinary connection. Its result (a server's name and coordinates) holds
+  // no secret.
   const { data } = await executeQuery<{ name: string; latitude: number; longitude: number }>({
     query: `SELECT name, latitude, longitude FROM _socket_metadata.server_locations WHERE server_id = $1 LIMIT 1`,
     parameters: [serverId],
-    readOnly: true,
   })
   const row = data?.[0]
   if (!row) return null

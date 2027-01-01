@@ -33,6 +33,7 @@ import { emitPlatformEvent } from './platform-webhooks/deliver'
 import { organizationData, projectData } from './platform-webhooks/events'
 import { removeEndpointsOf } from './platform-webhooks/store'
 import { projectIdProblem, suggestProjectId } from './project-id'
+import { ENSURE_READ_GROUP } from './read-scope-shared'
 import { invalidateDirectory } from './team/directory-cache'
 import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
 import { refreshThirdPartyKeys } from './third-party-auth'
@@ -621,6 +622,21 @@ export async function ensureMetadataSchema(): Promise<void> {
 
   try {
     await executeOrThrow({ query: initSql })
+    // Make sure the permanent read group exists for the database this setup runs against. It runs for
+    // Socket's own database and for each project database a management request reaches, so the group
+    // is in place before a read-only login is made there. The branch flow creates it in a new branch
+    // database before restoring (see branching/branches.ts), so a dump's grants to it resolve.
+    await executeOrThrow({ query: ENSURE_READ_GROUP })
+    // Bring the group's explicit grants up to date here too, so a read as the group works in this
+    // database without waiting for the first read to refuse. Best-effort: if it fails the project
+    // still opens, and a read refused for a missing grant refreshes the group and retries on its own.
+    try {
+      // Dynamic import: login-role imports from this module, so a static import would close a cycle.
+      const { ensureReadGroup } = await import('./management/login-role')
+      await ensureReadGroup()
+    } catch (err) {
+      console.error('Read-group grant refresh at setup failed; a read will refresh it on demand:', err)
+    }
     await ensureServerKeys()
     initializedFor = mark
   } catch (err) {

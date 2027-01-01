@@ -133,7 +133,10 @@ describe('through another project', () => {
     // Nothing was asked of the outside service either
     expect(fetched).not.toHaveBeenCalled()
 
-    const asked = statements().filter(({ query }) => !/CREATE TABLE/.test(query))
+    const asked = statements().filter(
+      ({ query }) =>
+        !/CREATE TABLE/.test(query) && !/socket_read_group|socket_grants|socket_guard/.test(query)
+    )
     expect(asked.length).toBeGreaterThan(0)
     for (const { query, parameters } of asked) {
       expect(query).toMatch(/project_ref = \$\d/)

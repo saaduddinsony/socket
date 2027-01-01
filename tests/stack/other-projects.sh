@@ -68,8 +68,12 @@ mcp "$read_token" "$everything" '' >"$work/read-mcp"
 v1 "$write_token" "$everything" >"$work/write-v1"
 mcp "$write_token" "$everything" '?read_only=false' >"$work/write-mcp"
 for answer in read-v1 read-mcp write-v1 write-mcp; do
-  # The answer has to hold the project, or it proves nothing
-  grep -q "$other" "$work/$answer" || fail "$answer did not show the list of projects: $(head -c 300 "$work/$answer")"
+  case $answer in
+    # Read-only connections have no rights on Socket's own records: an answer, and nothing in it
+    read-*) grep -q 'all_rows[^a-z]*null' "$work/$answer" || fail "$answer shows Socket's own records: $(head -c 300 "$work/$answer")" ;;
+    # The answer has to hold the project, or it proves nothing
+    *) grep -q "$other" "$work/$answer" || fail "$answer did not show the list of projects: $(head -c 300 "$work/$answer")" ;;
+  esac
   if grep -qF -f "$work/secrets" "$work/$answer"; then fail "$answer holds a key or password of project $other"; fi
 done
 echo "a token for the default project, read or write, finds no key of the other project"

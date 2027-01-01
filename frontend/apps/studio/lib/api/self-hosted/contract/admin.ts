@@ -3,6 +3,8 @@
 
 import { functionsStatus } from '../functions/runner'
 import { runSqlScript } from '../pg-tools'
+import { ENSURE_READ_GROUP } from '../read-scope-shared'
+import { ensureReadGroup } from '../management/login-role'
 import { currentStack } from '../project-stack'
 import { listAnalyticsBuckets, listVectorBuckets } from '../special-buckets'
 import { executeProjectSql } from '../project-role'
@@ -149,7 +151,18 @@ export function importModeOf(value: unknown): ImportMode {
 
 export async function importProject(envelope: unknown, mode: ImportMode, dryRun: boolean) {
   const bundle = parseBundle(envelope)
-  await runSqlScript(importSql(bundle, mode), { dryRun })
+  // A bundle's grants name the read-scope group, which is cluster-global, so it has to exist before
+  // they run. Ensuring it first is a no-op once it exists; in a dry run it is rolled back with the rest.
+  await runSqlScript(`${ENSURE_READ_GROUP}\n${importSql(bundle, mode)}`, { dryRun })
+  if (!dryRun) {
+    // The import may have brought the group a broad-read membership or added tables: refresh its
+    // grants so it reads only the project's own data. Best-effort; a later read heals any gap.
+    try {
+      await ensureReadGroup()
+    } catch (err) {
+      console.error('Read-group refresh after import failed; a read will refresh it:', err)
+    }
+  }
   return {
     imported: !dryRun,
     dry_run: dryRun,
@@ -335,7 +348,9 @@ export async function readUsers(after: unknown, limit: unknown) {
      from auth.users u
      ${cursor ? 'where u.id > $1::uuid' : ''}
      order by u.id limit ${size + 1}`,
-    cursor ? [cursor] : undefined
+    cursor ? [cursor] : undefined,
+    // As the owner: the read-only login does not see password hashes, and a move needs them
+    false
   )
   const more = found.length > size
   const users = found.slice(0, size).map((entry) => entry.user)
