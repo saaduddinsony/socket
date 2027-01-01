@@ -120,4 +120,25 @@ begin
   end if;
 end $$;
 
+-- Replay: signed-in users join, send and store on channels named conf-replay-...,
+-- and join and send, but not store, on channels named conf-nostore-...
+do $$
+begin
+  if to_regclass('realtime.messages') is not null
+     and to_regprocedure('realtime.topic()') is not null then
+    drop policy if exists conf_replay_read on realtime.messages;
+    create policy conf_replay_read on realtime.messages for select to authenticated
+      using ((select realtime.topic()) like 'conf-replay-%'
+        or (select realtime.topic()) like 'conf-nostore-%');
+    drop policy if exists conf_replay_write on realtime.messages;
+    create policy conf_replay_write on realtime.messages for insert to authenticated
+      with check ((select realtime.topic()) like 'conf-replay-%'
+        and realtime.messages.extension in ('broadcast', 'persistence'));
+    drop policy if exists conf_nostore_write on realtime.messages;
+    create policy conf_nostore_write on realtime.messages for insert to authenticated
+      with check ((select realtime.topic()) like 'conf-nostore-%'
+        and realtime.messages.extension = 'broadcast');
+  end if;
+end $$;
+
 notify pgrst, 'reload schema';
