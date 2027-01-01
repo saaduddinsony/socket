@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { agentMcpApi, hasAiAuth, type AgentMcpServer, type McpDiscoveredTool } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
+import { SavedHeaders } from "@/components/interfaces/AI/Agents/SavedHeaders";
 
 interface McpTabProps {
   agentId: string;
@@ -71,6 +72,17 @@ export function McpTab({ agentId }: McpTabProps) {
       await fetchServers();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update server");
+    }
+  };
+
+  const handleHeaders = async (serverId: string, headers: Record<string, string>) => {
+    if (!hasAiAuth(token)) return;
+    try {
+      await agentMcpApi.update(token, ref, agentId, serverId, { headers });
+      await fetchServers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save the headers");
+      throw err;
     }
   };
 
@@ -165,6 +177,11 @@ export function McpTab({ agentId }: McpTabProps) {
                   </button>
                 </div>
               </div>
+              <SavedHeaders
+                headers={server.headers}
+                unreadable={server.headers_unreadable}
+                onSave={(headers) => handleHeaders(server.id, headers)}
+              />
             </div>
           ))}
         </div>

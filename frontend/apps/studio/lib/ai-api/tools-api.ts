@@ -7,6 +7,7 @@ export interface CustomTool {
   type: string
   input_schema: Record<string, unknown> | null
   config: Record<string, unknown>
+  config_headers_unreadable?: boolean
   created_at: string
   updated_at: string
 }

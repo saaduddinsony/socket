@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { agentHooksApi, hasAiAuth, type AgentHook } from "@/lib/ai-api";
 import { orchestrationsApi } from "@/lib/ai-api/orchestrations-api";
+import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
+import { SavedHeaders } from "@/components/interfaces/AI/Agents/SavedHeaders";
 import { describeRules, ruleCondition } from "./hook-config";
 
 const HOOK_EVENTS = ["PreToolUse", "PostToolUse", "PreResponse", "OnRunStart", "OnRunComplete"];
@@ -32,6 +34,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
   const [approvalMessage, setApprovalMessage] = useState("");
   const [httpUrl, setHttpUrl] = useState("");
   const [httpTimeout, setHttpTimeout] = useState(10);
+  const [httpHeaders, setHttpHeaders] = useState<Record<string, string>>({});
   const [ruleField, setRuleField] = useState("");
   const [ruleOperator, setRuleOperator] = useState("CONTAINS");
   const [ruleValue, setRuleValue] = useState("");
@@ -65,7 +68,11 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
       case "approval":
         return { message: approvalMessage };
       case "http":
-        return { url: httpUrl, timeout_seconds: httpTimeout };
+        return {
+          url: httpUrl,
+          timeout_seconds: httpTimeout,
+          ...(Object.keys(httpHeaders).length > 0 && { headers: httpHeaders }),
+        };
       case "rule":
         return {
           condition: ruleCondition(ruleField, ruleOperator, ruleValue),
@@ -123,6 +130,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
     setApprovalMessage("");
     setHttpUrl("");
     setHttpTimeout(10);
+    setHttpHeaders({});
     setRuleField("");
     setRuleOperator("CONTAINS");
     setRuleValue("");
@@ -186,10 +194,19 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                         : "bg-surface-100 border border-muted"
                     }`}
                   >
-                    <span className="text-foreground font-mono text-xs">
-                      {hook.type === "approval" && "🛡 "}
-                      {describeHook(hook)}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-foreground font-mono text-xs">
+                        {hook.type === "approval" && "🛡 "}
+                        {describeHook(hook)}
+                      </span>
+                      {hook.type === "http" && (
+                        <SavedHeaders
+                          headers={hook.config.headers as Record<string, string> | undefined}
+                          unreadable={hook.config_headers_unreadable}
+                          readOnlyHint="Remove this hook and add it again with its headers."
+                        />
+                      )}
+                    </div>
                     <button
                       onClick={() => handleRemove(hook.id)}
                       className="text-xs text-foreground-muted hover:text-destructive-600"
@@ -278,6 +295,10 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                   onChange={(e) => setHttpTimeout(parseInt(e.target.value) || 10)}
                   className="w-32 px-3 py-2 bg-surface-200 border border-default rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
                 />
+              </div>
+              <div>
+                <label className="block text-xs text-foreground-lighter mb-1">Headers (optional)</label>
+                <KeyValueEditor value={httpHeaders} onChange={setHttpHeaders} />
               </div>
             </div>
           )}

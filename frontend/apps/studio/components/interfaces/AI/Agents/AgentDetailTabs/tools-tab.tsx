@@ -27,6 +27,7 @@ import {
   type SchemaInfo,
 } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
+import { SavedHeaders } from "@/components/interfaces/AI/Agents/SavedHeaders";
 import { JsonSchemaEditor } from "@/components/interfaces/AI/Agents/JsonSchemaEditor";
 import { CodeToolNotice } from "@/components/interfaces/AI/Agents/CodeToolNotice";
 import { Checkbox_Shadcn_ } from "ui";
@@ -317,20 +318,31 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
     }
   };
 
+  const handleToolHeaders = async (tool: CustomTool, headers: Record<string, string>) => {
+    if (!hasAiAuth(token)) return;
+    try {
+      await toolsApi.update(token, ref, tool.id, { config: { ...tool.config, headers } });
+      await fetchData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save the headers");
+      throw err;
+    }
+  };
+
   const handleCreateTool = async () => {
     if (!hasAiAuth(token) || !newTool.name.trim()) return;
     setIsCreating(true);
     try {
       await toolsApi.create(token, ref, {
         name: newTool.name.trim(),
-        description: newTool.description || undefined,
+        description: newTool.description.trim() || newTool.name.trim(),
         type: "http",
-        input_schema: newTool.input_schema || undefined,
+        input_schema: newTool.input_schema || { type: "object", properties: {} },
         config: {
-          endpoint_url: newTool.endpoint_url,
-          http_method: newTool.http_method,
+          endpoint: newTool.endpoint_url.trim(),
+          method: newTool.http_method,
           headers: newTool.headers,
-          timeout: newTool.timeout,
+          timeout_seconds: newTool.timeout,
         },
       });
       setShowCreatePanel(false);
@@ -701,17 +713,21 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-muted bg-surface-200 text-foreground-muted">
                   <Wrench size={17} strokeWidth={1.5} />
                 </div>
-                <label className="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
-                  <div className="min-w-0">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <div className="min-w-0 flex-1">
                     <span className="text-sm font-medium text-foreground">{tool.name}</span>
-                    {tool.config && "endpoint_url" in tool.config && (
+                    {tool.config && "endpoint" in tool.config && (
                       <div className="text-xs text-foreground-muted truncate">
-                        {String(tool.config.http_method ?? "POST")}{" "}
-                        {String(tool.config.endpoint_url)}
+                        {String(tool.config.method ?? "POST")} {String(tool.config.endpoint)}
                       </div>
                     )}
+                    <SavedHeaders
+                      headers={tool.config?.headers as Record<string, string> | undefined}
+                      unreadable={tool.config_headers_unreadable}
+                      onSave={(headers) => handleToolHeaders(tool, headers)}
+                    />
                   </div>
-                </label>
+                </div>
                 <Toggle
                   checked={isCustomAssigned(tool.id)}
                   onChange={() => toggleCustom(tool)}

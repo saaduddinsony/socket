@@ -30,7 +30,9 @@ export interface AgentMcpServer {
   name: string
   url: string
   transport: string
+  /** Names with a placeholder in place of each value */
   headers: Record<string, string> | null
+  headers_unreadable?: boolean
   enabled: boolean
   created_at: string
   updated_at: string
@@ -50,6 +52,7 @@ export interface AgentHook {
   matcher: string | null
   type: string
   config: Record<string, unknown>
+  config_headers_unreadable?: boolean
   enabled: boolean
   priority: number
   created_at: string
