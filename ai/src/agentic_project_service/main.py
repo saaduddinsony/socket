@@ -550,6 +550,43 @@ def create_app(testing: bool = False):
                             "Start-up sweep for plaintext headers failed",
                             exc_info=True,
                         )
+                    # Seal header secrets already saved in workflow graphs into workflow_block_secrets
+                    # (masked names left in the graph). Same every-start, fail-closed self-heal.
+                    try:
+                        from .services.workflow_block_secrets import (
+                            sweep_existing_workflow_block_headers,
+                        )
+
+                        sweep_existing_workflow_block_headers(db.engine)
+                    except Exception:
+                        logger.warning(
+                            "Start-up sweep for workflow block headers failed", exc_info=True
+                        )
+                    # Remove header values saved in old snapshots/diffs/logs/executions, in the
+                    # background so a large table never holds up start-up. Idempotent; engine-only
+                    # (no request session), so it is safe off-thread.
+                    try:
+                        import threading
+
+                        from .services.workflow_block_secrets import (
+                            scrub_historical_block_secrets,
+                        )
+
+                        _scrub_engine = db.engine
+
+                        def _run_scrub():
+                            try:
+                                scrub_historical_block_secrets(_scrub_engine)
+                            except Exception:
+                                logger.warning("Historical block-header scrub failed", exc_info=True)
+
+                        threading.Thread(
+                            target=_run_scrub, name="wf-header-scrub", daemon=True
+                        ).start()
+                    except Exception:
+                        logger.warning(
+                            "Could not start historical block-header scrub", exc_info=True
+                        )
                 finally:
                     db.session.execute(text("SELECT pg_advisory_unlock(43)"))
                     db.session.commit()

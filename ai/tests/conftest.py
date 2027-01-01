@@ -159,6 +159,26 @@ def app():
                 "reasoning_tokens INT, total_tokens INT)"
             )
         )
+
+        # ai.workflow_block_secrets (migration 0037) holds each block's sealed header secrets off the
+        # graph; it has no ORM model, so build it here like its sibling workflow tables.
+        db.session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS ai.workflow_block_secrets ("
+                "workflow_id UUID NOT NULL REFERENCES ai.workflows(id) ON DELETE CASCADE, "
+                "block_id UUID NOT NULL, value_encrypted TEXT NOT NULL, address_origin TEXT, "
+                "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+                "PRIMARY KEY (workflow_id, block_id))"
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS ai.workflow_block_scrub_progress ("
+                "table_name TEXT PRIMARY KEY, last_id UUID, "
+                "done BOOLEAN NOT NULL DEFAULT FALSE, "
+                "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            )
+        )
         db.session.commit()
 
     yield application

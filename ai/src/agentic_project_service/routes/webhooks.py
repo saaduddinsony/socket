@@ -139,6 +139,9 @@ def _run_triggered_workflow(workflow_id):
     _workflow_pre_check(workflow_id)
 
     # 5. Build and execute workflow
+    from ..services.workflow_block_sealing import reset_resolved_secrets
+
+    reset_resolved_secrets()  # clear any prior run's resolved header secrets before this run
     wf = build_workflow_from_db(workflow_id)
     if wf is None:
         return error_response("Workflow not found", ErrorCode.WORKFLOW_NOT_FOUND, 404)

@@ -265,6 +265,9 @@ def _execute_scheduled_workflow(wf_id: str):
         serialize_outputs,
     )
 
+    from ..services.workflow_block_sealing import reset_resolved_secrets
+
+    reset_resolved_secrets()  # clear any prior run's resolved header secrets before this run
     wf = build_workflow_from_db(wf_id)
     if wf is None:
         logger.error("Scheduled workflow %s not found in DB", wf_id)

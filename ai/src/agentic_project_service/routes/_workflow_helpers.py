@@ -17,6 +17,7 @@ from ..services.ai_provider_keys_resolver import resolve_api_key_or_raise_for_dr
 from ..services.context_handler import execute_retrieval_async
 from ..services.session import persist_agent_run
 from ..services.settings_registry import get_setting
+from ..services.workflow_block_sealing import redact_secret_values
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,30 @@ def build_workflow_from_db(workflow_id: str) -> Workflow | None:
         config["block_id"] = block["id"]
         block["config"] = config
 
+    # Socket: put each block's sealed header secrets back into the in-memory config for the run, and
+    # collect the resolved secret strings so the serialize boundary can redact them out of outputs.
+    # Fails closed: an unreadable block runs without its sealed headers (never the literal mask).
+    from ..services.workflow_block_sealing import publish_resolved_secrets
+    from ..services.workflow_block_secrets import resolve_block_headers
+
+    for block in blocks:
+        new_config, resolved, unreadable = resolve_block_headers(
+            workflow_id, block["id"], block["type"], block.get("config") or {}
+        )
+        block["config"] = new_config
+        if resolved:
+            # Accumulate (never replace) so this block's secrets join any already resolved and the
+            # execution-path reset is the only thing that clears them.
+            publish_resolved_secrets({name: [value] for name, value in resolved.items()})
+        if unreadable:
+            logger.warning(
+                "Workflow %s block %s (%s): its stored header secrets can't be read; it runs "
+                "without them and needs its headers again",
+                workflow_id,
+                block["id"],
+                block["type"],
+            )
+
     # Convert edges to engine format
     engine_edges = [
         {
@@ -336,17 +361,20 @@ def get_final_output(
         for block_id in response_ids:
             output = block_outputs.get(block_id)
             if isinstance(output, dict) and "output" in output:
-                return output["output"]
+                return redact_secret_values(output["output"])
         return None
     # Fallback when blocks_data not provided (legacy callers)
     for _block_id, output in reversed(list(block_outputs.items())):
         if isinstance(output, dict) and "output" in output:
-            return output["output"]
+            return redact_secret_values(output["output"])
     return None
 
 
 def serialize_outputs(block_outputs: dict[str, Any]) -> dict[str, Any]:
-    """Ensure all outputs are JSON-serializable."""
+    """Ensure all outputs are JSON-serializable, and redact any resolved header secret by value so a
+    persisted or returned block output never carries a sealed header (the engine copies headers into
+    outputs and a remote can echo one back anywhere). This is the one serialize boundary, so waiter
+    and poller get the same payload minus stored secrets."""
     result = {}
     for k, v in block_outputs.items():
         try:
@@ -354,7 +382,7 @@ def serialize_outputs(block_outputs: dict[str, Any]) -> dict[str, Any]:
             result[k] = v
         except (TypeError, ValueError):
             result[k] = str(v)
-    return result
+    return redact_secret_values(result)
 
 
 def safe_json(value: Any) -> Any:
@@ -367,10 +395,12 @@ def safe_json(value: Any) -> Any:
 
 
 def _sanitize_config(config: dict) -> dict:
-    """Strip secret keys from config before logging."""
-    if not _SECRET_CONFIG_KEYS.intersection(config):
-        return config
-    return {k: v for k, v in config.items() if k not in _SECRET_CONFIG_KEYS}
+    """Strip secret keys from config before logging, and redact any resolved header secret by value
+    (a run has the real headers injected into the in-memory config, so config_snapshot must not carry
+    them)."""
+    if _SECRET_CONFIG_KEYS.intersection(config):
+        config = {k: v for k, v in config.items() if k not in _SECRET_CONFIG_KEYS}
+    return redact_secret_values(config)
 
 
 def build_block_logs(
@@ -432,6 +462,9 @@ def persist_block_logs(exec_id: str, block_logs: list[dict]) -> bool:
     """
     try:
         for idx, log in enumerate(block_logs):
+            # Redact any resolved header secret out of the whole log entry (input, output, error)
+            # before it is persisted, then strip secret config keys.
+            log = redact_secret_values(log)
             config = log.get("config", {})
             config = _sanitize_config(config)
 

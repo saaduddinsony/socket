@@ -495,6 +495,13 @@ def save_graph(workflow_id: str):
         except CodeBlockRefused as refused:
             return error_response(str(refused), ErrorCode.VALIDATION_ERROR, 400)
 
+    # Socket: seal each block's typed header secrets out of the graph into workflow_block_secrets,
+    # leaving masked names + references in config so snapshots/diffs/logs/exports carry no value.
+    from ..services.workflow_block_secrets import seal_block_config
+
+    for b in blocks:
+        b["config"] = seal_block_config(workflow_id, b["id"], b["type"], b.get("config") or {})
+
     # Validate edge references point to blocks in this graph
     block_ids = {b["id"] for b in blocks}
     for e in edges:
@@ -587,6 +594,9 @@ def execute_workflow(workflow_id: str):
     # OSS/unit-test/local-dev builds.
     _workflow_pre_check(workflow_id)
 
+    from ..services.workflow_block_sealing import redact_secret_values, reset_resolved_secrets
+
+    reset_resolved_secrets()  # clear any prior run's resolved header secrets before this run
     wf = build_workflow_from_db(workflow_id)
     if wf is None:
         return error_response("Workflow not found", ErrorCode.WORKFLOW_NOT_FOUND, 404)
@@ -720,7 +730,7 @@ def execute_workflow(workflow_id: str):
                 "status": "completed",
                 "output": get_final_output(output, blocks_data),
                 "block_outputs": serialize_outputs(output),
-                "block_logs": block_logs,
+                "block_logs": redact_secret_values(block_logs),
             }
         )
 
@@ -779,6 +789,13 @@ def execute_workflow_stream(workflow_id: str):
     # OSS/unit-test/local-dev builds.
     _workflow_pre_check(workflow_id)
 
+    from ..services.workflow_block_sealing import (
+        StreamRedactor,
+        redact_secret_values,
+        reset_resolved_secrets,
+    )
+
+    reset_resolved_secrets()  # clear any prior run's resolved header secrets before this run
     wf = build_workflow_from_db(workflow_id)
     if wf is None:
         return error_response("Workflow not found", ErrorCode.WORKFLOW_NOT_FOUND, 404)
@@ -830,6 +847,7 @@ def execute_workflow_stream(workflow_id: str):
         """Pure async generator — yields (sse_string, event_data) tuples, no DB calls."""
         try:
             async with asyncio.timeout(STREAM_EXECUTION_TIMEOUT):
+                chunk_redactors: dict = {}  # block_id -> StreamRedactor, for split-across-chunks
                 with billing.llm_call_scope():
                     async for event in wf.astream(variables=input_variables, services=services):
                         payload = {
@@ -838,9 +856,39 @@ def execute_workflow_stream(workflow_id: str):
                             "block_type": event.block_type,
                         }
                         if event.type == "block_chunk":
-                            payload["chunk"] = event.data
+                            # A streamed delta can split a value across two chunks, so redact through
+                            # a per-block buffer that holds back a tail until it can see a whole value.
+                            if isinstance(event.data, str):
+                                r = chunk_redactors.get(event.block_id)
+                                if r is None:
+                                    r = chunk_redactors[event.block_id] = StreamRedactor()
+                                payload["chunk"] = r.feed(event.data)
+                            else:
+                                payload["chunk"] = redact_secret_values(event.data)
                         elif event.type in ("block_complete", "block_error"):
-                            payload["data"] = event.data
+                            # Flush any held chunk tail for this block before its terminal event, so
+                            # the streamed text stays complete.
+                            r = chunk_redactors.pop(event.block_id, None)
+                            if r is not None:
+                                tail = r.flush()
+                                if tail:
+                                    yield (
+                                        "data: "
+                                        + json.dumps(
+                                            {
+                                                "type": "block_chunk",
+                                                "block_id": event.block_id,
+                                                "block_type": event.block_type,
+                                                "chunk": tail,
+                                            }
+                                        )
+                                        + "\n\n",
+                                        None,
+                                    )
+                            # Redact resolved header values out of the streamed block output too —
+                            # the live stream bypasses serialize_outputs, which only the persisted
+                            # copy goes through.
+                            payload["data"] = redact_secret_values(event.data)
                             payload["duration_ms"] = event.duration_ms
 
                         yield f"data: {json.dumps(payload)}\n\n", payload
