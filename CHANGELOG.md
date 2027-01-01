@@ -50,7 +50,10 @@ untested; the pins are validated together.
 - **New: type any model name.** The settings that name a model for agents and Copilot suggest a list
   and take any other name that your provider knows. A model that is no longer on the list keeps
   working and can be saved again. Embedding models are still chosen from the list.
-- The AI service is `0.15.0-socket.8`. A project of its own gets it with **Update services**.
+- **Changed: litellm, which talks to the model providers, is 1.114.2** (was 1.103.2). Five older
+  models left the suggestions: Claude Opus 4 and Sonnet 4 of May 2025, Kimi K3, Qwen3 235B and
+  Mistral Large 2512 through OpenRouter. They still work when typed or already saved.
+- The AI service is `0.15.0-socket.10`. A project of its own gets it with **Update services**.
 
 **Sign-in tokens, and ID tokens for apps** · **[image]**
 

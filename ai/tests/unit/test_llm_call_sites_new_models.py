@@ -136,7 +136,12 @@ def test_full_document_summary(sent, model, effort):
 
 
 def test_gemini_keeps_its_temperature(sent):
-    """drop_params removes only what a model rejects."""
-    _run(lambda: qe.enrich_query("what is x?", "hybrid", model="gemini/gemini-3.8-flash"))
+    """drop_params removes only what a model rejects.
+
+    A normal Gemini keeps temperature=0. (litellm 1.114.2 marks gemini-3.8-flash alone as rejecting
+    temperature and drops it there — the earlier model used here — so this pins a model that keeps
+    it; the drop for 3.8-flash is litellm's own per-model handling, not Socket's.)
+    """
+    _run(lambda: qe.enrich_query("what is x?", "hybrid", model="gemini/gemini-2.5-flash"))
     body = _the_one_request(sent)
     assert body["generationConfig"]["temperature"] == 0

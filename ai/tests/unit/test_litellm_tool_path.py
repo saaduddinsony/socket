@@ -13,6 +13,8 @@ import tomllib
 from importlib.metadata import version
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 BROKEN = {"1.92.0", "1.92.1"}
 
 
@@ -21,11 +23,14 @@ def test_installed_litellm_is_not_in_the_broken_range():
 
 
 def test_pyproject_excludes_the_broken_range():
+    # The spec must not be satisfiable by a broken version, whether that is done with a `!=` on an
+    # open range or, as now, by pinning to a version outside the range (litellm==1.114.2).
     pyproject = tomllib.loads(
         (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
     )
     spec = next(
         d for d in pyproject["project"]["dependencies"] if d.startswith("litellm")
     )
+    specifier = Requirement(spec).specifier
     for bad in BROKEN:
-        assert f"!={bad}" in spec, f"{bad} not excluded: {spec}"
+        assert bad not in specifier, f"{bad} still satisfiable by {spec}"

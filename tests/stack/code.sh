@@ -338,13 +338,33 @@ echo "its own container and its own socket file, gone with the project"
 
 step "A workflow's code block runs in the runner"
 wf=$(pa POST /workflows '{"name":"Code block check"}' | json "d['id']")
-graph='{"blocks":[{"id":"start","type":"starter","config":{}},{"id":"calc","type":"code","config":{"code":"output = 6 * 7"}}],"edges":[{"source":"start","target":"calc"}]}'
-saved=$(pa PUT "/workflows/$wf/graph" "$graph")
-grep -q '"code"' <<<"$saved" || fail "saving the graph failed: $saved"
+first=$(python3 -c 'import uuid; print(uuid.uuid4())')
+calc=$(python3 -c 'import uuid; print(uuid.uuid4())')
+graph() { # the code of its code block
+  python3 - "$first" "$calc" "$1" <<'PY'
+import json, sys
+first, calc, code = sys.argv[1:]
+print(json.dumps({"blocks": [{"id": first, "type": "starter", "config": {}},
+                             {"id": calc, "type": "code", "config": {"code": code}}],
+                  "edges": [{"source": first, "target": calc}]}))
+PY
+}
 run_wf() { pa POST "/workflows/$wf/execute" '{}'; }
-out=$(run_wf)
-grep -q 42 <<<"$out" || fail "the code block did not compute 42: $out"
-echo "ran in the runner and returned 42"
+# It notes where it ran: the runner has neither the service's settings nor its packages
+where='import os
+output = [6 * 7, "JWT_SECRET" in os.environ]'
+for time in first second; do # a block stays in the runner when the workflow is saved again
+  saved=$(pa PUT "/workflows/$wf/graph" "$(graph "$where")")
+  grep -q '"error"' <<<"$saved" && fail "saving the workflow, the $time time: $saved"
+  out=$(run_wf)
+  python3 -c 'import json,sys; sys.exit([42, False] not in [b.get("output", b) if isinstance(b, dict) else b for b in json.loads(sys.argv[1])["block_outputs"].values()])' "$out" ||
+    fail "the code block, saved the $time time, answered: $out"
+done
+refused=$(pa PUT "/workflows/$wf/graph" "$(graph 'import requests
+output = requests.get("https://example.com").status_code')")
+grep -q 'API block' <<<"$refused" || fail "a block that imports the network was saved: $refused"
+[ "$(pa GET /workflows/legacy-code-blocks '' | json "d['count']")" = 0 ] || fail "a new block is listed as an old one"
+echo "ran in the runner, also when saved twice, and a block that wants the network is refused"
 
 step "Switch it off"
 [ "$(status_of "$(studio PATCH /api/platform/projects/default/code-runner '{"enabled":false}')")" = 202 ] || fail "switching it off"

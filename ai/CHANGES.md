@@ -10,7 +10,7 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
-## 0.15.0-socket.8
+## 0.15.0-socket.10
 
 Changed:
 
@@ -24,6 +24,12 @@ Changed:
   the old way, and `GET /workflows/legacy-code-blocks` lists the marked blocks.
 - Saving a new or changed code block is refused when it imports the network or a package that the
   runner does not have, or while the runner is switched off.
+- litellm is 1.114.2 (was 1.103.2), and `_litellm_compat.py` lets powabase-agentic 0.6.2 run with it.
+  The settings no longer suggest `claude-opus-4-20250514`, `claude-sonnet-4-20250514`,
+  `openrouter/moonshotai/kimi-k3`, `openrouter/qwen/qwen3-235b-a22b-2507` and
+  `openrouter/mistralai/mistral-large-2512`. All five work when typed or already saved.
+- The service writes to its log, at its start, which saved model names litellm has no price for. A
+  name typed by hand can be one of them.
 
 ## 0.15.0-socket.7
 

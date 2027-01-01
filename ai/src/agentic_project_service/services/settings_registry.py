@@ -58,8 +58,9 @@ _LLM_MODEL_CHOICES = [
     "claude-sonnet-4-5",
     "claude-haiku-4-5",
     # Anthropic (dated aliases — kept for backward compatibility)
-    "claude-opus-4-20250514",
-    "claude-sonnet-4-20250514",
+    # claude-opus-4-20250514 / claude-sonnet-4-20250514 dropped on the litellm 1.114.2 bump: that
+    # cost map zeroes their price (superseded by the 4-5/4-6/4-8 names above). Free-text still takes
+    # them if a project types one.
     "claude-haiku-4-5-20251001",
     # Google
     "gemini/gemini-3.1-pro-preview",
@@ -69,16 +70,13 @@ _LLM_MODEL_CHOICES = [
     "gemini/gemini-2.5-pro",
     "gemini/gemini-2.5-flash",
     "gemini/gemini-2.5-flash-lite",
-    # OpenRouter (slugs must match LiteLLM's openrouter/ cost-map keys).
-    # Every entry must support function calling — this list feeds the agent
-    # and copilot model pickers (AGENT_DEFAULT_MODEL, copilot_model), and an
-    # agent/copilot fails on its first tool call with a non-tool model. That
-    # is why mistral-small-3.1-24b-instruct is excluded here even though it
-    # resolves in LiteLLM: litellm.supports_function_calling(...) is False.
-    # Enforced by tests/unit/test_llm_model_choices.py.
-    "openrouter/moonshotai/kimi-k3",
-    "openrouter/qwen/qwen3-235b-a22b-2507",
-    "openrouter/mistralai/mistral-large-2512",
+    # OpenRouter: this list feeds the agent and copilot model pickers (AGENT_DEFAULT_MODEL,
+    # copilot_model), and an agent/copilot fails on its first tool call with a model LiteLLM does
+    # not mark as supporting function calling. On the litellm 1.114.2 bump, kimi-k3 lost function
+    # calling and qwen3-235b-a22b-2507 / mistral-large-2512 are no longer in the cost map at all, so
+    # no OpenRouter model is suggested for now. A project can still type one (the picker is free
+    # text). Any entry added back must pass tests/unit/test_llm_model_choices.py: resolves in
+    # LiteLLM, has cost data, and litellm.supports_function_calling(...) is True.
 ]
 
 _EMBEDDING_MODEL_CHOICES = [
@@ -1558,6 +1556,11 @@ def _load_overrides() -> dict[str, str]:
     if use_cache:
         g._settings_cache = result
     return result
+
+
+def model_valued_setting_keys() -> list[str]:
+    """Keys whose value is an LLM model name (the pickers built from ``_LLM_MODEL_CHOICES``)."""
+    return [k for k, d in SETTINGS_REGISTRY.items() if d.choices is _LLM_MODEL_CHOICES]
 
 
 def get_setting(key: str) -> Any:

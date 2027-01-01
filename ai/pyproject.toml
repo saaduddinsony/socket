@@ -20,7 +20,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pyjwt>=2.13.0",
     "openai>=1.0.0",
-    "litellm>=1.103.2,!=1.92.0,!=1.92.1",  # 1.92.0/1.92.1 eager-import litellm.proxy->fastapi inside completion() whenever `tools=` is passed; fastapi is not a dependency, so every tool-calling completion raises ModuleNotFoundError. Fixed from 1.93.0. Floor 1.103.2: the models offered in the pickers (GPT-6, Claude 5.5, Kimi K3) and the per-model reasoning-effort resolver powabase-agentic>=0.6.0 uses; kept in step with that floor.
+    "litellm==1.114.2",  # Pinned to the version that the tests and _litellm_compat.py ran with. powabase-agentic 0.6.2 still imports litellm.router_utils.reasoning_effort_capability, which litellm moved to litellm.litellm_core_utils.reasoning_effort_capability after 1.103.2; _litellm_compat.install() (run from the package __init__) aliases the old path to the new module so the vendored library imports without being edited.
     "flask-migrate>=4.0.0",
     "pgvector>=0.3.0",
     "gunicorn>=26.0.0",

@@ -79,6 +79,23 @@ def health_body(include_runs: bool) -> dict:
     return body
 
 
+def _model_price_problem(litellm_mod, model_id: str) -> str | None:
+    """Why this model has no known price, or ``None`` if litellm prices it.
+
+    ``"unknown"``   — litellm can't map the name (``get_model_info`` raises), so it has no price at
+                      all; ``"missing_cost"`` — it maps but carries no input price. Pure and
+                      log-free, so the start-up scan above it stays testable without standing up the
+                      app.
+    """
+    try:
+        info = litellm_mod.get_model_info(model_id)
+    except Exception:
+        return "unknown"
+    if not (info and info.get("input_cost_per_token")):
+        return "missing_cost"
+    return None
+
+
 def create_app(testing: bool = False):
     """Create and configure the Flask application.
 
@@ -197,20 +214,51 @@ def create_app(testing: bool = False):
         # Workflow-copilot picker models + the pinned Project Copilot model.
         _models_to_check = [m for _label, m in COPILOT_MODEL_OPTIONS] + [PROJECT_COPILOT_MODEL]
         for model_id in _models_to_check:
-            try:
-                info = litellm.get_model_info(model_id)
-            except Exception:
-                logger.error(
-                    "boot_picker_model_unknown_to_litellm model=%s",
-                    model_id,
-                )
-                continue
-            if not info.get("input_cost_per_token"):
+            problem = _model_price_problem(litellm, model_id)
+            if problem == "unknown":
+                logger.error("boot_picker_model_unknown_to_litellm model=%s", model_id)
+            elif problem == "missing_cost":
                 logger.error(
                     "boot_picker_model_missing_cost model=%s — AI-on-us "
                     "billing will silently drop charges for this model",
                     model_id,
                 )
+
+        # Stored model settings, free text included: a saved model litellm cannot price has no known
+        # price, so surface each one the same way as the picker models. Read the stored overrides
+        # directly (no request context at boot); unset keys fall back to a curated, priced default,
+        # so only a hand-set value can land here.
+        from .services.settings_registry import model_valued_setting_keys
+
+        model_keys = model_valued_setting_keys()
+        if model_keys:
+            # A connection of its own, closed at once: the migrations below need the tables free
+            with app.app_context(), db.engine.connect() as connection:
+                stored = connection.execute(
+                    text(
+                        f'SELECT key, value FROM "{AI_SCHEMA}".project_settings '
+                        "WHERE key = ANY(:keys)"
+                    ),
+                    {"keys": model_keys},
+                ).fetchall()
+            for key, value in stored:
+                if not value:
+                    continue
+                problem = _model_price_problem(litellm, value)
+                if problem == "unknown":
+                    logger.error(
+                        "boot_saved_model_unknown_to_litellm setting=%s model=%s — litellm has no "
+                        "known price for it",
+                        key,
+                        value,
+                    )
+                elif problem == "missing_cost":
+                    logger.error(
+                        "boot_saved_model_missing_cost setting=%s model=%s — litellm has no known "
+                        "price for it",
+                        key,
+                        value,
+                    )
     except Exception:  # noqa: BLE001 — guard MUST NOT crash startup
         logger.exception("boot_picker_cost_check_failed")
 
