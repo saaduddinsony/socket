@@ -110,6 +110,18 @@ def test_a_runner_that_died_is_the_same(monkeypatch, tmp_path):
     assert "switched off" in _run()["error"]
 
 
+import os
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can open a socket at any mode")
+def test_an_older_runner_that_keeps_the_socket_for_root_is_said_plainly(runner):
+    # An older code runner leaves the socket openable only by root; this service's user gets a
+    # permission error. Standing in: make the live socket openable by no one.
+    os.chmod(code_runner.socket_path(), 0o000)
+    answer = _run()
+    assert "older version" in answer["error"] and answer["_platform_error"] is True
+
+
 @pytest.mark.parametrize(
     "arguments", [{"language": "ruby"}, {"language": ""}, {"code": ""}, {"code": 5}]
 )

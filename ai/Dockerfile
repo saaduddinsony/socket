@@ -70,6 +70,18 @@ RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base'); tiktoken.g
 # there and is read at runtime.
 COPY migrations/ migrations/
 COPY LICENSE CHANGES.md VERSION ./
+# A user of its own (a fixed uid shared with the code runner, which gives it the request socket).
+# The container still starts as root so the entrypoint can put the mounted volumes right; it then
+# drops to this user for good. No USER line, on purpose: that drop is the entrypoint's job.
+RUN groupadd -g 10001 socket && useradd -u 10001 -g 10001 -m -d /home/socket -s /usr/sbin/nologin socket
+# Everything it writes between calls goes under HOME, which this user owns, so nothing needs the
+# root-owned /app or /opt/venv to be writable. The tokenizer cache stays baked and read-only above.
+ENV HOME=/home/socket \
+    XDG_CACHE_HOME=/home/socket/.cache \
+    HF_HOME=/home/socket/.cache/huggingface
+COPY docker-entrypoint.sh /usr/local/bin/socket-entrypoint
+RUN chmod 0755 /usr/local/bin/socket-entrypoint
+ENTRYPOINT ["/usr/local/bin/socket-entrypoint"]
 LABEL org.opencontainers.image.title="Socket AI service" \
       org.opencontainers.image.source="https://github.com/saaduddinsony/socket" \
       org.opencontainers.image.licenses="Apache-2.0"

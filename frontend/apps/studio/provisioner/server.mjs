@@ -633,6 +633,10 @@ async function applyServices(input, job) {
         await docker('POST', '/volumes/create', { Name: volume, Labels: { 'socket.project': ref } })
       }
       if (service.hooks?.before) await service.hooks.before(ctx, tools)
+      // Bring a running code runner up to this version before the AI containers start, so a new AI
+      // service (which runs as a user of its own) never meets an older runner that still keeps the
+      // request socket for root and would refuse it.
+      if (service.name === 'ai') await ensureCodeRunnerCurrent(ref)
       for (const { name, body } of service.containers(ctx)) await ensureContainer(name, body)
       if (service.hooks?.after) await service.hooks.after(ctx, tools)
     } else {
@@ -1291,6 +1295,26 @@ async function startCodeRunner(ref, job) {
     await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] }).catch(() => {})
     throw error
   }
+}
+
+/**
+ * Brings a project's running code runner up to this version, now, before its AI containers start.
+ * A switched-off runner has no socket and is left alone; a current one is left running. Unlike
+ * switchOnCodeRunner this waits, so the AI service that follows meets a runner that gives it the
+ * socket rather than one that still keeps it for root.
+ */
+async function ensureCodeRunnerCurrent(ref) {
+  const settings = codeRunnerSettings(process.env)
+  const { name, body } = buildCodeRunner(ref, settings)
+  const info = await inspectContainer(name)
+  if (!info || !codeRunnerSettingsOf(info) || !info.State?.Running || codeRunnerIsCurrent(info, ref, settings)) {
+    return
+  }
+  await ensureImage(settings.image)
+  await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+  await docker('POST', `/containers/create?name=${name}`, body)
+  await docker('POST', `/containers/${name}/start`)
+  await waitHealthy(name, 90)
 }
 
 /** Answers at once: the download can take minutes. The status says how far it is. */

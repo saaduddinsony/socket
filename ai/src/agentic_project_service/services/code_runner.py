@@ -62,6 +62,14 @@ def run_program(language: str, code: str, files: list[dict], timeout: int) -> di
         body = response.read(_MAX_ANSWER_BYTES + 1)
     except (FileNotFoundError, ConnectionRefusedError) as error:
         raise CodeRunnerOff("switched off") from error
+    except PermissionError as error:
+        # The socket is there but this service's user cannot open it. That means an older code
+        # runner that still keeps the socket for root; it moves to a version that gives the socket
+        # to this user on the next "Update services" (the provisioner brings the runner up to date
+        # before this service). One clear line rather than a bare "not answering".
+        raise CodeRunnerOff(
+            "the code runner is an older version and must be updated (press 'Update services')"
+        ) from error
     except (OSError, http.client.HTTPException) as error:
         raise CodeRunnerOff("not answering") from error
     finally:

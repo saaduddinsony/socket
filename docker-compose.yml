@@ -54,7 +54,9 @@ services:
                 print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
                 said = time.time()
             time.sleep(3)
-        os.execvp(sys.argv[1], sys.argv[1:])
+        # Hand off to the image entrypoint, which puts the volumes right and drops to the service's
+        # own user before running the command. This gate runs as root only to wait.
+        os.execvp('/usr/local/bin/socket-entrypoint', ['/usr/local/bin/socket-entrypoint', *sys.argv[1:]])
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--worker-class", "gthread", "--timeout", "120", "agentic_project_service.main:create_app()"]
     depends_on:
       db:
@@ -172,7 +174,9 @@ services:
                 print('ai-gate: waiting for the ai-backup service to save the AI tables (schema ' + version + ') before they change. See its log if this stays.', flush=True)
                 said = time.time()
             time.sleep(3)
-        os.execvp(sys.argv[1], sys.argv[1:])
+        # Hand off to the image entrypoint, which puts the volumes right and drops to the service's
+        # own user before running the command. This gate runs as root only to wait.
+        os.execvp('/usr/local/bin/socket-entrypoint', ['/usr/local/bin/socket-entrypoint', *sys.argv[1:]])
     depends_on:
       db:
         condition: service_healthy
