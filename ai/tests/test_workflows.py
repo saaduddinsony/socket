@@ -268,3 +268,35 @@ class TestCodeBlockSave:
         resp = client.put(f"/api/workflows/{wid}/graph", json=graph, headers=auth_headers)
         assert resp.status_code == 200, resp.get_json()
         assert (self._stored_config(app, wid, block_id) or {}).get("socket_legacy") is True
+class TestApprovalOrchestrationGuard:
+    """A workflow with an approval block can't also hold a team-of-agents (orchestration) block yet
+    (a team resolves its members live at run, so a paused run could resume into a changed team).
+    Refused at save and at start with a plain message."""
+
+    def _create(self, client, auth_headers) -> str:
+        r = client.post("/api/workflows", json={"name": "WF guard"}, headers=auth_headers)
+        assert r.status_code == 201, r.get_data(as_text=True)
+        return r.get_json()["id"]
+
+    @staticmethod
+    def _block(btype: str):
+        import uuid
+        return {"id": str(uuid.uuid4()), "type": btype, "config": {}, "position": {"x": 0, "y": 0}}
+
+    def test_save_graph_refuses_approval_with_orchestration(self, client, mock_auth, auth_headers, app):
+        wf = self._create(client, auth_headers)
+        blocks = [self._block("starter"), self._block("approval"), self._block("orchestration")]
+        r = client.put(
+            f"/api/workflows/{wf}/graph", json={"blocks": blocks, "edges": []}, headers=auth_headers
+        )
+        assert r.status_code == 400, r.get_data(as_text=True)
+        assert "team-of-agents" in (r.get_json().get("error") or "")
+
+    def test_save_graph_allows_approval_without_orchestration(self, client, mock_auth, auth_headers, app):
+        wf = self._create(client, auth_headers)
+        blocks = [self._block("starter"), self._block("approval")]
+        r = client.put(
+            f"/api/workflows/{wf}/graph", json={"blocks": blocks, "edges": []}, headers=auth_headers
+        )
+        # Not refused for this reason — an approval block alone is fine.
+        assert r.status_code == 200, r.get_data(as_text=True)

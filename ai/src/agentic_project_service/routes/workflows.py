@@ -11,14 +11,20 @@ from flask import Blueprint, Response, jsonify, request, stream_with_context
 from sqlalchemy import text
 
 from ..auth import require_service_role
-from ..db import db, AI_SCHEMA
+from ..db import AI_SCHEMA, db
 from ..services import billing_port as billing
 from ..services.llm_availability import check_model_available
 from ..services.rate_limit import rate_limit_executions
-from ..services.run_gate import admit_run
 from ..services.run_context import (
     reset_run_id,
     set_run_id,
+)
+from ..services.run_gate import admit_run
+from ..services.workflow_approval import APPROVAL_BLOCK_TYPE
+from ..services.workflow_run_approval import (
+    detect_cycle,
+    has_approval_block,
+    has_orchestration_block,
 )
 from ._workflow_helpers import (
     ErrorCode,
@@ -138,7 +144,7 @@ def legacy_code_blocks():
 @require_service_role
 def list_workflows():
     """List all workflows, paginated, with execution aggregates."""
-    from ..services.list_params import parse_list_params, escape_like, ListParamsError
+    from ..services.list_params import ListParamsError, escape_like, parse_list_params
 
     try:
         limit, offset, q, sort, order = parse_list_params(
@@ -523,6 +529,68 @@ def save_graph(workflow_id: str):
                 400,
             )
 
+    # Socket: gate an approval block's outgoing edges at save. A bare edge from an approval block
+    # becomes its "approve" edge (or "deny" when the handle says so), and any other label is
+    # refused, so the saved graph can never run its next step on no-answer or after a denial. The
+    # run-time resolver gates again (for graphs saved before this), but refusing here gives the
+    # editor a clear message instead of a run that fails later.
+    approval_block_ids = {
+        b["id"] for b in blocks if b.get("type") == APPROVAL_BLOCK_TYPE
+    }
+    for e in edges:
+        if e["source"] not in approval_block_ids:
+            continue
+        cond = e.get("condition")
+        if cond in (None, ""):
+            handle = str(e.get("sourceHandle") or "").lower()
+            cond = handle if handle in ("approve", "deny") else "approve"
+        if cond not in ("approve", "deny"):
+            return error_response(
+                "An edge leaving an approval step must be labelled 'approve' or 'deny'.",
+                ErrorCode.VALIDATION_ERROR,
+                400,
+            )
+        e["condition"] = cond
+
+    # Socket: refuse a graph where a step after an approval gate can ALSO be reached without passing
+    # the gate (a parallel edge from the starter, another branch, etc.). The engine runs a block as
+    # soon as any one incoming edge is satisfied, so such a step would run with no approval -- the
+    # gate bypassed. (See the fail-closed test list, case J1.)
+    if approval_block_ids:
+        from ..services.workflow_run_approval import find_approval_bypass
+
+        bypassed = find_approval_bypass(blocks, edges)
+        if bypassed is not None:
+            return error_response(
+                "A step after an approval can also be reached without it, so the approval would be "
+                "skipped. Every path to a step that follows an approval must go through that "
+                "approval.",
+                ErrorCode.VALIDATION_ERROR,
+                400,
+            )
+
+    # Socket: the engine is a strict DAG, so refuse a loop at save with a clear message rather than
+    # letting it fail mid-run. (A step that should run many times over a list is a later feature.)
+    if detect_cycle(block_ids, edges):
+        return error_response(
+            "This workflow has a loop. A workflow runs top to bottom, with no edge pointing back "
+            "to an earlier step; remove the edge that loops back.",
+            ErrorCode.VALIDATION_ERROR,
+            400,
+        )
+
+    # Socket: a team-of-agents (orchestration) block resolves each member agent's instructions and
+    # tool addresses live when it runs, and those cannot yet be frozen the way a single agent's are.
+    # So a run that paused for approval could resume into a team whose members were changed after the
+    # approver signed. Until that is covered, refuse the combination at save with a plain message.
+    if has_approval_block(blocks) and has_orchestration_block(blocks):
+        return error_response(
+            "A workflow with an approval block can't also contain a team-of-agents block yet. "
+            "Remove one of them.",
+            ErrorCode.VALIDATION_ERROR,
+            400,
+        )
+
     # Clear existing blocks and edges
     db.session.execute(
         text(f'DELETE FROM "{AI_SCHEMA}".workflow_edges WHERE workflow_id = :wid'),
@@ -590,6 +658,46 @@ def save_graph(workflow_id: str):
 # ---------------------------------------------------------------------------
 
 
+def _started_by(initiator: object) -> dict:
+    """A plain description of how a run began, for the approver. Only a member start names a person;
+    every other start says the starter is not a person, so a machine-started run is never mistaken
+    for one the approver themselves kicked off."""
+    if isinstance(initiator, dict):
+        kind = initiator.get("kind")
+        if kind == "member" or (kind is None and initiator.get("user_id")):
+            return {"kind": "member", "user_id": initiator.get("user_id"),
+                    "label": "Started by a signed-in member."}
+        if kind == "webhook":
+            return {"kind": "webhook", "label": "Started by a webhook; the starter isn't a person."}
+        if kind == "schedule":
+            return {"kind": "schedule", "label": "Started on a schedule; the starter isn't a person."}
+        if kind == "service":
+            return {"kind": "service",
+                    "label": "Started with a service key; the starter isn't known."}
+    return {"kind": "unknown", "label": "The starter isn't known."}
+
+
+def _verified_initiator(data: dict, workflow_id: str) -> dict | None:
+    """The signed-in member who started the run, from a signed statement ONLY, never the body.
+
+    The initiator is who may NOT self-approve later, so a caller must not be able to set or clear it
+    by writing the body. The dashboard signs an ``act: "initiate"`` statement for the signed-in
+    member, verified here with the approval signing key; a raw ``initiator`` body field is ignored.
+    Returns a member initiator, or None when no valid statement is present. A missing initiator is
+    NOT automatically safe: is_authorized can only refuse a self-approval when it knows who started
+    the run, so a run with no known member starter is the LOOSER case. The project-api proxy
+    therefore refuses a member-started execute that carries no valid statement; a run that legitimately
+    has no member (a webhook, a schedule, a direct service-key call) records that its starter is not a
+    person, which is shown to the approver.
+    """
+    from ..services.workflow_approval_store import verify_initiator_assertion
+
+    who = verify_initiator_assertion(data.get("initiator_assertion"), workflow_id=workflow_id)
+    if who is None:
+        return None
+    return {"kind": "member", "user_id": who.user_id, "roles": list(who.roles)}
+
+
 @workflows_bp.route("/<workflow_id>/execute", methods=["POST"])
 @require_service_role
 @admit_run
@@ -614,6 +722,18 @@ def execute_workflow(workflow_id: str):
 
     # Build block name/config maps for logs
     blocks_data = load_blocks(workflow_id)
+
+    # Socket: refuse a run that mixes an approval block with a team-of-agents (orchestration) block,
+    # before any execution row is created. A team's members resolve live when the block runs, and
+    # cannot yet be frozen the way a single agent's definition is, so a run that paused for approval
+    # could resume into a team changed after the approver signed. (Also refused at save.)
+    if has_approval_block(blocks_data) and has_orchestration_block(blocks_data):
+        return error_response(
+            "A workflow with an approval block can't also contain a team-of-agents block yet. "
+            "Remove one of them.",
+            ErrorCode.VALIDATION_ERROR,
+            400,
+        )
 
     # Fail fast on any agent block whose resolved model has neither a project
     # BYOK key nor a platform env key. ``build_workflow_from_db`` already
@@ -652,6 +772,31 @@ def execute_workflow(workflow_id: str):
     )
     db.session.commit()
     edges_data = load_edges(workflow_id)
+
+    # Socket: a workflow with an approval block can wait hours for a person, so it cannot run inside
+    # this request. Hand it to a background task and return at once; the client polls the execution
+    # state (GET .../executions/<id>/state) and answers through the approvals routes.
+    if has_approval_block(blocks_data):
+        from ..tasks.workflow_approvals import run_workflow_with_approvals
+
+        # A direct service-role call (not through the dashboard proxy) carries no member statement;
+        # record that the starter is not a person, so the approver is not misled into a self-approval.
+        initiator = _verified_initiator(data, workflow_id) or {"kind": "service"}
+        run_workflow_with_approvals.delay(exec_id, workflow_id, input_variables, initiator)
+        return (
+            jsonify(
+                {
+                    "execution_id": exec_id,
+                    "status": "running",
+                    "awaiting_approval": True,
+                    "message": (
+                        "This workflow needs an approval; it runs in the background. "
+                        "Poll the execution state for progress."
+                    ),
+                }
+            ),
+            202,
+        )
 
     # Bind workflow exec_id as the billing run_id for the entire async run.
     # asyncio.run() copies the current Context into the loop, so coroutines
@@ -745,7 +890,7 @@ def execute_workflow(workflow_id: str):
             }
         )
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         error_msg = f"Execution timed out after {EXECUTION_TIMEOUT}s"
         logger.error("Workflow %s timed out", workflow_id)
         db.session.execute(
@@ -813,6 +958,59 @@ def execute_workflow_stream(workflow_id: str):
 
     # Load block metadata for log enrichment
     blocks_data = load_blocks(workflow_id)
+
+    # Socket: refuse the approval + team-of-agents mix here too (see execute_workflow), so the
+    # stream path cannot be used to start a run the other two paths would reject.
+    if has_approval_block(blocks_data) and has_orchestration_block(blocks_data):
+        return error_response(
+            "A workflow with an approval block can't also contain a team-of-agents block yet. "
+            "Remove one of them.",
+            ErrorCode.VALIDATION_ERROR,
+            400,
+        )
+
+    # Socket: a workflow with an approval step waits for a person, so it cannot stream in this
+    # request. Create the run, hand it to the durable background task (the same one /execute uses),
+    # and return a single SSE event with the execution id; the editor then polls the run's state and
+    # answers through the approvals routes. Without this hand-over the approval block would run with
+    # no decisions service and raise -- safe, but the run could never be answered.
+    if has_approval_block(blocks_data):
+        from ..tasks.workflow_approvals import run_workflow_with_approvals
+
+        has_entry_ap = any(b["type"] in ("starter", "webhook") for b in blocks_data)
+        exec_input_ap = input_variables if has_entry_ap else None
+        exec_id_ap = str(uuid.uuid4())
+        db.session.execute(
+            text(f"""
+                INSERT INTO "{AI_SCHEMA}".workflow_executions
+                    (id, workflow_id, status, input, started_at)
+                VALUES (:id, :wid, 'running', CAST(:input AS jsonb), :started)
+            """),
+            {
+                "id": exec_id_ap,
+                "wid": workflow_id,
+                "input": json.dumps(exec_input_ap),
+                "started": datetime.now(UTC),
+            },
+        )
+        db.session.commit()
+        initiator = _verified_initiator(data, workflow_id) or {"kind": "service"}
+        run_workflow_with_approvals.delay(exec_id_ap, workflow_id, input_variables, initiator)
+        payload = {
+            "type": "awaiting_approval",
+            "execution_id": exec_id_ap,
+            "status": "running",
+            "message": "This workflow needs an approval; it runs in the background.",
+        }
+
+        def _one_event():
+            yield f"data: {json.dumps(payload)}\n\n"
+
+        return Response(
+            stream_with_context(_one_event()),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # Fail fast on any agent block whose model has neither a project BYOK key
     # nor a platform env key. Mirrors execute_workflow's pre-check so the SSE
@@ -907,7 +1105,7 @@ def execute_workflow_stream(workflow_id: str):
             # Final done event
             yield f"data: {json.dumps({'type': 'done', 'execution_id': exec_id})}\n\n", None
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             error_msg = f"Execution timed out after {STREAM_EXECUTION_TIMEOUT}s"
             logger.error("Workflow stream %s timed out", workflow_id)
             yield (
@@ -1000,10 +1198,7 @@ def execute_workflow_stream(workflow_id: str):
             while True:
                 try:
                     event_str, event_data = loop.run_until_complete(agen.__anext__())
-                    if event_data and event_data.get("type") == "block_complete":
-                        block_outputs[event_data["block_id"]] = event_data.get("data")
-                        duration_map[event_data["block_id"]] = event_data.get("duration_ms")
-                    elif event_data and event_data.get("type") == "block_error":
+                    if event_data and event_data.get("type") == "block_complete" or event_data and event_data.get("type") == "block_error":
                         block_outputs[event_data["block_id"]] = event_data.get("data")
                         duration_map[event_data["block_id"]] = event_data.get("duration_ms")
                     elif event_data and event_data.get("type") == "error":
@@ -1112,3 +1307,252 @@ def get_execution_logs(workflow_id: str, execution_id: str):
     ]
 
     return jsonify({"block_logs": block_logs})
+
+
+# ---------------------------------------------------------------------------
+# Approvals (Socket): a workflow with an approval block pauses mid-run until a
+# person answers. These drive the waiting run: read its state, answer it, cancel
+# it, and list what is pending for the dashboard.
+# ---------------------------------------------------------------------------
+
+
+def _pending_row(execution_id: str):
+    return db.session.execute(
+        text(f"""
+            SELECT id, block_id, visit, summary, approvers, allow_self_approve, initiator, deadline
+            FROM "{AI_SCHEMA}".workflow_approvals
+            WHERE execution_id = :eid AND status = 'pending'
+            ORDER BY created_at DESC LIMIT 1
+        """),
+        {"eid": execution_id},
+    ).fetchone()
+
+
+@workflows_bp.route("/<workflow_id>/executions/<execution_id>/state", methods=["GET"])
+@require_service_role
+def execution_state(workflow_id: str, execution_id: str):
+    """Current state of a (possibly waiting) execution, with the pending approval if any."""
+    row = db.session.execute(
+        text(f"""
+            SELECT status, output, block_outputs, error
+            FROM "{AI_SCHEMA}".workflow_executions
+            WHERE id = :eid AND workflow_id = :wid
+        """),
+        {"eid": execution_id, "wid": workflow_id},
+    ).fetchone()
+    if not row:
+        return jsonify({"error": "Execution not found"}), 404
+
+    # The stored block outputs can carry raw secrets from blocks that ran before the pause; the
+    # dashboard only needs them to show progress, so hide secret-named fields the same way the
+    # approver summary does. (The ai schema is closed to project SQL; this guards the /state read.)
+    from ..services.workflow_approval_store import (
+        get_run_state_envelope,
+        redact_secrets,
+        run_state_hash,
+    )
+
+    pending = None
+    p = _pending_row(execution_id)
+    if p:
+        pending = {
+            "approval_id": str(p[0]),
+            "block_id": p[1],
+            "visit": p[2],
+            "summary": p[3],
+            "approvers": p[4],
+            "allow_self_approve": p[5],
+            # How the run was started, so the approver can judge (and is not misled into approving
+            # their own run). Only a member start names a person; a webhook/schedule/service start
+            # has no human starter, which is said plainly.
+            "started_by": _started_by(p[6]),
+            "deadline": p[7].isoformat() if p[7] else None,
+            # The dashboard binds this into the decision statement, tying the approval to the exact
+            # frozen snapshot shown here; the run driver compares it before resuming.
+            "snapshot_hash": run_state_hash(get_run_state_envelope(execution_id)),
+        }
+
+    return jsonify(
+        {
+            "execution_id": execution_id,
+            "status": row[0],
+            "output": redact_secrets(row[1]),
+            "block_outputs": redact_secrets(row[2]),
+            "error": row[3],
+            "pending_approval": pending,
+        }
+    )
+
+
+@workflows_bp.route(
+    "/<workflow_id>/executions/<execution_id>/approvals/<approval_id>/decide", methods=["POST"]
+)
+@require_service_role
+def decide_approval(workflow_id: str, execution_id: str, approval_id: str):
+    """Approve or deny a waiting run. The decider and their CURRENT roles, and the decision itself,
+    come ONLY from a statement signed by the dashboard's identity route — never from the request
+    body — so a bare service-role caller cannot forge the approver. The right to answer is then
+    checked against the stored rule, at the moment of the answer."""
+    import json as _json
+
+    from ..services.workflow_approval_store import (
+        decide,
+        get_run_state_envelope,
+        is_authorized,
+        run_state_hash,
+        verify_decider_assertion,
+    )
+
+    data = request.get_json() or {}
+    decider, signed_decision = verify_decider_assertion(
+        data.get("assertion"),
+        act="decide",
+        approval_id=approval_id,
+        execution_id=execution_id,
+        workflow_id=workflow_id,
+    )
+    if decider is None:
+        return error_response(signed_decision, "FORBIDDEN", 403)
+
+    decision = (signed_decision or "").lower()
+    if decision in ("approve", "approved"):
+        status = "approved"
+    elif decision in ("deny", "denied"):
+        status = "denied"
+    else:
+        return error_response(
+            "the signed statement must carry decision 'approve' or 'deny'",
+            ErrorCode.VALIDATION_ERROR,
+            400,
+        )
+
+    row = db.session.execute(
+        text(f"""
+            SELECT id, status, approvers, allow_self_approve, initiator
+            FROM "{AI_SCHEMA}".workflow_approvals
+            WHERE id = :aid AND execution_id = :eid AND workflow_id = :wid
+        """),
+        {"aid": approval_id, "eid": execution_id, "wid": workflow_id},
+    ).fetchone()
+    if not row:
+        return jsonify({"error": "Approval not found"}), 404
+    if row[1] != "pending":
+        return jsonify({"error": "This approval was already answered", "status": row[1]}), 409
+
+    initiator = row[4] or {}
+    ok, why = is_authorized(row[2] or {}, bool(row[3]), initiator.get("user_id"), decider)
+    if not ok:
+        return error_response(why, "FORBIDDEN", 403)
+
+    # The statement carries the hash of the snapshot the approver was shown. If the frozen snapshot
+    # is no longer that one (it changed between opening the approval and answering), refuse so they
+    # reopen and look again, rather than recording an answer to values they did not see.
+    try:
+        shown_snap = _json.loads((data.get("assertion") or {}).get("payload") or "{}").get("snap")
+    except (TypeError, ValueError):
+        shown_snap = None
+    if shown_snap != run_state_hash(get_run_state_envelope(execution_id)):
+        return jsonify(
+            {"error": "This run changed since you opened it. Reopen the approval and check again."}
+        ), 409
+
+    decided_by = {"user_id": decider.user_id, "roles": list(decider.roles)}
+    if not decide(approval_id, status, decided_by, data.get("reason"), data.get("assertion")):
+        # Someone else answered (or it expired) between the read and the write.
+        current = db.session.execute(
+            text(f'SELECT status FROM "{AI_SCHEMA}".workflow_approvals WHERE id = :aid'),
+            {"aid": approval_id},
+        ).scalar()
+        return jsonify({"error": "This approval was already answered", "status": current}), 409
+
+    from ..tasks.workflow_approvals import resume_workflow
+
+    resume_workflow.delay(execution_id)
+    return jsonify({"execution_id": execution_id, "approval_id": approval_id, "status": status})
+
+
+@workflows_bp.route("/<workflow_id>/executions/<execution_id>/cancel", methods=["POST"])
+@require_service_role
+def cancel_execution(workflow_id: str, execution_id: str):
+    """Cancel a run that is waiting for an approval: the pending approval is void and it won't
+    resume. Like decide, the acting member comes only from a dashboard-signed statement; the run's
+    initiator or anyone allowed to approve it may cancel it."""
+    from ..services.workflow_approval_store import (
+        cancel_run,
+        is_authorized,
+        verify_decider_assertion,
+    )
+
+    data = request.get_json() or {}
+    row = db.session.execute(
+        text(f"""
+            SELECT e.status, a.approvers, a.allow_self_approve, a.initiator
+            FROM "{AI_SCHEMA}".workflow_executions e
+            LEFT JOIN "{AI_SCHEMA}".workflow_approvals a
+                ON a.execution_id = e.id AND a.status = 'pending'
+            WHERE e.id = :eid AND e.workflow_id = :wid
+        """),
+        {"eid": execution_id, "wid": workflow_id},
+    ).fetchone()
+    if not row:
+        return jsonify({"error": "Execution not found"}), 404
+    if row[0] != "awaiting_approval":
+        return (
+            jsonify({"error": "Only a run awaiting approval can be cancelled", "status": row[0]}),
+            409,
+        )
+
+    decider, _ = verify_decider_assertion(
+        data.get("assertion"),
+        act="cancel",
+        approval_id=data.get("approval_id") or "",
+        execution_id=execution_id,
+        workflow_id=workflow_id,
+    )
+    if decider is None:
+        return error_response(_, "FORBIDDEN", 403)
+
+    initiator = row[3] or {}
+    is_initiator = bool(initiator.get("user_id")) and decider.user_id == initiator.get("user_id")
+    allowed, _why = is_authorized(row[1] or {}, bool(row[2]), initiator.get("user_id"), decider)
+    if not (is_initiator or allowed):
+        return error_response("You're not allowed to cancel this run.", "FORBIDDEN", 403)
+
+    cancel_run(execution_id)
+    return jsonify({"execution_id": execution_id, "status": "cancelled"})
+
+
+@workflows_bp.route("/approvals/pending", methods=["GET"])
+@require_service_role
+def list_pending_approvals():
+    """Every approval waiting for an answer, newest first — for the dashboard's approvals list."""
+    rows = db.session.execute(
+        text(f"""
+            SELECT a.id, a.execution_id, a.workflow_id, w.name, a.block_id, a.summary,
+                   a.approvers, a.allow_self_approve, a.initiator, a.deadline, a.created_at
+            FROM "{AI_SCHEMA}".workflow_approvals a
+            JOIN "{AI_SCHEMA}".workflows w ON w.id = a.workflow_id
+            WHERE a.status = 'pending'
+            ORDER BY a.created_at DESC
+        """)
+    ).fetchall()
+    return jsonify(
+        {
+            "pending": [
+                {
+                    "approval_id": str(r[0]),
+                    "execution_id": str(r[1]),
+                    "workflow_id": str(r[2]),
+                    "workflow_name": r[3],
+                    "block_id": r[4],
+                    "summary": r[5],
+                    "approvers": r[6],
+                    "allow_self_approve": r[7],
+                    "initiator": r[8],
+                    "deadline": r[9].isoformat() if r[9] else None,
+                    "created_at": r[10].isoformat() if r[10] else None,
+                }
+                for r in rows
+            ]
+        }
+    )

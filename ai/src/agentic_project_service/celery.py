@@ -30,6 +30,7 @@ def _create_celery():
             "agentic_project_service.tasks.indexing",
             "agentic_project_service.tasks.enrichment",
             "agentic_project_service.tasks.scheduler",
+            "agentic_project_service.tasks.workflow_approvals",
             "agentic_project_service.tasks.cleanup",
             "agentic_project_service.tasks.watchdog",
             "agentic_project_service.tasks.docs_refresh",
@@ -62,6 +63,10 @@ def _create_celery():
             "scheduler-heartbeat": {
                 "task": "agentic_project_service.tasks.scheduler.scheduler_tick",
                 "schedule": 300.0,  # Every 5 minutes — safety net if self-rescheduling chain breaks
+            },
+            "workflow-approval-deadline-sweep": {
+                "task": "workflow_approvals.sweep_deadlines",
+                "schedule": 300.0,  # safety net; self-reschedules from worker_ready below
             },
         },
         broker_transport_options={
@@ -121,6 +126,17 @@ def seed_scheduler(**kwargs):
     from .tasks.scheduler import scheduler_tick
 
     scheduler_tick.delay()
+
+
+@worker_ready.connect
+def seed_workflow_approval_sweep(**kwargs):
+    """Bootstrap the self-rescheduling approval-deadline sweep on worker startup. The project stack
+    runs no Celery beat, so the beat entry never fires there — same pattern as the scheduler."""
+    from .tasks.workflow_approvals import sweep_approval_deadlines
+
+    # seeded=True: if this start finds a lease a killed worker left behind, it re-arms once after
+    # the lease lapses instead of dying, so a mid-sweep kill can't stop the sweep until the next start.
+    sweep_approval_deadlines.delay(seeded=True)
 
 
 @worker_ready.connect

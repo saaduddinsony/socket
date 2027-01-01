@@ -12,15 +12,15 @@ This migration only creates the table. Moving existing graph headers into it is 
 the header self-heal, so a restored backup is re-sealed whatever its ``alembic_version`` says and a
 missing key fails closed.
 
-Revision ID: 0037
-Revises: 0036
+Revision ID: 0038
+Revises: 0037
 Create Date: 2027-01-01
 """
 
 from alembic import op
 
-revision = "0037"
-down_revision = "0036"
+revision = "0038"
+down_revision = "0037"
 branch_labels = None
 depends_on = None
 

@@ -17,6 +17,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { approvalKey } from './approval-key'
 import { deleteSnippetsOf } from '../snippets.utils'
 import { writeAuthAddress } from './custom-domains/auth-address'
 import { removeDomainOf } from './custom-domains/store'
@@ -2053,6 +2054,16 @@ export const openAnonKey = (ref: string, stored: string | null | undefined) =>
  * find what it stored readable.
  */
 async function serviceSecretsFor(
+  ref: string,
+  services: Record<string, boolean>
+): Promise<Record<string, string>> {
+  const secrets = await keptServiceSecrets(ref, services)
+  // Not a secret of the project: the one key for the answers to workflow approvals
+  const approval = services.ai ? approvalKey() : null
+  return approval ? { ...secrets, approvalKey: approval } : secrets
+}
+
+async function keptServiceSecrets(
   ref: string,
   services: Record<string, boolean>
 ): Promise<Record<string, string>> {

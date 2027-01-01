@@ -101,6 +101,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return
   }
   const subpath = joined
+  // Workflow-approval decisions must only go through the identity routes (workflow-approvals/
+  // decide|cancel), which mint a signed decider statement. Reject them here so this generic
+  // service_role proxy can never forward a forged decide/cancel to the AI service.
+  if (
+    /^workflows\/[^/]+\/executions\/[^/]+\/approvals\/[^/]+\/decide\/?$/.test(subpath) ||
+    /^workflows\/[^/]+\/executions\/[^/]+\/cancel\/?$/.test(subpath)
+  ) {
+    res.status(403).json({ error: { message: 'Use the approvals route to answer an approval' } })
+    return
+  }
   const search = new URL(req.url ?? '', 'http://internal').search
   const targetUrl = `${supabaseUrl}/api/${subpath}${search}`
   // Defence in depth: posix.normalize above does NOT treat '\' as a separator,
@@ -129,7 +139,61 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const contentType = req.headers['content-type']
   if (contentType) headers['Content-Type'] = contentType
 
-  const body = METHODS_WITH_BODY.has(method) ? await readRawBody(req) : undefined
+  let body = METHODS_WITH_BODY.has(method) ? await readRawBody(req) : undefined
+
+  // Starting a workflow: stamp WHO started it with a signed statement, taken from the signed-in
+  // member (never from the browser body). The AI service trusts the run initiator only from this
+  // statement, so it can enforce "the person who started a run can't approve it". A member-started
+  // run MUST carry a real initiator, because an unknown starter is the LOOSER case (the AI service
+  // can only refuse a self-approval when it knows who started the run). So if the member can't be
+  // named, or the statement can't be signed, the execute is refused here rather than started
+  // without a known starter. The decision is by PATH alone, whatever the content type (Flask reads
+  // JSON from several), so it can't be slipped past with an odd Content-Type, a trailing/double
+  // slash or an encoded path: the normalized path is matched.
+  const normalizedSubpath = normalized.startsWith('/__base__/')
+    ? normalized.slice('/__base__/'.length)
+    : normalized === '/__base__'
+      ? ''
+      : normalized.replace(/^\/+/, '')
+  const execMatch =
+    method === 'POST'
+      ? normalizedSubpath.match(/^workflows\/([^/]+)\/execute(?:\/stream)?$/)
+      : null
+  if (execMatch) {
+    const { deciderFromRequest, mintAssertion } = await import(
+      '@/lib/api/self-hosted/workflow-approvals'
+    )
+    const ref = Array.isArray(req.query.ref) ? req.query.ref[0] : req.query.ref
+    const who = await deciderFromRequest(req, String(ref))
+    if (!who.ok) {
+      res.status(who.status).json({ error: { message: who.message } })
+      return
+    }
+    const assertion = await mintAssertion({
+      act: 'initiate',
+      workflow_id: execMatch[1],
+      user_id: who.decider.user_id,
+      roles: who.decider.roles,
+    })
+    if (!assertion) {
+      res
+        .status(503)
+        .json({ error: { message: 'Approval signing key is unavailable; cannot start a run.' } })
+      return
+    }
+    let parsed: Record<string, unknown> = {}
+    if (body && body.length) {
+      try {
+        parsed = JSON.parse(body.toString('utf8'))
+      } catch {
+        res.status(400).json({ error: { message: 'Invalid JSON body' } })
+        return
+      }
+    }
+    parsed.initiator_assertion = assertion
+    body = Buffer.from(JSON.stringify(parsed))
+    headers['Content-Type'] = 'application/json'
+  }
 
   let upstream: Response
   try {

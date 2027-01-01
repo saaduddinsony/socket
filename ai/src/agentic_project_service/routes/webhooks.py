@@ -182,6 +182,30 @@ def _run_triggered_workflow(workflow_id):
     )
     db.session.commit()
 
+    # Socket: a webhook-triggered workflow with an approval step cannot run inside this request --
+    # it waits for a person. Hand it to the durable background task (the same one /execute uses) and
+    # return 202. There is no signed-in member behind a webhook, so the run has no initiator; that
+    # only makes approval stricter (self-approve never applies), never looser. Without this the
+    # approval block would reach the engine with no decisions service and raise -- safe, but the run
+    # could never be answered.
+    from ..services.workflow_run_approval import has_approval_block
+
+    if has_approval_block(blocks_data):
+        from ..tasks.workflow_approvals import run_workflow_with_approvals
+
+        run_workflow_with_approvals.delay(exec_id, workflow_id, payload, {"kind": "webhook"})
+        return (
+            jsonify(
+                {
+                    "execution_id": exec_id,
+                    "status": "running",
+                    "awaiting_approval": True,
+                    "message": "This workflow needs an approval; it runs in the background.",
+                }
+            ),
+            202,
+        )
+
     # Bind webhook exec_id as the billing run_id for the entire async run.
     # asyncio.run() copies the current Context into the loop so coroutines
     # spawned by the workflow engine (and any inner agent runs that don't

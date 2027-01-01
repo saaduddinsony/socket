@@ -74,6 +74,12 @@ function serviceEnv(ctx, source) {
   env.set('CELERY_RESULT_BACKEND', queue)
   // Provider keys saved in this project are locked with this project's key
   env.set('API_KEY_ENCRYPTION_KEY', key)
+  // The dashboard signs the answers to workflow approvals with this one. The file is in a volume
+  // that only the first project's service has.
+  env.delete('APPROVAL_SIGNING_KEY_FILE')
+  if (ctx.serviceSecrets.approvalKey) {
+    env.set('APPROVAL_SIGNING_KEY', ctx.serviceSecrets.approvalKey)
+  }
   env.set('PROJECT_ID', ctx.ref)
   // The default AI service waits at its start for a backup of its tables, made by a service
   // that only the default project has. A project's database is backed up by Studio before

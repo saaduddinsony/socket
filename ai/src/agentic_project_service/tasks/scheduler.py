@@ -310,6 +310,18 @@ def _execute_scheduled_workflow(wf_id: str):
     )
     db.session.commit()
 
+    # Socket: a scheduled workflow with an approval step cannot run inline on the tick -- it waits
+    # for a person. Hand it to the durable background task and stop. A schedule has no signed-in
+    # member, so the run has no initiator (self-approve never applies), and without this hand-over
+    # the approval block would reach the engine with no decisions service and raise.
+    from ..services.workflow_run_approval import has_approval_block
+
+    if has_approval_block(blocks_data):
+        from .workflow_approvals import run_workflow_with_approvals
+
+        run_workflow_with_approvals.delay(exec_id, wf_id, input_variables, {"kind": "schedule"})
+        return
+
     try:
         recorder, agent_run_ids_by_block = make_agent_run_recorder(exec_id, log_context="scheduler")
         # Use the service role key for auth

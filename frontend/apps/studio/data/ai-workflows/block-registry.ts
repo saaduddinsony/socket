@@ -465,6 +465,95 @@ export const blockRegistry: Record<string, BlockTypeConfig> = {
     outputHandles: ["if", "else"], // minimum default; dynamic handles computed in BlockNode
   },
 
+  approval: {
+    type: "approval",
+    name: "Approval",
+    description: "Pause for a person to approve or deny before the run goes on",
+    icon: "UserCheck",
+    color: "orange",
+    outputs: {
+      route: { type: "string", description: "'approve' or 'deny' — which answer was given" },
+      decision: { type: "string", description: "The decision recorded" },
+    },
+    docs: {
+      input: "Receives output from the block before it.",
+      output:
+        "The run stops here until a person answers. On Approve the 'approve' edge runs; on Deny the 'deny' edge runs; with no answer (or a passed deadline) neither runs.",
+    },
+    copilot: {
+      whenToUse:
+        "Put a human check before a step that sends, pays, publishes or cannot be undone. The run suspends at this block and resumes only on an explicit Approve from an allowed person; it runs in the background (execute returns at once) and the dashboard answers it.",
+      useCases: [
+        "Approve an outbound message or payment before it goes",
+        "Sign off a change before it is published",
+      ],
+      constraints: [
+        "Draw exactly the approve and/or deny edges from this block; every edge leaving it is labelled 'approve' or 'deny' (an unlabelled edge is saved as 'approve'). No other label is allowed.",
+        "A step after this block must not also be reachable by a path that skips it, or the approval would be bypassed (refused at save).",
+        "Cannot be combined with a team-of-agents (orchestration) block in the same workflow yet.",
+        "Who may answer is set by approvers_roles / approvers_users; the run's initiator cannot approve their own run unless allow_self_approve is on.",
+      ],
+      outputShape: { route: "'approve' | 'deny'", decision: "the recorded decision" },
+      connectionPatterns: {
+        upstream: [
+          { type: "agent", reason: "Review what an agent produced before acting on it" },
+          { type: "general_api", reason: "Hold a result for sign-off before the next call" },
+        ],
+        downstream: [
+          { type: "general_api", reason: "The effectful step that needs approval" },
+          { type: "response", reason: "Return a result only after approval" },
+        ],
+      },
+      exampleSnippets: [
+        {
+          description: "Approve an outbound API call before it runs",
+          blocks: [
+            { id: "starter_1", type: "starter", config: { input: { to: "string" } } },
+            { id: "approval_1", type: "approval", config: { approvers_roles: ["owner"], deadline_hours: 24 } },
+            { id: "api_1", type: "general_api", config: {} },
+          ],
+          edges: [
+            { source: "starter_1", target: "approval_1" },
+            { source: "approval_1", target: "api_1", sourceHandle: "approve" },
+          ],
+        },
+      ],
+    },
+    subBlocks: [
+      {
+        id: "approvers_roles",
+        title: "Who can approve (roles)",
+        type: "table",
+        columns: ["Role"],
+        description: "Anyone whose role for this project is listed may answer.",
+      },
+      {
+        id: "approvers_users",
+        title: "Who can approve (specific people)",
+        type: "table",
+        columns: ["User ID"],
+        description: "Named people who may answer, in addition to the roles above.",
+      },
+      {
+        id: "deadline_hours",
+        title: "Answer within (hours)",
+        type: "short-input",
+        defaultValue: 24,
+        placeholder: "24",
+        description: "After this long with no answer the run is denied, so the next step never runs.",
+      },
+      {
+        id: "allow_self_approve",
+        title: "The person who starts the run may approve it",
+        type: "switch",
+        defaultValue: false,
+      },
+    ],
+    hasInput: true,
+    hasOutput: true,
+    outputHandles: ["approve", "deny"],
+  },
+
   split: {
     type: "split",
     name: "Split",

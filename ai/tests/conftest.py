@@ -160,7 +160,7 @@ def app():
             )
         )
 
-        # ai.workflow_block_secrets (migration 0037) holds each block's sealed header secrets off the
+        # ai.workflow_block_secrets (migration 0038) holds each block's sealed header secrets off the
         # graph; it has no ORM model, so build it here like its sibling workflow tables.
         db.session.execute(
             text(

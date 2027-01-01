@@ -117,3 +117,40 @@ return 20 files and 20 MB together. A larger file is left out and named in `file
 **Before you use it:** a program can't send anything out, but an agent that also has a web tool can.
 Think about whether one agent should have both. `code-runner/README.md` lists the limits and what
 keeps a program in.
+
+## Workflow approvals
+
+A workflow can hold an **approval block**: the run pauses there and waits for a person to approve
+(e.g. before a block that charges a card or emails a customer). Who may answer is set on the block
+(by role or by named user), checked against the person's *current* role at the moment they answer,
+and a decision is accepted only through the dashboard, which signs it; the AI service will not take
+an approver from a bare API call. The signing key is made once, when the server starts with this
+version, in a volume that only the dashboard and the AI service read (`default_approval-key`). It is
+in no database and no backup. To use a key of your own, set `APPROVAL_SIGNING_KEY` in `.env`. The AI
+service of another project gets the key with **Update services**.
+
+**Editing a workflow is a trusted action.** Whoever may edit a workflow can also remove the approval
+block, or change which block runs after it. The approval gate protects a run from being *answered*
+by the wrong person; it does not protect the workflow definition itself. Keep workflow-edit access
+to people you trust to decide which steps need an approval at all.
+
+**Changing the signing key stops the runs that are waiting.** A paused run's frozen state and,
+once answered, its decision are signed with this key and re-checked before the run goes on. If you
+change the key, or move to a server with another one, runs that are already waiting (or just answered) can no longer be verified and will
+stop with a message instead of resuming; start them again after the change. New runs are unaffected.
+
+**What an approval freezes.** The moment a run starts, it resolves its graph the same way a normal
+run does and freezes the result into the signed snapshot: the input variables, and each agent
+block's model, system prompt and the *ids* of its knowledge bases. When the run resumes after
+approval it uses that frozen copy, so changing an agent's instructions or an input value in the
+database between the approval and the resume cannot change what the approved run does; if a
+referenced agent was changed to one that no longer exists, the run stops with a message rather than
+running something the approver did not see. What stays live by nature is read when the block runs:
+the *contents* of a knowledge base, and any database rows a block reads or writes.
+
+**A team-of-agents block and an approval block can't be in the same workflow yet.** A team
+(orchestration) block resolves each member agent's instructions, model, tools and tool addresses
+live when it runs, and those can't yet be frozen the way a single agent's definition is — so a run
+that paused for approval could resume into a team whose members were changed after the approver
+signed. Until that is covered, a workflow that has both is refused when it is saved and when it is
+started, with a plain message; put the approval and the team in separate workflows.

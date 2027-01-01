@@ -196,4 +196,90 @@ export const workflowsApi = {
     projectApi<{ ok: boolean; armed_until: string }>(token, ref, `/workflows/${workflowId}/arm`, {
       method: 'POST',
     }),
+
+  // ── Approvals (Socket): a workflow with an approval block waits mid-run for a person ──
+
+  // Current state of a (possibly waiting) execution, with the pending approval if any.
+  executionState: (token: string, ref: string, workflowId: string, executionId: string) =>
+    projectApi<ExecutionState>(
+      token,
+      ref,
+      `/workflows/${workflowId}/executions/${executionId}/state`
+    ),
+
+  // Every approval waiting for an answer, for the dashboard's approvals list.
+  pendingApprovals: (token: string, ref: string) =>
+    projectApi<{ pending: PendingApproval[] }>(token, ref, `/workflows/approvals/pending`),
+
+  // Approve or deny. Routed to the identity-aware Studio route (not the generic proxy) so the
+  // signed-in member and their current role are attached server-side.
+  decideApproval: (
+    token: string,
+    ref: string,
+    args: {
+      workflowId: string
+      executionId: string
+      approvalId: string
+      decision: 'approve' | 'deny'
+      reason?: string
+    }
+  ) =>
+    projectApi<{ execution_id: string; approval_id: string; status: string }>(
+      token,
+      ref,
+      `/workflow-approvals/decide`,
+      { method: 'POST', body: args }
+    ),
+
+  // Cancel a run that is waiting for an approval.
+  cancelApproval: (token: string, ref: string, workflowId: string, executionId: string) =>
+    projectApi<{ execution_id: string; status: string }>(token, ref, `/workflow-approvals/cancel`, {
+      method: 'POST',
+      body: { workflowId, executionId },
+    }),
+}
+
+// ── Approval types ──────────────────────────────────────────────────────
+
+export interface ApprovalSummaryStep {
+  block_id: string
+  type?: string
+  name?: string
+  values: Record<string, unknown>
+  determined_later?: string[]
+}
+
+export interface ApprovalSummary {
+  will_run: ApprovalSummaryStep[]
+}
+
+export interface PendingApproval {
+  approval_id: string
+  execution_id: string
+  workflow_id: string
+  workflow_name: string | null
+  block_id: string
+  summary: ApprovalSummary | null
+  approvers: { roles?: string[]; users?: string[] } | null
+  allow_self_approve: boolean
+  initiator: { user_id?: string } | null
+  deadline: string | null
+  created_at: string | null
+}
+
+export interface ExecutionState {
+  execution_id: string
+  status: string
+  output: unknown
+  block_outputs: Record<string, unknown> | null
+  error: string | null
+  pending_approval: {
+    approval_id: string
+    block_id: string
+    visit: number
+    summary: ApprovalSummary | null
+    approvers: { roles?: string[]; users?: string[] } | null
+    allow_self_approve: boolean
+    deadline: string | null
+  } | null
 }

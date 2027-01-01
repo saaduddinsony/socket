@@ -71,11 +71,17 @@ services:
       - code-runner:/run/code-runner:ro
       # The keys in use, once the first signing secret was replaced (see keys-init)
       - default_project-keys:/etc/socket-keys:ro
+      # The key for answers to workflow approvals (see keys-init)
+      - default_approval-key:/etc/socket-approval:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SOCKET_KEYS_FILE: /etc/socket-keys/keys.json
+      # Checks the dashboard's signed answer to a workflow approval, and signs the state of a run
+      # that waits. The dashboard reads the same key (see keys-init). One from .env comes first.
+      APPROVAL_SIGNING_KEY: ${APPROVAL_SIGNING_KEY:-}
+      APPROVAL_SIGNING_KEY_FILE: /etc/socket-approval/key
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       # For links to files that people open, such as a chart an agent made
@@ -109,7 +115,7 @@ services:
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
       # The newest table version this image brings. Keep equal to ai-backup's.
-      AI_SCHEMA_HEAD: "0037"
+      AI_SCHEMA_HEAD: "0039"
       SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
@@ -190,11 +196,17 @@ services:
       - code-runner:/run/code-runner:ro
       # The keys in use, once the first signing secret was replaced (see keys-init)
       - default_project-keys:/etc/socket-keys:ro
+      # The key for answers to workflow approvals (see keys-init)
+      - default_approval-key:/etc/socket-approval:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SOCKET_KEYS_FILE: /etc/socket-keys/keys.json
+      # Checks the dashboard's signed answer to a workflow approval, and signs the state of a run
+      # that waits. The dashboard reads the same key (see keys-init). One from .env comes first.
+      APPROVAL_SIGNING_KEY: ${APPROVAL_SIGNING_KEY:-}
+      APPROVAL_SIGNING_KEY_FILE: /etc/socket-approval/key
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
       # For links to files that people open, such as a chart an agent made
@@ -229,7 +241,7 @@ services:
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
       # The newest table version this image brings. Keep equal to ai-backup's.
-      AI_SCHEMA_HEAD: "0037"
+      AI_SCHEMA_HEAD: "0039"
       SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
@@ -274,7 +286,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: ${POSTGRES_DB}
       PGCONNECT_TIMEOUT: "10"
-      AI_SCHEMA_HEAD: "0037"
+      AI_SCHEMA_HEAD: "0039"
     volumes:
       - default_db-backups:/backups
       - default_ai-gate:/gate
@@ -569,6 +581,10 @@ services:
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}     # server-side only
       AUTH_JWT_SECRET: ${JWT_SECRET}                # shown in the Connect dialog
+      # The dashboard signs the answer to a workflow approval with this key, and the AI service
+      # checks it with the same one (see keys-init). One from .env comes first.
+      APPROVAL_SIGNING_KEY: ${APPROVAL_SIGNING_KEY:-}
+      APPROVAL_SIGNING_KEY_FILE: /etc/socket-approval/key
       # Studio checks the dashboard login itself, so it stays protected even
       # when a domain points at this container instead of at Kong.
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
@@ -780,6 +796,8 @@ services:
       - default_auth-config:/app/auth-config
       - default_service-config:/app/service-config
       - default_project-keys:/app/project-keys
+      # The key for answers to workflow approvals (see keys-init)
+      - default_approval-key:/etc/socket-approval:ro
       - default_helper-secret:/run/socket-helper:ro
       # Read-only: the token that lets Studio talk to the cluster service
       - cluster-token:/app/cluster-token:ro
@@ -1126,6 +1144,8 @@ services:
   # (Settings > JWT keys). It cannot be changed in .env from there, so the keys in use are in
   # this volume, which Studio writes and the services read. Until a secret was replaced there
   # is one file in it, with the secret from .env, because the Data API needs it to start.
+  # It also makes the key for the answers to workflow approvals, once, in a volume that only
+  # the dashboard and the AI service read. So a server that updates has one too.
   # No dollar signs in the script: compose would read them as variables.
   keys-init:
     container_name: default-keys-init
@@ -1134,12 +1154,13 @@ services:
     network_mode: none
     volumes:
       - default_project-keys:/keys
+      - default_approval-key:/approval
     environment:
       JWT_SECRET: ${JWT_SECRET}
     entrypoint: ["python3", "-c"]
     command:
       - |
-        import os
+        import os, secrets
         # The user Studio runs as
         os.chown('/keys', 1001, 1001)
         def write(name, text):
@@ -1148,6 +1169,11 @@ services:
             os.chmod('/keys/partial', 0o644)
             os.chown('/keys/partial', 1001, 1001)
             os.replace('/keys/partial', '/keys/' + name)
+        if not os.path.exists('/approval/key'):
+            with open('/approval/partial', 'w') as file:
+                file.write(secrets.token_urlsafe(48))
+            os.chmod('/approval/partial', 0o644)
+            os.replace('/approval/partial', '/approval/key')
         if not os.path.exists('/keys/keys.json'):
             secret = os.environ['JWT_SECRET']
             write('data-api', secret)
@@ -1922,6 +1948,9 @@ volumes:
   # The keys that sign the default project's tokens. Studio writes them again from its own
   # record, so this may be lost without losing a key.
   default_project-keys:
+  # The key for the answers to workflow approvals. A new one is made when the volume is empty;
+  # only runs that wait for an answer at that moment have to be started again.
+  default_approval-key:
   # Holds one program file, written again on every start. Nothing to back up.
   default_storage-catalog:
   # Holds the secret between Studio and the project helper. Nothing to back up: the

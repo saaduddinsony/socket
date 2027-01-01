@@ -80,4 +80,7 @@ jobs:
           tests/test_dashboard_tool_settings.py
           tests/test_agent_sql_store.py
           tests/test_agent_tool_logins_boot_store.py
+          tests/test_workflow_approval_routes.py
+          tests/test_workflow_approval_db.py
+          tests/test_workflow_approval_migration.py
           -p no:cacheprovider

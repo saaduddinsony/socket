@@ -154,6 +154,12 @@ def create_app(testing: bool = False):
 
     workflow_code.install()
 
+    # Socket: approval + replay blocks for durable stop-and-resume, see
+    # services/workflow_approval.py
+    from .services import workflow_approval
+
+    workflow_approval.install()
+
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
     # For development, allow all origins

@@ -8,4 +8,8 @@ export const workflowKeys = {
     [...workflowKeys.all, 'executions', ref, id] as const,
   blockLogs: (ref: string | undefined, executionId: string) =>
     [...workflowKeys.all, 'blockLogs', ref, executionId] as const,
+  pendingApprovals: (ref: string | undefined) =>
+    [...workflowKeys.all, 'pending-approvals', ref] as const,
+  executionState: (ref: string | undefined, executionId: string) =>
+    [...workflowKeys.all, 'execution-state', ref, executionId] as const,
 }

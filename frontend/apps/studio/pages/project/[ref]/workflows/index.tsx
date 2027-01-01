@@ -15,6 +15,7 @@ import {
 } from "@/data/ai-workflows";
 import { usePaginatedList } from "@/hooks/usePaginatedList";
 import { HorizontalCard } from "@/components/interfaces/AI/Shared/HorizontalCard";
+import { PendingApprovals } from "@/components/interfaces/AI/Workflows/PendingApprovals";
 import type { HorizontalCardBadgeSpec } from "@/components/interfaces/AI/Shared/HorizontalCard";
 import {
   Button_Shadcn_ as Button,
@@ -469,6 +470,10 @@ const WorkflowsListPage: NextPageWithLayout = () => {
           </div>
         </div>
       )}
+
+      <div className="max-w-5xl mx-auto w-full px-6 empty:hidden [&:not(:empty)]:mt-4">
+        <PendingApprovals />
+      </div>
 
       <div className="px-6 py-4 shrink-0">
         <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

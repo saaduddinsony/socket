@@ -27,6 +27,25 @@ Changed:
 
 ## 0.15.0-socket.10
 
+_(approval feature below — version label set by the release thread)_
+
+Added:
+
+- A workflow may hold an **approval block**: the run pauses there until a person answers. It runs in
+  the background (execute returns 202 at once, never holding the request open) and resumes from a
+  frozen, signed snapshot, so the finished blocks are not run again and an effectful block is never
+  repeated. Migration **0036** adds `ai.workflow_approvals`, `workflow_executions.run_state`, and the
+  statuses `awaiting_approval`/`cancelled`. Who may answer is decided at answer time from the
+  decider's current roles (the initiator cannot self-approve unless the owner turned it on), and the
+  decision is first-answer-wins. A deadline sweep turns overdue approvals into denials and resumes
+  them; a cancel voids a waiting run. Routes (service role): execute (202), get execution state,
+  decide, cancel, and `GET /workflows/approvals/pending`. The signing key comes
+  from `APPROVAL_SIGNING_KEY` or the file in `APPROVAL_SIGNING_KEY_FILE` (never from the database),
+  and the frozen state is bound to its run and to the decision. A cyclic graph is refused at save (the engine is a strict DAG), and an approval block in
+  the same workflow as a team-of-agents block is refused for now.
+
+## 0.15.0-socket.8
+
 Changed:
 
 - A new or changed workflow code block runs in the code runner (`services/code_runner.py`), a

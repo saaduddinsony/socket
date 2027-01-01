@@ -1238,6 +1238,24 @@ services:
         paths:
           - /api/workflows
     plugins:
+      # Answering or cancelling a waiting approval must come from the dashboard's own
+      # route, which signs the decision (approval, person, roles, decision, expiry) with a
+      # key only the backend holds. Those two paths are therefore refused on the public
+      # port: a service-role key alone, or the general project proxy, must not reach them.
+      # The dashboard reaches the AI service on the internal listener (kong-internal:8002,
+      # not published), so its signed call still goes through. Same port test as the
+      # key-rotation block at the end of this file. Shell runs over this file first, so no
+      # double quotes, dollar signs or backticks here.
+      - name: pre-function
+        config:
+          access:
+            - |
+              if kong.request.get_port() ~= 8002 then
+                local path = kong.request.get_path()
+                if string.match(path, '/approvals/[^/]+/decide') or string.match(path, '/executions/[^/]+/cancel') then
+                  return kong.response.exit(403, { message = 'Approval decisions must be made from the dashboard, which signs them.' })
+                end
+              end
       - name: cors
         config:
           origins:

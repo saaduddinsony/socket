@@ -10,7 +10,7 @@ from agentic.execution.status import ExecutionStatus
 from agentic.workflow import Workflow
 from sqlalchemy import text
 
-from ..db import db, AI_SCHEMA
+from ..db import AI_SCHEMA, db
 from ..models.tenant import AgentRunStatus
 from ..services import billing_port as billing
 from ..services.ai_provider_keys_resolver import resolve_api_key_or_raise_for_drop
@@ -136,29 +136,46 @@ def load_edges(workflow_id: str) -> list[dict]:
     ]
 
 
-def build_workflow_from_db(workflow_id: str) -> Workflow | None:
-    """Load a Workflow object from the database."""
-    row = db.session.execute(
-        text(f'SELECT name, description, variables FROM "{AI_SCHEMA}".workflows WHERE id = :id'),
-        {"id": workflow_id},
-    ).fetchone()
-    if not row:
-        return None
+def resolve_blocks(workflow_id: str) -> list[dict]:
+    """Resolve every block's external references into its own config.
 
+    This is the SINGLE resolver used by both the normal execution path
+    (``build_workflow_from_db``) and the approval path
+    (``tasks.workflow_approvals.run_workflow_with_approvals``). Using one
+    resolver for both means a workflow with an approval block resolves exactly
+    like one without, so an agent block cannot behave differently just because
+    the workflow pauses for a person.
+
+    It also makes the resolved agent definition the thing the approval path
+    freezes into its signed snapshot: the agent's model, system prompt and the
+    ids of its knowledge bases are read once, here, and baked into the block's
+    config. When the run later resumes from that frozen, signed snapshot it runs
+    the prompt and model that were in force at approval time, not whatever the
+    ``ai.agents`` row says at resume time (the SQL editor runs as a superuser and
+    can change that row in between). Knowledge bases are frozen by id; their
+    contents are read live when the agent runs, by design.
+
+    A referenced agent or orchestration that no longer exists raises, which
+    stops the run with a plain message rather than silently running a
+    half-resolved block.
+    """
     blocks = load_blocks(workflow_id)
-    edges = load_edges(workflow_id)
 
     # Resolve agent_id for agent-type blocks
     for block in blocks:
         if block["type"] == "agent" and block["config"].get("agent_id"):
+            agent_id = block["config"]["agent_id"]
             agent_row = db.session.execute(
                 text(f'SELECT model, system_prompt FROM "{AI_SCHEMA}".agents WHERE id = :id'),
-                {"id": block["config"]["agent_id"]},
+                {"id": agent_id},
             ).fetchone()
-            if agent_row:
-                block["config"]["model"] = agent_row[0] or get_setting("AGENT_DEFAULT_MODEL")
-                if agent_row[1]:
-                    block["config"]["system_prompt"] = agent_row[1]
+            if not agent_row:
+                raise ValueError(
+                    f"Agent {agent_id} used by this workflow no longer exists."
+                )
+            block["config"]["model"] = agent_row[0] or get_setting("AGENT_DEFAULT_MODEL")
+            if agent_row[1]:
+                block["config"]["system_prompt"] = agent_row[1]
 
             # Fetch agent's pre-configured KBs and override block-level KBs
             kb_rows = db.session.execute(
@@ -166,12 +183,9 @@ def build_workflow_from_db(workflow_id: str) -> Workflow | None:
                     f'SELECT knowledge_base_id FROM "{AI_SCHEMA}"'
                     f".agent_knowledge_bases WHERE agent_id = :id"
                 ),
-                {"id": block["config"]["agent_id"]},
+                {"id": agent_id},
             ).fetchall()
-            if kb_rows:
-                block["config"]["knowledge_bases"] = [{"id": str(r[0])} for r in kb_rows]
-            else:
-                block["config"]["knowledge_bases"] = []
+            block["config"]["knowledge_bases"] = [{"id": str(r[0])} for r in kb_rows]
 
     # Resolve orchestration_id for orchestration-type blocks
     for block in blocks:
@@ -214,17 +228,20 @@ def build_workflow_from_db(workflow_id: str) -> Workflow | None:
                 block["type"],
             )
 
-    # Convert edges to engine format
-    engine_edges = [
-        {
-            "source_block_id": e["source"],
-            "target_block_id": e["target"],
-            "source_handle": e.get("sourceHandle", "output"),
-            "target_handle": e.get("targetHandle", "input"),
-            "condition": e.get("condition"),
-        }
-        for e in edges
-    ]
+    return blocks
+
+
+def build_workflow_from_db(workflow_id: str) -> Workflow | None:
+    """Load a Workflow object from the database."""
+    row = db.session.execute(
+        text(f'SELECT name, description, variables FROM "{AI_SCHEMA}".workflows WHERE id = :id'),
+        {"id": workflow_id},
+    ).fetchone()
+    if not row:
+        return None
+
+    blocks = resolve_blocks(workflow_id)
+    engine_edges = engine_edges_for_run(workflow_id, blocks)
 
     return Workflow.from_graph(
         name=row[0] or "workflow",
@@ -233,6 +250,33 @@ def build_workflow_from_db(workflow_id: str) -> Workflow | None:
         variables=row[2] or {},
         description=row[1] or "",
     )
+
+
+def to_engine_edges(ui_edges: list[dict]) -> list[dict]:
+    """Convert UI-shape edges (source/target, as load_edges returns) to the engine's shape
+    (source_block_id/target_block_id), which Workflow.from_graph requires."""
+    return [
+        {
+            "source_block_id": e["source"],
+            "target_block_id": e["target"],
+            "source_handle": e.get("sourceHandle", "output"),
+            "target_handle": e.get("targetHandle", "input"),
+            "condition": e.get("condition"),
+        }
+        for e in ui_edges
+    ]
+
+
+def engine_edges_for_run(workflow_id: str, blocks: list[dict]) -> list[dict]:
+    """Engine-shape edges for a run, with an approval block's outgoing edges gated fail-closed.
+
+    Every run (the normal path and the durable approval path) builds its graph through here, so the
+    gate applies wherever a graph is resolved, not only where it was saved -- a graph stored before
+    the gate existed is still made safe before it runs.
+    """
+    from ..services.workflow_run_approval import gate_approval_edges
+
+    return gate_approval_edges(blocks, to_engine_edges(load_edges(workflow_id)))
 
 
 def make_services(
