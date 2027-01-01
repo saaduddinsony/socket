@@ -523,11 +523,23 @@ final class DdlParser extends Parser
     private function parseConditions(array &$node): void
     {
         if ($this->takeWord('using')) {
-            $node['using'] = $this->parseBracketed();
+            $node['using'] = $this->parseRule();
         }
         if ($this->takeWord('with', 'check')) {
-            $node['check'] = $this->parseBracketed();
+            $node['check'] = $this->parseRule();
         }
+    }
+
+    /** "using (select is_admin())", as packages before 40 wrote it into backups and bundles, is read as "using ((select is_admin()))" */
+    private function parseRule(): string
+    {
+        if (! $this->isOp('(') || ! $this->isWord('select', 1)) {
+            return $this->parseBracketed();
+        }
+        $start = $this->at;
+        $this->parseExpr();
+
+        return $this->textFrom($start);
     }
 
     private function parseCreateIndex(int $start, bool $unique): array

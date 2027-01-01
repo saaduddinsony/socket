@@ -112,7 +112,18 @@ final class Dump
     {
         return 'create policy '.self::id($policy['name']).' on '.self::name($table['schema'], $table['name'])."\n  as ".($policy['permissive'] ? 'permissive' : 'restrictive')." for {$policy['action']} to "
             .($policy['roles'] === [] ? 'public' : self::list($policy['roles']))
-            .($policy['using'] === null ? '' : "\n  using ({$policy['using']})").($policy['check'] === null ? '' : "\n  with check ({$policy['check']})").';';
+            .($policy['using'] === null ? '' : "\n  using (".self::bracketed($policy['using']).')').($policy['check'] === null ? '' : "\n  with check (".self::bracketed($policy['check']).')').';';
+    }
+
+    public static function isQuery(string $text): bool
+    {
+        return preg_match('/^(select|with|values|table)[\s(]/i', $text) === 1;
+    }
+
+    /** "(select is_admin())" lost its brackets in backups and bundles of packages before 40 */
+    private static function bracketed(string $text): string
+    {
+        return self::isQuery(ltrim($text)) ? "({$text})" : $text;
     }
 
     public static function arguments(array $function, bool $defaults = false): string

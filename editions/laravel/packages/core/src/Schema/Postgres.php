@@ -135,7 +135,11 @@ final class Postgres
                     break;
                 }
             }
-            $text = trim(substr($text, 1, -1));
+            $inside = trim(substr($text, 1, -1));
+            if (Dump::isQuery($inside)) {
+                return $text; // a query is a value only inside brackets
+            }
+            $text = $inside;
         }
 
         return $text;
