@@ -5,7 +5,7 @@ export const config = { api: { bodyParser: { sizeLimit: '8mb' }, responseLimit: 
 
 /**
  * GET  /socket/v1/admin/users?limit=500&after=<next>
- * POST /socket/v1/admin/users { users }
+ * POST /socket/v1/admin/users { users, quiet?: true }
  * Copies users with their password hashes, so they sign in on another install
  * with the password they have.
  */
@@ -13,5 +13,5 @@ export default contractRoute({ needs: 'service', methods: ['GET', 'POST'] }, asy
   if (req.method === 'GET') {
     return res.status(200).json(await readUsers(req.query.after, req.query.limit))
   }
-  res.status(200).json(await writeUsers(req.body?.users))
+  res.status(200).json(await writeUsers(req.body?.users, req.body?.quiet === true))
 })

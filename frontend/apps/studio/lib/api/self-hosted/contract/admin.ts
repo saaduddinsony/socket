@@ -31,6 +31,7 @@ import {
   parseBundle,
   qualified,
   quoteIdent,
+  quoteLiteral,
   syncSequencesSql,
   type BundleTable,
   type ImportMode,
@@ -41,6 +42,14 @@ import { exportBundle, readTables, type ExportOptions } from './bundle-export'
 import { planFunctions, type FunctionsAnswer, type KeptFunction } from './bundle-functions'
 import { ContractAccessError, ContractInputError } from './caller'
 import { buildCapabilities, type CapabilityFacts } from './capabilities'
+import { parseForUse } from './exact-json'
+import {
+  assertQuietParts,
+  QUIET_USERS,
+  quietRowsSql,
+  type QuietAnswer,
+  type QuietPart,
+} from './quiet'
 
 async function query<T>(sql: string, parameters?: unknown[], readOnly = true): Promise<T[]> {
   const { data, error } = await executeProjectSql<T>({ query: sql, parameters, readOnly })
@@ -430,6 +439,7 @@ export function pageSize(value: unknown, fallback = ROWS_PAGE_DEFAULT, max = ROW
  * One page of a table, in primary key order. `next` goes into `after` for the page that
  * follows, so a copy that stops half way picks up where it stopped. A table with no
  * primary key is read by position, which is only steady while nobody writes to it.
+ * Gives the answer as JSON text.
  */
 export async function readRows(tableName: unknown, after: unknown, limit: unknown) {
   const table = await findTable(tableName)
@@ -438,7 +448,9 @@ export async function readRows(tableName: unknown, after: unknown, limit: unknow
   const name = qualified(table.schema, table.name)
   const key = table.primary_key
 
-  let found: { row: Record<string, unknown> }[]
+  // Each row is handed on as the text that Postgres wrote, so that no number loses a digit
+  let found: { row: string }[]
+  let offset = 0
   if (key.length > 0) {
     const types = key.map(
       (column) => table.columns.find((candidate) => candidate.name === column)!.native_type
@@ -451,54 +463,108 @@ export async function readRows(tableName: unknown, after: unknown, limit: unknow
       ? `where (${columns}) > (${types.map((type, index) => `$${index + 1}::${type}`).join(', ')})`
       : ''
     found = await query(
-      `select to_jsonb(the_row) as row from ${name} the_row ${where} order by ${columns} limit ${size + 1}`,
+      `select to_jsonb(the_row)::text as row from ${name} the_row ${where} order by ${columns} limit ${size + 1}`,
       cursor ? (cursor as unknown[]) : undefined
     )
   } else {
-    const offset = cursor === null ? 0 : Number(cursor)
+    offset = cursor === null ? 0 : Number(cursor)
     if (!Number.isInteger(offset) || offset < 0) {
       throw new ContractInputError('"after" is not a cursor for this table')
     }
     found = await query(
-      `select to_jsonb(the_row) as row from ${name} the_row order by ctid limit ${size + 1} offset ${offset}`
+      `select to_jsonb(the_row)::text as row from ${name} the_row order by ctid limit ${size + 1} offset ${offset}`
     )
-    const more = found.length > size
-    const page = found.slice(0, size).map((entry) => entry.row)
-    return {
-      table: `${table.schema}.${table.name}`,
-      primary_key: key,
-      rows: page,
-      next: more ? encodeCursor(offset + size) : null,
-    }
   }
 
   const more = found.length > size
   const page = found.slice(0, size).map((entry) => entry.row)
-  const last = page[page.length - 1]
+  const last = more ? (parseForUse(page[page.length - 1]) as Record<string, unknown>) : null
+  const next =
+    last && encodeCursor(key.length > 0 ? key.map((column) => last[column]) : offset + size)
+  const about = JSON.stringify({ table: `${table.schema}.${table.name}`, primary_key: key })
+  return `${about.slice(0, -1)},"rows":[${page.join(',')}],"next":${JSON.stringify(next)}}`
+}
+
+type QuietBody = { table?: unknown; rows?: unknown; parts?: unknown; on_conflict?: unknown }
+
+const IN_USE =
+  'Somebody else is writing to this table. Nothing of this page was written. Send it again.'
+
+/** A page that waited too long for a table that others hold is one to send again */
+const sayInUse = (error: unknown) => {
+  if ((error as { code?: string })?.code === '55P03') (error as Error).message = IN_USE
+  throw error
+}
+
+/** Rows that arrive without waking a trigger of the project, of one table or of several */
+export async function writeQuietRows(body: QuietBody) {
+  const sent = body.parts === undefined ? [{ table: body.table, rows: body.rows }] : body.parts
+  if (!Array.isArray(sent) || sent.length === 0 || sent.some((part) => !part || typeof part !== 'object')) {
+    throw new ContractInputError('Send "parts" as [ { "table": "...", "rows": [ { ... } ] } ]')
+  }
+  const conflict = conflictOf(body.on_conflict)
+  const parts: QuietPart[] = []
+  for (const part of sent) {
+    parts.push({ table: await findTable(part.table), rows: rowsOf(part.rows) })
+  }
+  assertQuietParts(parts)
+  if (parts.reduce((sum, part) => sum + part.rows.length, 0) > ROWS_PAGE_MAX) {
+    throw new ContractInputError(`Send at most ${ROWS_PAGE_MAX} rows at a time`)
+  }
+  const full = parts.flatMap((part, index) => (part.rows.length > 0 ? [{ part, index }] : []))
+  const [{ answer }] =
+    full.length === 0
+      ? [{ answer: { inserted: [], skipped: [], waiting: [] } as QuietAnswer }]
+      : await query<{ answer: QuietAnswer }>(
+          quietRowsSql(
+            full.map(({ part }) => part),
+            conflict
+          ),
+          undefined,
+          false
+        ).catch(sayInUse)
+  const count = (list: number[], index: number) => list[full.findIndex((one) => one.index === index)] ?? 0
+  const sum = (list: number[]) => list.reduce((all, one) => all + one, 0)
   return {
-    table: `${table.schema}.${table.name}`,
-    primary_key: key,
-    rows: page,
-    next: more && last ? encodeCursor(key.map((column) => last[column])) : null,
+    quiet: true,
+    inserted: sum(answer.inserted),
+    skipped: sum(answer.skipped),
+    parts: parts.map(({ table }, index) => ({
+      table: `${table.schema}.${table.name}`,
+      inserted: count(answer.inserted, index),
+      skipped: count(answer.skipped, index),
+    })),
+    // Not written yet: what they point at is not here. The caller sends them again.
+    waiting: answer.waiting.map((one) => ({ ...one, part: full[one.part].index })),
   }
 }
 
-export async function writeRows(tableName: unknown, rows: unknown, onConflict: unknown) {
-  const table = await findTable(tableName)
+function rowsOf(rows: unknown): Record<string, unknown>[] {
   if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) {
     throw new ContractInputError('Send the rows as { "table": "...", "rows": [ { ... } ] }')
   }
-  if (rows.length > ROWS_PAGE_MAX) {
-    throw new ContractInputError(`Send at most ${ROWS_PAGE_MAX} rows at a time`)
-  }
-  const conflict = onConflict === undefined || onConflict === null ? 'error' : onConflict
+  return rows as Record<string, unknown>[]
+}
+
+function conflictOf(value: unknown): 'error' | 'skip' {
+  const conflict = value ?? 'error'
   if (conflict !== 'error' && conflict !== 'skip') {
     throw new ContractInputError('on_conflict is "error" or "skip"')
   }
+  return conflict
+}
+
+export async function writeRows(tableName: unknown, sent: unknown, onConflict: unknown) {
+  const table = await findTable(tableName)
+  const rows = rowsOf(sent)
+  if (rows.length > ROWS_PAGE_MAX) {
+    throw new ContractInputError(`Send at most ${ROWS_PAGE_MAX} rows at a time`)
+  }
+  const conflict = conflictOf(onConflict)
   if (rows.length === 0) return { table: `${table.schema}.${table.name}`, inserted: 0, skipped: 0 }
 
   const [{ inserted }] = await query<{ inserted: number }>(
-    insertRowsSql(table, rows as Record<string, unknown>[], conflict),
+    insertRowsSql(table, rows, conflict),
     [JSON.stringify(rows)],
     false
   )
@@ -532,7 +598,18 @@ export async function readUsers(after: unknown, limit: unknown) {
   if (cursor !== null && typeof cursor !== 'string') {
     throw new ContractInputError('"after" is not a cursor this API gave out')
   }
-  const found = await query<{ user: Record<string, unknown> }>(
+  // An older sign-in service has no passkeys
+  const [{ here }] = await query<{ here: boolean }>(
+    `select to_regclass('auth.webauthn_credentials') is not null as here`
+  )
+  const passkeys = here
+    ? '(select count(*)::int from auth.webauthn_credentials w where w.user_id = u.id)'
+    : '0'
+  const found = await query<{
+    user: Record<string, unknown>
+    second_steps: string[] | null
+    passkeys: number
+  }>(
     `select jsonb_build_object(
         'id', u.id, 'aud', u.aud, 'role', u.role, 'email', u.email, 'phone', u.phone,
         'encrypted_password', u.encrypted_password,
@@ -545,7 +622,10 @@ export async function readUsers(after: unknown, limit: unknown) {
             'identity_data', i.identity_data, 'last_sign_in_at', i.last_sign_in_at,
             'created_at', i.created_at, 'updated_at', i.updated_at) order by i.created_at)
           from auth.identities i where i.user_id = u.id), '[]'::jsonb)
-      ) as "user"
+      ) as "user",
+      (select jsonb_agg(distinct f.factor_type) from auth.mfa_factors f
+        where f.user_id = u.id and f.status = 'verified') as second_steps,
+      ${passkeys} as passkeys
      from auth.users u
      ${cursor ? 'where u.id > $1::uuid' : ''}
      order by u.id limit ${size + 1}`,
@@ -554,57 +634,75 @@ export async function readUsers(after: unknown, limit: unknown) {
     false
   )
   const more = found.length > size
-  const users = found.slice(0, size).map((entry) => entry.user)
+  // What does not travel, so that whoever moves them knows before somebody signs in without it
+  const users = found.slice(0, size).map((entry): Record<string, unknown> => {
+    const left = {
+      ...(entry.second_steps ? { second_steps: entry.second_steps } : {}),
+      ...(entry.passkeys > 0 ? { passkeys: entry.passkeys } : {}),
+    }
+    return Object.keys(left).length > 0 ? { ...entry.user, left_behind: left } : entry.user
+  })
   const last = users[users.length - 1]
   return { users, next: more && last ? encodeCursor(last.id) : null }
 }
 
 /** Adds users that are not here yet. One whose id, email or phone is taken is skipped. */
-export async function writeUsers(users: unknown) {
+export async function writeUsers(users: unknown, quiet = false) {
   if (!Array.isArray(users) || users.some((user) => !user || typeof user !== 'object' || !user.id)) {
     throw new ContractInputError('Send the users as { "users": [ { "id": "...", ... } ] }')
   }
   if (users.length > USERS_PAGE_MAX) {
     throw new ContractInputError(`Send at most ${USERS_PAGE_MAX} users at a time`)
   }
-  if (users.length === 0) return { imported: 0, skipped: 0 }
+  const ids = new Set(users.length === 0 ? [] : await insertUsers(users, quiet))
+  const arrived = users.filter((user) => ids.has(String(user.id).toLowerCase()))
+  const without = (left: (behind: Record<string, unknown>) => boolean) =>
+    arrived.filter((user) => left(user.left_behind ?? {})).map((user) => user.id)
+  return {
+    imported: ids.size,
+    skipped: users.length - ids.size,
+    // They had more than a password where they come from, and have only that here
+    without_second_step: without((left) => Array.isArray(left.second_steps) && left.second_steps.length > 0),
+    without_passkeys: without((left) => Number(left.passkeys) > 0),
+  }
+}
 
-  const payload = JSON.stringify(users)
-  const arrived = await query<{ id: string }>(
-    `insert into auth.users (instance_id, id, aud, role, email, phone, encrypted_password,
-        email_confirmed_at, phone_confirmed_at, raw_app_meta_data, raw_user_meta_data,
-        created_at, updated_at, banned_until, is_anonymous, is_sso_user,
-        confirmation_token, recovery_token, email_change_token_new, email_change)
-     select '00000000-0000-0000-0000-000000000000', x.id, coalesce(x.aud, 'authenticated'),
-        coalesce(x.role, 'authenticated'), x.email, x.phone, x.encrypted_password,
-        x.email_confirmed_at, x.phone_confirmed_at,
-        coalesce(x.raw_app_meta_data, '{}'::jsonb), coalesce(x.raw_user_meta_data, '{}'::jsonb),
-        coalesce(x.created_at, now()), coalesce(x.updated_at, now()), x.banned_until,
-        coalesce(x.is_anonymous, false), coalesce(x.is_sso_user, false), '', '', '', ''
-     from jsonb_to_recordset($1::jsonb) as x(${USER_COLUMNS})
-     on conflict do nothing
-     returning id`,
-    [payload],
+/** The ids of those who arrived. Users and their sign-ins go in together or not at all. */
+async function insertUsers(users: unknown[], quiet: boolean): Promise<string[]> {
+  const payload = `${quoteLiteral(JSON.stringify(users))}::jsonb`
+  const [{ ids }] = await query<{ ids: string[] | null }>(
+    `${quiet ? QUIET_USERS : ''}
+     create temporary table socket_users on commit drop as select null::uuid as id limit 0;
+     with arrived as (
+       insert into auth.users (instance_id, id, aud, role, email, phone, encrypted_password,
+          email_confirmed_at, phone_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+          created_at, updated_at, banned_until, is_anonymous, is_sso_user,
+          confirmation_token, recovery_token, email_change_token_new, email_change)
+       select '00000000-0000-0000-0000-000000000000', x.id, coalesce(x.aud, 'authenticated'),
+          coalesce(x.role, 'authenticated'), x.email, x.phone, x.encrypted_password,
+          x.email_confirmed_at, x.phone_confirmed_at,
+          coalesce(x.raw_app_meta_data, '{}'::jsonb), coalesce(x.raw_user_meta_data, '{}'::jsonb),
+          coalesce(x.created_at, now()), coalesce(x.updated_at, now()), x.banned_until,
+          coalesce(x.is_anonymous, false), coalesce(x.is_sso_user, false), '', '', '', ''
+       from jsonb_to_recordset(${payload}) as x(${USER_COLUMNS})
+       on conflict do nothing
+       returning id)
+     insert into pg_temp.socket_users select id from arrived;
+     -- Only for the users that just arrived: a skipped one keeps the sign-ins it has
+     insert into auth.identities (provider_id, user_id, identity_data, provider,
+        last_sign_in_at, created_at, updated_at)
+     select i.provider_id, (u.value->>'id')::uuid, coalesce(i.identity_data, '{}'::jsonb),
+        i.provider, i.last_sign_in_at, coalesce(i.created_at, now()), coalesce(i.updated_at, now())
+     from jsonb_array_elements(${payload}) as u(value)
+     cross join lateral jsonb_to_recordset(coalesce(u.value->'identities', '[]'::jsonb))
+       as i(provider text, provider_id text, identity_data jsonb, last_sign_in_at timestamptz,
+            created_at timestamptz, updated_at timestamptz)
+     where (u.value->>'id')::uuid in (select id from pg_temp.socket_users)
+       and i.provider is not null and i.provider_id is not null
+     on conflict do nothing;
+     select jsonb_agg(id) as ids from pg_temp.socket_users;`,
+    undefined,
     false
   )
-  const ids = arrived.map((row) => row.id)
-  if (ids.length > 0) {
-    // Only for the users that just arrived: a skipped one keeps the sign-ins it has
-    await query(
-      `insert into auth.identities (provider_id, user_id, identity_data, provider,
-          last_sign_in_at, created_at, updated_at)
-       select i.provider_id, (u.value->>'id')::uuid, coalesce(i.identity_data, '{}'::jsonb),
-          i.provider, i.last_sign_in_at, coalesce(i.created_at, now()), coalesce(i.updated_at, now())
-       from jsonb_array_elements($1::jsonb) as u(value)
-       cross join lateral jsonb_to_recordset(coalesce(u.value->'identities', '[]'::jsonb))
-         as i(provider text, provider_id text, identity_data jsonb, last_sign_in_at timestamptz,
-              created_at timestamptz, updated_at timestamptz)
-       where (u.value->>'id')::uuid = any($2::uuid[]) and i.provider is not null
-         and i.provider_id is not null
-       on conflict do nothing`,
-      [payload, ids],
-      false
-    )
-  }
-  return { imported: ids.length, skipped: users.length - ids.length }
+  return ids ?? []
 }

@@ -21,11 +21,12 @@
 
 import { DEFAULT_RIGHTS_OFF, restoreDefaultRights, snapshotDefaultRights } from '../default-rights'
 import { BUNDLE_FORMAT } from './version'
+import type { MayHoldKey } from './webhook-keys'
 
 export type BundleFiles = Record<string, string>
 
 /** How a bundle travels through the admin API */
-export type BundleEnvelope = { format: number; files: BundleFiles }
+export type BundleEnvelope = { format: number; files: BundleFiles; may_hold_keys?: MayHoldKey[] }
 
 export type NeutralType =
   | 'text'
@@ -154,6 +155,8 @@ export type BundleManifest = {
     server_functions_left_out: string[]
     seed: boolean
     seed_skipped: string[]
+    /** Their headers or addresses are in schema/postgres.sql */
+    webhooks_that_may_hold_keys: string[]
   }
 }
 
@@ -517,19 +520,7 @@ export function insertRowsSql(
   onConflict: 'error' | 'skip'
 ): string {
   const name = qualified(table.schema, table.name)
-  const sent = new Set(rows.flatMap((row) => Object.keys(row)))
-  for (const key of sent) {
-    const column = table.columns.find((candidate) => candidate.name === key)
-    if (!column) throw new BundleError(`${table.schema}.${table.name} has no column "${key}"`)
-    if (column.generated) {
-      throw new BundleError(`"${key}" is computed by the database and cannot be written`)
-    }
-  }
-  const list = table.columns
-    .filter((column) => sent.has(column.name))
-    .map((column) => quoteIdent(column.name))
-    .join(', ')
-  if (!list) throw new BundleError('The rows name no column')
+  const list = writableColumns(table, rows).map(quoteIdent).join(', ')
   return [
     `with arrived as (`,
     `  insert into ${name} (${list}) overriding system value`,
@@ -540,6 +531,21 @@ export function insertRowsSql(
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** The columns that these rows name, in the order of the table */
+export function writableColumns(table: BundleTable, rows: Record<string, unknown>[]): string[] {
+  const sent = new Set(rows.flatMap((row) => Object.keys(row)))
+  for (const key of sent) {
+    const column = table.columns.find((candidate) => candidate.name === key)
+    if (!column) throw new BundleError(`${table.schema}.${table.name} has no column "${key}"`)
+    if (column.generated) {
+      throw new BundleError(`"${key}" is computed by the database and cannot be written`)
+    }
+  }
+  const named = table.columns.map((column) => column.name).filter((name) => sent.has(name))
+  if (named.length === 0) throw new BundleError('The rows name no column')
+  return named
 }
 
 /** Moves the counters of a table past the ids its rows brought with them */
@@ -564,7 +570,7 @@ const tomlList = (values: string[]) => `[${values.map(tomlString).join(', ')}]`
 
 export function writeManifest(manifest: BundleManifest): string {
   return [
-    '# A Socket project bundle. It holds no keys, passwords or secrets.',
+    '# A Socket project bundle. Socket puts no key, password or secret of its own in it.',
     `format = ${manifest.format}`,
     '',
     '[project]',
@@ -588,6 +594,7 @@ export function writeManifest(manifest: BundleManifest): string {
     `server_functions_left_out = ${tomlList(manifest.contents.server_functions_left_out)}`,
     `seed = ${manifest.contents.seed}`,
     `seed_skipped = ${tomlList(manifest.contents.seed_skipped)}`,
+    `webhooks_that_may_hold_keys = ${tomlList(manifest.contents.webhooks_that_may_hold_keys)}`,
     '',
   ].join('\n')
 }

@@ -2,6 +2,7 @@
 
 import type { Readable } from 'node:stream'
 
+import { readCode, TOP_LEVEL, type ScanState } from '../dump-scan'
 import { startPgTool, toSchemaPattern } from '../pg-tools'
 import { currentStack } from '../project-stack'
 import { executeProjectSql } from '../project-role'
@@ -24,6 +25,7 @@ import {
 import type { SignInConfig } from './bundle-auth'
 import { functionFiles, type KeptFunction } from './bundle-functions'
 import { BUNDLE_FORMAT, SOCKET_RELEASE } from './version'
+import { argumentsOf, mayHoldKey, type MayHoldKey } from './webhook-keys'
 
 /** A bundle is a text document. Rows beyond these limits travel through the rows API instead. */
 export const SEED_ROWS_PER_TABLE = 5000
@@ -198,16 +200,26 @@ async function dumpSchemas(schemas: string[]): Promise<string> {
   ])
   dump.process.stdin?.end()
   const [text] = await Promise.all([collect(dump.process.stdout as Readable), dump.done])
-  return text
+  return withoutNoise(text)
+}
+
+/** Only lines of the dump's own go. The same words inside the text of a function are somebody's code. */
+export function withoutNoise(dump: string): string {
+  let state: ScanState = TOP_LEVEL
+  return dump
     .split('\n')
-    .filter(
-      (line) =>
-        !/^\\(un)?restrict [A-Za-z0-9]+\r?$/.test(line) &&
+    .filter((line) => {
+      const inside = state.body !== null || state.inString
+      const noise =
+        /^\\(un)?restrict [A-Za-z0-9]+\r?$/.test(line) ||
         // Which version of the tool wrote the file says nothing about the project
-        !/^-- Dumped (from database|by pg_dump) version /.test(line) &&
+        /^-- Dumped (from database|by pg_dump) version /.test(line) ||
         // Written by newer tools, and unknown to the Postgres it was dumped from
-        !/^SET transaction_timeout = [^;]+;\r?$/.test(line)
-    )
+        /^SET transaction_timeout = [^;]+;\r?$/.test(line)
+      if (!inside && noise) return false
+      state = readCode(line, state).st
+      return true
+    })
     .join('\n')
 }
 
@@ -223,6 +235,24 @@ export type ExportOptions = {
   /** The project's server functions, and the names of their secrets */
   functions?: KeptFunction[]
   secretNames?: string[]
+}
+
+/** The webhooks of these schemas that may hold a key */
+async function webhooksWithKeys(schemas: string[]): Promise<MayHoldKey[]> {
+  const found = await rows<{ schema: string; table: string; trigger: string; args: string }>(
+    `select n.nspname as schema, c.relname as table, t.tgname as trigger, encode(t.tgargs, 'hex') as args
+     from pg_trigger t
+     join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+     join pg_proc p on p.oid = t.tgfoid join pg_namespace o on o.oid = p.pronamespace
+     where not t.tgisinternal and n.nspname = any($1::text[])
+       and o.nspname = 'supabase_functions' and p.proname = 'http_request'
+     order by 1, 2, 3`,
+    [schemas]
+  )
+  return found.flatMap(({ args, ...trigger }) => {
+    const held = mayHoldKey(argumentsOf(args))
+    return held ? [{ ...trigger, ...held }] : []
+  })
 }
 
 export async function exportBundle(options: ExportOptions = {}): Promise<BundleEnvelope> {
@@ -351,12 +381,12 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
       const label = `${table.schema}.${table.name}`
       const name = `"${table.schema.replace(/"/g, '""')}"."${table.name.replace(/"/g, '""')}"`
       const order = table.primary_key.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ')
-      const found = await rows<{ row: unknown }>(
-        `select to_jsonb(the_row) as row from ${name} the_row ${order ? `order by ${order}` : ''}
+      const found = await rows<{ row: string }>(
+        `select to_jsonb(the_row)::text as row from ${name} the_row ${order ? `order by ${order}` : ''}
          limit ${SEED_ROWS_PER_TABLE + 1}`
       )
       if (found.length === 0) continue
-      const text = `${found.map(({ row }) => JSON.stringify(row)).join('\n')}\n`
+      const text = `${found.map(({ row }) => row).join('\n')}\n`
       bytes += Buffer.byteLength(text)
       if (found.length > SEED_ROWS_PER_TABLE || bytes > SEED_BYTES_TOTAL) {
         bytes -= Buffer.byteLength(text)
@@ -367,6 +397,7 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
     }
   }
 
+  const mayHoldKeys = await webhooksWithKeys(schemas)
   files['socket.toml'] = writeManifest({
     format: BUNDLE_FORMAT,
     project: { name: options.projectName ?? stack.ref, ref: stack.ref },
@@ -387,8 +418,9 @@ export async function exportBundle(options: ExportOptions = {}): Promise<BundleE
       server_functions_left_out: [],
       seed: !!options.seed,
       seed_skipped: seedSkipped,
+      webhooks_that_may_hold_keys: mayHoldKeys.map((one) => `${one.schema}.${one.table}.${one.trigger}`),
     },
   })
 
-  return { format: BUNDLE_FORMAT, files }
+  return { format: BUNDLE_FORMAT, files, may_hold_keys: mayHoldKeys }
 }

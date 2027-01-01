@@ -120,6 +120,13 @@ if (command === 'diff') {
   if (Object.keys(bundle.files).some((path) => /^functions\/[^/]+\//.test(path))) {
     console.log('What is set under Secrets stays behind. A key that stands in the code of a function goes along, so look before you share the folder.')
   }
+  if (bundle.may_hold_keys?.length > 0) {
+    console.log('These webhooks send headers or parameters, which are in schema/postgres.sql now. Look for a key there before you share the folder:')
+    for (const one of bundle.may_hold_keys) {
+      const what = [...one.headers, ...(one.address ? ['what is in the address or its parameters'] : [])].join(', ')
+      console.log(`  ${one.trigger} on ${one.schema}.${one.table}: ${what}`)
+    }
+  }
 } else {
   let files = await readFolder()
   const query = new URLSearchParams()

@@ -92,9 +92,9 @@ Every route needs the service key. The anon key is answered with 403.
 | `GET /socket/v1/admin/export` | The project as a bundle. `?seed=true` adds the rows of small tables. `?schemas=a,b` exports only those schemas, without server functions. |
 | `POST /socket/v1/admin/import` | Writes a bundle into the project as one transaction. `?dry_run=true` checks it. `?mode=replace` first drops the schemas the bundle brings. |
 | `GET /socket/v1/admin/rows` | One page of a table, past row security: `?table=schema.table&limit=1000&after=<next>`. |
-| `POST /socket/v1/admin/rows` | Inserts `{ "table": "...", "rows": [...], "on_conflict": "error" \| "skip" }`. |
+| `POST /socket/v1/admin/rows` | Inserts `{ "table": "...", "rows": [...], "on_conflict": "error" \| "skip" }`. With `"quiet": true` no trigger runs: see below. |
 | `GET /socket/v1/admin/users` | One page of users with their password hashes: `?limit=500&after=<next>`. |
-| `POST /socket/v1/admin/users` | Adds `{ "users": [...] }`. A user whose id, email or phone is taken is skipped. |
+| `POST /socket/v1/admin/users` | Adds `{ "users": [...] }`. A user whose id, email or phone is taken is skipped. With `"quiet": true` no trigger runs. |
 | `GET /socket/v1/admin/functions` | The project's server functions, without their files. |
 | `GET /socket/v1/admin/functions/<name>` | One function with its files. |
 | `PUT /socket/v1/admin/functions/<name>` | Creates or replaces a function: `{ "files": { "index.ts": "..." }, "entrypoint": "index.ts", "verify_jwt": true }`. It answers requests about two seconds later. |
@@ -118,10 +118,37 @@ Notes:
   about them leaves the ones that were there.
 - **Rows.** A page comes in primary key order with a `next` value. Send it back as `after`
   for the page that follows, so a copy that stops half way picks up where it stopped. A
-  request body is limited to 8 MB, and a page to 5000 rows.
+  request body is limited to 8 MB, and a page to 5000 rows. Numbers keep all their digits, so
+  read the answer with a JSON parser that does too, or hand the text on as it is.
+- **Moving in quietly.** A trigger that runs when a row is made has done its work where the row
+  comes from. So a page can be sent with `"quiet": true`, and then no trigger of the project
+  runs for it, not even a webhook. `created_at`, counters and the like stay as they were. What
+  other people write at the same moment wakes the triggers as always. The feature is
+  `admin.quiet`: an install without it does not know the word, and would run the triggers.
+  - `{ "quiet": true, "parts": [{ "table": "...", "rows": [...] }, ...] }` sends rows of several
+    tables in one page, 5000 in all. `table` and `rows` beside `quiet` work for one table.
+  - Every link (foreign key) is looked up on every page. A row whose link leads neither into
+    the database nor to a row on the same page is not written. The answer names it under
+    `waiting` as `{ "part": 0, "row": 12, "link": "orders_customer_fkey", "to": "public.customers" }`,
+    counted from 0. Send it again once the other row is there. A move is finished when nothing
+    waits, and until then no row in the database points at nothing.
+  - Two rows that point at each other go in when they are on one page, also from two tables.
+  - Otherwise a page goes in whole or not at all. If somebody takes a row away while a page that
+    points at it is on its way, the page is refused with code `23503`. Send it again.
+  - Where the database lets nobody but its administrator keep triggers quiet for one connection,
+    they are switched off in the table for as long as the page is written, usually well under a
+    second. Others can read in that time, and what they write waits. If the table is in use for
+    more than three seconds, the page is refused with code `55P03`. Send it again.
 - **Users.** A user arrives with the bcrypt hash of their password, so they sign in on the
   new install with the password they have. This is the most sensitive answer the admin API
-  gives: treat an export of users like the database itself.
+  gives: treat an export of users like the database itself. Move them with `"quiet": true` when
+  a trigger on `auth.users` makes a profile or sends a mail, and send the profiles afterwards.
+- **Second steps and passkeys stay behind.** An authenticator app, a phone as second step and a
+  passkey are bound to the install they were set up on. After a move, **a person who had a second
+  step signs in with the password alone** until they set it up again. Each user says so under
+  `left_behind`, and the answer to `POST /admin/users` lists who arrived like that under
+  `without_second_step` and `without_passkeys`. Tell these people, or make a second step a
+  condition in your policies (`auth.jwt() ->> 'aal' = 'aal2'`) before you open the new install.
 - **Server functions** are called at `/functions/v1/<name>`, as `supabase.functions.invoke()`
   does. A function requires a token signed for the project (the anon key, the service key or
   a signed-in user's token) unless `verify_jwt` is false. Inside, `SUPABASE_URL`,
@@ -129,12 +156,19 @@ Notes:
   by letters, digits, `-` or `_`. The features are `functions.typescript`,
   `functions.secrets` and `functions.schedules`.
 - **Files** are copied bucket by bucket with the Storage API. The bundle carries the bucket
-  definitions and the policies on files. Vector buckets and analytics buckets are not in it.
+  definitions and the policies on files. Vector buckets and analytics buckets are not in it. A
+  file copied like that belongs to nobody, and has new dates and no metadata of its own. So a
+  policy that lets people read **their own** files (`owner_id = auth.uid()::text`) hides them
+  from their owners. Until files move with their owner, set it in SQL after the copy
+  (`update storage.objects set owner_id = ...`) or let the policy go by the folder name.
 
 ## The project bundle
 
 A bundle is a folder. Socket puts no key, password or secret of its own in it. What somebody
-typed into the code of a function, a database function or a seeded row goes along as it stands.
+typed into the code of a function, a database function or a seeded row goes along as it stands. So
+does a database webhook, with its address and its headers. The export names the webhooks that send
+headers or parameters under `may_hold_keys`, and `socket.toml` under `webhooks_that_may_hold_keys`:
+only names, never values. Look there for a key before you share a folder or commit it.
 
 ```
 socket.toml                    what the bundle is and where it came from

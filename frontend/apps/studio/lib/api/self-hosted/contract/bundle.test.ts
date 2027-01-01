@@ -22,6 +22,9 @@ import {
   type BundleTable,
   type NeutralType,
 } from './bundle'
+import { withoutNoise } from './bundle-export'
+import { parseExact, parseForUse } from './exact-json'
+import { argumentsOf, mayHoldKey } from './webhook-keys'
 
 const column = (name: string, type: NeutralType, extra: Partial<BundleTable['columns'][number]> = {}) => ({
   name,
@@ -326,6 +329,7 @@ describe('socket.toml', () => {
       server_functions_left_out: ['old'],
       seed: true,
       seed_skipped: ['public.big'],
+      webhooks_that_may_hold_keys: ['public.orders.tell'],
     },
   })
 
@@ -538,5 +542,45 @@ describe('the import script', () => {
       ]),
     }
     expect(() => importSql(parseBundle({ files: policyOnAuth }), 'create')).toThrow(/cannot change/)
+  })
+})
+
+describe('the dump of an export', () => {
+  it('loses lines of its own, and never one that stands in a function', () => {
+    const inside = 'SET transaction_timeout = 0;\n\\restrict abc\n-- Dumped by pg_dump version 17'
+    const dump = [
+      '\\restrict abc',
+      '-- Dumped by pg_dump version 17.2',
+      'SET transaction_timeout = 0;',
+      `CREATE FUNCTION a.f() RETURNS void LANGUAGE sql AS $_$\n${inside}\n$_$;`,
+      `COMMENT ON TABLE a.t IS 'it''s\n${inside}\n';`,
+      '\\unrestrict abc',
+      '',
+    ].join('\n')
+    expect(withoutNoise(dump)).toBe(
+      `CREATE FUNCTION a.f() RETURNS void LANGUAGE sql AS $_$\n${inside}\n$_$;\nCOMMENT ON TABLE a.t IS 'it''s\n${inside}\n';\n`
+    )
+  })
+})
+
+describe('webhooks that may hold a key', () => {
+  const sends = (...args: string[]) => mayHoldKey(argumentsOf(Buffer.from(args.map((one) => `${one}\0`).join('')).toString('hex')))
+
+  it('are named by their headers, never by what is in them', () => {
+    expect(sends('https://a.example/x', 'POST', '{"Content-type":"application/json"}', '{}', '1000')).toBeNull()
+    expect(sends('https://a.example/x', 'POST')).toBeNull()
+    expect(sends('https://a.example/x', 'POST', '{"Authorization":"Bearer x","content-type":"a"}', '{}', '1000')).toEqual({ headers: ['Authorization'], address: false })
+    expect(sends('https://a:b@a.example/x', 'POST', '{}', '{}', '1000')).toEqual({ headers: [], address: true })
+    expect(sends('https://a.example/x', 'POST', '', '{"key":"x"}', '1000')).toEqual({ headers: [], address: true })
+    // What cannot be read is worth a look
+    expect(sends('https://a.example/x', 'POST', 'Authorization: x', '', '1000')).toEqual({ headers: ['?'], address: false })
+  })
+})
+
+describe('numbers in JSON', () => {
+  it('keep the digits that JavaScript has no room for', () => {
+    const text = '{"a":9007199254740993,"b":[0.12345678901234567890,1.5],"c":"9007199254740993","d":1e3}'
+    expect(JSON.stringify(parseExact(text))).toBe(text)
+    expect(parseForUse(text)).toEqual({ a: '9007199254740993', b: ['0.12345678901234567890', 1.5], c: '9007199254740993', d: '1e3' })
   })
 })

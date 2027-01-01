@@ -140,6 +140,8 @@ export function buildCapabilities(facts: CapabilityFacts): Capabilities {
       // and the sign-in settings, without their secrets
       'admin.bundle_auth': yes(),
       'admin.rows': yes(),
+      // Rows and users can arrive without waking the project's triggers
+      'admin.quiet': yes(),
       'admin.users': facts.auth ? yes() : no(authDown),
       'backups': yes('Database and uploaded files'),
       'backups.restore': yes(
