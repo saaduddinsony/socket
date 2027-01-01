@@ -600,6 +600,12 @@ export async function ensureMetadataSchema(): Promise<void> {
 
     -- What a row allows is signed by Studio, see server-keys.ts
     ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS signature TEXT;
+    -- Who made the token: the login id, the address it had then, and a second signature over the
+    -- token's id, its rights and the maker. Kept apart from the signature above so that existing
+    -- tokens, and an older Socket that checks only that one, keep working.
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS created_by TEXT;
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS created_by_email TEXT;
+    ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS maker_signature TEXT;
     ALTER TABLE _socket_metadata.compute_nodes ADD COLUMN IF NOT EXISTS signature TEXT;
     ALTER TABLE _socket_metadata.compute_tasks ADD COLUMN IF NOT EXISTS signature TEXT;
     ALTER TABLE _socket_metadata.dashboard_users ADD COLUMN IF NOT EXISTS signature TEXT;

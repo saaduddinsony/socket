@@ -8,6 +8,7 @@ import {
   levelOfPermissions,
   listAccessTokens,
 } from '@/lib/api/self-hosted/access-tokens'
+import { requireCaller } from '@/lib/api/self-hosted/team/request'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -31,8 +32,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (req.method === 'POST') {
     try {
+      // Record who is making the token, so a removed owner's tokens can be found later. The address
+      // is kept as it is now, to show even after the person leaves.
+      const caller = await requireCaller(req)
       // Read only unless the form asked for more
-      const token = await createAccessToken(req.body ?? {})
+      const token = await createAccessToken(req.body ?? {}, { id: caller.id, email: caller.email })
       return res.status(201).json(present(token))
     } catch (error: any) {
       if (error instanceof InvalidAccessTokenRequestError) {

@@ -20,16 +20,27 @@ import {
 import { filterAndSortTokens, handleSortChange } from './AccessToken.utils'
 import { RowLoading } from './AccessTokenTable/RowLoading'
 import { TableContainer } from './AccessTokenTable/TableContainer'
-import { AccessCell, ExpiresCell, LastUsedCell, TokenNameCell } from './AccessTokenTable/TokenCells'
+import {
+  AccessCell,
+  ExpiresCell,
+  LastUsedCell,
+  MakerCell,
+  TokenMaker,
+  TokenNameCell,
+} from './AccessTokenTable/TokenCells'
 import AlertError from '@/components/ui/AlertError'
 import { useAccessTokenDeleteMutation } from '@/data/access-tokens/access-tokens-delete-mutation'
 import { AccessToken, useAccessTokensQuery } from '@/data/access-tokens/access-tokens-query'
 import { IS_PLATFORM } from '@/lib/constants'
 
 // What a self-hosted server adds to each token
-type SelfHostedToken = AccessToken & { access?: string; project_refs?: string[] | null }
+type SelfHostedToken = AccessToken & {
+  access?: string
+  project_refs?: string[] | null
+  maker?: TokenMaker
+}
 
-const COLUMNS = IS_PLATFORM ? 4 : 5
+const COLUMNS = IS_PLATFORM ? 4 : 6
 
 export interface AccessTokenListProps {
   searchString?: string
@@ -120,6 +131,7 @@ export const AccessTokenList = ({ searchString = '', onDeleteSuccess }: AccessTo
                 projectRefs={(x as SelfHostedToken).project_refs}
               />
             )}
+            {!IS_PLATFORM && <MakerCell maker={(x as SelfHostedToken).maker} />}
             <LastUsedCell lastUsedAt={x.last_used_at} />
             <ExpiresCell expiresAt={x.expires_at} />
             <TableCell>

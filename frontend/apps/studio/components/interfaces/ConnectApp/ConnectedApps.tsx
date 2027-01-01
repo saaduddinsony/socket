@@ -10,6 +10,12 @@ import { BASE_PATH } from '@/lib/constants'
 
 dayjs.extend(relativeTime)
 
+/** Who connected an app, worked out server-side from the signed maker line. */
+export type AppMaker =
+  | { state: 'known'; id: string; email: string | null; sharedLogin: boolean }
+  | { state: 'unknown' }
+  | { state: 'changed' }
+
 export type ConnectedApp = {
   id: number
   app_name: string
@@ -18,9 +24,19 @@ export type ConnectedApp = {
   project_ref: string
   access: 'read' | 'write'
   approved_by: string
+  maker: AppMaker
   created_at: string
   last_used_at: string | null
   expires_at: string | null
+}
+
+/** One plain line for who connected an app and when, honest about what we can and can't tell. */
+export const connectedByLine = (maker: AppMaker | undefined, createdAt: string): string => {
+  const when = dayjs(createdAt).fromNow()
+  if (!maker || maker.state === 'unknown') return `Connected ${when}. Who connected it was not recorded.`
+  if (maker.state === 'changed') return `Connected ${when}. The record of who connected it was changed.`
+  if (maker.sharedLogin) return `Connected with the shared login ${when}.`
+  return `Connected by ${maker.email ?? 'a team member'} ${when}.`
 }
 
 const API = `${BASE_PATH}/api/self-hosted/oauth/connections`
@@ -117,8 +133,8 @@ export const ConnectedApps = () => {
                     {app.app_host ? `, described at ${app.app_host}` : ', registered itself'}
                   </p>
                   <p className="mt-1 text-xs text-foreground-lighter">
-                    Approved by {app.approved_by} {dayjs(app.created_at).fromNow()}.{' '}
-                    {app.last_used_at ? `Last used ${dayjs(app.last_used_at).fromNow()}.` : ''}
+                    {connectedByLine(app.maker, app.created_at)}{' '}
+                    {app.last_used_at ? `Last used ${dayjs(app.last_used_at).fromNow()}.` : 'Not used yet.'}
                   </p>
                 </div>
                 <Button

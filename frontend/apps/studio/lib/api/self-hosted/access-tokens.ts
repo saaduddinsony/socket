@@ -13,6 +13,7 @@ import { ensureMetadataSchema } from './metadata'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { recordIsGenuine, signRecord, timeField } from './server-keys'
+import { SERVER_LOGIN_ID } from './team/roles'
 
 // Socket's own tables live in the default database, whatever project a request is about
 function executeQuery<T = unknown>(options: QueryOptions) {
@@ -133,6 +134,66 @@ const signedFields = (row: SignedToken) => [
 ]
 export const signAccessToken = (row: SignedToken) => signRecord('access-token', signedFields(row))
 
+/** The maker of a token: the login id, and the address that login had when the token was made. */
+export type TokenMaker = { id: string; email: string }
+
+/**
+ * A second signature, separate from the one that authenticates the token, attesting who made it. It
+ * covers the token's own id and its rights as well as the maker, so a maker line cannot be lifted
+ * from one token onto another. It is kept apart from the token's own signature so that adding it
+ * leaves every existing token — and a stepped-back Socket that checks only that first signature —
+ * working unchanged.
+ */
+const makerSignedFields = (
+  row: { id: number | string } & SignedToken,
+  createdBy: string,
+  createdByEmail: string | null
+) => [String(row.id), ...signedFields(row), createdBy, createdByEmail ?? null]
+export const signTokenMaker = (
+  row: { id: number | string } & SignedToken,
+  createdBy: string,
+  createdByEmail: string | null
+) => signRecord('access-token-maker', makerSignedFields(row, createdBy, createdByEmail))
+
+/** What a token's stored maker amounts to, for the list and the revoke dialog. */
+export type TokenMakerState =
+  | { state: 'known'; id: string; email: string | null; sharedLogin: boolean }
+  | { state: 'unknown' }
+  | { state: 'changed' }
+
+type MakerRow = {
+  id: number | string
+  created_by?: string | null
+  created_by_email?: string | null
+  maker_signature?: string | null
+} & SignedToken
+
+/**
+ * Reads who made a token from its signed maker line. `unknown` when nothing was recorded (a token
+ * from before this existed); `changed` when a maker is stored but its signature does not match the
+ * token's id and rights, which means the row was altered in the database. Neither is blamed on a
+ * person, but both are shown.
+ */
+export function tokenMakerOf(row: MakerRow): TokenMakerState {
+  if (!row.created_by && !row.maker_signature) return { state: 'unknown' }
+  if (
+    row.created_by &&
+    recordIsGenuine(
+      row.maker_signature ?? null,
+      'access-token-maker',
+      makerSignedFields(row, row.created_by, row.created_by_email ?? null)
+    )
+  ) {
+    return {
+      state: 'known',
+      id: row.created_by,
+      email: row.created_by_email ?? null,
+      sharedLogin: row.created_by === SERVER_LOGIN_ID,
+    }
+  }
+  return { state: 'changed' }
+}
+
 /** Checks what the create form sent and returns what is stored. */
 export function normalizeAccessTokenRequest(input: {
   name?: unknown
@@ -195,19 +256,43 @@ export function normalizeAccessTokenRequest(input: {
   return { name, permissions, projectRefs, expiresAt }
 }
 
-export async function listAccessTokens(): Promise<AccessTokenRow[]> {
+/** A listed token with who made it worked out. The token hash and signatures never leave the server. */
+export type ListedAccessToken = AccessTokenRow & { maker: TokenMakerState }
+
+export async function listAccessTokens(
+  opts: { orThrow?: boolean } = {}
+): Promise<ListedAccessToken[]> {
   await ensureMetadataSchema()
 
-  const { data, error } = await executeQuery<AccessTokenRow>({
-    query: `SELECT id, name, token_alias, created_at, last_used_at, expires_at, scope, project_refs, permissions
+  const { data, error } = await executeQuery<
+    AccessTokenRow & {
+      token_hash: string
+      maker_signature: string | null
+      created_by: string | null
+      created_by_email: string | null
+    }
+  >({
+    query: `SELECT id, name, token_alias, created_at, last_used_at, expires_at, scope, project_refs, permissions,
+                   created_by, created_by_email, token_hash, maker_signature
             FROM _socket_metadata.personal_access_tokens ORDER BY id DESC`,
   })
-  if (error || !data) return []
-  return data
+  if (error || !data) {
+    // The caller decides whether an unreadable list is empty or a failure. The revoke review needs
+    // it to fail, so "nothing left behind" is never shown when the database could not be read.
+    if (opts.orThrow) throw new Error('Could not read access tokens')
+    return []
+  }
+  // Work out the maker server-side and drop the hash and the signature, which never go to the client.
+  return data.map((row) => {
+    const maker = tokenMakerOf(row)
+    const { token_hash: _hash, maker_signature: _sig, created_by: _by, created_by_email: _em, ...pub } = row
+    return { ...pub, maker }
+  })
 }
 
 export async function createAccessToken(
-  input: Parameters<typeof normalizeAccessTokenRequest>[0]
+  input: Parameters<typeof normalizeAccessTokenRequest>[0],
+  maker?: TokenMaker
 ): Promise<AccessTokenRow & { token: string }> {
   const { name, permissions, projectRefs, expiresAt } = normalizeAccessTokenRequest(input)
   await ensureMetadataSchema()
@@ -216,9 +301,9 @@ export async function createAccessToken(
   const { data, error } = await executeQuery<AccessTokenRow>({
     query: `
       INSERT INTO _socket_metadata.personal_access_tokens
-        (name, token_alias, token_hash, scope, expires_at, project_refs, permissions, signature)
-      VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8)
-      RETURNING id, name, token_alias, created_at, expires_at, scope, project_refs, permissions
+        (name, token_alias, token_hash, scope, expires_at, project_refs, permissions, signature, created_by, created_by_email)
+      VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8, $9, $10)
+      RETURNING id, name, token_alias, created_at, expires_at, scope, project_refs, permissions, created_by, created_by_email
     `,
     parameters: [
       name,
@@ -237,13 +322,30 @@ export async function createAccessToken(
         permissions,
         expires_at: expiresAt,
       }),
+      maker?.id ?? null,
+      maker?.email ?? null,
     ],
   })
 
   if (error || !data || data.length === 0) {
     throw new Error(error?.message || 'Failed to create access token')
   }
-  return { ...data[0], token }
+  const row = data[0]
+  // The maker signature needs the row's id, so it is written once the insert has assigned one. A
+  // failure here leaves the token usable but its maker unrecorded (it reads as "unknown"), which is
+  // safe; the token's own signature is already in place.
+  if (maker) {
+    const makerSignature = signTokenMaker(
+      { id: row.id, token_hash: hash, scope: 'limited', project_refs: projectRefs, permissions, expires_at: expiresAt },
+      maker.id,
+      maker.email ?? null
+    )
+    await executeQuery({
+      query: `UPDATE _socket_metadata.personal_access_tokens SET maker_signature = $1 WHERE id = $2`,
+      parameters: [makerSignature, row.id],
+    })
+  }
+  return { ...row, token }
 }
 
 /** Revokes a token: from the next request on it allows nothing. */

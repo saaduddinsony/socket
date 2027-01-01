@@ -39,6 +39,35 @@ export const LastUsedCell = ({ lastUsedAt }: LastUsedCellProps) => (
   </TableCell>
 )
 
+/** Who made a token, worked out server-side from its signed maker line. */
+export type TokenMaker =
+  | { state: 'known'; id: string; email: string | null; sharedLogin: boolean }
+  | { state: 'unknown' }
+  | { state: 'changed' }
+
+interface MakerCellProps {
+  maker?: TokenMaker
+}
+
+/** Who made a token, honest about what we can and can't tell. */
+export const MakerCell = ({ maker }: MakerCellProps) => {
+  let text = 'Not recorded'
+  let muted = true
+  if (maker?.state === 'known') {
+    text = maker.sharedLogin ? 'Shared login' : (maker.email ?? 'A team member')
+    muted = false
+  } else if (maker?.state === 'changed') {
+    text = 'Record changed'
+  }
+  return (
+    <TableCell className="min-w-36">
+      <p className={muted ? 'text-foreground-lighter text-sm' : 'text-foreground-light text-sm'} title={text}>
+        {text}
+      </p>
+    </TableCell>
+  )
+}
+
 interface ExpiresCellProps {
   expiresAt: string | null | undefined
 }

@@ -27,6 +27,7 @@ export const TableContainer = ({ children, sort, onSortChange }: TableContainerP
           <TableRow className="bg-200">
             <TableHead className={tableHeaderClass}>Token</TableHead>
             {!IS_PLATFORM && <TableHead className={tableHeaderClass}>Access</TableHead>}
+            {!IS_PLATFORM && <TableHead className={tableHeaderClass}>Made by</TableHead>}
             <TableHead className={tableHeaderClass}>
               <TableHeadSort column="last_used_at" currentSort={sort} onSortChange={onSortChange}>
                 Last used

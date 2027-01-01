@@ -8,6 +8,7 @@ import { ensureMetadataSchema } from '../metadata'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
 import { databaseMark, recordIsGenuine, signRecord, timeField } from '../server-keys'
+import { SERVER_LOGIN_ID } from '../team/roles'
 import type { ClientKind, OAuthClient } from './clients'
 import type { Scope } from './urls'
 
@@ -82,6 +83,12 @@ export async function ensureOAuthSchema(): Promise<void> {
 
       -- What a row allows is signed by Studio, see server-keys.ts
       ALTER TABLE _socket_metadata.app_connections ADD COLUMN IF NOT EXISTS signature TEXT;
+      -- Who connected the app: the login id, the address it had then, and a second signature over
+      -- the connection's id, the app and project, and the maker. Kept apart from the signature above
+      -- (the approver there is the shared dashboard login, not the person), so existing rows stay valid.
+      ALTER TABLE _socket_metadata.app_connections ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE _socket_metadata.app_connections ADD COLUMN IF NOT EXISTS created_by_email TEXT;
+      ALTER TABLE _socket_metadata.app_connections ADD COLUMN IF NOT EXISTS maker_signature TEXT;
       ALTER TABLE _socket_metadata.app_connection_codes ADD COLUMN IF NOT EXISTS signature TEXT;
       ALTER TABLE _socket_metadata.app_connection_tokens ADD COLUMN IF NOT EXISTS signature TEXT;
 
@@ -144,6 +151,62 @@ const connectionFields = (row: SignedConnection) => [
 ]
 export const signConnection = (row: SignedConnection) =>
   signRecord('app-connection', connectionFields(row))
+
+/** Who connected an app: the login id, and the address that login had when it was connected. */
+export type ConnectionMaker = { id: string; email: string }
+
+/**
+ * A second signature, separate from the connection's own, attesting who connected the app. It
+ * covers the connection's id, the app, the project and the scopes as well as the maker, so a maker
+ * line cannot be lifted onto another connection. Kept apart so existing connections stay valid: the
+ * connection's own signature records only the shared dashboard login as approver, not the person.
+ */
+const connectionMakerFields = (
+  row: { id: number | string; client_id: string; project_ref: string; scopes: string[] },
+  createdBy: string,
+  createdByEmail: string | null
+) => [String(row.id), row.client_id, row.project_ref, row.scopes, createdBy, createdByEmail ?? null]
+export const signConnectionMaker = (
+  row: { id: number | string; client_id: string; project_ref: string; scopes: string[] },
+  createdBy: string,
+  createdByEmail: string | null
+) => signRecord('app-connection-maker', connectionMakerFields(row, createdBy, createdByEmail))
+
+/** What a connection's stored maker amounts to, for the list and the revoke dialog. */
+export type ConnectionMakerState =
+  | { state: 'known'; id: string; email: string | null; sharedLogin: boolean }
+  | { state: 'unknown' }
+  | { state: 'changed' }
+
+type ConnectionMakerRow = {
+  id: number | string
+  client_id: string
+  project_ref: string
+  scopes: string[]
+  created_by?: string | null
+  created_by_email?: string | null
+  maker_signature?: string | null
+}
+
+export function connectionMakerOf(row: ConnectionMakerRow): ConnectionMakerState {
+  if (!row.created_by && !row.maker_signature) return { state: 'unknown' }
+  if (
+    row.created_by &&
+    recordIsGenuine(
+      row.maker_signature ?? null,
+      'app-connection-maker',
+      connectionMakerFields(row, row.created_by, row.created_by_email ?? null)
+    )
+  ) {
+    return {
+      state: 'known',
+      id: row.created_by,
+      email: row.created_by_email ?? null,
+      sharedLogin: row.created_by === SERVER_LOGIN_ID,
+    }
+  }
+  return { state: 'changed' }
+}
 
 type SignedCode = {
   code_hash: string
@@ -219,6 +282,7 @@ export async function createConnectionWithCode(input: {
   scopes: Scope[]
   approver: { id: string; label: string; stamp: string }
   codeChallenge: string
+  maker?: ConnectionMaker
 }): Promise<string> {
   await ensureOAuthSchema()
   const code = newCode()
@@ -237,8 +301,8 @@ export async function createConnectionWithCode(input: {
       ), connection AS (
         INSERT INTO _socket_metadata.app_connections
           (client_id, client_name, client_kind, client_host, redirect_uri, project_ref, scopes,
-           approved_by, approver_label, approver_stamp, id, signature)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8, $9, $10, $14, $15)
+           approved_by, approver_label, approver_stamp, id, signature, created_by, created_by_email, maker_signature)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8, $9, $10, $14, $15, $17, $18, $19)
         RETURNING id
       )
       INSERT INTO _socket_metadata.app_connection_codes
@@ -276,6 +340,15 @@ export async function createConnectionWithCode(input: {
         code_challenge: input.codeChallenge,
         expires_at: expiresAt,
       }),
+      input.maker?.id ?? null,
+      input.maker?.email ?? null,
+      input.maker
+        ? signConnectionMaker(
+            { id, client_id: input.client.id, project_ref: input.projectRef, scopes: input.scopes },
+            input.maker.id,
+            input.maker.email ?? null
+          )
+        : null,
     ],
   })
   if (error || !data?.length) throw new Error(error?.message || 'Could not record the approval')
@@ -466,11 +539,16 @@ export async function revokeConnectionOfToken(token: string, clientId: string): 
 }
 
 /** The connections that work right now, newest first. */
-export async function listConnections(): Promise<ConnectionRow[]> {
+/** A listed connection with who connected it worked out. Signatures never leave the server. */
+export type ListedConnection = ConnectionRow & { maker: ConnectionMakerState }
+
+export async function listConnections(): Promise<ListedConnection[]> {
   await ensureOAuthSchema()
-  const { data, error } = await executeQuery<ConnectionRow & Signed>({
+  const { data, error } = await executeQuery<
+    ConnectionRow & Signed & { created_by: string | null; created_by_email: string | null; maker_signature: string | null }
+  >({
     query: `
-      SELECT ${CONNECTION_COLUMNS}, live.expires_at
+      SELECT ${CONNECTION_COLUMNS}, c.created_by, c.created_by_email, c.maker_signature, live.expires_at
       FROM _socket_metadata.app_connections c
       JOIN LATERAL (
         SELECT max(t.expires_at) AS expires_at FROM _socket_metadata.app_connection_tokens t
@@ -481,9 +559,12 @@ export async function listConnections(): Promise<ConnectionRow[]> {
     `,
   })
   if (error) throw new Error(error.message)
-  return (data ?? []).flatMap(({ signature, ...row }) =>
-    recordIsGenuine(signature, 'app-connection', connectionFields(row)) ? [row] : []
-  )
+  return (data ?? []).flatMap(({ signature, ...row }) => {
+    if (!recordIsGenuine(signature, 'app-connection', connectionFields(row))) return []
+    const maker = connectionMakerOf(row)
+    const { maker_signature: _sig, created_by: _by, created_by_email: _em, ...rest } = row
+    return [{ ...rest, maker }]
+  })
 }
 
 export async function saveRegisteredClient(client: {

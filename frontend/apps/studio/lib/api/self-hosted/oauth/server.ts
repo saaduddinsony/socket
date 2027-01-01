@@ -21,6 +21,7 @@ import {
   type OAuthClient,
 } from './clients'
 import {
+  type ConnectionMaker,
   createConnectionWithCode,
   findConnectionByAccessToken,
   findRegisteredClient,
@@ -157,7 +158,7 @@ export async function approveAuthorizeRequest(
   request: AuthorizeRequest,
   origin: string,
   approver: Approver,
-  { write }: { write: boolean }
+  { write, maker }: { write: boolean; maker?: ConnectionMaker }
 ): Promise<string> {
   // Writing is only ever given when the app asked for it and the person ticked it
   const mayWrite = write && request.scopes.includes(SCOPE_WRITE)
@@ -171,6 +172,7 @@ export async function approveAuthorizeRequest(
     scopes: mayWrite ? [SCOPE_READ, SCOPE_WRITE] : [SCOPE_READ],
     approver,
     codeChallenge: request.codeChallenge,
+    maker,
   })
   return returnUrl(request, origin, { code })
 }

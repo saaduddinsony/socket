@@ -99,6 +99,9 @@ export const RULES: readonly Rule[] = [
   ['organization', '/api/platform/organizations/[slug]/members/invitations/[x]', 'A', 'A'],
   ['organization', '/api/platform/organizations/[slug]/members', 'R', 'A'],
   ['organization', '/api/platform/organizations/[slug]/members/[...]', 'R', 'A'],
+  // What a member who lost rights left behind, and revoking it: reading names tokens and apps, and
+  // a revoke ends access, so both are for administrators.
+  ['organization', '/api/platform/organizations/[slug]/departing-access/[...]', 'A', 'A'],
   ['organization', '/api/platform/organizations/[slug]/roles', 'R', 'A'],
   ['organization', '/api/platform/organizations/[slug]/billing/[...]', 'R', 'O'],
   ['organization', '/api/platform/organizations/[slug]/projects', 'R', 'A'],

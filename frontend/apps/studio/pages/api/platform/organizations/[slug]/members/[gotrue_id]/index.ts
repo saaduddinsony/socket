@@ -8,9 +8,44 @@ import {
   removeMember,
   resetMemberTwoStep,
 } from '@/lib/api/self-hosted/team/accounts'
+import {
+  projectRefsOfOrganization,
+  reviewAsAdministrator,
+  reviewDepartingAccess,
+  DepartingScope,
+} from '@/lib/api/self-hosted/team/departing-access'
+import { getDirectory, roleIn } from '@/lib/api/self-hosted/team/directory'
 import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
-import { roleName } from '@/lib/api/self-hosted/team/roles'
+import { atLeast, ROLE, roleName, SERVER_ORGANIZATION_ID } from '@/lib/api/self-hosted/team/roles'
+import { Caller } from '@/lib/api/self-hosted/team/directory'
 import { TeamError } from '@/lib/api/self-hosted/team/team-error'
+
+/**
+ * A departing person's review, scoped to the organization they are leaving: only what reaches its
+ * projects, unless the caller runs the whole server. Tailored to the caller: an administrator sees
+ * every list, anyone else (a member leaving on their own) only what they made. The removal itself
+ * has already gone through, so null here means the list could not be read, not that it was held up.
+ */
+async function departingReviewFor(caller: Caller, slug: string, memberId: string) {
+  try {
+    const directory = await getDirectory()
+    const organizationId = directory.organizationBySlug.get(slug)
+    if (organizationId === undefined) return null
+    // Someone leaving on their own is no administrator from that moment, even if they were one; the
+    // caller was read before the removal, so read them as a plain member for their own review.
+    const forAdministrator = reviewAsAdministrator(
+      caller.id,
+      memberId,
+      atLeast(roleIn(caller, organizationId), ROLE.ADMINISTRATOR)
+    )
+    const scope: DepartingScope = atLeast(roleIn(caller, SERVER_ORGANIZATION_ID), ROLE.ADMINISTRATOR)
+      ? { all: true }
+      : { projectRefs: await projectRefsOfOrganization(organizationId) }
+    return await reviewDepartingAccess(memberId, scope, { forAdministrator })
+  } catch {
+    return null
+  }
+}
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -33,7 +68,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         action: member.gotrue_id === caller.id ? 'member.leave' : 'member.remove',
         detail: { member: member.primary_email, role: roleName(member.role_id) },
       })
-      return res.status(200).json({ success: true })
+      // Their access tokens and connected apps keep working, so a remaining owner can look over
+      // what they made and revoke it.
+      const departingAccess = await departingReviewFor(caller, slug, member.gotrue_id)
+      return res.status(200).json({ success: true, departingAccess })
     }
 
     if (req.method === 'PATCH') {
@@ -43,7 +81,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         action: 'member.role',
         detail: { member: member.primary_email, role: roleName(role) },
       })
-      return res.status(200).json(toMember(member))
+      // A role below administrator can no longer manage keys or members, so the tokens and apps
+      // they made while they could are worth a look. A move to owner or administrator keeps those
+      // powers, so there is nothing to review.
+      const departingAccess = atLeast(role, ROLE.ADMINISTRATOR)
+        ? undefined
+        : await departingReviewFor(caller, slug, member.gotrue_id)
+      return res.status(200).json({ ...toMember(member), departingAccess })
     }
 
     if (req.method === 'POST') {

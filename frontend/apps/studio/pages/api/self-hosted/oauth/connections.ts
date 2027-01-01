@@ -30,6 +30,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         project_ref: publicIds.get(row.project_ref) ?? row.project_ref,
         access: row.scopes.includes(SCOPE_WRITE) ? 'write' : 'read',
         approved_by: row.approver_label ?? row.approved_by,
+        maker: row.maker,
         created_at: row.activated_at ?? row.created_at,
         last_used_at: row.last_used_at,
         expires_at: row.expires_at ?? null,

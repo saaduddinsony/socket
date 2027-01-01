@@ -12,6 +12,7 @@ import {
 } from '@/lib/api/self-hosted/oauth/server'
 import { IDLE_DAYS } from '@/lib/api/self-hosted/oauth/store'
 import { SCOPE_WRITE } from '@/lib/api/self-hosted/oauth/urls'
+import { requireCaller } from '@/lib/api/self-hosted/team/request'
 
 /**
  * Behind the dashboard login. The consent page asks it what an app wants (GET) and tells it
@@ -66,8 +67,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (req.body?.decision !== 'allow') {
       return res.status(400).json({ error: { message: 'decision must be allow or deny' } })
     }
+    // Record the member who approved this, so a removed owner's connected apps can be found later.
+    // If the login cannot be resolved the connection is still made; its maker reads as unknown.
+    const caller = await requireCaller(req).catch(() => null)
     const redirectTo = await approveAuthorizeRequest(request, origin, approver, {
       write: req.body?.write === true,
+      maker: caller ? { id: caller.id, email: caller.email } : undefined,
     })
     return res.status(200).json({ redirect_to: redirectTo })
   } catch (error) {

@@ -12,6 +12,7 @@ import {
 } from 'ui'
 import ConfirmationModal from 'ui-patterns/Dialogs/ConfirmationModal'
 
+import { DepartingAccessDialog } from './DepartingAccessDialog'
 import { LeaveTeamButton } from './LeaveTeamButton'
 import { useGetRolesManagementPermissions } from './TeamSettings.utils'
 import { UpdateRolesPanel } from './UpdateRolesPanel/UpdateRolesPanel'
@@ -41,6 +42,7 @@ export const MemberActions = ({ member }: MemberActionsProps) => {
   const { profile } = useProfile()
   const [showAccessModal, setShowAccessModal] = useState(false)
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
+  const [showDepartingAccess, setShowDepartingAccess] = useState(false)
   const organizationMembersDeletionEnabled = useIsFeatureEnabled('organization_members:delete')
 
   const { data: selectedOrganization } = useSelectedOrganizationQuery()
@@ -86,6 +88,8 @@ export const MemberActions = ({ member }: MemberActionsProps) => {
       onSuccess: () => {
         toast.success(`Successfully removed ${member.primary_email}`)
         setIsDeleteModalOpen(false)
+        // Their tokens and apps keep working; let a remaining owner look them over and revoke.
+        if (!IS_PLATFORM) setShowDepartingAccess(true)
       },
     })
 
@@ -323,6 +327,16 @@ export const MemberActions = ({ member }: MemberActionsProps) => {
         member={member}
         onClose={() => setShowAccessModal(false)}
       />
+
+      {!IS_PLATFORM && slug && member.gotrue_id && (
+        <DepartingAccessDialog
+          slug={slug}
+          gotrueId={member.gotrue_id}
+          memberLabel={member.primary_email ?? 'this member'}
+          visible={showDepartingAccess}
+          onClose={() => setShowDepartingAccess(false)}
+        />
+      )}
     </>
   )
 }
