@@ -1,5 +1,8 @@
 """Tests for workflow CRUD routes."""
 
+import json
+import uuid
+
 import pytest
 from sqlalchemy import text
 
@@ -153,3 +156,115 @@ class TestListWorkflowsExtended:
         names = [w["name"] for w in resp.get_json()["workflows"]]
         assert names[0] == "B_wfsort"
         assert set(names[1:]) == {"A_wfsort", "C_wfsort"}
+
+
+class TestCodeBlockSave:
+    """The save route marks a block legacy only from the STORED mark, so a NEW code block saved
+    twice stays in the runner."""
+
+    def _make_workflow(self, app):
+        from agentic_project_service.db import db
+
+        with app.app_context():
+            wid = db.session.execute(
+                text(
+                    "INSERT INTO ai.workflows (id, name, variables, version, state) "
+                    "VALUES (gen_random_uuid(), 'Code WF', '{}'::jsonb, 1, 'internal') RETURNING id"
+                )
+            ).scalar()
+            db.session.commit()
+            return str(wid)
+
+    def _stored_config(self, app, wid, block_id):
+        from agentic_project_service.db import db
+
+        with app.app_context():
+            return db.session.execute(
+                text("SELECT config FROM ai.workflow_blocks WHERE workflow_id = :w AND id = :b"),
+                {"w": wid, "b": block_id},
+            ).scalar()
+
+    def test_a_new_code_block_saved_twice_stays_in_the_runner(
+        self, client, mock_auth, auth_headers, app, monkeypatch
+    ):
+        from agentic_project_service.services import workflow_code
+
+        monkeypatch.setattr(workflow_code, "runner_on", lambda: True)
+        wid = self._make_workflow(app)
+        import uuid
+
+        block_id = str(uuid.uuid4())
+        graph = {
+            "blocks": [{"id": block_id, "type": "code", "config": {"code": "output = 1"}}],
+            "edges": [],
+        }
+
+        first = client.put(f"/api/workflows/{wid}/graph", json=graph, headers=auth_headers)
+        assert first.status_code == 200, first.get_json()
+        assert "socket_legacy" not in (self._stored_config(app, wid, block_id) or {})
+
+        # Save the same graph again: the block is unchanged and was never legacy, so it must NOT
+        # pick up the mark and leave the runner.
+        second = client.put(f"/api/workflows/{wid}/graph", json=graph, headers=auth_headers)
+        assert second.status_code == 200, second.get_json()
+        assert "socket_legacy" not in (self._stored_config(app, wid, block_id) or {})
+
+    def _seed_marked_block(self, app, wid, block_id, code):
+        from agentic_project_service.db import db
+
+        with app.app_context():
+            db.session.execute(
+                text(
+                    "INSERT INTO ai.workflow_blocks (id, workflow_id, type, name, config, enabled) "
+                    "VALUES (:b, :w, 'code', 'calc', CAST(:c AS jsonb), true)"
+                ),
+                {"b": block_id, "w": wid, "c": json.dumps({"code": code, "socket_legacy": True})},
+            )
+            db.session.commit()
+
+    def test_a_premove_marked_block_keeps_its_mark_on_an_untouched_save(
+        self, client, mock_auth, auth_headers, app, monkeypatch
+    ):
+        # A pre-move block that uses the network, already marked. Saving the graph untouched must
+        # keep the mark — the stored config is matched by its uuid id, not treated as a new block.
+        from agentic_project_service.services import workflow_code
+
+        wid = self._make_workflow(app)
+        block_id = str(uuid.uuid4())
+        self._seed_marked_block(app, wid, block_id, "import requests\noutput = requests.get")
+        graph = {
+            "blocks": [
+                {
+                    "id": block_id,
+                    "type": "code",
+                    "config": {"code": "import requests\noutput = requests.get"},
+                }
+            ],
+            "edges": [],
+        }
+        # Even with the runner off, the untouched pre-move block saves and keeps its mark.
+        monkeypatch.setattr(workflow_code, "runner_on", lambda: False)
+        resp = client.put(f"/api/workflows/{wid}/graph", json=graph, headers=auth_headers)
+        assert resp.status_code == 200, resp.get_json()
+        assert (self._stored_config(app, wid, block_id) or {}).get("socket_legacy") is True
+
+    def test_a_request_id_in_upper_case_matches_the_stored_block(
+        self, client, mock_auth, auth_headers, app, monkeypatch
+    ):
+        # A uuid is case-insensitive; an upper-case id in the request must match the stored block.
+        wid = self._make_workflow(app)
+        block_id = str(uuid.uuid4())
+        self._seed_marked_block(app, wid, block_id, "import httpx\noutput = httpx")
+        graph = {
+            "blocks": [
+                {
+                    "id": block_id.upper(),
+                    "type": "code",
+                    "config": {"code": "import httpx\noutput = httpx"},
+                }
+            ],
+            "edges": [],
+        }
+        resp = client.put(f"/api/workflows/{wid}/graph", json=graph, headers=auth_headers)
+        assert resp.status_code == 200, resp.get_json()
+        assert (self._stored_config(app, wid, block_id) or {}).get("socket_legacy") is True

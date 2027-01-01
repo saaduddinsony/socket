@@ -10,6 +10,21 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.8
+
+Changed:
+
+- A new or changed workflow code block runs in the code runner (`services/code_runner.py`), a
+  container with no network and no settings. Its inputs go in as a file and its `output` (or
+  `result`) comes back. `services/workflow_code.py` registers Socket's own `code` block for this and
+  `main.py` installs it at start, beside `outbound.install()`.
+- Migration 0035 marks every code block that exists (`socket_legacy`), before the service takes its
+  first run. A marked block keeps the old way while its code, `imports` and `custom_packages` stay
+  the same. A mark that comes with a request does not count. `SOCKET_WORKFLOW_CODE_LEGACY=off` ends
+  the old way, and `GET /workflows/legacy-code-blocks` lists the marked blocks.
+- Saving a new or changed code block is refused when it imports the network or a package that the
+  runner does not have, or while the runner is switched off.
+
 ## 0.15.0-socket.7
 
 - The settings that name a model for answers take any model name; the list only suggests. A saved

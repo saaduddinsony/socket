@@ -98,6 +98,11 @@ def create_app(testing: bool = False):
 
     outbound.install()
 
+    # Socket: a workflow's code block runs in the code runner, see services/workflow_code.py
+    from .services import workflow_code
+
+    workflow_code.install()
+
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
     # For development, allow all origins

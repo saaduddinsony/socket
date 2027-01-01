@@ -89,6 +89,25 @@ def app():
         # Ensure schema + pgvector extension exist
         db.session.execute(text("CREATE SCHEMA IF NOT EXISTS ai"))
         db.session.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        # Base objects the deployment's base schema (volumes/db/ai_schema.sql, loaded by the
+        # Postgres image) provides but the ORM does not declare, so the suite runs on a bare
+        # Postgres (CI, or a local run without `make up`) exactly as it does on the full stack:
+        #  - ai.trigger_set_updated_at(): the updated_at trigger function the base tables use.
+        #  - an auth.uid() stub so any RLS policy created below can reference it; the suite runs as
+        #    a superuser and bypasses RLS, so a NULL-returning stub is enough.
+        db.session.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION ai.trigger_set_updated_at() RETURNS TRIGGER AS $$ "
+                "BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$ LANGUAGE plpgsql"
+            )
+        )
+        db.session.execute(text("CREATE SCHEMA IF NOT EXISTS auth"))
+        db.session.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE "
+                "AS $$ SELECT NULL::uuid $$"
+            )
+        )
         db.session.commit()
 
         # Create all ORM-defined tables (ai.sources, ai.agents, etc.)
@@ -97,6 +116,50 @@ def app():
 
         # ai.message_citations has no ORM model; build it the way migrations do.
         ensure_citation_schema(db.session)
+
+        # ai.workflow_blocks and ai.workflow_edges are declared only in the base schema too. The
+        # code block tests read and write them, so they have the same columns here.
+        db.session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS ai.workflow_blocks ("
+                "id UUID NOT NULL DEFAULT gen_random_uuid(), "
+                "workflow_id UUID NOT NULL REFERENCES ai.workflows(id) ON DELETE CASCADE, "
+                "type VARCHAR(50) NOT NULL, name VARCHAR(255), "
+                "position_x REAL DEFAULT 0, position_y REAL DEFAULT 0, "
+                "config JSONB DEFAULT '{}', enabled BOOLEAN DEFAULT TRUE, "
+                "created_at TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (workflow_id, id))"
+            )
+        )
+        db.session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS ai.workflow_edges ("
+                "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
+                "workflow_id UUID NOT NULL REFERENCES ai.workflows(id) ON DELETE CASCADE, "
+                "source_block_id UUID NOT NULL, target_block_id UUID NOT NULL, "
+                "source_handle VARCHAR(50) DEFAULT 'output', "
+                "target_handle VARCHAR(50) DEFAULT 'input', condition VARCHAR(255), "
+                "created_at TIMESTAMPTZ DEFAULT NOW())"
+            )
+        )
+
+        # ai.workflow_block_logs is declared only in the base schema (no ORM model), and the
+        # observability/log tests write to it. It references the ORM-created workflow_executions,
+        # so it is built after create_all.
+        db.session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS ai.workflow_block_logs ("
+                "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
+                "execution_id UUID NOT NULL REFERENCES ai.workflow_executions(id) ON DELETE CASCADE, "
+                "block_id UUID NOT NULL, block_type VARCHAR(50) NOT NULL, block_name VARCHAR(255), "
+                "status VARCHAR(50) NOT NULL CHECK (status IN ('success','error','skipped')), "
+                "execution_order INTEGER NOT NULL, duration_ms REAL, "
+                "input JSONB DEFAULT '{}', output JSONB DEFAULT '{}', error TEXT, "
+                "config_snapshot JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT NOW(), "
+                "agent_run_id UUID, model VARCHAR(128), prompt_tokens INT, completion_tokens INT, "
+                "reasoning_tokens INT, total_tokens INT)"
+            )
+        )
+        db.session.commit()
 
     yield application
 

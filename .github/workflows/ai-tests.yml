@@ -1,0 +1,74 @@
+name: AI service tests
+
+# Runs the AI service's tests against a real Postgres: the unit tests, and the ones that need only a
+# database. The tests that need the whole stack run in stack-test.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'ai/**'
+      - '.github/workflows/ai-tests.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: AI pytest (Postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # The conftest connects as supabase_admin (the owner role the service uses) and bootstraps the
+      # ai schema itself; these point it at the service above.
+      POSTGRES_PASSWORD: postgres
+      DATABASE_URL: postgresql+psycopg://supabase_admin:postgres@localhost:5432/postgres_test
+      JWT_SECRET: test-secret
+      CELERY_BROKER_URL: memory://
+      CELERY_RESULT_BACKEND: cache+memory://
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create the Supabase roles the base schema expects
+        # The ai schema's grants/RLS reference these cluster roles; supabase_admin is the superuser
+        # login the service (and the test conftest) connect as.
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -d postgres_test -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            CREATE ROLE supabase_admin SUPERUSER LOGIN PASSWORD 'postgres';
+          EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE service_role NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          SQL
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        working-directory: ai
+        run: uv sync --dev
+
+      - name: Run the AI pytest suite (unit tests, workflows and code blocks)
+        working-directory: ai
+        run: >-
+          uv run pytest
+          tests/unit
+          tests/test_workflows.py
+          tests/test_legacy_code_block_migration.py
+          -p no:cacheprovider

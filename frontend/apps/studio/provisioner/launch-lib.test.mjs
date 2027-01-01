@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -131,6 +133,18 @@ describe('the .env file of a new install', () => {
     expect(values.SOCKET_STUDIO_VERSION).toBe('1.2.3')
     for (const key of SECRET_KEYS) expect(values[key]).toBe(secrets[key])
     expect(text).toContain('# Socket settings')
+  })
+
+  it('starts a new server with every workflow code block in the code runner', () => {
+    const exampleText = readFileSync(
+      path.resolve(__dirname, '../../../../.env.example'),
+      'utf8'
+    )
+    const text = buildEnvFile({ exampleText, secrets: buildSecrets(), version: '1.2.3' })
+    expect(parseEnv(text).SOCKET_WORKFLOW_CODE_LEGACY).toBe('off')
+    // An install that exists keeps what it has
+    const envText = 'SOCKET_STUDIO_VERSION=1.0.0\n'
+    expect(settingsToApply({ exampleText, envText, environment: {} })).toEqual({})
   })
 
   it('names every key once', () => {

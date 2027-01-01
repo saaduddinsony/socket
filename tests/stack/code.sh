@@ -57,6 +57,12 @@ import json, sys
 from agentic_project_service.services import code_runner
 print(json.dumps(code_runner.run_program(sys.argv[1], sys.stdin.read(), [], 30)))' "$2" <<<"$3"
 }
+# A service-role call to the default project's AI service (where the workflow engine runs).
+pa() {
+  local method=$1 path=$2 body=${3:-}
+  docker exec -i default-project-api curl -sS -X "$method" -H "Authorization: Bearer $service" -H "apikey: $service" \
+    ${body:+-H 'Content-Type: application/json' -d "$body"} "http://localhost:5000/api$path"
+}
 
 step "It is off, and only the dashboard login can switch it on"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' -H "apikey: $service" \
@@ -330,8 +336,22 @@ for attempt in $(seq 30); do
 done
 echo "its own container and its own socket file, gone with the project"
 
+step "A workflow's code block runs in the runner"
+wf=$(pa POST /workflows '{"name":"Code block check"}' | json "d['id']")
+graph='{"blocks":[{"id":"start","type":"starter","config":{}},{"id":"calc","type":"code","config":{"code":"output = 6 * 7"}}],"edges":[{"source":"start","target":"calc"}]}'
+saved=$(pa PUT "/workflows/$wf/graph" "$graph")
+grep -q '"code"' <<<"$saved" || fail "saving the graph failed: $saved"
+run_wf() { pa POST "/workflows/$wf/execute" '{}'; }
+out=$(run_wf)
+grep -q 42 <<<"$out" || fail "the code block did not compute 42: $out"
+echo "ran in the runner and returned 42"
+
 step "Switch it off"
 [ "$(status_of "$(studio PATCH /api/platform/projects/default/code-runner '{"enabled":false}')")" = 202 ] || fail "switching it off"
+off_wf=$(run_wf)
+grep -qi 'switched off' <<<"$off_wf" || fail "with the runner off the workflow code block should say so: $off_wf"
+echo "with the runner off, the same workflow code block says so (no night-time crash)"
+pa DELETE "/workflows/$wf" >/dev/null 2>&1 || true
 [ -z "$(docker ps -aq --filter "name=$runner")" ] || fail "its container is still there"
 off=$(docker exec -i default-project-api python - <<'PY'
 import json

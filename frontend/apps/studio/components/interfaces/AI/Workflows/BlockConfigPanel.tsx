@@ -417,6 +417,21 @@ export function BlockConfigPanel({
         </button>
       </div>
 
+      {/* Socket: this code block still runs the old in-process way */}
+      {blockType === "code" && config.socket_legacy ? (
+        <div className="px-4 py-3 border-b border-default">
+          <div className="rounded border border-warning-500 bg-warning-200 px-3 py-2">
+            <p className="text-xs font-medium text-warning-600">Runs the old way</p>
+            <p className="text-xs text-foreground-light mt-1">
+              This block reaches the network, so it still runs next to the AI service instead of in
+              the code runner. Move the request into an API block, which can reach the network, and
+              the code block will run in the isolated runner from then on. The server owner can turn
+              the old way off once no block needs it.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       {/* Input Mapping section */}
       {incomingConnections.length > 0 && eligibleFields.length > 0 && (
         <div className="px-4 py-3 border-b border-default">

@@ -30,12 +30,27 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**AI, workflow code blocks run in the code runner** · **[config]** · **[image]**
+
+- **Changed: a new or changed code block of a workflow runs in the code runner**, which has no
+  network and no settings. It reads the blocks before it and sets `output`, as before. To fetch or
+  post, use an **API block**.
+- **Code blocks that exist at the update go on as they are.** They are marked during the update,
+  before the first run, and keep the old way until someone changes their code or packages. The
+  editor shows the mark, and `GET /workflows/legacy-code-blocks` of the AI service lists them.
+- **Set `SOCKET_WORKFLOW_CODE_LEGACY=off` in `.env` once no old code blocks are left.** That is the
+  setting to end on. A new server starts with it.
+- A code block may use the standard library, numpy, pandas, matplotlib, pillow, openpyxl, xlrd,
+  pytz, tzdata, dateutil and six. Saving one that imports anything else, or the network, is refused
+  with a word on what to change. While the code runner is switched off, a new or changed code block
+  can't be saved. [`docs/workflow-code.md`](docs/workflow-code.md)
+
 **AI, choosing a model** · **[image]**
 
 - **New: type any model name.** The settings that name a model for agents and Copilot suggest a list
   and take any other name that your provider knows. A model that is no longer on the list keeps
   working and can be saved again. Embedding models are still chosen from the list.
-- The AI service is `0.15.0-socket.7`. A project of its own gets it with **Update services**.
+- The AI service is `0.15.0-socket.8`. A project of its own gets it with **Update services**.
 
 **Sign-in tokens, and ID tokens for apps** · **[image]**
 

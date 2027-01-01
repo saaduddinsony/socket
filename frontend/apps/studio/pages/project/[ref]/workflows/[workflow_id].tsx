@@ -6,6 +6,7 @@ import DefaultLayout from "@/components/layouts/DefaultLayout"
 import AILayout from "@/components/layouts/AILayout/AILayout"
 import type { NextPageWithLayout } from "@/types"
 import Link from "next/link";
+import { toast } from "sonner";
 import dynamic from "next/dynamic";
 import type { Node, Edge } from "reactflow";
 import { useQueryClient } from "@tanstack/react-query";
@@ -215,7 +216,13 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
           { workflowId, graph: { blocks, edges: edgeData } },
           {
             onSuccess: () => setSaveStatus("saved"),
-            onError: () => setSaveStatus("idle"),
+            onError: (err) => {
+              setSaveStatus("idle");
+              // A code block the runner can't take (reaches the network, or the runner is
+              // off) is refused here; show the server's message so the change can be fixed.
+              const message = err instanceof Error ? err.message : "";
+              if (message) toast.error(message);
+            },
           }
         );
       }, 500);

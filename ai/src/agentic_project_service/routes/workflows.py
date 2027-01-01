@@ -96,6 +96,44 @@ def _workflow_pre_check(workflow_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+@workflows_bp.route("/legacy-code-blocks", methods=["GET"])
+@require_service_role
+def legacy_code_blocks():
+    """Socket: the code blocks still running the old in-process way, for the server owner.
+
+    A code block that reaches the network keeps running next to the AI service until it is moved
+    to an API block. This lists them by workflow so the owner can clear them before turning the old
+    way off (SOCKET_WORKFLOW_CODE_LEGACY=off).
+    """
+    rows = db.session.execute(
+        text(f"""
+            SELECT b.workflow_id, w.name AS workflow_name, b.id, b.name
+            FROM "{AI_SCHEMA}".workflow_blocks b
+            JOIN "{AI_SCHEMA}".workflows w ON w.id = b.workflow_id
+            WHERE b.type = 'code' AND (b.config->>'socket_legacy') = 'true'
+            ORDER BY w.name, b.name
+        """)
+    ).fetchall()
+    from collections import OrderedDict
+
+    workflows: OrderedDict = OrderedDict()
+    for workflow_id, workflow_name, block_id, block_name in rows:
+        entry = workflows.setdefault(
+            workflow_id, {"workflow_id": workflow_id, "workflow_name": workflow_name, "blocks": []}
+        )
+        entry["blocks"].append({"id": block_id, "name": block_name or ""})
+
+    from ..services.workflow_code import legacy_allowed
+
+    return jsonify(
+        {
+            "legacy_enabled": legacy_allowed(),
+            "workflows": list(workflows.values()),
+            "count": sum(len(w["blocks"]) for w in workflows.values()),
+        }
+    )
+
+
 @workflows_bp.route("", methods=["GET"])
 @require_service_role
 def list_workflows():
@@ -429,6 +467,33 @@ def save_graph(workflow_id: str):
                 ErrorCode.VALIDATION_ERROR,
                 400,
             )
+
+    # Socket: a code block runs in the code runner; validate and mark the exceptions at save time
+    from ..services.workflow_code import CodeBlockRefused, check_on_save
+
+    # Block ids are uuids in the schema (migration 0007); psycopg returns uuid.UUID while the
+    # request carries a string (any case). Key by the canonical uuid so a stored block matches its
+    # request, or every stored block reads as new and a pre-move block loses its mark or is refused.
+    def _norm_id(value):
+        try:
+            return str(uuid.UUID(str(value)))
+        except (ValueError, AttributeError, TypeError):
+            return str(value)
+
+    prior_config = {
+        _norm_id(row[0]): (row[1] or {})
+        for row in db.session.execute(
+            text(f'SELECT id, config FROM "{AI_SCHEMA}".workflow_blocks WHERE workflow_id = :wid'),
+            {"wid": workflow_id},
+        ).fetchall()
+    }
+    for b in blocks:
+        try:
+            b["config"] = check_on_save(
+                b["type"], b.get("config") or {}, prior_config.get(_norm_id(b.get("id")))
+            )
+        except CodeBlockRefused as refused:
+            return error_response(str(refused), ErrorCode.VALIDATION_ERROR, 400)
 
     # Validate edge references point to blocks in this graph
     block_ids = {b["id"] for b in blocks}

@@ -65,6 +65,13 @@ curl -sSf -o /dev/null -X POST "${as_service[@]}" -H 'Content-Type: application/
 head -c 200000 /dev/urandom >"$old/kept.bin"
 curl -sSf -o /dev/null -X POST "${as_service[@]}" -H 'Content-Type: application/octet-stream' --data-binary "@$old/kept.bin" "$base/storage/v1/object/kept/a/kept.bin"
 agent=$(curl -sSf -X POST "${as_service[@]}" -H 'Content-Type: application/json' -d '{"name":"kept"}' "$base/api/agents" | json "d['id']")
+# A workflow code block written before the code-runner move. After the update it must be kept on the
+# old in-process way (marked socket_legacy by migration 0035), or its first run would go to the
+# networkless runner and fail.
+wf_code=$(sql default-db "insert into ai.workflows (id, name) values (gen_random_uuid(), 'Kept code') returning id")
+# Block ids are uuids in the schema (migration 0007), so mint one and keep it for the check below.
+calc_block=$(sql default-db "select gen_random_uuid()")
+sql default-db "insert into ai.workflow_blocks (id, workflow_id, type, name, config, enabled) values ('$calc_block', '$wf_code', 'code', 'calc', '{\"code\": \"output = 21 * 2\"}', true)" >/dev/null
 ai_before=$(sql default-db "select version_num from ai.alembic_version")
 ref=$(studio POST /api/platform/projects '{"name":"Kept","organization_slug":"default-org-slug"}' | json "d['ref']")
 for attempt in $(seq 60); do
@@ -192,7 +199,10 @@ done
 # Only a person moves a database to another version of Postgres
 [ "$(postgres_version)" = "$postgres_before" ] || fail "Postgres changed from $postgres_before to $(postgres_version)"
 sql default-db "create table public.after_update (id int); drop table public.after_update"
-echo "rows, user, file, agent and project are all there; AI tables $ai_before -> $ai_after"
+# The pre-move code block is kept on the old way, so an unattended workflow does not break.
+[ "$(sql default-db "select config->>'socket_legacy' from ai.workflow_blocks where workflow_id = '$wf_code' and id = '$calc_block'")" = true ] ||
+  fail "a code block from before the update was not marked to keep the old way"
+echo "rows, user, file, agent, project and the pre-move code block are all there; AI tables $ai_before -> $ai_after"
 
 step "Every key, token and login from before works after the update"
 still_works "after the update"
