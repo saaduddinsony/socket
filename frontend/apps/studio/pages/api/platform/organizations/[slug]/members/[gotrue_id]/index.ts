@@ -11,6 +11,8 @@ import {
 import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
 import { roleName } from '@/lib/api/self-hosted/team/roles'
 import { TeamError } from '@/lib/api/self-hosted/team/team-error'
+import { emitPlatformEvent } from '@/lib/api/self-hosted/platform-webhooks/deliver'
+import { memberData } from '@/lib/api/self-hosted/platform-webhooks/events'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -32,6 +34,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       audit(req, caller, {
         action: member.gotrue_id === caller.id ? 'member.leave' : 'member.remove',
         detail: { member: member.primary_email, role: roleName(member.role_id) },
+      })
+      // Tell subscribed endpoints someone left or was removed. emitPlatformEvent never throws,
+      // so a webhook cannot undo the removal that already happened.
+      await emitPlatformEvent({
+        type: 'organization.member_removed',
+        organizationIds: [member.organization_id],
+        data: memberData({
+          organization_id: member.organization_id,
+          email: member.primary_email,
+          role_id: member.role_id,
+        }),
       })
       return res.status(200).json({ success: true })
     }

@@ -59,6 +59,23 @@ export function organizationData(organization: Pick<SocketOrganization, 'id' | '
   return { id: Number(organization.id), name: organization.name, slug: organization.slug }
 }
 
+/**
+ * What a message says about a member or an invitation. The email and role, never the
+ * invitation's token or link: Socket sends no invitation email, so the link is a secret that
+ * lets whoever holds it join, and it must never leave in a webhook.
+ */
+export function memberData(member: {
+  organization_id: number | string
+  email: string
+  role_id: number
+}) {
+  return {
+    organization_id: Number(member.organization_id),
+    email: member.email,
+    role_id: member.role_id,
+  }
+}
+
 /** The body as it is sent and signed. A retry sends the same characters again. */
 export function eventBody(type: string, data: unknown, at = new Date()): string {
   return JSON.stringify({ type, timestamp: at.toISOString(), data })

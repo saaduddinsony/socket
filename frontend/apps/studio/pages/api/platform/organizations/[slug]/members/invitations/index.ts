@@ -9,6 +9,8 @@ import {
 import { audit, requireCaller, sendError } from '@/lib/api/self-hosted/team/request'
 import { roleIn } from '@/lib/api/self-hosted/team/directory'
 import { type Role, roleName } from '@/lib/api/self-hosted/team/roles'
+import { emitPlatformEvent } from '@/lib/api/self-hosted/platform-webhooks/deliver'
+import { memberData } from '@/lib/api/self-hosted/platform-webhooks/events'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -47,6 +49,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       audit(req, caller, {
         action: 'member.invite',
         detail: { member: invitation.invited_email, role: roleName(invitation.role_id) },
+      })
+      // Tell subscribed endpoints someone was invited. Never the token: that link is the
+      // invitation. emitPlatformEvent never throws, so a webhook cannot undo the invite.
+      await emitPlatformEvent({
+        type: 'organization.member_invited',
+        organizationIds: [invitation.organization_id],
+        data: memberData({
+          organization_id: invitation.organization_id,
+          email: invitation.invited_email,
+          role_id: invitation.role_id,
+        }),
       })
       return res.status(201).json(toInvitation(invitation, roleIn(caller, invitation.organization_id)))
     }
