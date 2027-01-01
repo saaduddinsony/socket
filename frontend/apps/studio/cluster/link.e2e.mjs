@@ -15,7 +15,7 @@ import { afterEach, describe, it } from 'node:test'
 
 import { copySlot, REPLICATION_LOGIN } from './feeds.mjs'
 import { createHub, relayToken } from './hub.mjs'
-import { JOIN_PREFIX, NODE_PREFIX, parseJoinToken, secureAsNode } from './link.mjs'
+import { JOIN_PREFIX, NODE_PREFIX, parseJoinToken, secureAsNode, serveOver } from './link.mjs'
 import { readIdentity, runAgent } from './node.mjs'
 import { startRelay } from './relay.mjs'
 import { tunnelTarget } from './roles.mjs'
@@ -227,6 +227,62 @@ describe('joining and the link', () => {
     await until(() => current.hub.live.has(id), 'the link after the restart', 45000)
     const { body } = await current.call('GET', `/servers/${id}`)
     expect(body.state).toBe('connected')
+  })
+
+  // Both must leave the other links as they were
+  it('keeps the other links while servers stop or are removed', async () => {
+    const main = await startHub()
+    const staying = await main.call('POST', '/servers', { name: 'Staying' })
+    startAgent(main.address, staying.body.token)
+    await until(() => main.hub.live.has(staying.body.server.id), 'the link that stays')
+    const link = main.hub.live.get(staying.body.server.id)
+
+    for (let round = 0; round < 4; round++) {
+      await Promise.all(
+        Array.from({ length: 20 }, async (_, i) => {
+          const { body } = await main.call('POST', '/servers', { name: `Leaving ${round} ${i}` })
+          const id = body.server.id
+          const stream = await connectWebSocket(`${main.address}/socket-link/v1`)
+          const socket = await secureAsNode(stream, NODE_PREFIX + id, main.state.claim(id))
+          serveOver(socket, async () => [200, {}])
+          await until(() => main.hub.live.has(id), 'a link')
+          const closed = new Promise((resolve) => socket.on('close', resolve))
+          if (i % 2) socket.destroy()
+          const removed = await main.call('DELETE', `/servers/${id}`)
+          expect(removed.status).toBe(200)
+          await closed
+        })
+      )
+    }
+    expect(main.hub.live.size).toBe(1)
+    expect(main.hub.live.get(staying.body.server.id)).toBe(link)
+    expect(link.socket.destroyed).toBe(false)
+  })
+
+  it('stays up when a caller that is turned away breaks off', async () => {
+    const main = await startHub()
+    const ask = (route) =>
+      `GET ${route} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+      `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString('base64')}\r\n\r\n`
+    const connect = (route) => {
+      const client = net.connect(main.linkPort, '127.0.0.1', () => client.write(ask(route)))
+      client.on('error', () => {})
+      client.pause()
+      return client
+    }
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 200))
+    // All places for callers that have not shown a key yet are taken
+    const waiting = Array.from({ length: 64 }, () => connect('/link'))
+    await pause()
+    for (const route of ['/link', '/elsewhere']) {
+      const turnedAway = Array.from({ length: 20 }, () => connect(route))
+      await pause()
+      // Leaving with the answer unread resets the connection
+      for (const client of turnedAway) client.destroy()
+    }
+    for (const client of waiting) client.destroy()
+    await pause()
+    expect((await main.call('GET', '/servers')).status).toBe(200)
   })
 
   it('asks a server on another version to follow, once', async () => {

@@ -15,6 +15,8 @@ import http2 from 'node:http2'
 import { Duplex } from 'node:stream'
 import tls from 'node:tls'
 
+import { closeWithPeer } from './ws.mjs'
+
 export const LINK_PROTOCOL = 1
 /** Elliptic-curve key exchange (forward secrecy), key proven by both sides, authenticated cipher. */
 export const LINK_CIPHERS = 'ECDHE-PSK-CHACHA20-POLY1305'
@@ -158,6 +160,7 @@ export function plainStream(socket) {
   socket.on('close', () => {
     if (!stream.destroyed) stream.destroy()
   })
+  closeWithPeer(stream)
   return stream
 }
 

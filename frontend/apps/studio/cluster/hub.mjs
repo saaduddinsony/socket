@@ -279,6 +279,8 @@ export function createHub({
   }
 
   async function onUpgrade(request, socket, head) {
+    // First of all: a caller that is turned away can break off too
+    socket.on('error', () => {})
     const path = String(request.url || '').split('?')[0]
     if (path !== '/link' || unproven >= MAX_UNPROVEN) {
       socket.end(
@@ -286,7 +288,6 @@ export function createHub({
       )
       return
     }
-    socket.on('error', () => {})
     // Until a key is proven, a message is no larger than a TLS record needs
     const stream = acceptWebSocket(request, socket, head, { maxBytes: UNPROVEN_MESSAGE_BYTES })
     if (!stream) return

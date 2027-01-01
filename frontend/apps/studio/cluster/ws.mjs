@@ -112,6 +112,14 @@ export class FrameParser {
 }
 
 /**
+ * Closes a stream as a whole once the other side has ended it and everything has been read.
+ * Left half open, Node's TLS and HTTP/2 can still write once more after the end.
+ */
+export function closeWithPeer(stream) {
+  stream.on('end', () => stream.destroy())
+}
+
+/**
  * Turns an upgraded socket into a stream of the bytes inside the binary messages.
  * `client` says which side we are: a client masks what it sends and a server does not.
  */
@@ -178,6 +186,7 @@ export function webSocketStream(socket, { client, head, maxBytes = MAX_MESSAGE_B
     if (!stream.destroyed) stream.destroy()
   })
   socket.on('error', (error) => stream.destroy(error))
+  closeWithPeer(stream)
   if (head && head.length) onData(head)
   /** Raises the largest message accepted, once the other side has proven who it is. */
   stream.allowBytes = (bytes) => {
