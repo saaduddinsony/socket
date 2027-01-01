@@ -315,12 +315,24 @@ services:
 
   redis:
     container_name: default-redis
-    image: redis:7-alpine
+    # Redis 8 is available under the AGPLv3, an open-source licence. Pinned to the minor version:
+    # 8.4 writes RDB version 12, the same on-disk file an older queue already wrote, while 8.6 and
+    # later write a newer file an older reader cannot open, so moving to those is a step of its own.
+    # A brand-new server with an empty queue may set SOCKET_QUEUE_IMAGE to a Valkey image; an
+    # existing server must not.
+    image: ${SOCKET_QUEUE_IMAGE:-redis:8.4-alpine}
     restart: unless-stopped
     # Takes commands from anyone who reaches it, so it listens only on the internal network
     # (see `networks:` at the end of this file) and to its own health check. The address
     # matters, not only the network list: an update keeps the networks a container had.
     command: ["redis-server", "--bind", "redis-internal", "127.0.0.1"]
+    # The 8.x image bundles RediSearch, RedisBloom, RedisTimeSeries and ReJSON and loads them at
+    # start-up; Socket uses the queue only as a broker and needs none of them, and they roughly
+    # treble the idle memory. An empty mount over the module directory leaves the start-up nothing
+    # to load, without altering the image itself, so its licence and its drop to the redis user are
+    # unchanged.
+    tmpfs:
+      - /usr/local/lib/redis/modules
     healthcheck:
       test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
       interval: 5s

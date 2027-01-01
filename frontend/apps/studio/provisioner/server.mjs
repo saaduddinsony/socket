@@ -401,9 +401,11 @@ async function removeContainers(ref) {
   // Clients first, the database last
   // The optional services first, then the clients, the database last
   for (const role of [...SERVICE_ROLES].reverse()) {
-    await docker('DELETE', `/containers/${projectResource(ref, role)}?force=true`, undefined, {
-      allow: [404],
-    })
+    const resource = projectResource(ref, role)
+    // The set-aside name too, so an interrupted swap of a data-keeping service leaves nothing.
+    for (const container of [resource, setAsideName(resource)]) {
+      await docker('DELETE', `/containers/${container}?force=true`, undefined, { allow: [404] })
+    }
   }
   for (const name of [
     setAsideName(names.storage),
@@ -464,11 +466,130 @@ async function setKeylessNetwork(name, wanted) {
 
 const specHash = (body) => crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex')
 
+/**
+ * True for a volume the engine named itself, such as the queue's /data, as opposed to one of
+ * ours. Ours always carry a `socket.project` label (see applyServices); an engine-named one has a
+ * 64-hex name and no such label.
+ */
+async function isAnonymousVolume(name) {
+  if (!/^[0-9a-f]{64}$/.test(name)) return false
+  const { status, data } = await docker('GET', `/volumes/${encodeURIComponent(name)}`, undefined, {
+    allow: [404],
+  })
+  return status !== 404 && !data?.Labels?.['socket.project']
+}
+
+/**
+ * Adds to `body` the anonymous volumes the old container held at mount points the new body does
+ * not itself bind (the queue's /data). This is what `docker compose up` does: the queue that is
+ * waiting carries over to the new container, with no new volume and no copying. Mount points the
+ * body binds to one of our named volumes are left as they are.
+ */
+async function withCarriedVolumes(existing, body) {
+  const bound = new Set((body.HostConfig?.Binds ?? []).map((bind) => bind.split(':')[1]))
+  const carry = []
+  for (const mount of existing.Mounts ?? []) {
+    if (mount.Type !== 'volume' || !mount.Name || bound.has(mount.Destination)) continue
+    if (await isAnonymousVolume(mount.Name)) carry.push(`${mount.Name}:${mount.Destination}`)
+  }
+  if (!carry.length) return body
+  return {
+    ...body,
+    HostConfig: { ...(body.HostConfig ?? {}), Binds: [...(body.HostConfig?.Binds ?? []), ...carry] },
+  }
+}
+
+/** The engine-named volumes one container holds (the queue's /data). */
+async function anonymousVolumeNames(info) {
+  const names = []
+  for (const mount of info?.Mounts ?? []) {
+    if (mount.Type === 'volume' && mount.Name && (await isAnonymousVolume(mount.Name))) {
+      names.push(mount.Name)
+    }
+  }
+  return names
+}
+
+/** The engine-named volumes a project's service containers hold (the queue's /data). */
+async function anonymousProjectVolumes(ref) {
+  const names = new Set()
+  for (const role of SERVICE_ROLES) {
+    const resource = projectResource(ref, role)
+    // The set-aside name too, so a volume an interrupted swap left with an aside is found as well.
+    for (const container of [resource, setAsideName(resource)]) {
+      for (const name of await anonymousVolumeNames(await inspectContainer(container))) names.add(name)
+    }
+  }
+  return [...names]
+}
+
+/**
+ * Replaces a data-keeping container (the queue) so its jobs survive, the way compose and
+ * swapStorage do. The old container is stopped gently, so Redis saves, then renamed aside rather
+ * than removed; the new one is created with the old one's anonymous volume bound at the same
+ * place, started, and only then is the old one removed. If anything fails, the set-aside container
+ * is brought back, so the queue keeps running on what it had and no job is lost. A try that died
+ * earlier leaves the set-aside container in place, so this one reads the volume from there — the
+ * volume's name never lives only in memory.
+ */
+async function swapKeepingData(name, body, hash, seconds) {
+  const aside = setAsideName(name)
+  const create = (from) => ({
+    ...from,
+    Labels: { ...from.Labels, 'socket.spec': hash },
+  })
+  const current = await inspectContainer(name)
+  const leftover = await inspectContainer(aside)
+  if (current && leftover) {
+    // An earlier swap started the new container but died before it removed the old one, and the
+    // description has since changed again. The rename below would hit a name already taken. If the
+    // set-aside copy holds the same data volume as the running one, it is stale and is removed so
+    // the rename can go ahead; if it holds a different volume, we cannot tell which has the jobs,
+    // so both are left and the swap stops with a message for a person to resolve.
+    const running = await anonymousVolumeNames(current)
+    const old = await anonymousVolumeNames(leftover)
+    if (old.every((volume) => running.includes(volume))) {
+      await docker('DELETE', `/containers/${aside}?force=true`, undefined, { allow: [404] })
+    } else {
+      throw new Error(
+        `The queue ${name} has a set-aside copy ${aside} on a different data volume; resolve it by hand so no jobs are lost`
+      )
+    }
+  }
+  if (await inspectContainer(name)) {
+    await docker('POST', `/containers/${name}/stop?t=120`, undefined, { allow: [304, 404] })
+    await docker('POST', `/containers/${name}/rename?name=${aside}`)
+  }
+  try {
+    const old = await inspectContainer(aside)
+    await docker('POST', `/containers/create?name=${name}`, create(old ? await withCarriedVolumes(old, body) : body))
+    await docker('POST', `/containers/${name}/start`, undefined, { allow: [304] })
+    await waitHealthy(name, seconds)
+  } catch (error) {
+    if (await inspectContainer(aside)) {
+      await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+      await docker('POST', `/containers/${aside}/rename?name=${name}`)
+      await docker('POST', `/containers/${name}/start`, undefined, { allow: [304] })
+      await waitHealthy(name, seconds).catch(() => {})
+    }
+    throw error
+  }
+  await docker('DELETE', `/containers/${aside}?force=true`, undefined, { allow: [404] })
+}
+
 /** Makes a container match its description. One that already matches is left running. */
 async function ensureContainer(name, body, seconds = 180) {
   const hash = specHash(body)
+  const keepData = body.Labels?.['socket.keep-data'] === 'true'
   const existing = await inspectContainer(name)
-  if (existing?.Config?.Labels?.['socket.spec'] !== hash) {
+  if (existing?.Config?.Labels?.['socket.spec'] === hash) {
+    // Already the wanted container. Tidy a copy an interrupted swap may have set aside; its data
+    // volume is shared with the running container, so removing the container never drops it.
+    if (keepData) await docker('DELETE', `/containers/${setAsideName(name)}?force=true`, undefined, { allow: [404] })
+  } else if (keepData) {
+    await swapKeepingData(name, body, hash, seconds)
+    return
+  } else {
     if (existing) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
     await docker('POST', `/containers/create?name=${name}`, {
       ...body,
@@ -518,9 +639,18 @@ async function applyServices(input, job) {
       job.step = `Stopping ${service.label}`
       await releaseService(service, ref, base)
       for (const role of [...service.roles].reverse()) {
-        await docker('DELETE', `/containers/${projectResource(ref, role)}?force=true`, undefined, {
-          allow: [404],
-        })
+        if (service.keepData?.includes(role)) {
+          // A data-keeping container (the queue): stop it, keep it and its volume, so the jobs
+          // waiting in it are there when the service is switched on again. A full project delete
+          // removes it; a paused or switched-off one holds the volume, so a prune leaves it.
+          await docker('POST', `/containers/${projectResource(ref, role)}/stop?t=120`, undefined, {
+            allow: [304, 404],
+          })
+        } else {
+          await docker('DELETE', `/containers/${projectResource(ref, role)}?force=true`, undefined, {
+            allow: [404],
+          })
+        }
       }
     }
   }
@@ -953,6 +1083,9 @@ async function removeProject(ref, withData) {
   const base = {}
   for (const role of SERVICE_NEEDS) base[role] = await inspectContainer(`${PREFIX}${role}`)
   for (const service of SERVICES) await releaseService(service, ref, base).catch(() => {})
+  // The queue's /data is an engine-named volume carried across updates, so it is not in the named
+  // lists below. Read it off the containers before they go, so a full delete takes it too.
+  const anonymous = withData ? await anonymousProjectVolumes(ref) : []
   await removeContainers(ref)
   // What its last backup or restore left behind
   await docker('DELETE', `/containers/${backupJobName(PREFIX, ref)}?force=true`, undefined, {
@@ -962,6 +1095,7 @@ async function removeProject(ref, withData) {
   for (const volume of [
     ...allProjectVolumes(ref),
     ...allServiceVolumes(ref),
+    ...anonymous,
     poolerNames(ref, PREFIX).volume,
     codeRunnerNames(ref).volume,
   ]) {

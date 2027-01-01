@@ -28,7 +28,9 @@ Supabase
   Studio. See frontend/apps/studio/NOTICE. Socket also runs unmodified
   open-source services published by Supabase and its community, among them
   Auth (GoTrue), Storage, Realtime, postgres-meta and the Supabase Postgres
-  image, each under its own licence.
+  image, each under its own licence. The Postgres image bundles extensions under
+  their own licences, including PostGIS, under the GNU General Public License,
+  version 2 or later.
 
 olmOCR
   Copyright (c) The Allen Institute for Artificial Intelligence (Ai2)
@@ -42,6 +44,7 @@ olmOCR
 
 Socket also runs PostgreSQL, PostgREST, Kong, Redis and imgproxy as unmodified
 container images. Each belongs to its own authors and carries its own licence.
+Redis is used under the GNU Affero General Public License, version 3.
 
 Socket's own image also carries unmodified copies of WAL-G (Apache License 2.0) and
 of the libraries it needs: GNU C Library (LGPL 2.1), Brotli (MIT) and libsodium (ISC).

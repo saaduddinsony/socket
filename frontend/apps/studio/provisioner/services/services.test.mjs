@@ -55,7 +55,7 @@ const base = {
   imgproxy: container('darthsim/imgproxy:v3', ['IMGPROXY_BIND=imgproxy-internal:5001', 'IMGPROXY_LOCAL_FILESYSTEM_ROOT=/']),
   'project-api': container('powabase-ai:0.4.0', aiEnv),
   'project-worker': container('powabase-ai:0.4.0', aiEnv, { Config: { Image: 'powabase-ai:0.4.0', Env: aiEnv, Cmd: ['celery'], Entrypoint: null, Healthcheck: null } }),
-  redis: container('redis:7-alpine', []),
+  redis: container('redis:8.4-alpine', []),
   functions: container(
     'supabase/edge-runtime:v1',
     [
@@ -267,6 +267,18 @@ describe('AI', () => {
     expect(password).toMatch(/^[0-9a-f]{64}$/)
     expect(queue.body.Cmd).toEqual(['redis-server', '--requirepass', password])
     expect(password).not.toContain(aiEncryptionKey)
+  })
+
+  it('leaves the image\'s bundled modules unloaded, which the queue does not use', () => {
+    const [queue] = containers()
+    expect(queue.body.HostConfig.Tmpfs).toEqual({ '/usr/local/lib/redis/modules': '' })
+  })
+
+  it('marks the queue as data-keeping, so its volume is carried and kept, and marks nothing else', () => {
+    const [queue, api, worker] = containers()
+    expect(queue.body.Labels['socket.keep-data']).toBe('true')
+    expect(api.body.Labels['socket.keep-data']).toBeUndefined()
+    expect(worker.body.Labels['socket.keep-data']).toBeUndefined()
   })
 
   it('works on the project database, through the project\'s gateway address, with its own keys', () => {

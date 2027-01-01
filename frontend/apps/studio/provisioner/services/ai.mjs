@@ -32,16 +32,25 @@ function queueContainer(ctx) {
   const env = envToMap(source.Config.Env)
   // Read by redis-cli, which the health check of the default queue calls
   env.set('REDISCLI_AUTH', queuePassword(ctx))
-  return ctx.copy(
+  const queue = ctx.copy(
     'ai-redis',
     source,
     env,
-    {},
+    // The 8.x image bundles modules (RediSearch and the rest) and loads them at start-up; this
+    // queue is only a broker and uses none, and they roughly treble its idle memory. An empty
+    // mount over the module directory leaves the start-up nothing to load, without altering the
+    // image, so its drop to the redis user is kept. Matches the default stack's redis service.
+    { Tmpfs: { '/usr/local/lib/redis/modules': '' } },
     {
-      // The default queue listens on a name that only exists on Socket's internal network
+      // The default queue listens on a name of Socket's internal network. This one takes a password.
       Cmd: ['redis-server', '--requirepass', queuePassword(ctx)],
     }
   )
+  // The queue's jobs live on an engine-named /data volume. This label tells the provisioner to
+  // carry that volume across a recreate (and stop the container gently first) and to keep it when
+  // the service is switched off, rather than start the project afresh with an empty queue.
+  queue.body.Labels['socket.keep-data'] = 'true'
+  return queue
 }
 
 function serviceEnv(ctx, source) {
@@ -84,6 +93,8 @@ export default {
   memoryMb: 1000,
   needs: ['project-api', 'project-worker', 'redis'],
   roles: ['ai-redis', 'ai-api', 'ai-worker'],
+  // Roles whose data must be kept: stopped, not removed, when the service is switched off.
+  keepData: ['ai-redis'],
   volumes: ['ai-indexes'],
 
   containers(ctx) {
