@@ -7,6 +7,7 @@ import {
   PageHeaderTitle,
 } from 'ui-patterns/PageHeader'
 
+import { CloudflareCachePanel } from '@/components/interfaces/Settings/General/CloudflareCache/CloudflareCachePanel'
 import { CopyProjectPanel } from '@/components/interfaces/Settings/General/CopyProjectPanel/CopyProjectPanel'
 import { CustomDomainPanel } from '@/components/interfaces/Settings/General/CustomDomainConfig/CustomDomainPanel'
 import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/DeleteProjectPanel/DeleteProjectPanel'
@@ -49,6 +50,7 @@ const ProjectSettings: NextPageWithLayout = () => {
             {!isBranch && <MoveProjectPanel />}
           </>
         )}
+        {!isBranch && <CloudflareCachePanel />}
         {!isBranch && <DeleteProjectPanel />}
       </PageContainer>
     </>

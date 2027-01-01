@@ -13,15 +13,18 @@ import { DEFAULT_EXPOSED_SCHEMAS } from './constants'
 import { generateTypescriptTypes } from './generate-types'
 import { getLints } from './lints'
 import { logStoreUrl, mcpLogServices, queryLogs } from './log-store'
+import type { Caller } from './management/login-role'
 import { getLogQuery, retrieveAnalyticsData } from './logs'
 import { applyAndTrackMigrations, listMigrationVersions } from './migrations'
 import { executeProjectSql } from './project-role'
-import { assertReadOnlyAccess } from './read-only-access'
+import { executeReadOnlySql } from './read-only-sql'
 import { getProjectSettings } from './settings'
 import { ResponseError } from '@/types'
 
 export type GetDatabaseOperationsOptions = {
   headers?: HeadersInit
+  /** Whose SQL it is, for the login it runs as when it may only read */
+  caller?: Caller
 }
 
 export type GetDevelopmentOperationsOptions = {
@@ -34,13 +37,14 @@ export type GetDebuggingOperationsOptions = {
 
 export function getDatabaseOperations({
   headers,
+  caller = 'key',
 }: GetDatabaseOperationsOptions): DatabaseOperations {
   return {
     async executeSql<T>(_projectRef: string, options: ExecuteSqlOptions) {
       const { query, parameters, read_only: readOnly } = options
-      if (readOnly) await assertReadOnlyAccess()
-
-      const { data, error } = await executeProjectSql<T>({ query, parameters, headers, readOnly })
+      const { data, error } = readOnly
+        ? await executeReadOnlySql<T>({ query, parameters, headers, caller })
+        : await executeProjectSql<T>({ query, parameters, headers })
 
       if (error) {
         throw error

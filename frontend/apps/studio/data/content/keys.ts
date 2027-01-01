@@ -31,6 +31,8 @@ export const contentKeys = {
     id?: string,
     options?: { sort?: 'inserted_at' | 'name'; name?: string }
   ) => ['projects', projectRef, 'content', 'folders', id, options].filter(Boolean),
+  unassigned: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'content', 'unassigned'] as const,
   resource: (projectRef: string | undefined, id?: string) =>
     ['projects', projectRef, 'content-id', id] as const,
   count: (

@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next'
 
 import { fetchGet } from '@/data/fetchers'
+import { seesData, withoutArguments } from '@/lib/api/self-hosted/team/withheld'
 import { pgMetaHeaders } from '@/lib/api/self-hosted/util'
 import apiWrapper from '@/lib/api/apiWrapper'
 import { PG_META_URL } from '@/lib/constants'
@@ -28,6 +29,6 @@ const handleGetAll = async (req: NextApiRequest, res: NextApiResponse) => {
     const { code, message } = response.error
     return res.status(code).json({ message })
   } else {
-    return res.status(200).json(response)
+    return res.status(200).json(seesData(req) ? response : withoutArguments(response))
   }
 }

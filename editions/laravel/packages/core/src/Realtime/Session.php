@@ -13,7 +13,6 @@ use Socket\Core\Sql\SqlError;
 use Socket\Core\Sql\Types;
 use Socket\Core\Storage\Tried;
 use Socket\Core\Support\Json;
-use Socket\Core\Support\Jwt;
 use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
 
@@ -159,8 +158,8 @@ final class Session
         if ($role !== null) {
             return new Caller($role, ['role' => $role]);
         }
-        $claims = $access->claims($token);
-        if ($claims === null || Jwt::expired($claims) || ! in_array($claims['role'] ?? null, Caller::ROLES, true)) {
+        $claims = $access->anyone($token);
+        if ($claims === null || ! in_array($claims['role'] ?? null, Caller::ROLES, true)) {
             return null;
         }
 
@@ -247,7 +246,7 @@ final class Session
     private function replay(string $topic, string $name, array $how): void
     {
         $since = is_numeric($how['since'] ?? null) ? (float) $how['since'] / 1000 : 0;
-        $limit = min(25, max(1, (int) ($how['limit'] ?? 25)));
+        $limit = min(100, max(1, (int) ($how['limit'] ?? 25)));
         $rows = $this->project->db->all($this->project->sql('select * from {realtime.messages} where topic = ? and private = ? and persisted = ? and inserted_at > ? and expires_at > ? order by id desc limit '.$limit),
             [$name, true, true, gmdate('Y-m-d H:i:s', (int) $since).sprintf('.%06d', ($since - floor($since)) * 1e6), Time::now()]);
         foreach (array_reverse($rows) as $row) {

@@ -206,11 +206,11 @@ function EnterpriseHostingCard() {
       </dl>
       <Button asChild type="default" className="sm:shrink-0">
         <Link
-          href="https://calendly.com/hello-powabase/powabase-demo"
+          href="https://github.com/saaduddinsony/socket"
           target="_blank"
           rel="noreferrer"
         >
-          Contact sales
+          Learn more
         </Link>
       </Button>
     </div>

@@ -166,8 +166,8 @@ const ProjectLinker = ({
 
   const noSupabaseProjects = numProjects === 0
   const noForeignProjects = foreignProjects.length === 0
-  const missingEntity = noSupabaseProjects ? 'Powabase' : mode
-  const oppositeMissingEntity = noSupabaseProjects ? mode : 'Powabase'
+  const missingEntity = noSupabaseProjects ? 'Socket' : mode
+  const oppositeMissingEntity = noSupabaseProjects ? mode : 'Socket'
 
   return (
     <div className="flex flex-col bg border shadow rounded-lg overflow-hidden">

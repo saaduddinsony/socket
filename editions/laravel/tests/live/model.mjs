@@ -91,7 +91,7 @@ export const model = async ({ port = 0, host = '127.0.0.1' } = {}) => {
     try {
       body = JSON.parse(text)
     } catch {}
-    const [, area, path] = /^\/([a-z]+)(\/.*)$/.exec(request.url) ?? []
+    const [, area, path] = /^\/([a-z_]+)(\/.*)$/.exec(request.url) ?? []
     const one = { area, path, method: request.method, headers: request.headers, body, text }
     const json = (status, value, headers = {}) => response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(typeof value === 'string' ? value : JSON.stringify(value))
     const kind = { openai: '/v1/responses', anthropic: '/v1/messages', google: '/v1beta/openai/chat/completions', openrouter: '/api/v1/chat/completions' }
@@ -127,7 +127,7 @@ export const model = async ({ port = 0, host = '127.0.0.1' } = {}) => {
   })
   await new Promise((done) => server.listen(port, host, done))
   const url = `http://127.0.0.1:${server.address().port}`
-  for (const name of ['openai', 'anthropic', 'google', 'openrouter', 'exa', 'firecrawl']) process.env[`SOCKET_AI_${name.toUpperCase()}_URL`] = `${url}/${name}`
+  for (const name of ['openai', 'anthropic', 'google', 'openrouter', 'exa', 'firecrawl', 'cohere', 'jina_ai', 'voyage', 'zerank']) process.env[`SOCKET_AI_${name.toUpperCase()}_URL`] = `${url}/${name}`
   return Object.assign(state, { url, close: () => server.close() })
 }
 

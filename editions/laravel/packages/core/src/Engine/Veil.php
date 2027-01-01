@@ -7,29 +7,56 @@ use Socket\Core\Sql\SqlError;
 
 /**
  * What somebody who may only look never sees, whatever their SQL says: what a sign-in is checked
- * against, and keys. On MySQL the translator reads nothing in place of these columns. On Postgres
+ * against, keys, what comes from other services and goes to them, and what not every member may read in
+ * the dashboard either: the activity log, webhooks, others' private queries and chats. A test goes over
+ * every column of Socket's tables, so that a new one has to be decided on. On MySQL the translator reads nothing in place of these columns. On Postgres
  * the database itself refuses them.
  */
 final class Veil
 {
     private const HIDDEN = [
         'auth.users' => ['encrypted_password'],
-        'auth.mfa_factors' => ['secret'],
+        'auth.mfa_factors' => ['secret', 'data'],
         'auth.mfa_challenges' => ['data'],
         'auth.one_time_tokens' => ['token_hash', 'code_hash'],
         'auth.flow_state' => ['state', 'auth_code', 'code_challenge', 'provider_verifier', 'data'],
         'auth.refresh_tokens' => ['token', 'parent'],
         'auth.webauthn_challenges' => ['challenge'],
+        'auth.oauth_clients' => ['client_secret_hash'],
+        'auth.oauth_authorizations' => ['state', 'code_challenge', 'nonce', 'authorization_code'],
+        'storage.uploads' => ['caller'],
+        'storage.s3_access_keys' => ['secret_key'],
+        'storage.s3_multipart_uploads' => ['caller'],
+        'realtime.sessions' => ['state'],
         'vault.secrets' => ['secret'],
-        'net.http_request_queue' => ['headers'],
-        'socket.api_keys' => ['key_hash', 'key_sealed'],
+        'cron.job' => ['command'],
+        'cron.job_run_details' => ['command', 'return_message'],
+        'net.http_request_queue' => ['url', 'headers', 'body'],
+        'net._http_response' => ['headers', 'content', 'error_msg'],
+        'socket.functions' => ['files'],
         'socket.function_secrets' => ['value'],
+        'socket.function_schedules' => ['body', 'last_error'],
+        'socket.api_keys' => ['key_hash', 'key_sealed'],
+        'socket.content' => ['name', 'description', 'owner', 'content'],
+        'socket.audit' => ['actor_id', 'actor_email', 'actor_role', 'action', 'method', 'path', 'status', 'project_ref', 'ip', 'detail'],
+        'socket.webhook_endpoints' => ['project_ref', 'name', 'url_sealed', 'description', 'disabled_reason', 'event_types', 'secret_sealed', 'created_by'],
+        'socket.webhook_deliveries' => ['event_type', 'payload', 'response_body', 'error'],
+        'socket.copilot_sessions' => ['member'],
+        'socket.copilot_messages' => ['content', 'guide'],
+        'socket.copilot_changes' => ['member', 'proposal', 'result'],
         'ai.ai_provider_keys' => ['api_key_encrypted'],
         'ai.project_settings' => ['value'],
-        'ai.agent_mcp_servers' => ['headers'],
+        'ai.agent_mcp_servers' => ['url', 'headers', 'config'],
         'ai.agent_tools' => ['config_override'],
         'ai.tools' => ['config'],
         'ai.hooks' => ['config'],
+        'ai.orchestrations' => ['orchestrator_config', 'settings'],
+        'ai.orchestration_entities' => ['config'],
+        'ai.copilot_messages' => ['workflow_diff', 'pre_snapshot'],
+        'ai.workflows' => ['variables'],
+        'ai.workflow_blocks' => ['config'],
+        'ai.workflow_executions' => ['input', 'output', 'block_outputs', 'error'],
+        'ai.workflow_block_logs' => ['config_snapshot', 'input', 'output', 'error'],
     ];
 
     /** @return list<string> */
@@ -61,6 +88,13 @@ final class Veil
         foreach ($names as $key => $name) {
             $db->raw("revoke select on {$name} from public, current_user");
             $db->raw('grant select ('.implode(', ', $open[$key]).") on {$name} to current_user");
+        }
+        // Two views show a password for another server to whoever owns it, and that is Socket's user
+        foreach ($db->all('select srvname, usename from pg_catalog.pg_user_mappings where umoptions is not null') as ['srvname' => $server, 'usename' => $user]) {
+            $db->raw('drop user mapping if exists for '.($user === 'public' ? 'public' : Db::quote($user)).' server '.Db::quote($server));
+        }
+        if ($db->value('select exists (select from pg_catalog.pg_user_mappings where umoptions is not null)') !== false) {
+            throw self::noWall();
         }
         // Not believed but asked: neither this user nor one that it could become may read them
         $can = $db->value("select exists (select from pg_catalog.pg_roles r where pg_has_role(current_user, r.oid, 'member') and (r.rolsuper or r.rolbypassrls

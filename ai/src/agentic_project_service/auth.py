@@ -6,11 +6,12 @@ Validates tokens issued by the project's Supabase Auth.
 import functools
 import hmac
 import logging
-import os
 import uuid
 
 import jwt
 from flask import g, jsonify, request
+
+from .project_keys import ProjectKeys, project_keys
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,25 @@ def get_token_from_header() -> str | None:
     return parts[1]
 
 
+def _decode(token: str, keys: ProjectKeys, **checks) -> dict:
+    """Check a token with the keys the project accepts.
+
+    The kind of key decides on the algorithm, never the token.
+    """
+    if keys.public_keys:
+        header = jwt.get_unverified_header(token)
+        public_key = keys.public_keys.get(header.get("kid"))
+        if header.get("alg") == "ES256" and public_key is not None:
+            return jwt.decode(token, public_key, algorithms=["ES256"], **checks)
+    secrets = keys.accepted_jwt_secrets
+    for secret in secrets[:-1]:
+        try:
+            return jwt.decode(token, secret, algorithms=["HS256"], **checks)
+        except jwt.InvalidSignatureError:
+            continue
+    return jwt.decode(token, secrets[-1], algorithms=["HS256"], **checks)
+
+
 def decode_jwt(token: str) -> dict:
     """Decode and validate a Supabase JWT token.
 
@@ -45,24 +65,21 @@ def decode_jwt(token: str) -> dict:
     - Service role tokens (bypass audience check)
 
     Only the second carries ``is_service_role``, and only because the bearer
-    is exactly ``SERVICE_ROLE_KEY``: a user token that claims it has the claim
+    is exactly the project's service role key: a user token that claims it has the claim
     removed.
     """
-    jwt_secret = os.getenv("JWT_SECRET")
-    if not jwt_secret:
+    # Socket: two are accepted while the project's signing secret is being replaced
+    keys = project_keys()
+    if not keys.accepted_jwt_secrets:
         raise AuthError("JWT_SECRET not configured", 500)
 
     # Check if this is the service role key
-    service_role_key = os.getenv("SERVICE_ROLE_KEY")
-    if service_role_key and hmac.compare_digest(token.encode(), service_role_key.encode()):
+    if any(
+        hmac.compare_digest(token.encode(), key.encode()) for key in keys.accepted_service_role_keys
+    ):
         # Decode without audience validation for service role
         try:
-            payload = jwt.decode(
-                token,
-                jwt_secret,
-                algorithms=["HS256"],
-                options={"verify_aud": False},
-            )
+            payload = _decode(token, keys, options={"verify_aud": False})
             # Mark this as a service role request
             payload["is_service_role"] = True
             return payload
@@ -72,10 +89,9 @@ def decode_jwt(token: str) -> dict:
     # For regular user tokens, validate audience. GoTrue always sets exp and
     # sub; a token without them never expires or names nobody.
     try:
-        payload = jwt.decode(
+        payload = _decode(
             token,
-            jwt_secret,
-            algorithms=["HS256"],
+            keys,
             audience="authenticated",
             options={"require": ["exp", "sub"]},
         )

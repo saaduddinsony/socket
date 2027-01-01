@@ -8,7 +8,7 @@ import { knowledgeBasesApi, kbInspectorApi, sourcesApi, hasAiAuth, ChunksListRes
 import { cn } from "@/lib/utils";
 import { useProjectSupabaseClient, KnowledgeBase, Source, IndexedSource } from "@/hooks/ai/useProjectSupabaseClient";
 import { useKBDefaults } from "@/hooks/useKBDefaults";
-import { HAS_KNOWLEDGE_EXTRAS } from "@/lib/edition";
+import { HAS_PAGE_PICTURES } from "@/lib/edition";
 import { CONTEXT_MODES, KBConfigFields, isValidInt } from "@/components/interfaces/AI/KnowledgeBases/KBConfigFields";
 import {
   buildGraphExpansionConfig,
@@ -1221,7 +1221,7 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
   }, [isReady, token, ref!, kbId]);
 
   useEffect(() => {
-    if (HAS_KNOWLEDGE_EXTRAS && isReady && hasAiAuth(token)) fetchEnrichmentConfig();
+    if (isReady && hasAiAuth(token)) fetchEnrichmentConfig();
   }, [isReady, token, fetchEnrichmentConfig]);
 
   // Poll while enriching
@@ -1533,12 +1533,10 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
               <dt className="text-sm text-foreground-muted">Indexing</dt>
               <dd className="text-sm text-foreground-light">{indexingStatusLabel}</dd>
             </div>
-            {HAS_KNOWLEDGE_EXTRAS && (
-              <div>
-                <dt className="text-sm text-foreground-muted">Metadata Enrichment</dt>
-                <dd className="text-sm text-foreground-light">{enrichmentStatusLabel}</dd>
-              </div>
-            )}
+            <div>
+              <dt className="text-sm text-foreground-muted">Metadata Enrichment</dt>
+              <dd className="text-sm text-foreground-light">{enrichmentStatusLabel}</dd>
+            </div>
           </dl>
         </div>
 
@@ -1568,18 +1566,16 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
           >
             Update knowledge base
           </button>
-          {HAS_KNOWLEDGE_EXTRAS && (
-            <button
-              onClick={openEnrichmentModal}
-              className="px-4 py-2 bg-surface-200 hover:bg-surface-300 text-foreground text-sm font-medium rounded-lg transition border border-default"
-            >
-              Metadata enrichment
-              {enrichmentConfig?.status === "enriching" && " \u27F3"}
-              {enrichmentConfig?.status === "completed" && " \u2713"}
-              {enrichmentConfig?.status === "completed_with_errors" && " \u26A0"}
-              {enrichmentConfig?.status === "failed" && " \u2717"}
-            </button>
-          )}
+          <button
+            onClick={openEnrichmentModal}
+            className="px-4 py-2 bg-surface-200 hover:bg-surface-300 text-foreground text-sm font-medium rounded-lg transition border border-default"
+          >
+            Metadata enrichment
+            {enrichmentConfig?.status === "enriching" && " \u27F3"}
+            {enrichmentConfig?.status === "completed" && " \u2713"}
+            {enrichmentConfig?.status === "completed_with_errors" && " \u26A0"}
+            {enrichmentConfig?.status === "failed" && " \u2717"}
+          </button>
           {(needsReindex || isReindexing) && (
             <button
               onClick={handleReindex}
@@ -2737,21 +2733,23 @@ const KnowledgeBaseDetailPage: NextPageWithLayout = () => {
             </div>
 
             {/* Multimodal toggle */}
-            <div className="mb-4 pt-4 border-t border-default">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={enrichmentUseMultimodal}
-                  onChange={(e) => setEnrichmentUseMultimodal(e.target.checked)}
-                  className="w-4 h-4 rounded border-strong text-emerald-500 focus:ring-emerald-500 bg-surface-200"
-                />
-                <span className="text-sm text-foreground-light">Use multimodal enrichment</span>
-              </label>
-              <p className="text-xs text-foreground-muted mt-1 ml-6">
-                Send original page images to the LLM for metadata extraction.
-                Requires a vision-capable model. Only works with sources that have image derivatives (PDFs).
-              </p>
-            </div>
+            {HAS_PAGE_PICTURES && (
+              <div className="mb-4 pt-4 border-t border-default">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enrichmentUseMultimodal}
+                    onChange={(e) => setEnrichmentUseMultimodal(e.target.checked)}
+                    className="w-4 h-4 rounded border-strong text-emerald-500 focus:ring-emerald-500 bg-surface-200"
+                  />
+                  <span className="text-sm text-foreground-light">Use multimodal enrichment</span>
+                </label>
+                <p className="text-xs text-foreground-muted mt-1 ml-6">
+                  Send original page images to the LLM for metadata extraction.
+                  Requires a vision-capable model. Only works with sources that have image derivatives (PDFs).
+                </p>
+              </div>
+            )}
 
             {/* Fields header */}
             <div className="flex items-center justify-between mb-3">

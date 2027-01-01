@@ -45,9 +45,7 @@ final class Tools
     public function load(string $agent, array $bases = [], array $keys = []): self
     {
         foreach ($this->own->all('ai.agent_tools', ['agent_id' => $agent], 'created_at, id') as $row) {
-            $given = json_decode($row['config_override'] ?? '{}', true) ?: [];
-            $rules = is_array($given['rules'] ?? null) ? array_values($given['rules']) : [];
-            $row['tool_type'] === 'custom' ? $this->custom($row, $given, $rules) : $this->builtin($row['tool_name'], $given, $rules);
+            $this->one($row);
         }
         $this->knowledge($agent, $bases, $keys);
         foreach ($this->own->all('ai.agent_mcp_servers', ['agent_id' => $agent, 'enabled' => $this->project->db->mysql ? 1 : 'true'], 'created_at, id') as $row) {
@@ -55,6 +53,26 @@ final class Tools
         }
 
         return $this;
+    }
+
+    /** A tool that is not in any list: another agent, for the supervisor of a team @param \Closure(array):string $run */
+    public function give(string $name, string $description, array $schema, \Closure $run): string
+    {
+        $name = $free = self::name($name);
+        for ($at = 2; isset($this->tools[$free]); $at++) {
+            $free = substr($name, 0, 60)."_{$at}";
+        }
+        $this->add($free, $description, $schema, [], [], $run);
+
+        return $free;
+    }
+
+    /** One of Socket's own tools or of the owner's, as a row of ai.agent_tools has it */
+    public function one(array $row): void
+    {
+        $given = json_decode($row['config_override'] ?? '{}', true) ?: [];
+        $rules = is_array($given['rules'] ?? null) ? array_values($given['rules']) : [];
+        $row['tool_type'] === 'custom' ? $this->custom($row, $given, $rules) : $this->builtin($row['tool_name'], $given, $rules);
     }
 
     private function add(string $name, string $description, array $schema, array $given, array $rules, \Closure $run): void
@@ -177,9 +195,9 @@ final class Tools
 
     private function server(array $row): void
     {
-        $server = new Mcp($row['url'], json_decode($row['headers'] ?? '{}', true) ?: [], (int) $this->settings->get('MCP_TOOL_TIMEOUT'), $this->project->url());
         $config = json_decode($row['config'] ?? '{}', true) ?: [];
         try {
+            $server = new Mcp($row['url'], (new Headers($this->project))->needed($row), (int) $this->settings->get('MCP_TOOL_TIMEOUT'), $this->project->url());
             $tools = $server->tools();
         } catch (\RuntimeException $error) {
             // The agent goes on without it, as it does when a server is switched off

@@ -10,6 +10,61 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.6
+
+- Tokens of people are checked with a project's key pairs too, when it signs with one. The
+  algorithm is taken from the key, never from the token.
+- Each approval question of a run has an id (`approval_id` in the `approval_requested` event). An
+  answer names it and counts for that question only. An answer without an id is taken while the run
+  has asked one question.
+
+## 0.15.0-socket.5
+
+Changed:
+
+- The operator's `FIRECRAWL_API_KEY` is sent only to Firecrawl's own address. A project that points
+  `FIRECRAWL_API_BASE` at another Firecrawl gives that one its own key in `FIRECRAWL_API_KEY_SELF`
+  under Project Settings; the operator's key is never sent there. `services/firecrawl.py`.
+
+## 0.15.0-socket.4
+
+New:
+
+- `services/outbound.py` decides which addresses a request may go to when a person, an agent or a
+  model named them: the `http_request` tool, custom tools, MCP servers, webhooks of hooks, the API
+  block of a workflow, imports from web addresses with their pictures, sitemaps and redirects,
+  pictures for a model, a reranker's own address and a changed `FIRECRAWL_API_BASE`. Only `http`
+  and `https`, only public addresses, with a limit on size and time.
+- `SOCKET_AGENT_PRIVATE_ADDRESSES=on` adds the operator's private network.
+- `GET /api/copilot/assistant/models` and `POST /api/copilot/assistant/step`, for Project
+  Copilot in Socket's dashboard: one call of a model with the project's own provider key, as
+  server-sent events. The dashboard keeps the conversation and runs the tools, because only it
+  knows who asks and what that person may do. Service role only. An error names its kind and
+  never repeats the provider's text, which can hold a key.
+
+## 0.15.0-socket.3
+
+Fixed:
+
+- Deleting an agent with a database tool failed, because the service is no superuser and had not given
+  itself the rights of the agent's login before it removed that login.
+
+## 0.15.0-socket.2
+
+New:
+
+- `code_execute` runs programs in the project's code runner (`code-runner/`), over a socket file
+  that only this project's AI service has. It takes `files` from the project's storage, read as
+  the caller of the run, and keeps what a program wrote in the private bucket `agent-files`, or in
+  `agent-files-private` when the project has a public one with the first name.
+- An agent asks a person before every program, unless `ask_first` is `false` on the tool.
+- An agent's query reaches Postgres as it was written, with its colons and percent signs.
+
+Different from before:
+
+- `CODE_SANDBOX_URL` and `CODE_SANDBOX_API_KEY` are gone. Socket never set them.
+- A supervisor can no longer be given `code_execute`: it has no way to ask. Give it to an agent.
+
 ## 0.15.0-socket.1
 
 New:

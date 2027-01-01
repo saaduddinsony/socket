@@ -18,9 +18,6 @@ use Socket\Core\Support\Uuid;
 /** The knowledge bases of a project, at /api/knowledge-bases */
 final class Bases
 {
-    /** What the full edition has besides, and this one not yet */
-    private const LATER = ['page_index', 'graph_index', 'doc2json'];
-
     private const LANGUAGES = ['arabic', 'armenian', 'basque', 'catalan', 'danish', 'dutch', 'english', 'finnish', 'french', 'german', 'greek', 'hindi', 'hungarian', 'indonesian', 'irish', 'italian', 'lithuanian', 'nepali', 'norwegian', 'portuguese', 'romanian', 'russian', 'serbian', 'simple', 'spanish', 'swedish', 'tamil', 'turkish', 'yiddish'];
 
     private Own $own;
@@ -51,11 +48,15 @@ final class Bases
     {
         $labels = ['vector_search' => 'Vector search', 'full_text' => 'Full-text search', 'hybrid' => 'Hybrid (vector + full-text)'];
         $how = ['method' => 'hybrid', 'top_k' => 5, 'context_mode' => 'text', 'ts_language' => 'english'];
-        $same = ['compatible_retrievers' => Search::METHODS, 'retriever_labels' => $labels, 'default_retrieval_method' => 'hybrid', 'supports_reranker' => false];
+        $same = ['compatible_retrievers' => ['vector_search', 'full_text', 'hybrid'], 'retriever_labels' => $labels, 'default_retrieval_method' => 'hybrid', 'supports_reranker' => true];
 
         return [
             'chunk_embed' => ['label' => 'Chunk + Embed'] + $same + ['default_indexing_config' => ['strategy' => 'chunk_embed', 'chunk_size' => $settings->get('CHUNK_EMBED_DEFAULT_CHUNK_SIZE'), 'overlap' => $settings->get('CHUNK_EMBED_DEFAULT_OVERLAP'), 'embedding_model' => $settings->get('CHUNK_EMBED_EMBEDDING_MODEL')], 'default_retrieval_config' => $how],
+            'page_index' => ['label' => 'PageIndex (tree-based)', 'compatible_retrievers' => ['tree_search'], 'retriever_labels' => ['tree_search' => 'Tree search (LLM reasoning)'], 'default_retrieval_method' => 'tree_search', 'supports_reranker' => false,
+                'default_indexing_config' => ['strategy' => 'page_index', 'model' => $settings->get('PAGEINDEX_INDEXING_MODEL'), 'if_add_node_summary' => 'yes'], 'default_retrieval_config' => ['method' => 'tree_search', 'top_k' => 5, 'retrieval_model' => $settings->get('PAGEINDEX_RETRIEVAL_MODEL'), 'context_mode' => 'text']],
             'full_document' => ['label' => 'Full Document (document-level)'] + $same + ['default_indexing_config' => ['strategy' => 'full_document', 'summary_model' => $settings->get('FULLDOC_SUMMARY_MODEL'), 'embedding_model' => $settings->get('FULLDOC_EMBEDDING_MODEL')], 'default_retrieval_config' => $how],
+            'graph_index' => ['label' => 'GraphIndex (graph-based)'] + $same + ['default_indexing_config' => ['strategy' => 'graph_index', 'model' => $settings->get('GRAPHINDEX_INDEXING_MODEL'), 'enrichment_model' => $settings->get('GRAPHINDEX_ENRICHMENT_MODEL'), 'embedding_model' => $settings->get('GRAPHINDEX_EMBEDDING_MODEL'), 'if_add_node_summary' => 'yes'], 'default_retrieval_config' => $how + ['graph_expansion' => Neighbours::USUAL]],
+            'doc2json' => ['label' => 'Doc2JSON (structured extraction)'] + $same + ['default_indexing_config' => ['strategy' => 'doc2json', 'extraction_model' => $settings->get('DOC2JSON_EXTRACTION_MODEL'), 'embedding_model' => $settings->get('DOC2JSON_EMBEDDING_MODEL'), 'window_size' => $settings->get('DOC2JSON_DEFAULT_WINDOW_SIZE'), 'window_overlap' => $settings->get('DOC2JSON_DEFAULT_WINDOW_OVERLAP'), 'use_images' => false, 'json_schema' => new \stdClass], 'default_retrieval_config' => $how],
         ];
     }
 
@@ -63,7 +64,7 @@ final class Bases
     public static function defaults(Settings $settings): array
     {
         return [
-            'strategies' => self::strategies($settings), 'reranker' => ['default_model' => null, 'candidate_count' => 0, 'options' => []], 'query_enrichment' => ['model' => null], 'enrichment' => ['model' => null, 'max_tokens' => 0],
+            'strategies' => self::strategies($settings), 'reranker' => ['default_model' => $settings->get('RERANKER_DEFAULT_MODEL'), 'candidate_count' => $settings->get('RERANKER_CANDIDATE_COUNT'), 'options' => Ranker::MODELS], 'query_enrichment' => ['model' => $settings->get('QUERY_ENRICHMENT_DEFAULT_MODEL')], 'enrichment' => ['model' => $settings->get('METADATA_ENRICHMENT_DEFAULT_MODEL'), 'max_tokens' => $settings->get('METADATA_ENRICHMENT_DEFAULT_MAX_TOKENS')],
             'hybrid_vector_weight' => $settings->get('HYBRID_DEFAULT_VECTOR_WEIGHT'),
             'extraction' => ['default_method' => $settings->get('EXTRACTION_DEFAULT_METHOD'), 'fallback_chain' => ['text', 'model'], 'options' => [
                 ['value' => 'auto', 'label' => 'Auto (recommended)', 'description' => 'Socket reads the text by itself. Scanned pages and pictures go to the Vision Analysis Model, when it has a key.'],
@@ -124,12 +125,24 @@ final class Bases
                 default => null,
             };
         }
-        if (! preg_match('#^/([^/]+)(?:/([a-z-]+)(?:/([^/]+)(?:/([a-z-]+))?)?)?$#D', $path, $m)) {
+        if (! preg_match('#^/([^/]+)(?:/([a-z-]+)(?:/([^/]+)(?:/([a-z0-9-]+))?)?)?$#D', $path, $m)) {
             return null;
         }
         $id = Uuid::normal($m[1]) ?? self::bad('Invalid knowledge base id', 404);
         $base = self::opened($this->own->one('ai.knowledge_bases', ['id' => $id]) ?? self::bad('Knowledge base not found', 404));
         [$part, $one, $what] = [$m[2] ?? '', $m[3] ?? '', $m[4] ?? ''];
+        if ($part === 'enrichment') {
+            return (new Details($this->project, $this->settings, new Keys($this->project)))->answer($id, "{$method} ".($m[3] ?? ''), $body, $request);
+        }
+        if ($part === 'graph-enrichment') {
+            ($base['indexing_config']['strategy'] ?? '') === 'graph_index' || self::bad("Only a knowledge base that indexes by 'graph_index' has references between its sections");
+
+            return match ("{$method} {$one}") {
+                'POST run' => $this->again($base, $body),
+                'GET errors' => Reply::json((object) array_map(fn ($row) => ['total' => (int) $row['total'], 'failed' => (int) $row['failed']], array_column($this->project->db->all($this->project->sql('select indexed_source_id, count(*) as total, count(enrichment_error) as failed from {ai.graph_index_nodes} where knowledge_base_id = ? group by indexed_source_id'), [$id]), null, 'indexed_source_id'))),
+                default => null,
+            };
+        }
         if ($one !== '') {
             $one = Uuid::normal($one) ?? self::bad('Invalid indexed source id', 404);
             $indexed = $this->own->one('ai.indexed_sources', ['id' => $one, 'knowledge_base_id' => $id]) ?? self::bad('Indexed source not found', 404);
@@ -139,6 +152,9 @@ final class Bases
                 'DELETE sources ' => $this->take($indexed),
                 'GET indexed-sources chunks' => $this->chunks($indexed, $request),
                 'GET indexed-sources full-document' => $this->document($indexed),
+                'GET indexed-sources page-index-nodes', 'GET indexed-sources graph-index-nodes' => $this->nodes(strtr(substr($what, 0, -6), '-', '_'), $indexed),
+                'GET indexed-sources page-index-toc', 'GET indexed-sources graph-index-toc' => $this->toc(strtr(substr($what, 0, -4), '-', '_'), $indexed),
+                'GET indexed-sources doc2json-document' => $this->taken($indexed),
                 default => null,
             };
         }
@@ -175,7 +191,9 @@ final class Bases
             $chunks = array_column($db->all($this->project->sql("select knowledge_base_id, count(*) as many from {ai.chunks} where knowledge_base_id in ({$marks}) group by knowledge_base_id"), array_column($rows, 'id')), 'many', 'knowledge_base_id');
         }
 
-        return Reply::json(['knowledge_bases' => array_map(fn ($row) => self::shown(self::opened($row)) + ['source_counts' => $counts[$row['id']], 'chunk_count' => (int) ($chunks[$row['id']] ?? 0), 'enrichment_status' => 'none', 'enrichment_progress' => null], $rows),
+        $details = (new Details($this->project, $this->settings, new Keys($this->project)))->overview(array_column($rows, 'id'));
+
+        return Reply::json(['knowledge_bases' => array_map(fn ($row) => self::shown(self::opened($row)) + ['source_counts' => $counts[$row['id']], 'chunk_count' => (int) ($chunks[$row['id']] ?? 0)] + ($details[$row['id']] ?? ['enrichment_status' => 'none', 'enrichment_progress' => null]), $rows),
             'total' => (int) $db->value($this->project->sql("select count(*) from {ai.knowledge_bases}{$where}"), $values), 'limit' => $asked['limit'], 'offset' => $asked['offset']]);
     }
 
@@ -212,28 +230,45 @@ final class Bases
     {
         is_array($given) && ($given === [] || ! array_is_list($given)) || self::bad('indexing_config must be an object');
         $strategy = $given['strategy'] ?? 'chunk_embed';
-        in_array($strategy, self::LATER, true) && self::bad("This edition does not index by '{$strategy}' yet. It has: chunk_embed, full_document");
         $known = self::strategies($this->settings);
-        is_string($strategy) && isset($known[$strategy]) || self::bad('Unknown strategy. Available strategies: chunk_embed, full_document');
+        is_string($strategy) && isset($known[$strategy]) || self::bad('Unknown strategy. Available strategies: '.implode(', ', array_keys($known)));
         $config = $given + $known[$strategy]['default_indexing_config'];
         if ($strategy === 'chunk_embed') {
             is_int($config['chunk_size']) && $config['chunk_size'] >= 50 && $config['chunk_size'] <= 7000 || self::bad('chunk_size must be a whole number from 50 to 7000 tokens');
             is_int($config['overlap']) && $config['overlap'] >= 0 && $config['overlap'] <= $config['chunk_size'] / 2 || self::bad('overlap must be a whole number from 0 to half of chunk_size');
-        } else {
-            is_string($config['summary_model']) || self::bad('summary_model must be the name of a model');
-            Models::of($config['summary_model']);
         }
-        is_string($config['embedding_model']) || self::bad('embedding_model must be the name of a model');
-        ($wrong = Vectors::wrong($config['embedding_model'])) === null || self::bad($wrong);
+        foreach (['full_document' => ['summary_model'], 'page_index' => ['model'], 'graph_index' => ['model', 'enrichment_model'], 'doc2json' => ['extraction_model']][$strategy] ?? [] as $name) {
+            is_string($config[$name]) || self::bad("{$name} must be the name of a model");
+            Models::of($config[$name]);
+        }
+        foreach (['reasoning_effort', 'enrichment_reasoning_effort'] as $name) {
+            $effort = $config[$name] ?? null;
+            $effort === null || in_array($effort, Asking::EFFORTS, true) || self::bad("{$name} must be one of: ".implode(', ', Asking::EFFORTS));
+        }
+        foreach (['summary_token_threshold' => [100, 50_000], 'max_token_num_each_node' => [1000, 128_000]] as $name => [$least, $most]) {
+            $value = $config[$name] ?? $least;
+            is_int($value) && $value >= $least && $value <= $most || self::bad("{$name} must be a whole number from {$least} to {$most}");
+        }
+        if ($strategy === 'doc2json') {
+            ($config['use_images'] ?? false) && self::bad('This edition reads the text of a document and no pictures of its pages: leave use_images out');
+            is_int($config['window_size']) && $config['window_size'] >= 500 && $config['window_size'] <= 50_000 || self::bad('window_size must be a whole number from 500 to 50000 tokens');
+            is_int($config['window_overlap']) && $config['window_overlap'] >= 0 && $config['window_overlap'] <= min(5000, $config['window_size'] / 2) || self::bad('window_overlap must be a whole number from 0 to half of window_size, and at most 5000');
+            Shape::of($config['json_schema']);
+        }
+        if (Kinds::of(['strategy' => $strategy])['embedding'] !== null) {
+            is_string($config['embedding_model']) || self::bad('embedding_model must be the name of a model');
+            ($wrong = Vectors::wrong($config['embedding_model'])) === null || self::bad($wrong);
+        }
         strlen((string) json_encode($config)) <= 50_000 || self::bad('indexing_config is too large');
 
         return ['strategy' => $strategy] + $config;
     }
 
-    private function retrieval(mixed $given): array
+    private function retrieval(mixed $given, array $indexing): array
     {
         is_array($given) && ($given === [] || ! array_is_list($given)) || self::bad('retrieval_config must be an object');
-        in_array($given['method'] ?? 'hybrid', Search::METHODS, true) || self::bad('retrieval_config.method must be one of: '.implode(', ', Search::METHODS));
+        $methods = Kinds::methods($indexing);
+        in_array($given['method'] ?? $methods[0], $methods, true) || self::bad('retrieval_config.method must be one of: '.implode(', ', $methods));
         $top = $given['top_k'] ?? 5;
         is_int($top) && $top >= 1 && $top <= 100 || self::bad('retrieval_config.top_k must be a whole number from 1 to 100');
         foreach (['min_per_source', 'max_per_source'] as $name) {
@@ -244,10 +279,37 @@ final class Bases
         (is_int($weight) || is_float($weight)) && $weight >= 0 && $weight <= 1 || self::bad('retrieval_config.vector_weight must be a number from 0 to 1');
         in_array($given['ts_language'] ?? 'english', self::LANGUAGES, true) || self::bad('retrieval_config.ts_language must be one of: '.implode(', ', self::LANGUAGES));
         in_array($given['context_mode'] ?? 'text', ['text', 'auto'], true) || self::bad('This edition gives agents the text of a document and no pictures: retrieval_config.context_mode must be text');
-        foreach (['reranker' => 'rerank what a search finds', 'query_enrichment' => 'rewrite questions before a search'] as $part => $does) {
-            $one = $given[$part] ?? null;
-            (is_array($one) ? ($one['enabled'] ?? $one !== []) : (bool) $one) && self::bad("This edition does not {$does} yet: leave retrieval_config.{$part} out");
-            unset($given[$part]);
+        $ranker = $given['reranker'] ?? [];
+        is_array($ranker) || self::bad('retrieval_config.reranker must be an object');
+        if (($ranker['enabled'] ?? true) === false || ($ranker['model'] ?? '') === '') {
+            unset($given['reranker']);
+        } else {
+            is_string($ranker['model']) || self::bad('retrieval_config.reranker.model must be the name of a model');
+            ($wrong = Ranker::wrong($ranker['model'])) === null || self::bad($wrong);
+            isset($ranker['api_key']) || isset($ranker['api_base']) ? self::bad('The key of a reranker belongs in the AI settings, where it is kept sealed: leave api_key and api_base out') : null;
+            $many = $ranker['candidate_count'] ?? 20;
+            is_int($many) && $many >= 1 && $many <= Search::MOST || self::bad('retrieval_config.reranker.candidate_count must be a whole number from 1 to '.Search::MOST);
+        }
+        $question = $given['query_enrichment'] ?? [];
+        is_array($question) || self::bad('retrieval_config.query_enrichment must be an object');
+        if ($question !== [] && ($question['enabled'] ?? false) !== true) {
+            unset($given['query_enrichment']);
+        } elseif (($question['model'] ?? null) !== null && $question['model'] !== '') {
+            is_string($question['model']) || self::bad('retrieval_config.query_enrichment.model must be the name of a model');
+            Models::of($question['model']);
+        }
+        if (($given['retrieval_model'] ?? '') !== '') {
+            is_string($given['retrieval_model']) || self::bad('retrieval_config.retrieval_model must be the name of a model');
+            Models::of($given['retrieval_model']);
+        }
+        $around = $given['graph_expansion'] ?? [];
+        is_array($around) || self::bad('retrieval_config.graph_expansion must be an object');
+        foreach (Neighbours::MOST as $name => $most) {
+            $many = $around[$name] ?? 0;
+            is_int($many) && $many >= 0 && $many <= $most || self::bad("retrieval_config.graph_expansion.{$name} must be a whole number from 0 to {$most}");
+        }
+        foreach (['include_children', 'include_doc_toc'] as $name) {
+            is_bool($around[$name] ?? false) || self::bad("retrieval_config.graph_expansion.{$name} must be true or false");
         }
         strlen((string) json_encode($given)) <= 50_000 || self::bad('retrieval_config is too large');
 
@@ -259,7 +321,7 @@ final class Bases
         $name = Lists::text($body['name'] ?? null, 'name', 255, false) ?? self::bad('Name is required');
         $about = Lists::text($body['description'] ?? null, 'description', 20_000, false);
         $indexing = $this->indexing($body['indexing_config'] ?? []);
-        $retrieval = $this->retrieval($body['retrieval_config'] ?? self::strategies($this->settings)[$indexing['strategy']]['default_retrieval_config']);
+        $retrieval = $this->retrieval($body['retrieval_config'] ?? self::strategies($this->settings)[$indexing['strategy']]['default_retrieval_config'], $indexing);
         $this->own->insert('ai.knowledge_bases', ['id' => $id = Uuid::v4(), 'name' => $name, 'description' => $about, 'indexing_config' => self::json($indexing), 'retrieval_config' => self::json((object) $retrieval), 'created_at' => Time::now(), 'updated_at' => Time::now()]);
 
         return Reply::json(['id' => $id, 'name' => $name, 'description' => $about, 'indexing_config' => $indexing, 'retrieval_config' => (object) $retrieval], 201);
@@ -270,8 +332,14 @@ final class Bases
         $set = [];
         array_key_exists('name', $body) && $set['name'] = Lists::text($body['name'], 'name', 255);
         array_key_exists('description', $body) && $set['description'] = Lists::text($body['description'], 'description', 20_000, false);
-        array_key_exists('indexing_config', $body) && $set['indexing_config'] = self::json($this->indexing($body['indexing_config']));
-        array_key_exists('retrieval_config', $body) && $set['retrieval_config'] = self::json((object) $this->retrieval($body['retrieval_config']));
+        $indexing = $base['indexing_config'];
+        array_key_exists('indexing_config', $body) && $set['indexing_config'] = self::json($indexing = $this->indexing($body['indexing_config']));
+        if (array_key_exists('retrieval_config', $body)) {
+            $set['retrieval_config'] = self::json((object) $this->retrieval($body['retrieval_config'], $indexing));
+        } elseif (! in_array(Search::method($base), $methods = Kinds::methods($indexing), true)) {
+            // What is set there does not go with the new way to index
+            $set['retrieval_config'] = self::json((object) (['method' => $methods[0]] + $base['retrieval_config']));
+        }
         $set !== [] || self::bad('No valid fields to update');
         $this->own->update('ai.knowledge_bases', ['id' => $base['id']], $set + ['updated_at' => Time::now()]);
 
@@ -307,7 +375,7 @@ final class Bases
         $rows = $this->project->db->all($this->project->sql("select i.*, s.name as source_name, s.file_type, s.created_at as source_created_at {$from} order by {$order}, s.id limit {$asked['limit']} offset {$asked['offset']}"), $values);
         $this->project->studying = array_filter($rows, fn ($row) => in_array($row['index_status'], ['pending', 'indexing'], true)) !== [];
 
-        return Reply::json(['items' => array_map(fn ($row) => ['id' => $row['id'], 'source_id' => $row['source_id'], 'index_status' => $row['index_status'], 'indexed_at' => Time::json($row['indexed_at']), 'stats' => (object) array_diff_key(json_decode($row['stats'] ?: '{}', true) ?: [], ['task' => 1, 'cost' => 1]), 'error_message' => $row['error_message'], 'source_name' => $row['source_name'], 'file_type' => $row['file_type'], 'source_created_at' => Time::json($row['source_created_at'])], $rows),
+        return Reply::json(['items' => array_map(fn ($row) => ['id' => $row['id'], 'source_id' => $row['source_id'], 'index_status' => $row['index_status'], 'indexed_at' => Time::json($row['indexed_at']), 'stats' => (object) array_diff_key(json_decode($row['stats'] ?: '{}', true) ?: [], ['task' => 1, 'cost' => 1, 'making' => 1]), 'error_message' => $row['error_message'], 'source_name' => $row['source_name'], 'file_type' => $row['file_type'], 'source_created_at' => Time::json($row['source_created_at'])], $rows),
             'total' => (int) $this->project->db->value($this->project->sql("select count(*) {$from}"), $values), 'limit' => $asked['limit'], 'offset' => $asked['offset']]);
     }
 
@@ -395,12 +463,20 @@ final class Bases
             is_int($value) || (is_string($value) && preg_match('/^\d{1,9}$/D', $value)) || self::bad('limit and offset must be integers');
             $$name = max(0, min($name === 'limit' ? 10_000 : PHP_INT_MAX, (int) $value));
         }
-        $strategy = $base['indexing_config']['strategy'] ?? 'chunk_embed';
-        [$table, $text, $more, $order] = $strategy === 'full_document' ? ['full_documents', 'summary', ['full_text_path'], 'created_at, id'] : ['chunks', 'text', ['chunk_index', 'start_char', 'end_char', 'tokens'], 'chunk_index, id'];
+        $strategy = Kinds::name($base['indexing_config']);
+        ['table' => $table, 'words' => $text, 'toc' => $toc] = Kinds::of($base['indexing_config']);
+        [$more, $order] = match ($strategy) {
+            'chunk_embed' => [['chunk_index', 'start_char', 'end_char', 'tokens'], 'chunk_index, id'],
+            'full_document' => [['full_text_path'], 'created_at, id'],
+            'doc2json' => [['extracted_json'], 'created_at, id'],
+            default => [['node_id', 'title', 'depth', 'parent_node_id'], 'node_id, id'],
+        };
         $where = 'knowledge_base_id = ? and source_id in ('.implode(', ', array_fill(0, count($ids), '?')).')';
         $rows = $this->project->db->all($this->project->sql("select * from {ai.{$table}} where {$where} order by source_id, {$order} limit {$limit} offset {$offset}"), [$base['id'], ...$ids]);
 
-        return Reply::json(['items' => array_map(fn ($row) => ['id' => $row['id'], 'source_id' => $row['source_id'], 'text' => $row[$text], 'meta' => json_decode($row['meta'] ?: '{}')] + array_map(fn ($value) => is_numeric($value) ? (int) $value : $value, array_intersect_key($row, array_flip($more))), $rows),
+        return Reply::json(['items' => array_map(fn ($row) => ['id' => $row['id'], 'source_id' => $row['source_id'], 'text' => $row[$text], 'meta' => $toc === null ? json_decode($row['meta'] ?: '{}') : self::about($row)] + array_map(fn ($name) => match ($name) {
+            'extracted_json' => json_decode($row[$name]), 'chunk_index', 'start_char', 'end_char', 'tokens', 'depth' => (int) $row[$name], default => $row[$name]
+        }, array_combine($more, $more)), $rows),
             'total' => (int) $this->project->db->value($this->project->sql("select count(*) from {ai.{$table}} where {$where}"), [$base['id'], ...$ids]), 'strategy' => $strategy, 'source_ids' => $ids]);
     }
 
@@ -408,15 +484,18 @@ final class Bases
     {
         $question = Lists::text($body['query'] ?? null, 'query', 20_000, false) ?? self::bad('query is required');
         $asked = self::asked(['id' => $base['id'], 'top_k' => $body['top_k'] ?? 5] + $body);
+        $keys = new Keys($this->project);
+        $search = new Search($this->project, $this->settings, $keys);
+        $again = Question::of($question, $base['retrieval_config'], $this->settings, $keys);
         try {
-            $found = (new Search($this->project, $this->settings, new Keys($this->project)))->in($base, $question, $asked['top_k'], $asked['retrieval_method'] ?? null, (float) ($asked['similarity_threshold'] ?? 0), $asked['source_ids'] ?? [], [], $asked['filter_metadata'] ?? []);
+            $found = $search->in($base, $question, $asked['top_k'], $asked['retrieval_method'] ?? null, (float) ($asked['similarity_threshold'] ?? 0), $asked['source_ids'] ?? [], [], $asked['filter_metadata'] ?? [], $again);
         } catch (Nothing $nothing) {
             self::bad($nothing->getMessage());
         } catch (LlmError $error) {
             throw new Fail(502, 'provider_error', $error->getMessage());
         }
 
-        return Reply::json(['results' => array_map(fn ($one) => ['chunk_id' => $one['id'], 'text' => $one['text'], 'score' => $one['score'], 'source_id' => $one['source_id'], 'meta' => $one['meta']], $found), 'query' => $question, 'retrieval_method' => $body['retrieval_method'] ?? 'auto', 'total_results' => count($found)]);
+        return Reply::json(['results' => array_map(fn ($one) => ['chunk_id' => $one['id'], 'text' => $one['text'], 'score' => $one['score'], 'source_id' => $one['source_id'], 'meta' => $one['meta']], $found), 'query' => $question, 'retrieval_method' => $body['retrieval_method'] ?? 'auto', 'total_results' => count($found)] + ($again->about === null ? [] : ['query_enrichment' => $again->about]) + ($search->failed === null ? [] : ['warning' => $search->failed]));
     }
 
     private function chunks(array $indexed, Request $request): Reply
@@ -434,6 +513,59 @@ final class Bases
         $row = $this->own->one('ai.full_documents', ['indexed_source_id' => $indexed['id']]);
 
         return Reply::json(['document' => $row === null ? null : ['id' => $row['id'], 'source_id' => $row['source_id'], 'summary' => $row['summary'], 'summary_model' => $row['summary_model'], 'summary_tokens' => (int) $row['summary_tokens'], 'full_text_tokens' => (int) $row['full_text_tokens'], 'meta' => json_decode($row['meta'] ?: '{}')]]);
+    }
+
+    /** What is known of a section besides its text */
+    private static function about(array $row): array
+    {
+        return array_diff_key(Neighbours::meta($row), ['node_id' => 1, 'toc_id' => 1, 'title' => 1, 'parent_node_id' => 1]) + ['summary' => $row['summary'], 'tokens' => (int) $row['tokens']] + (isset($row['enrichment_error']) ? ['enrichment_error' => $row['enrichment_error']] : []);
+    }
+
+    private function nodes(string $strategy, array $indexed): Reply
+    {
+        $rows = $this->project->db->all($this->project->sql("select * from {ai.{$strategy}_nodes} where indexed_source_id = ? order by node_id"), [$indexed['id']]);
+
+        return Reply::json(['nodes' => array_map(fn ($row) => array_intersect_key($row, array_flip(['id', 'toc_id', 'indexed_source_id', 'knowledge_base_id', 'source_id', 'node_id', 'title', 'parent_node_id', 'text'])) + ['depth' => (int) $row['depth'], 'line_num' => $row['line_num'] === null ? null : (int) $row['line_num'], 'meta' => self::about($row), 'created_at' => Time::json($row['created_at'])], $rows)]);
+    }
+
+    private function toc(string $strategy, array $indexed): Reply
+    {
+        $row = $this->own->one("ai.{$strategy}_toc", ['indexed_source_id' => $indexed['id']]);
+
+        return Reply::json(['toc' => $row === null ? null : ['id' => $row['id'], 'source_id' => $row['source_id'], 'doc_name' => $row['doc_name'], 'doc_description' => $row['doc_description'], 'structure' => json_decode($row['structure'])]]);
+    }
+
+    private function taken(array $indexed): Reply
+    {
+        $row = $this->own->one('ai.doc2json_documents', ['indexed_source_id' => $indexed['id']]);
+        if ($row === null) {
+            return Reply::json(['document' => null, 'source_derivatives' => null]);
+        }
+        $source = $this->own->one('ai.sources', ['id' => $row['source_id']]);
+
+        return Reply::json(['document' => ['id' => $row['id'], 'source_id' => $row['source_id'], 'summary' => $row['summary'], 'extracted_json' => json_decode($row['extracted_json']), 'json_schema' => json_decode($row['json_schema']), 'window_summaries' => json_decode($row['window_summaries']), 'extraction_model' => $row['extraction_model']]
+            + array_map(fn ($name) => (int) $row[$name], ['summary_tokens' => 'summary_tokens', 'input_tokens' => 'input_tokens', 'window_size' => 'window_size', 'window_overlap' => 'window_overlap', 'window_count' => 'window_count']) + ['meta' => json_decode($row['meta'] ?: '{}')],
+            'source_derivatives' => $source === null ? null : json_decode($source['derivatives'] ?: '{}')]);
+    }
+
+    /** Lets a model look again for what the sections refer to, without making the sections anew */
+    private function again(array $base, array $body): Reply
+    {
+        $failed = ($body['retry_failed'] ?? false) === true;
+        $match = ['knowledge_base_id' => $base['id'], 'index_status' => 'indexed'];
+        ($body['indexed_source_id'] ?? null) === null || $match['id'] = Uuid::normal($body['indexed_source_id']) ?? self::bad('Invalid indexed source id');
+        $rows = $this->own->all('ai.indexed_sources', $match);
+        $task = Uuid::v4();
+        $this->project->db->transaction(function () use ($rows, $failed, $task) {
+            foreach ($rows as $row) {
+                $this->project->db->run($this->project->sql('update {ai.graph_index_nodes} set referenced_nodes = null, enrichment_error = null where indexed_source_id = ?'.($failed ? ' and enrichment_error is not null' : '')), [$row['id']]);
+                // The stats name the task, so that the work goes on from the sections that are there
+                $this->own->update('ai.indexed_sources', ['id' => $row['id'], 'index_status' => 'indexed'], ['index_status' => 'pending', 'error_message' => null, 'attempts' => 0, 'alive_at' => null, 'task_id' => $task, 'stats' => self::json(['task' => $task, 'cost' => 0] + (json_decode($row['stats'] ?: '{}', true) ?: []))]);
+            }
+        });
+        $rows === [] || $this->project->studying = true;
+
+        return Reply::json(['status' => 'started', 'task_id' => $task, 'knowledge_base_id' => $base['id'], 'retry_failed' => $failed]);
     }
 
     private static function json(mixed $value): string

@@ -38,6 +38,14 @@ final class Oidc
      */
     public static function verify(string $token, array $keys): ?array
     {
+        $claims = self::signed($token, $keys);
+
+        return isset($claims['exp']) && ! Jwt::expired($claims) ? $claims : null;
+    }
+
+    /** @param list<array> $keys @return ?array<string,mixed> the claims, when one of the keys signed the token, also when it has run out */
+    public static function signed(string $token, array $keys): ?array
+    {
         $parts = explode('.', $token);
         $header = count($parts) === 3 ? json_decode(Jwt::unpack($parts[0]) ?? '', true) : null;
         $claims = count($parts) === 3 ? json_decode(Jwt::unpack($parts[1]) ?? '', true) : null;
@@ -65,7 +73,7 @@ final class Oidc
             }
             $pem = self::pem($key);
             if ($pem !== null && openssl_verify("{$parts[0]}.{$parts[1]}", $signature, $pem, OPENSSL_ALGO_SHA256) === 1) {
-                return isset($claims['exp']) && ! Jwt::expired($claims) ? $claims : null;
+                return $claims;
             }
         }
 

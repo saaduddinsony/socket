@@ -205,7 +205,7 @@ export const LayoutHeader = ({
             <HelpButton />
             {projectRef && <AdvisorButton projectRef={projectRef} />}
             {projectRef && <InlineEditorButton />}
-            {projectRef && !IS_PHP_EDITION && <ProjectCopilotButton />}
+            {projectRef && <ProjectCopilotButton />}
             <CreditBar />
             <HeaderPlanUpgradeButton />
             <ThemeToggle />

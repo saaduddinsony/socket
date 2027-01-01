@@ -782,3 +782,525 @@ create table auth.sso_providers (
 
 create index users_email on auth.users (email);
 create unique index users_email_partial_key on auth.users (email) where is_sso_user = false;
+
+-- step 6
+-- Workflows: blocks that hand their output on to each other
+create table ai.workflows (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255) not null,
+  description text,
+  variables jsonb not null default '{}',
+  version integer not null default 1,
+  color varchar(50),
+  state varchar(20) not null default 'internal',
+  webhook_armed_until timestamptz,
+  schedule_config jsonb,
+  schedule_run_count integer not null default 0,
+  last_scheduled_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index workflows_created_at on ai.workflows (created_at);
+
+create table ai.workflow_blocks (
+  id varchar(100) not null,
+  workflow_id uuid not null references ai.workflows (id) on delete cascade,
+  type varchar(50) not null,
+  name varchar(255) not null default '',
+  position_x double precision not null default 0,
+  position_y double precision not null default 0,
+  config jsonb not null default '{}',
+  enabled boolean not null default true,
+  -- The order in which the editor sent them
+  place integer not null default 0,
+  -- What the address of a webhook ends with
+  webhook_id uuid unique,
+  created_at timestamptz not null default now(),
+  primary key (workflow_id, id)
+);
+
+create table ai.workflow_edges (
+  id uuid primary key default gen_random_uuid(),
+  workflow_id uuid not null references ai.workflows (id) on delete cascade,
+  source_block_id varchar(100) not null,
+  target_block_id varchar(100) not null,
+  source_handle varchar(50),
+  target_handle varchar(50),
+  condition varchar(255),
+  place integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create index workflow_edges_workflow_id on ai.workflow_edges (workflow_id);
+
+create table ai.workflow_executions (
+  id uuid primary key default gen_random_uuid(),
+  workflow_id uuid not null references ai.workflows (id) on delete cascade,
+  status varchar(50) not null default 'running',
+  input jsonb,
+  output jsonb,
+  block_outputs jsonb,
+  error text,
+  -- One that a server stopped in the middle is known by this standing still
+  alive_at timestamptz,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index workflow_executions_workflow_id on ai.workflow_executions (workflow_id, created_at);
+create index workflow_executions_created_at on ai.workflow_executions (created_at);
+
+create table ai.workflow_block_logs (
+  id uuid primary key default gen_random_uuid(),
+  execution_id uuid not null references ai.workflow_executions (id) on delete cascade,
+  block_id varchar(100) not null,
+  block_type varchar(50) not null,
+  block_name varchar(255),
+  status varchar(50) not null,
+  execution_order integer not null,
+  duration_ms double precision,
+  input jsonb,
+  output jsonb,
+  error text,
+  config_snapshot jsonb not null default '{}',
+  agent_run_id uuid,
+  model varchar(128),
+  prompt_tokens integer,
+  completion_tokens integer,
+  reasoning_tokens integer,
+  total_tokens integer,
+  created_at timestamptz not null default now()
+);
+create index workflow_block_logs_execution_id on ai.workflow_block_logs (execution_id, execution_order);
+create index workflow_block_logs_created_at on ai.workflow_block_logs (created_at);
+
+alter table ai.agent_runs add column parent_workflow_execution_id uuid;
+create index agent_runs_parent_workflow_execution_id on ai.agent_runs (parent_workflow_execution_id);
+
+-- Teams of agents, which the addresses call orchestrations
+create table ai.orchestrations (
+  id uuid primary key default gen_random_uuid(),
+  name varchar(255) not null,
+  description text,
+  strategy varchar(50) not null default 'supervisor',
+  orchestrator_config jsonb not null default '{}',
+  settings jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index orchestrations_created_at on ai.orchestrations (created_at);
+
+create table ai.orchestration_entities (
+  id uuid primary key default gen_random_uuid(),
+  orchestration_id uuid not null references ai.orchestrations (id) on delete cascade,
+  entity_type varchar(50) not null,
+  entity_ref_id uuid not null,
+  role_description text,
+  config jsonb not null default '{}',
+  position integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create index orchestration_entities_orchestration_id on ai.orchestration_entities (orchestration_id);
+
+create table ai.orchestration_sessions (
+  id uuid primary key default gen_random_uuid(),
+  session_id varchar(255) not null unique,
+  orchestration_id uuid references ai.orchestrations (id) on delete set null,
+  user_id uuid,
+  metadata jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index orchestration_sessions_orchestration_id on ai.orchestration_sessions (orchestration_id, created_at);
+
+create table ai.orchestration_runs (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid references ai.orchestration_sessions (id) on delete cascade,
+  run_id varchar(255) not null unique,
+  orchestration_id uuid,
+  model varchar(128),
+  status varchar(50) not null default 'running',
+  input_messages jsonb,
+  content text,
+  events jsonb not null default '[]',
+  error text,
+  steps integer,
+  reasoning_requested boolean not null default false,
+  prompt_tokens integer,
+  completion_tokens integer,
+  reasoning_tokens integer,
+  cached_tokens integer,
+  cache_creation_tokens integer,
+  total_tokens integer,
+  alive_at timestamptz,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index orchestration_runs_session_id on ai.orchestration_runs (session_id, created_at);
+create index orchestration_runs_created_at on ai.orchestration_runs (created_at);
+
+alter table ai.agent_runs add column parent_orchestration_run_id uuid;
+create index agent_runs_parent_orchestration_run_id on ai.agent_runs (parent_orchestration_run_id);
+alter table ai.hooks add column orchestration_id uuid references ai.orchestrations (id) on delete cascade;
+create index hooks_orchestration_id on ai.hooks (orchestration_id);
+
+-- The assistant that builds workflows in a conversation
+create table ai.copilot_sessions (
+  id uuid primary key default gen_random_uuid(),
+  workflow_id uuid not null references ai.workflows (id) on delete cascade,
+  busy_until timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index copilot_sessions_workflow_id on ai.copilot_sessions (workflow_id, created_at);
+
+create table ai.copilot_messages (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references ai.copilot_sessions (id) on delete cascade,
+  role varchar(20) not null,
+  content text,
+  workflow_diff jsonb,
+  pre_snapshot jsonb,
+  created_at timestamptz not null default now()
+);
+create index copilot_messages_session_id on ai.copilot_messages (session_id, created_at);
+
+-- What a model reads from every piece of a knowledge base
+create table ai.enrichment_configs (
+  id uuid primary key default gen_random_uuid(),
+  knowledge_base_id uuid not null unique references ai.knowledge_bases (id) on delete cascade,
+  fields jsonb not null default '[]',
+  llm_model varchar(255),
+  max_tokens integer not null default 2000,
+  status varchar(50) not null default 'idle',
+  enriched_count integer not null default 0,
+  total_count integer not null default 0,
+  error_message text,
+  task_id varchar(64),
+  attempts integer not null default 0,
+  alive_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create table ai.enrichment_items (
+  item_id uuid primary key,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  item_type varchar(50) not null,
+  details text not null,
+  error text,
+  enriched_at timestamptz not null default now()
+);
+create index enrichment_items_knowledge_base_id on ai.enrichment_items (knowledge_base_id);
+create index enrichment_items_indexed_source_id on ai.enrichment_items (indexed_source_id);
+
+-- step 7
+-- The S3 address of the storage: its keys, and files that arrive in parts
+create table storage.s3_access_keys (
+  id uuid primary key default gen_random_uuid(),
+  description text not null,
+  access_key varchar(64) not null unique,
+  secret_key text not null,
+  created_at timestamptz not null default now()
+);
+
+create table storage.s3_multipart_uploads (
+  id uuid primary key default gen_random_uuid(),
+  bucket_id varchar(255) not null,
+  name text not null,
+  name_hash varchar(64) not null,
+  metadata jsonb,
+  user_metadata jsonb,
+  caller jsonb not null,
+  completing_until timestamptz,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+create index s3_multipart_uploads_bucket_id on storage.s3_multipart_uploads (bucket_id, created_at);
+create index s3_multipart_uploads_expires_at on storage.s3_multipart_uploads (expires_at);
+
+create table storage.s3_multipart_uploads_parts (
+  upload_id uuid not null references storage.s3_multipart_uploads (id) on delete cascade,
+  part_number integer not null,
+  file uuid not null,
+  size bigint not null,
+  etag varchar(64) not null,
+  created_at timestamptz not null default now(),
+  primary key (upload_id, part_number)
+);
+
+-- Lists of files go by the letters of their names alone, on every database
+drop index storage.objects_prefix;
+create index objects_order on storage.objects (bucket_id, name collate "C");
+
+-- Files in a bucket outside this host that no row needs any more
+create table storage.s3_leftovers (
+  version uuid primary key,
+  created_at timestamptz not null default now()
+);
+create index objects_place on storage.objects (place, version);
+create index object_versions_place on storage.object_versions (place, version);
+
+-- The numbers of the vectors in a project's own tables, for databases that cannot count distances
+create table ai.vector_cache (
+  id bigint primary key,
+  dims integer not null,
+  norm double precision not null,
+  packed text not null,
+  s0 bigint not null,
+  s1 bigint not null,
+  s2 bigint not null,
+  s3 bigint not null,
+  s4 bigint not null,
+  s5 bigint not null,
+  s6 bigint not null,
+  s7 bigint not null,
+  seen date not null
+);
+
+-- Apps of others that people sign in to with this project
+create table auth.oauth_clients (
+  id uuid primary key,
+  registration_type varchar(20) not null,
+  client_type varchar(20) not null default 'confidential',
+  token_endpoint_auth_method varchar(40) not null,
+  client_secret_hash varchar(64),
+  redirect_uris jsonb not null,
+  grant_types jsonb not null,
+  client_name text,
+  client_uri text,
+  logo_uri text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create table auth.oauth_authorizations (
+  id uuid primary key,
+  authorization_id varchar(64) not null unique,
+  client_id uuid not null references auth.oauth_clients (id) on delete cascade,
+  user_id uuid references auth.users (id) on delete cascade,
+  redirect_uri text not null,
+  scope varchar(255) not null,
+  state text,
+  resource text,
+  code_challenge varchar(128) not null,
+  code_challenge_method varchar(10) not null,
+  nonce text,
+  status varchar(20) not null default 'pending',
+  authorization_code varchar(64) unique,
+  created_at timestamptz not null default now(),
+  approved_at timestamptz,
+  expires_at timestamptz not null
+);
+create index oauth_authorizations_expires_at on auth.oauth_authorizations (expires_at);
+
+create table auth.oauth_consents (
+  id uuid primary key,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  client_id uuid not null references auth.oauth_clients (id) on delete cascade,
+  scopes varchar(255) not null,
+  granted_at timestamptz not null default now(),
+  revoked_at timestamptz,
+  unique (user_id, client_id)
+);
+
+alter table auth.sessions add column oauth_client_id uuid;
+alter table auth.sessions add column scopes varchar(255);
+create index sessions_oauth_client_id on auth.sessions (oauth_client_id);
+
+create table auth.third_party_issuers (
+  id uuid primary key,
+  type varchar(30) not null,
+  issuer varchar(255) not null unique,
+  jwks_url text not null,
+  jwks jsonb not null,
+  resolved_at timestamptz not null default now(),
+  inserted_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Webhooks about projects and the team. Only the first project's are used: they belong to the whole install.
+create table socket.webhook_endpoints (
+  id uuid primary key,
+  project_ref varchar(64),
+  name varchar(64) not null default '',
+  url_sealed text not null,
+  description varchar(512) not null default '',
+  enabled boolean not null default true,
+  disabled_reason varchar(255),
+  event_types jsonb not null,
+  secret_sealed text not null,
+  created_by varchar(255) not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table socket.webhook_deliveries (
+  id uuid primary key,
+  endpoint_id uuid not null references socket.webhook_endpoints (id) on delete cascade,
+  event_id varchar(64) not null,
+  event_type varchar(64) not null,
+  payload text not null,
+  status varchar(16) not null default 'pending',
+  attempts integer not null default 0,
+  response_code integer,
+  response_body text,
+  error text,
+  created_at timestamptz not null default now(),
+  attempted_at timestamptz,
+  next_attempt_at timestamptz not null default now(),
+  locked_until timestamptz
+);
+create index webhook_deliveries_due on socket.webhook_deliveries (status, next_attempt_at);
+create index webhook_deliveries_endpoint on socket.webhook_deliveries (endpoint_id, created_at);
+
+-- More ways to index a document: by its chapters, by what its sections refer to, and as structured data
+create table ai.page_index_toc (
+  id uuid primary key default gen_random_uuid(),
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  doc_name varchar(255) not null,
+  doc_description text,
+  structure jsonb not null,
+  created_at timestamptz not null default now()
+);
+create index page_index_toc_indexed_source_id on ai.page_index_toc (indexed_source_id);
+create index page_index_toc_knowledge_base_id on ai.page_index_toc (knowledge_base_id, source_id);
+create index page_index_toc_source_id on ai.page_index_toc (source_id);
+
+create table ai.page_index_nodes (
+  id uuid primary key default gen_random_uuid(),
+  toc_id uuid not null references ai.page_index_toc (id) on delete cascade,
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  node_id varchar(20) not null,
+  title varchar(500) not null,
+  depth integer not null default 0,
+  parent_node_id varchar(20),
+  text text not null,
+  line_num integer,
+  tokens integer not null,
+  summary text,
+  meta jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  unique (toc_id, node_id)
+);
+create index page_index_nodes_indexed_source_id on ai.page_index_nodes (indexed_source_id, node_id);
+create index page_index_nodes_knowledge_base_id on ai.page_index_nodes (knowledge_base_id, source_id);
+create index page_index_nodes_source_id on ai.page_index_nodes (source_id);
+
+create table ai.graph_index_toc (
+  id uuid primary key default gen_random_uuid(),
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  doc_name varchar(255) not null,
+  doc_description text,
+  structure jsonb not null,
+  created_at timestamptz not null default now()
+);
+create index graph_index_toc_indexed_source_id on ai.graph_index_toc (indexed_source_id);
+create index graph_index_toc_knowledge_base_id on ai.graph_index_toc (knowledge_base_id, source_id);
+create index graph_index_toc_source_id on ai.graph_index_toc (source_id);
+
+-- referenced_nodes is empty until a model has read the section for what it refers to
+create table ai.graph_index_nodes (
+  id uuid primary key default gen_random_uuid(),
+  toc_id uuid not null references ai.graph_index_toc (id) on delete cascade,
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  node_id varchar(20) not null,
+  title varchar(500) not null,
+  depth integer not null default 0,
+  parent_node_id varchar(20),
+  text text not null,
+  line_num integer,
+  tokens integer not null,
+  summary text,
+  referenced_nodes jsonb,
+  enrichment_error text,
+  meta jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  unique (toc_id, node_id)
+);
+create index graph_index_nodes_indexed_source_id on ai.graph_index_nodes (indexed_source_id, node_id);
+create index graph_index_nodes_knowledge_base_id on ai.graph_index_nodes (knowledge_base_id, source_id);
+create index graph_index_nodes_source_id on ai.graph_index_nodes (source_id);
+
+create table ai.doc2json_documents (
+  id uuid primary key default gen_random_uuid(),
+  indexed_source_id uuid not null references ai.indexed_sources (id) on delete cascade,
+  knowledge_base_id uuid not null references ai.knowledge_bases (id) on delete cascade,
+  source_id uuid not null references ai.sources (id) on delete cascade,
+  summary text not null,
+  extracted_json jsonb not null,
+  json_schema jsonb not null,
+  window_summaries jsonb not null,
+  extraction_model varchar(255),
+  summary_tokens integer,
+  input_tokens integer,
+  window_size integer,
+  window_overlap integer,
+  window_count integer,
+  meta jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+create index doc2json_documents_indexed_source_id on ai.doc2json_documents (indexed_source_id);
+create index doc2json_documents_knowledge_base_id on ai.doc2json_documents (knowledge_base_id, source_id);
+create index doc2json_documents_source_id on ai.doc2json_documents (source_id);
+
+-- Project Copilot: one chat for each person, what it proposed, and what it may see. The texts are sealed.
+create table socket.copilot_settings (
+  id integer primary key,
+  model varchar(255) not null default 'auto',
+  read_rows boolean not null default false,
+  kept_columns jsonb not null default '[]',
+  kept_version integer not null default 0,
+  updated_at timestamptz not null default now()
+);
+
+create table socket.copilot_sessions (
+  id uuid primary key,
+  member varchar(64) not null,
+  busy_until timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index copilot_sessions_member on socket.copilot_sessions (member, updated_at);
+
+create table socket.copilot_messages (
+  id uuid primary key,
+  session_id uuid not null references socket.copilot_sessions (id) on delete cascade,
+  role varchar(20) not null,
+  content text not null,
+  guide varchar(64),
+  saw_rows boolean not null default false,
+  kept_version integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create index copilot_messages_session on socket.copilot_messages (session_id, created_at);
+
+create table socket.copilot_changes (
+  id uuid primary key,
+  session_id uuid not null references socket.copilot_sessions (id) on delete cascade,
+  message_id uuid not null,
+  member varchar(64) not null,
+  proposal text not null,
+  removes boolean not null default false,
+  status varchar(16) not null default 'waiting',
+  result text,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create index copilot_changes_session on socket.copilot_changes (session_id, created_at);
+
+-- step 8
+-- The headers of MCP servers were kept as they are. Ai\Headers seals them now.
+
+-- step 9
+-- The activity log was kept as it is, and saved queries under the user name of whoever saved them. Dashboard\Audit seals
+-- the log now, and Dashboard\Content writes down the person instead of the name.

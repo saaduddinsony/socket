@@ -4,6 +4,8 @@ namespace Socket\Core\Ai;
 
 use Socket\Core\Ai\Knowledge\Bases;
 use Socket\Core\Ai\Knowledge\Context;
+use Socket\Core\Ai\Knowledge\Neighbours;
+use Socket\Core\Ai\Knowledge\Search;
 use Socket\Core\Ai\Knowledge\Shelf;
 use Socket\Core\Data\Own;
 use Socket\Core\Fail;
@@ -65,7 +67,7 @@ final class Given
     }
 
     /** @return list<array> */
-    private function runtime(mixed $given): array
+    public function runtime(mixed $given): array
     {
         is_array($given) && array_is_list($given) && $given !== [] || self::bad("'runtime_knowledge_bases' must be a non-empty list of objects");
         count($given) <= 10 || self::bad("'runtime_knowledge_bases' accepts at most 10 entries");
@@ -94,9 +96,10 @@ final class Given
     /**
      * @param  array  $given  as check() made it
      * @param  array<string,string>  $keys  that came with the run
+     * @param  ?\Closure():list<array>  $history  what was said before
      * @return array{text:string,items:list<array>,context:?list<array>,handler:?string}
      */
-    public function find(array $given, string $question, int $room, array $keys): array
+    public function find(array $given, string $question, int $room, array $keys, ?\Closure $history = null): array
     {
         $none = ['text' => '', 'items' => [], 'context' => null, 'handler' => null];
         $what = $given['what'];
@@ -111,7 +114,7 @@ final class Given
             case 'knowledge_bases':
                 $look = new Context($this->project, $this->settings, $this->keys);
                 $began = Time::now();
-                $found = $look->look($question, $what, $room, null, $keys);
+                $found = $look->look($question, $what, $room, null, $keys, $history);
 
                 return ['text' => $found['formatted_context'], 'items' => self::things($found['retrieved_context']), 'context' => Context::light($found['retrieved_context']), 'handler' => $look->keep($question, $what, $room, $found, $began)];
             case 'context_items':
@@ -143,6 +146,14 @@ final class Given
             $rows = $this->own->all('ai.chunks', ['id' => $named]);
             foreach ($this->own->all('ai.full_documents', ['id' => $named]) as $row) {
                 $rows[] = ['text' => (new Shelf($this->project))->read($row['full_text_path']) ?? $row['summary']] + $row;
+            }
+            foreach (['page_index', 'graph_index'] as $strategy) {
+                foreach ($this->own->all("ai.{$strategy}_nodes", ['id' => $named]) as $row) {
+                    $rows[] = ['text' => (new Neighbours($this->project))->text($strategy, $row), 'meta' => (string) json_encode(Neighbours::meta($row), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)] + $row;
+                }
+            }
+            foreach ($this->own->all('ai.doc2json_documents', ['id' => $named]) as $row) {
+                $rows[] = ['text' => Search::extracted($row)] + $row;
             }
             $names = $rows === [] ? [] : array_column($this->own->all('ai.sources', ['id' => array_values(array_unique(array_column($rows, 'source_id')))]), 'name', 'id');
             foreach ($rows as $row) {

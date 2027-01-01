@@ -545,6 +545,7 @@ final class DdlParser extends Parser
             $from = $this->at;
             $e = $this->parseExpr();
             $text = $this->textFrom($from);
+            $e = $e['k'] === 'collate' ? $e['e'] : $e;
             // An operator class, as in (embedding vector_cosine_ops)
             $class = in_array($this->peek()[0], ['id', 'qid'], true) && ! $this->isWord('asc') && ! $this->isWord('desc') && ! $this->isWord('nulls') ? $this->parseName() : null;
             $desc = $this->takeWord('desc');

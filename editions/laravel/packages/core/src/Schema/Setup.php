@@ -65,8 +65,16 @@ final class Setup
                     continue;
                 }
                 $run = fn (string $sql) => $db->mysql ? (new Applier($project))->sql($sql, false, true) : (new PostgresScript($project, $project->engine()))->run($sql, system: true);
-                $run($sql);
+                trim($sql) === '' || $run($sql);
                 $project->useCatalog(null);
+                if ($number === 8) {
+                    (new \Socket\Core\Ai\Headers($project))->seal();
+                }
+                if ($number === 9) {
+                    // What is left after some seconds, the scheduled jobs seal
+                    (new \Socket\Core\Dashboard\Audit($project))->seal(20);
+                    (new \Socket\Core\Dashboard\Content($project))->claim();
+                }
                 if (isset(self::wishes()[$number])) {
                     try {
                         $run(self::wishes()[$number]);

@@ -4,6 +4,7 @@ import apiWrapper from '@/lib/api/apiWrapper'
 import { logsStatus, queryLogChart, queryLogServices } from '@/lib/api/self-hosted/log-store'
 import { currentStack } from '@/lib/api/self-hosted/project-stack'
 import { readLogFilter } from '@/lib/api/self-hosted/log-store-request'
+import { seesData } from '@/lib/api/self-hosted/team/withheld'
 
 export default (req: NextApiRequest, res: NextApiResponse) => apiWrapper(req, res, handler)
 
@@ -21,6 +22,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     filter = readLogFilter(req.query)
   } catch (error) {
     return res.status(400).json({ error: { message: (error as Error).message } })
+  }
+  // Searching the logs goes with reading them
+  if (filter.search?.trim() && !seesData(req)) {
+    return res
+      .status(403)
+      .json({ error: { message: 'Searching the logs needs the Developer role for this project.' } })
   }
   res.setHeader('Cache-Control', 'no-store')
   const status = await logsStatus({ onJoinedServer: !!currentStack().serverId })

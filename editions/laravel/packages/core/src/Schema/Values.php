@@ -381,7 +381,9 @@ final class Values
             },
             'bool' => 'tinyint(1)',
             'uuid' => 'char(36) character set ascii collate ascii_bin',
-            'json', 'array', 'vector' => 'json',
+            'json', 'array' => 'json',
+            // MySQL takes much longer to read a list of numbers as JSON than as text
+            'vector' => "longtext {$text}",
             'date' => 'date',
             'time' => 'time(6)',
             'ts', 'tstz' => 'datetime(6)',

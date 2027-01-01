@@ -207,6 +207,10 @@ final class Compiler
                 return $this->caseWhen($node, $scope);
             case 'cast':
                 return $this->cast($this->expr($node['e'], $scope), $node['type']);
+            case 'collate':
+                $x = $this->settle($this->expr($node['e'], $scope));
+
+                return new X($x->sql, $x->type, $x->constant, aggregate: $x->aggregate, solid: $x->solid, plain: true);
             case 'func':
                 return (new Builtins($this))->call($node, $scope);
             case 'array':
@@ -359,7 +363,8 @@ final class Compiler
     {
         self::open($source['cols'][$name]);
 
-        return new X(($source['sql'] === '' ? '' : $source['sql'].'.').Db::quote($name), $source['cols'][$name], solid: in_array($name, $source['solid'] ?? [], true));
+        return new X(($source['sql'] === '' ? '' : $source['sql'].'.').Db::quote($name), $source['cols'][$name], solid: in_array($name, $source['solid'] ?? [], true),
+            key: isset($source['keys'][$name]) ? $source['sql'].'.'.Db::quote($source['keys'][$name]) : null);
     }
 
     private function wholeRow(array $source): X
@@ -396,7 +401,7 @@ final class Compiler
         }
         $l = $this->expr($node['l'], $scope);
         $r = $this->expr($node['r'], $scope);
-        $x = $this->operate($op, $l, $r, $node, $scope);
+        $x = Near::isDistance($op) ? Near::of($this, $op, $l, $r, $node, $scope) : $this->operate($op, $l, $r, $node, $scope);
         $x->aggregate = $l->aggregate || $r->aggregate;
 
         return $x;
@@ -431,7 +436,7 @@ final class Compiler
     public function less(X $l, X $r, bool $equal): string
     {
         $op = $equal ? '<=' : '<';
-        if ($l->kind() === 'text' && Types::base($l->type) !== 'citext') {
+        if ($l->kind() === 'text' && Types::base($l->type) !== 'citext' && ! $l->plain && ! $r->plain) {
             // MariaDB takes a bare placeholder for bytes, which have no such order
             $text = fn (string $sql) => str_starts_with($sql, "\x01") ? "cast({$sql} as char character set utf8mb4)" : $sql;
             [$a, $b] = array_map(fn (X $x) => "({$text($x->sql)} collate utf8mb4_unicode_ci)", [$l, $r]);
@@ -1130,6 +1135,15 @@ final class Compiler
         }
         $from = $x->kind();
         $sql = $x->sql;
+        if ($to === 'vector' && in_array($from, ['array', 'text'], true)) {
+            if (! $x->constant) {
+                throw SqlError::unsupported('Making a vector of a column with something else');
+            }
+            [$ask, $params] = $this->binds->finish("select {$sql} as v");
+            $value = $this->db->value($ask, $params);
+
+            return $value === null ? new X('null', $type, true) : new X($this->binds->add(Values::fromText((string) $value, $type)), $type, true);
+        }
         $result = match (true) {
             $to === $from && $to === 'text' => Types::size($type) !== [] ? "left({$sql}, ".Types::size($type)[0].')' : $sql,
             $to === $from && $to === 'num' => Types::size($type) !== [] ? 'cast('.$sql.' as decimal('.implode(',', Types::size($type)).'))' : $sql,
@@ -1200,6 +1214,7 @@ final class Compiler
                 : "cast({$x->sql} as char)"),
             'bool' => $this->bin("(case when {$x->sql} then 'true' when not {$x->sql} then 'false' end)"),
             'json', 'array' => $this->bin("cast({$x->sql} as char)"),
+            'vector' => $this->bin("replace(cast({$x->sql} as char), ', ', ',')"),
             'date' => $this->bin("date_format({$x->sql}, '%Y-%m-%d')"),
             'tstz' => $this->bin("concat({$this->momentText($x->sql)}, '+00')"),
             'ts' => $this->bin($this->momentText($x->sql)),
@@ -1587,7 +1602,7 @@ final class Compiler
         if ($first === $desc && ! $solid) {
             $parts[] = "({$x->sql} is null) ".($first ? 'desc' : 'asc');
         }
-        if ($x->kind() === 'text' && Types::base($x->type) !== 'citext') {
+        if ($x->kind() === 'text' && Types::base($x->type) !== 'citext' && ! $x->plain) {
             $parts[] = '('.(str_starts_with($x->sql, "\x01") ? "cast({$x->sql} as char character set utf8mb4)" : $x->sql).") collate utf8mb4_unicode_ci {$direction}";
         }
         $parts[] = "{$x->sql} {$direction}";
@@ -1633,6 +1648,7 @@ final class Compiler
             $items[] = "{$x->sql} as ".Db::quote($key);
             $columns[$key] = $x->type === 'null' ? 'text' : $x->type;
             $constant = $constant && $x->constant;
+            $x->constant && $x->kind() === 'vector' && $this->loose[] = $x;
             $scope->outputs[$key] = $x;
         }
 
@@ -1655,6 +1671,7 @@ final class Compiler
             'col' => end($node['p']),
             'func' => $node['name'],
             'cast' => $node['e']['k'] === 'lit' ? preg_replace('/\W.*/', '', $node['type']) : self::nameOf($node['e']),
+            'collate' => self::nameOf($node['e']),
             'case' => $node['else'] !== null && ! in_array($name = self::nameOf($node['else']), ['?column?', 'case'], true) ? $name : 'case',
             'exists' => 'exists',
             'array', 'arrayq' => 'array',
@@ -1810,7 +1827,13 @@ final class Compiler
 
                 return "({$left} {$item['type']} join {$right} on {$on})";
             case 'fromfunc':
-                return (new Builtins($this))->table($item, $scope);
+                $before = $scope->tables;
+                $sql = (new Builtins($this))->table($item, $scope);
+                foreach (array_diff_key($scope->tables, $before) as $made) {
+                    $this->given($made['cols']);
+                }
+
+                return $sql;
         }
         throw SqlError::unsupported('This source of rows');
     }
@@ -1856,6 +1879,24 @@ final class Compiler
         }
     }
 
+    /** @var array<string,array{0:string,1:string,2:?int,3:?string}> the columns with vectors that the query reads, for Near */
+    public array $vectors = [];
+
+    /** @var list<X> vectors written out in the query */
+    public array $loose = [];
+
+    /** Whether rows with vectors come from somewhere else than a table */
+    public bool $unsure = false;
+
+    /** @var array<string,array<string,array<int,?float>>> what Near has counted for this query */
+    public array $distances = [];
+
+    /** Takes note of rows that come from a function or a change @param array<string,string> $columns */
+    public function given(array $columns): void
+    {
+        $this->unsure = $this->unsure || array_filter($columns, fn ($type) => Types::kind($type) === 'vector') !== [];
+    }
+
     /** The table that a name in FROM stands for, unless it is a view or the result of a WITH */
     private function plainTable(array $item, Scope $scope): ?array
     {
@@ -1897,6 +1938,7 @@ final class Compiler
                     // It ran before, because it changes something
                     $with = $at->vars['with '.$item['name']];
                     $as = $this->claim($scope, $alias, $with['cols']);
+                    $this->given($with['cols']);
 
                     return '('.$this->rowsSql($with['rows'], $with['cols']).') as '.$as;
                 }
@@ -1937,6 +1979,9 @@ final class Compiler
             $columns = $renamed;
         }
         $as = $this->claim($scope, $alias, $columns);
+        if ($table['kind'] === 'table' && ! isset($item['columns']) && ! $this->db->veiled) {
+            $scope->tables[$alias]['keys'] = Near::keys($table);
+        }
 
         return "{$sql} as ".$as;
     }
@@ -1947,6 +1992,11 @@ final class Compiler
         $key = $table['schema'].'.'.$table['name'];
         if ($this->enforce && $this->catalog->grantedColumns($key, $this->caller->role, 'select') === []) {
             throw new SqlError('permission denied for '.($table['kind'] === 'view' ? 'view' : 'table')." {$table['name']}", '42501');
+        }
+        foreach ($table['kind'] === 'view' || ! $this->db->mysql ? [] : $table['columns'] as $name => $column) {
+            if (Types::kind($column['type']) === 'vector') {
+                $this->vectors["{$table['phys']}.{$name}"] = [$table['phys'], $name, Types::size($column['type'])[0] ?? null, Near::keys($table)[$name] ?? null];
+            }
         }
         if ($table['kind'] === 'view') {
             [$was, $this->inView] = [$this->inView, true];

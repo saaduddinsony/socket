@@ -134,12 +134,9 @@ final class Versions
     {
         $now = $this->own->one('storage.objects', ['bucket_id' => $id, 'name_hash' => Objects::hash($path), 'version' => $version]);
         $row = $now ?? $this->version($id, $path, $version);
-        $file = (new Disk($this->project))->path($row['version']);
-        if (! is_file($file)) {
-            throw Objects::missing();
-        }
+        [$size, $print] = (new Disk($this->project))->open($row['version'], (int) (Json::arrays($row['metadata'])['size'] ?? 0)) ?? throw Objects::missing();
 
-        return new Reply(200, fn () => readfile($file), ['content-type' => 'application/octet-stream', 'content-disposition' => "attachment; filename*=UTF-8''".rawurlencode(basename($path)), 'content-security-policy' => "default-src 'none'; sandbox", 'cache-control' => 'no-store', 'content-length' => (string) filesize($file)]);
+        return new Reply(200, fn () => $size > 0 && $print(0, $size), ['content-type' => 'application/octet-stream', 'content-disposition' => "attachment; filename*=UTF-8''".rawurlencode(basename($path)), 'content-security-policy' => "default-src 'none'; sandbox", 'cache-control' => 'no-store', 'content-length' => (string) $size]);
     }
 
     public function deleted(string $id, string $search, string $after): array

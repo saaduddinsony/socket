@@ -7,14 +7,14 @@ use Socket\Core\Support\Outside;
 /** What an owner put between an agent and the world: rules, questions to a person, and calls to a server of their own */
 final class Hooks
 {
-    public const EVENTS = ['OnRunComplete', 'OnRunStart', 'PostToolUse', 'PreResponse', 'PreToolUse'];
+    public const EVENTS = ['OnDelegation', 'OnRunComplete', 'OnRunStart', 'PostToolUse', 'PreResponse', 'PreToolUse'];
 
     public const TYPES = ['approval', 'http', 'rule'];
 
     /** Only these can hold something back */
     private const BLOCKING = ['PreToolUse', 'PreResponse'];
 
-    private const OF_TOOLS = ['PreToolUse', 'PostToolUse'];
+    private const OF_TOOLS = ['OnDelegation', 'PreToolUse', 'PostToolUse'];
 
     /** @param list<array> $hooks rows of ai.hooks, in order @param \Closure(array):void $emit @param \Closure(string,array,string,int):array{0:bool,1:string} $ask a person: tool, input, message, seconds */
     public function __construct(private array $hooks, private array $about, private \Closure $emit, private \Closure $ask, private string $home) {}

@@ -248,7 +248,7 @@ export const NewProjectForm = ({
                       gets scheduled backups of its own, listed under Database, Backups. Realtime
                       and image resizing are switched on for it. The AI features take about 1 GB
                       more, so they start switched off: turn them on under Project Settings,
-                      Services. Metrics cover the default project only, for now.
+                      Services.
                     </p>
                   </div>
                 }

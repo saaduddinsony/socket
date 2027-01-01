@@ -178,6 +178,10 @@ final class Management
 
             return Reply::json(['name' => $method === 'PATCH' ? trim((string) $this->body['name']) : $entry['name']] + $short);
         }
+        // What the dashboard shows to developers only. Every token may see the project, so its permissions don't say this.
+        if ($this->grant->role() > Who::DEVELOPER && preg_match('#^/(functions|secrets|api-keys|postgrest|config|database)(/|$)#D', $path)) {
+            throw new Fail(403, 'forbidden', 'Members who may only look do not see this in the dashboard, and neither does their access token.');
+        }
         $project = $this->projects->find($ref) ?? throw new Fail(404, 'not_found', 'Project not found');
         app()->instance('socket.ref', $ref);
         app()->terminating(fn () => \Socket\Core\Jobs\Runner::after($project));
@@ -218,7 +222,7 @@ final class Management
                 if (! is_string($sql) || trim($sql) === '' || ! is_string($this->body['name'] ?? '')) {
                     throw new Fail(400, 'invalid_request', 'query is required, and name must be text');
                 }
-                $this->named = ['token.sql', ['sql' => mb_substr($sql, 0, 500)]];
+                $this->named = ['token.sql', ['sql' => mb_substr($sql, 0, 20_000)]];
                 (new Migrations($project))->apply($sql, (string) ($this->body['name'] ?? ''));
 
                 return Reply::json(new \stdClass, 201);
@@ -298,7 +302,7 @@ final class Management
         if (($this->body['parameters'] ?? []) !== []) {
             throw new Fail(400, 'invalid_request', 'Write the values into the query. This edition takes no parameters here.');
         }
-        $this->named = $looks || Audit::reads($sql) ? [] : ['token.sql', ['sql' => mb_substr($sql, 0, 500)]];
+        $this->named = $looks || Audit::reads($sql) ? [] : ['token.sql', ['sql' => mb_substr($sql, 0, 20_000)]];
         $reply = (new Query($project, $this->grant->who($looks ? Who::READ_ONLY : Who::DEVELOPER)))->run($sql);
         if ($reply->status === 200) {
             $reply->status = 201;

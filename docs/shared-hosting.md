@@ -107,6 +107,17 @@ files, functions and settings of a project. It can be restored, and a restore ca
 The project answers during a restore, and anything written while it runs is replaced: choose a quiet moment.
 The data from just before the restore is kept, and brings the project back to where it was.
 
+A copy of each backup can go to a bucket of your own, at Amazon S3, Cloudflare R2, Backblaze B2 or any other
+service that speaks S3: enter it under **Database > Backups**. The copy is sealed on your host before it leaves. So
+keep the backup key that the page shows somewhere else too: without it nobody opens the copy, not even you.
+An uploaded file goes there once, however many backups hold it.
+
+**Uploaded files** can live in such a bucket as well, when the space of the plan runs out. Move them there, or back,
+under **Storage > Settings**, while the app goes on. An upload lands on your host first and moves after its answer.
+
+**Programs that speak S3**, such as the AWS command line, rclone and Cyberduck, reach a project's files at
+`/storage/v1/s3`, with an access key from **Storage > Settings**. Such a key may do everything with the files.
+
 A project restored as a new one, and a branch, take over the settings of the data API, of storage and of
 sign-in. Set up again there what needs a secret or speaks for the first project: the mail server,
 sign-in with other services and with companies, texts, auth hooks and captcha.
@@ -135,8 +146,17 @@ four levels: read, write, secret keys, or everything. A token never may do more 
 maker has now, and it ends when that person is removed from the team. It is shown once.
 
 A token that only reads runs SQL and sees the rows of every table. The database keeps password hashes,
-two-step seeds, one-time codes and keys from it. SQL that you wrote with a key in it, such as the header
-of a webhook or the command of a scheduled job, it can read.
+two-step seeds, one-time codes and keys from it, and also scheduled commands, the code of functions, what
+goes to other services, the activity log and saved queries. What you write into a function in the database,
+a trigger or a policy, it can read, and a webhook is such a trigger. Put keys into the Vault instead.
+
+**The activity log** names who did what. Owners and administrators read it, and everybody the lines about
+themselves. SQL stands in it without its values, so a password that somebody typed there is not in the log.
+The lines are encrypted in the database, because developers run SQL there.
+
+**Private queries** in the SQL editor are seen by nobody else in the dashboard. Whoever may run SQL that
+changes things works as the owner of the database, though, and can find them in its tables. When somebody
+leaves the team, the owner of the server sees what they left.
 
 **The Supabase command line** works with the address and a token, as in [its guide](supabase-cli.md):
 listing and linking projects, `gen types`, `db query`, secrets, and functions with `--use-api`. Tested
@@ -159,7 +179,9 @@ jq -n --rawfile query supabase/migrations/20260101_books.sql '{name: "books", $q
 
 **AI coding tools** connect to `/mcp`, or to `/projects/<ID>/mcp` for another project, with a token. The
 address only reads unless it says `?read_only=false`, and a token that only reads cannot be talked into
-more. Signing such a tool in without a token, by a page that asks for consent, is not there yet.
+more. Without a token, a tool sends you to your dashboard. There you see what it asks for and press Allow, as
+[Sign in with Socket](sign-in-with-socket.md) tells. That needs https. **Account > Access Tokens** lists the
+connected apps and ends them.
 
 ## Signing people in
 
@@ -180,11 +202,26 @@ work as in the full edition. So do these:
 - **Hooks:** a function in the database or an address of yours can send the mails and texts, add to the
   access token, hear of new users, and decide about each try with a password or a second step. A hook
   that does not answer within 5 seconds lets nobody in.
+- **With an Ethereum or Solana wallet**, by `supabase.auth.signInWithWeb3`. Switch it on beside the other providers.
+- **With the tokens of another service:** Clerk, Firebase, Auth0, Amazon Cognito, WorkOS or any that speaks OpenID
+  Connect, under **Authentication > Third-party auth**. Their users are signed-in users for your policies,
+  whatever role their token names.
+- **Your project as the login of other apps** (OAuth 2.1 and OpenID Connect), under **Authentication > OAuth
+  Server**. Register the app there, and make the page on your site that asks for consent.
 - **Mails about changes:** a new password, address or phone, or another way to sign in, if you switch
   them on under **Email Templates**.
 
 Somebody who asks for a code and never confirmed their address or phone before gets the account without
 the password that it had. Whoever set that may have signed up with an address that is not theirs.
+
+**Authentication > Audit logs** lists sign-ins, new accounts and changed passwords, for developers and above.
+
+## Replacing the signing secret
+
+When somebody may have seen the secret or the `service_role` key of a project, replace them under **Settings > JWT
+Keys**, in three steps or at once. [Replacing a signing secret](signing-secret.md) tells how, and what stops. Here a
+step counts at once, and nothing restarts. The keys lie in Socket's settings, in no backup, so a restore never
+brings an ended key back. ID tokens for other apps have a key of their own and need no key pair.
 
 ## Issues and alerts
 
@@ -193,6 +230,17 @@ files, the connections to the database, the backups, the certificate, and the er
 wrong stands under **Observability > Issues** until it is over. Give a webhook, such as one of Slack or
 Discord, or email addresses there, and you hear of each problem once when it begins and once when it is
 over. Where the cron entry stopped, a visit to your app does the looking.
+
+**Advisors > Security** and **Performance** look at the project itself: tables without policies, policies that
+let everybody in or trust what a user can change, columns with secrets that the API shows, tables without a
+primary key, indexes made twice, and more. On Postgres they also find foreign keys without an index, indexes that nothing uses
+and policies that ask for the user once per row.
+
+**Webhooks about projects and the team** tell a program of yours when a project is made, changed or deleted, or
+somebody joins or leaves. They are signed, and none is lost while your program is away. A restore leaves them as they are.
+
+**Behind Cloudflare**, one button under **Settings > General** clears the cache of your zone. It takes a token
+with the permission Cache Purge, which stays on your host.
 
 ## AI agents
 
@@ -237,10 +285,70 @@ from your own server. The addresses are those of the full edition.
 - **Pages that a script draws** in the browser have no text of their own. With a key of Firecrawl under
   **Settings > Tools** such pages are read too.
 
+- **Better answers:** a service such as Cohere, Jina or Voyage can put what was found in a better order, a model can rewrite the question first, and
+  a model can read details of your choice from every piece, such as a date or a topic, each with your own key.
+- **Other ways to index:** by the chapters of a document, for long texts with a clear structure; by chapters and what
+  they refer to, for contracts and manuals; and as data, where a model fills in the fields that you name from each document.
+  These ask a model for every document, so they cost more than pieces alone.
+
 A document is worked on in small steps between visits, and by the cron entry, so no request has to last
 long, and a step that the host ended is taken up again where it was. A busy provider is asked again later.
-Searching by the structure of a document or by a graph, filling a form of yours from documents, rerankers
-and questions that a model rewrites are parts of the full edition.
+Pictures of a document's pages for a model that sees them are a part of the full edition.
+
+## Workflows
+
+A workflow is a drawing of blocks that hand on what they said: a beginning, conditions, agents, requests,
+code, work with your project's own data, and an answer. Draw it under **AI > Workflows**. A block refers to one
+before it as `<agent_1.output>` and to a variable as `{{variables.name}}`. The blocks and the addresses are
+those of the full edition.
+
+- **By hand:** press **Run**, or call `POST /api/workflows/<ID>/execute` from your own server.
+- **By a webhook:** a workflow that begins with a webhook block has an address and a secret, which the caller sends
+  as `Authorization: Bearer <secret>`. It answers once it is deployed, or a single time while you test it.
+- **By the clock:** switch on a schedule in the first block and deploy the workflow. The cron entry starts it, to the minute.
+
+Blocks run one after another, and what depends on a block that failed is left out, unless a condition stands
+behind it. Each run and what each block said is kept, and a secret of a block is not shown there. A host that ends a program after a fixed
+time ends a long run with it, and the run is marked as failed.
+
+An agent in a workflow answers without its tools, as in the full edition. The code block takes JavaScript and TypeScript,
+on a server with Deno, and knows no secrets. A shared host has no safe place for Python, so a workflow with a Python block has to be written
+again there, or run on the full edition. Requests go to the internet only, as everywhere in Socket. A workflow that calls
+itself ends after five rounds.
+
+**Ask AI** under the drawing opens a copilot that builds and changes a workflow while you talk to it. It uses a model
+of your own provider, which you choose at the top of the chat, and sees the drawing without its keys. It draws, looks at the
+project's agents, knowledge bases and runs, makes and changes agents and knowledge bases, and runs SQL on tables, indexes and views
+of the public schema. It is told to ask before it deletes something, but that is the model's word: take a backup before you let it work on
+data that matters. **Undo** takes back what it drew. It cannot switch off the policies of a table, make functions or
+reach the accounts.
+
+A backup holds the workflows. A branch begins without them.
+
+## Orchestrations
+
+An orchestration is a team of agents that answers together. Make one under **AI > Orchestrations**, add agents to
+it under **Entities**, say what each is good at, and talk to it under **AI > Runs**. The addresses and the events
+are those of the full edition.
+
+- **Supervisor:** a model reads the question, hands tasks to members, looks at what they bring, and writes the answer.
+- **Sequential:** the members work in their order, and each goes on from what the one before made.
+- **Parallel:** the members work on the same question without knowing of each other, and a model makes one answer of it.
+
+Each member works with its own model, tools, knowledge bases, rules and hooks. A tool of a member that needs somebody's
+yes asks for it in the middle of the team's run, under the `run_id` of the member. The supervisor can have tools and hooks of its
+own, but none that asks. Every event of a member says whose it is, and the run of each is kept with that of the team.
+
+A page of a shared host does one thing at a time, so members take turns, also where they work in parallel. A team
+may take half an hour, unless `timeout_seconds` in its settings says otherwise or the host stops it before. Teams answer to the service key only: call them from your own server.
+The usage of a team's run is that of its supervisor, and each member's run has its own.
+
+## Project Copilot
+
+Copilot, at the top right of every page, answers questions about the project that you are in. It looks up tables,
+policies, functions, checks and log lines, and rows only if you switch that on. It changes nothing by itself: it writes
+SQL on a card, and that runs when you press **Run**. [Project Copilot](project-copilot.md) tells what it reads and what leaves
+your host. It uses a model of your own provider. On MySQL and MariaDB a change that fails half way is taken back too.
 
 ## Branches
 
@@ -261,6 +369,23 @@ branch, because its files would go with it, and says so.
 On Postgres a branch needs a database of its own, which Socket makes if the database user may do that
 (the right `CREATEDB`). Branches for pull requests on GitHub are not there yet.
 
+## Vectors in your own tables
+
+Columns of the type `vector`, the operators `<=>`, `<->`, `<#>` and `<+>`, and search functions such as
+`match_documents` from the Supabase guides work on every database. On Postgres that needs the pgvector
+extension, which the host has to offer. On MySQL and MariaDB, Socket counts the distances itself:
+
+- Make an index with `using hnsw` or `using ivfflat`, as on Postgres. Without one a search over
+  thousands of rows takes several times as long.
+- Up to 3,000 vectors are compared exactly. With more, the nearest 1,500 are found first by a rough
+  comparison and then compared exactly, so a search for the nearest rows is right in nearly every case,
+  while the distances of the rows far away are estimates.
+- One side of the operator has to be the same for the whole query: a value, an argument of a function
+  or a query in brackets. A distance between two columns is refused.
+- The numbers of new vectors are read once, by the host's scheduled command or by the next search. A
+  search right after a large import takes longer for that reason.
+- For many thousands of vectors, a knowledge base or a server with pgvector is the better place.
+
 ## What is different
 
 - Whoever has the password of the MySQL database can read past the access rules, because MySQL does
@@ -277,9 +402,8 @@ On Postgres a branch needs a database of its own, which Socket makes if the data
 
 ### Not there yet
 
-Sign-in with a wallet, being a sign-in provider for other apps, an S3 address, vector search on MySQL
-and MariaDB for your own tables, workflows, orchestrations and the Project Copilot. The dashboard of
-this edition does not show them, and what belongs to sign-in cannot be switched on.
+Copying Stripe's data into a project, the links to Vercel and Terraform, a branch for each pull request on GitHub,
+notebooks, and the block of a workflow that waits for somebody's yes. The dashboard of this edition does not show them.
 
 Agents that run code, analytics buckets, read replicas and going back to any minute need a server of
 your own, with the full edition.

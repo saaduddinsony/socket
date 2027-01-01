@@ -698,7 +698,7 @@ function WorkflowCanvasInner({
               <button
                 type="button"
                 onClick={onToggleCopilot}
-                title="Open Project Copilot"
+                title="Open Copilot"
                 className={`h-8 px-3 rounded-xl flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0 transition active:scale-95 ${
                   isCopilotOpen
                     ? "bg-surface-300 dark:bg-surface-300 text-foreground border border-stronger shadow-xs"

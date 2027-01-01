@@ -5,6 +5,8 @@
  * A single renderer maps sub-block types to React components.
  */
 
+import { IS_PHP_EDITION } from '@/lib/edition'
+
 // ─── Input mapping type ──────────────────────────────────────────────────────
 
 export interface InputMapping {
@@ -1839,6 +1841,51 @@ export const blockRegistry: Record<string, BlockTypeConfig> = {
     hasOutput: true,
   },
 };
+
+// A shared host has no safe place to run Python in, so that edition's block takes JavaScript and TypeScript
+if (IS_PHP_EDITION) {
+  const code = blockRegistry.code;
+  code.description = "Run JavaScript or TypeScript, on a server that has Deno";
+  code.docs = {
+    input:
+      'The outputs of the blocks before are in `input_data`, such as `input_data["agent_1"].output`, and each also has a name of its own, such as `agent_1`. `variables` holds the variables of the workflow.',
+    output: "Assign to `output`, or return a value. Blocks after this one refer to it as <code_1.output>.",
+  };
+  code.subBlocks = [
+    {
+      id: "language",
+      title: "Language",
+      type: "dropdown",
+      defaultValue: "javascript",
+      options: [
+        { label: "JavaScript", value: "javascript" },
+        { label: "TypeScript", value: "typescript" },
+      ],
+    },
+    {
+      id: "code",
+      title: "Code",
+      type: "code",
+      language: "javascript",
+      rows: 18,
+      noAutoMap: true,
+      placeholder: "// input_data holds what the blocks before said\nconst data = agent_1.output\n\noutput = { words: data.split(' ').length }",
+      description: "Assign the result to output, or return it. The code reaches the internet and this project, and knows no secrets.",
+      helpSections: [
+        {
+          title: "What the blocks before said",
+          body: '// By name. What is no letter or number becomes _\nconst answer = agent_1.output\nconst route = condition_2.route\n\n// Or from input_data, by the ID or the name\nconst same = input_data["agent_1"].output',
+          format: "code",
+        },
+        {
+          title: "Packages",
+          body: 'import { parse } from "npm:csv-parse/sync"\n\noutput = parse(agent_1.output)',
+          format: "code",
+        },
+      ],
+    },
+  ];
+}
 
 /**
  * Get default config values for a block type.

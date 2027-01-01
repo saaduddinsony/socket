@@ -35,7 +35,7 @@ final class Carried
         $settings = [
             'api' => ['schemas' => $schemas($of('api', 'schemas')), 'search_path' => $schemas($of('api', 'search_path')), 'max_rows' => $number($of('api', 'max_rows'), 1, 1_000_000)],
             'auth' => self::auth($target, $from['auth'] ?? null),
-            'storage' => ['file_size_limit' => $number($of('storage', 'file_size_limit'), 1, PHP_INT_MAX)],
+            'storage' => ['file_size_limit' => $number($of('storage', 'file_size_limit'), 1, PHP_INT_MAX), 's3' => $switch($of('storage', 's3'))],
             'functions' => ['seconds' => $number($of('functions', 'seconds'), 1, 400)],
             'graphql' => ['off' => $switch($of('graphql', 'off')), 'inflect_names' => $switch($of('graphql', 'inflect_names'))],
             'realtime' => ['poll_ms' => $number($of('realtime', 'poll_ms'), 250, 60_000)],

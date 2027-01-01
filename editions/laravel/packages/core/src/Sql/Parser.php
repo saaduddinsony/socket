@@ -382,7 +382,9 @@ class Parser
             }
             if ($word === 'collate' && $min <= 13) {
                 $this->at++;
-                $this->parseQualified();
+                $name = strtolower($this->parseQualified()[1]);
+                // By the letters alone. Every other order is the one that the project has anyway.
+                in_array($name, ['c', 'posix', 'c.utf-8', 'c.utf8', 'ucs_basic', 'pg_c_utf8'], true) && $left = ['k' => 'collate', 'e' => $left];
                 continue;
             }
 

@@ -80,6 +80,8 @@ def test_functions_keep_no_data_in_their_volumes():
     assert mounts == [
         "functions-runtime:/runtime:ro",
         "functions-cache:/var/lib/socket-functions",
+        # Read only, and written by Studio: the keys once the first secret was replaced
+        "default_project-keys:/etc/socket-keys:ro",
     ]
     store = (STUDIO / "lib/api/self-hosted/functions/store.ts").read_text()
     for table in ("functions", "function_secrets", "function_schedules", "function_logs"):
@@ -129,12 +131,16 @@ def test_the_gateway_route_is_open_and_leaves_cors_to_the_function():
 def test_the_runtime_checks_tokens_and_hides_its_own_environment():
     main = (RUNTIME / "main/index.js").read_text()
     lib = (RUNTIME / "main/lib.js").read_text()
-    assert "verifyToken(token, settings.jwtSecret)" in main
-    assert "envVars: workerEnv(settings, state.secrets)" in main
+    assert "verifyWithAny(token, keys.jwtSecrets, keys.publicKeys)" in main
+    assert "envVars: workerEnv({ ...settings, ...keys }, state.secrets)" in main
     # The signing secret is never handed to a function
     worker_env = lib.split("export function workerEnv")[1].split("\n}\n")[0]
     assert "jwtSecret" not in worker_env
-    assert "header?.alg !== 'HS256'" in lib
+    # The key says how a token is checked, and a token that names another way is refused
+    assert "const HMAC = { alg: 'HS256'" in lib
+    assert "alg: 'ES256'" in lib
+    assert "const kind = isSecret ? HMAC : ECDSA" in lib
+    assert "header?.alg !== kind.alg" in lib
     # Answers are shown by a browser without scripts: the API often shares the dashboard's address
     assert "Content-Security-Policy" in main and "sandbox" in main
 

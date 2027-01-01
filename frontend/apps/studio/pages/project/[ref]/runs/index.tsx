@@ -4,7 +4,6 @@ import { useParams } from "common"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DefaultLayout from "@/components/layouts/DefaultLayout"
 import AILayout from "@/components/layouts/AILayout/AILayout"
-import { HAS_ORCHESTRATIONS } from "@/lib/edition";
 import type { NextPageWithLayout } from "@/types"
 import Link from "next/link";
 import { toast } from "sonner";
@@ -42,6 +41,7 @@ import {
   applyTerminalChunkAppend,
 } from "@/lib/stream-handlers";
 import { ApprovalCard } from "@/components/interfaces/AI/Agents/ApprovalCard";
+import { approvalQuestion } from "@/components/interfaces/AI/Agents/approval-question";
 import { StreamingActivityFeed } from "@/components/interfaces/AI/Agents/StreamingActivityFeed";
 import {
   useProjectSupabaseClient,
@@ -741,6 +741,11 @@ const RunsPage: NextPageWithLayout = () => {
   const forceScrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "instant" });
   }, []);
+  // The run waits for an answer, so the question has to be on the screen, from its start
+  const approvalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (pendingApproval) approvalRef.current?.scrollIntoView({ behavior: "instant", block: "start" });
+  }, [pendingApproval]);
 
   // Debounce search query (300ms)
   useEffect(() => {
@@ -786,7 +791,7 @@ const RunsPage: NextPageWithLayout = () => {
 
   // Fetch orchestrations
   const fetchOrchestrations = useCallback(async () => {
-    if (!HAS_ORCHESTRATIONS || !isReady || !hasAiAuth(token)) return;
+    if (!isReady || !hasAiAuth(token)) return;
     try {
       const res = await orchestrationsApi.list(token, ref!);
       setOrchestrations(res.items);
@@ -1601,9 +1606,11 @@ const RunsPage: NextPageWithLayout = () => {
           setReasoningEventTick((t) => t + 1);
         }
       } else if (event.event === "approval_requested") {
-        // A run may ask more than once: the next question takes the place of the last answer
+        const question = approvalQuestion(event, streamingRunIdRef.current);
+        if (!question) return;
+        // A run can ask more than once
         setApprovalResolved(null);
-        setPendingApproval({ runId: event.run_id, approvalId: event.approval_id, toolName: event.tool_name, toolInput: event.tool_input, message: event.agent_name ? `${event.agent_name}: ${event.message}` : event.message });
+        setPendingApproval(question);
       } else if (event.event === "error") {
         // The fetch/stream resolves normally even when the run itself failed
         // server-side — this SSE event is the only signal, so it must restore
@@ -1734,7 +1741,7 @@ const RunsPage: NextPageWithLayout = () => {
         <label className="text-xs text-foreground-muted uppercase tracking-wider block mb-1.5">
           Test
         </label>
-        {HAS_ORCHESTRATIONS && <div className="flex gap-2 mb-2">
+        <div className="flex gap-2 mb-2">
           <button
             type="button"
             onClick={() => { setSelectedType("agent"); setSelectedOrchId(null); setSelectedSessionId(null); setMessages([]); }}
@@ -1759,7 +1766,7 @@ const RunsPage: NextPageWithLayout = () => {
           >
             Orchestration
           </button>
-        </div>}
+        </div>
         {selectedType === "agent" ? (
           agents.length === 0 ? (
             <Link
@@ -2249,7 +2256,7 @@ const RunsPage: NextPageWithLayout = () => {
                     ))}
                     {/* Approval card — shown inline when a run is paused for approval */}
                     {pendingApproval && (
-                      <div className="flex flex-col items-start">
+                      <div ref={approvalRef} className="flex flex-col items-start scroll-mt-4">
                         <div className="max-w-[90%]">
                           <ApprovalCard
                             key={pendingApproval.approvalId}
@@ -2260,7 +2267,7 @@ const RunsPage: NextPageWithLayout = () => {
                             onApprove={async (runId, approved, reason) => {
                               await runsApi.approve(token!, ref!, runId, { approved, reason, approval_id: pendingApproval.approvalId });
                               setApprovalResolved(approved ? "approved" : "denied");
-                              // The next question may have come before this answer was confirmed
+                              // The next question may have arrived before this answer was confirmed; don't clear it.
                               setPendingApproval((current) => (current === pendingApproval ? null : current));
                             }}
                           />
@@ -2271,8 +2278,8 @@ const RunsPage: NextPageWithLayout = () => {
                       <div className="flex flex-col items-start">
                         <div className={`max-w-[90%] p-3 rounded-lg border text-sm ${
                           approvalResolved === "approved"
-                            ? "bg-emerald-400/30 border-emerald-300/70 text-white"
-                            : "bg-red-500/40 border-red-300/70 text-white"
+                            ? "bg-emerald-400/10 border-emerald-500/40 text-foreground"
+                            : "bg-red-500/10 border-red-500/40 text-foreground"
                         }`}>
                           {approvalResolved === "approved" ? "✓ Approved" : "✗ Denied"}
                         </div>

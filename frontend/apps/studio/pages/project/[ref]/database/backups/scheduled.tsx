@@ -388,7 +388,7 @@ const BackupsPage: NextPageWithLayout = () => {
               />
             )}
 
-            {!IS_PHP_EDITION && <OffsiteStorage projectRef={ref!} offsite={data.offsite} />}
+            <OffsiteStorage projectRef={ref!} offsite={data.offsite} />
 
             {!data.onJoinedServer && !IS_PHP_EDITION && (
               <div className="text-sm text-foreground-light">

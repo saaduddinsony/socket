@@ -86,3 +86,36 @@ a key can read, at the provider, everything that was sent with it.
   per agent.
 - `GET` and `DELETE /api/orchestrations/<id>/sessions/<session_id>` read and delete one
   conversation. Deleting answers `409` while a run of it is going.
+
+## Agents that run programs
+
+An agent with the `code_execute` tool can write a short Python or JavaScript program and run it.
+The project's code runner has to be on (Project Settings, General, Services). It is off until
+someone with access to the dashboard switches it on: no API key of the project can.
+
+Give an agent the tool in the dashboard, or with the service key:
+
+```bash
+curl -X POST "$URL/api/agents/$AGENT/tools" -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -H 'Content-Type: application/json' -d '{"tool_type":"builtin","tool_name":"code_execute"}'
+```
+
+**A person is asked before every program.** The run sends `approval_requested` with the program in
+`tool_input.code`, waits up to 5 minutes, and goes on without it when nobody says yes. Answer with
+`POST /api/agents/runs/<run_id>/approve` and `{"approved": true}`. In a run that belongs to a
+signed-in user of your app, that user can answer too. Add `"config_override": {"ask_first": false}`
+to the tool to stop the question, for example for an agent that works at night.
+
+**Files.** The model names files from Storage, which are read with the rights of whoever the run is
+for. What the program writes to `/output` goes to the private bucket `agent-files`, in a folder
+with a name nobody can guess, and the answer has a link that works for 24 hours. The files stay
+until you delete them. If your project already has a public bucket called `agent-files`, it is not
+used and not changed: the files go to `agent-files-private` and the answer says so. A run can
+return 20 files and 20 MB together. A larger file is left out and named in `file_notes`.
+
+**What the tool answers:** `status` (`ok`, `error`, `timeout`, `memory`, `output`), `stdout`,
+`stderr`, `error`, `files` with `name`, `size`, `bucket`, `path` and `url`, and `seconds`.
+
+**Before you use it:** a program can't send anything out, but an agent that also has a web tool can.
+Think about whether one agent should have both. `code-runner/README.md` lists the limits and what
+keeps a program in.

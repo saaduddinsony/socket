@@ -2,11 +2,11 @@
 
 namespace Socket\Core\Auth;
 
+use Socket\Core\Access;
 use Socket\Core\Data\Own;
 use Socket\Core\Fail;
 use Socket\Core\Project;
 use Socket\Core\Support\Json;
-use Socket\Core\Support\Jwt;
 use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
 
@@ -38,16 +38,17 @@ final class Sessions
     }
 
     /** Signs a user in. @param string $method how: password, otp, oauth, anonymous... */
-    public function start(array $user, string $method, string $ip, string $agent, ?string $provider = null, ?int $until = null): array
+    public function start(array $user, string $method, string $ip, string $agent, ?string $provider = null, ?int $until = null, ?string $client = null, ?string $scopes = null): array
     {
         if (Users::isBanned($user)) {
             throw new Fail(400, 'user_banned', 'User is banned');
         }
 
-        return $this->project->db->transaction(function () use ($user, $method, $ip, $agent, $provider, $until) {
+        return $this->project->db->transaction(function () use ($user, $method, $ip, $agent, $provider, $until, $client, $scopes) {
             $now = Time::now();
             if ($this->settings->on('SESSIONS_SINGLE_PER_USER')) {
-                $this->own->delete('auth.sessions', ['user_id' => $user['id']]);
+                // An app that somebody signs in to with this project is no second place where they are signed in here
+                $this->own->delete('auth.sessions', ['user_id' => $user['id'], 'oauth_client_id' => $client]);
             }
             $timebox = $this->settings->number('SESSIONS_TIMEBOX');
             $left = array_filter([$timebox > 0 ? $timebox * 3600 : null, $until === null ? null : max(60, $until - time())]);
@@ -55,6 +56,7 @@ final class Sessions
                 'id' => Uuid::v4(), 'user_id' => $user['id'], 'created_at' => $now, 'updated_at' => $now, 'refreshed_at' => null, 'aal' => 'aal1', 'factor_id' => null,
                 'amr' => Json::encode([array_filter(['method' => $method, 'timestamp' => time(), 'provider' => $provider])]),
                 'user_agent' => mb_substr($agent, 0, 1000), 'ip' => substr($ip, 0, 64), 'not_after' => $left === [] ? null : Time::in(min($left)),
+                'oauth_client_id' => $client, 'scopes' => $scopes,
             ];
             $this->own->insert('auth.sessions', $session);
             $user = $this->users->update($user['id'], ['last_sign_in_at' => $now]);
@@ -87,24 +89,25 @@ final class Sessions
             'iss' => $this->settings->issuer(), 'sub' => $user['id'], 'aud' => $user['aud'], 'exp' => time() + $life, 'iat' => time(),
             'email' => $user['email'] ?? '', 'phone' => $user['phone'] ?? '', 'app_metadata' => Json::decode($user['raw_app_meta_data']), 'user_metadata' => Json::decode($user['raw_user_meta_data']),
             'role' => $user['role'], 'aal' => $session['aal'], 'amr' => Json::arrays($session['amr']), 'session_id' => $session['id'], 'is_anonymous' => (bool) $user['is_anonymous'],
-        ];
+        ] + (($session['oauth_client_id'] ?? null) === null ? [] : ['client_id' => $session['oauth_client_id'], 'scope' => (string) $session['scopes']]);
         if ($this->settings->on('HOOK_CUSTOM_ACCESS_TOKEN_ENABLED')) {
             $answer = (new Hook($this->project, $this->settings))->ask('CUSTOM_ACCESS_TOKEN', [
                 'user_id' => $user['id'], 'claims' => $claims, 'authentication_method' => $claims['amr'][0]['method'] ?? 'password',
             ]);
             if (is_array($answer['claims'] ?? null)) {
                 // A hook adds to the claims. It cannot make a token for someone else or one that never ends.
-                $claims = array_intersect_key($claims, array_flip(['iss', 'sub', 'aud', 'exp', 'iat', 'session_id'])) + $answer['claims'];
+                $claims = array_intersect_key($claims, array_flip(['iss', 'sub', 'aud', 'exp', 'iat', 'session_id', 'client_id', 'scope'])) + $answer['claims'];
             }
         }
 
-        return Jwt::sign($claims, $this->project->config['jwt_secret']);
+        return (new Access($this->project))->sign($claims);
     }
 
-    public function refresh(string $token): array
+    /** @param ?string $client the app that asks, where it is one of somebody else's */
+    public function refresh(string $token, ?string $client = null): array
     {
         $bad = fn (string $code, string $message) => new Fail(400, $code, $message);
-        $result = $this->project->db->transaction(function () use ($token, $bad) {
+        $result = $this->project->db->transaction(function () use ($token, $bad, $client) {
             $row = $this->project->db->one($this->project->sql('select * from {auth.refresh_tokens} where token = ? for update'), [self::hash($token)]);
             if ($row === null) {
                 throw $bad('refresh_token_not_found', 'Invalid Refresh Token: Refresh Token Not Found');
@@ -113,6 +116,9 @@ final class Sessions
             $user = $this->users->find($row['user_id']);
             if ($session === null || $user === null) {
                 throw $bad('session_not_found', 'Invalid Refresh Token: Session Not Found');
+            }
+            if ($session['oauth_client_id'] !== $client) {
+                throw new OAuthFail(400, 'invalid_client', $client === null ? 'Client authentication required for OAuth session' : 'Client does not match the session\'s OAuth client');
             }
             if (Users::isBanned($user)) {
                 throw $bad('user_banned', 'Invalid Refresh Token: User Banned');

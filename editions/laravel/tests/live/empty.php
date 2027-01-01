@@ -14,7 +14,18 @@ if ($driver === 'mysql') {
     }
 } else {
     foreach ($db->query('select quote_ident(datname) from pg_database where starts_with(datname, '.$db->quote("{$name}_").') and pg_has_role(datdba, \'usage\')')->fetchAll(PDO::FETCH_COLUMN) as $other) {
-        $db->exec("drop database {$other} with (force)");
+        for ($tries = 20; ; $tries--) {
+            try {
+                $db->exec("drop database {$other} with (force)");
+                break;
+            } catch (PDOException $error) {
+                // Postgres itself may be cleaning up in there, and nobody but an administrator can stop that
+                if ($tries === 0 || $error->getCode() !== '42501') {
+                    throw $error;
+                }
+                usleep(250_000);
+            }
+        }
     }
     $db->exec('drop publication if exists supabase_realtime');
     foreach ($db->query("select quote_ident(nspname) from pg_namespace where nspname !~ '^(pg_|information_schema$|public$)'")->fetchAll(PDO::FETCH_COLUMN) as $schema) {

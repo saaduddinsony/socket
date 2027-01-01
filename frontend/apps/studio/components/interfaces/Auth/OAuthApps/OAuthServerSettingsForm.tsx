@@ -24,6 +24,7 @@ import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { GenericSkeletonLoader } from 'ui-patterns/ShimmeringLoader'
 import * as z from 'zod'
 
+import { IdTokenNote } from './IdTokenNote'
 import { InlineLink } from '@/components/ui/InlineLink'
 import NoPermission from '@/components/ui/NoPermission'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
@@ -31,6 +32,7 @@ import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-muta
 import { useOAuthServerAppsQuery } from '@/data/oauth-server-apps/oauth-server-apps-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const OAuthEndpointsTable = dynamic(() =>
   import('./OAuthEndpointsTable').then((mod) => ({ default: mod.OAuthEndpointsTable }))
@@ -240,15 +242,7 @@ export const OAuthServerSettingsForm = () => {
                 </CardContent>
                 {form.watch('OAUTH_SERVER_ENABLED') && (
                   <>
-                    {!IS_PLATFORM && (
-                      <CardContent>
-                        <Admonition
-                          type="note"
-                          title="Apps that ask for the openid scope can't sign in yet"
-                          description="Other apps get an access token and can read who signed in with it. An OpenID Connect ID token needs a kind of signing key that Socket doesn't set up yet, so leave openid out of the scopes an app asks for."
-                        />
-                      </CardContent>
-                    )}
+                    {!IS_PLATFORM && !IS_PHP_EDITION && <IdTokenNote />}
                     <CardContent>
                       <FormItemLayout
                         label="Site URL"

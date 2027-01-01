@@ -1,12 +1,13 @@
 // Storage settings saved in Studio: the upload size limit, image resizing, and the access
 // key of the S3 address.
 //
-// The storage service reads these when it starts. Saving writes them for the service
-// (service-config.ts) and starts it again, which takes a few seconds.
+// Every project has its own. The storage service reads them when it starts. Saving writes
+// them for the project's service (storage-settings-files.ts) and starts it again, which takes
+// a few seconds.
 
 import crypto from 'node:crypto'
 
-import { currentStack, runWithDefaultStack } from './project-stack'
+import { currentStack } from './project-stack'
 import {
   deleteProjectSetting,
   getProjectSetting,
@@ -15,7 +16,10 @@ import {
   setProjectSetting,
   SettingsError,
 } from './project-settings'
-import { applyServiceEnv, serviceConfigAvailable } from './service-config'
+import { storageKeysEnv } from './signing/files'
+import { keyList, type Signing } from './signing/state'
+import { readSigning } from './signing/store'
+import { applyStorageEnv, assertStorageSettingsAvailable } from './storage-settings-files'
 
 // Deployment settings, read when used so that tests can set them
 const env: NodeJS.ProcessEnv = process.env
@@ -38,29 +42,29 @@ type SavedS3Key = {
 
 export const MAX_FILE_SIZE_LIMIT = 500 * 1024 * 1024 * 1024
 
-const OWN_STACK_ONLY_DEFAULT =
-  'On a project with a stack of its own these storage settings cannot be changed yet. They can be changed on the default project.'
-
 /** What docker-compose.yml starts the storage service with. */
 export function baseStorageSettings(): StorageSettings {
   const limit = Number(env.SOCKET_STORAGE_FILE_SIZE_LIMIT)
   return {
     fileSizeLimit: Number.isInteger(limit) && limit > 0 ? limit : 52428800,
-    // A project's own storage has no image resizer
-    imageTransformation: currentStack().kind === 'default',
+    // A project with a stack of its own has a resizer when that service is switched on
+    imageTransformation: currentStack().kind === 'default' || !!currentStack().services.images,
     s3Protocol: true,
   }
 }
 
-function assertDefaultProject() {
-  if (currentStack().kind !== 'default') throw new SettingsError(OWN_STACK_ONLY_DEFAULT)
+export async function getStorageSettings(): Promise<StorageSettings> {
+  return { ...baseStorageSettings(), ...(await readSavedSettings()) }
 }
 
-export async function getStorageSettings(): Promise<StorageSettings> {
-  const base = baseStorageSettings()
-  if (currentStack().kind !== 'default') return base
-  const saved = await getProjectSetting<Partial<StorageSettings>>('default', 'storage')
-  return { ...base, ...pickValid(saved ?? {}) }
+async function readSavedSettings(): Promise<Partial<StorageSettings>> {
+  const { ref, kind } = currentStack()
+  const saved = pickValid(
+    (await getProjectSetting<Partial<StorageSettings>>(ref, 'storage')) ?? {}
+  )
+  // Resizing needs a service that is switched on and off elsewhere for such a project
+  if (kind === 'stack') delete saved.imageTransformation
+  return saved
 }
 
 function pickValid(saved: Partial<StorageSettings>): Partial<StorageSettings> {
@@ -99,7 +103,8 @@ export function validateStorageSettings(
 export function storageServiceEnv(
   saved: Partial<StorageSettings> | undefined,
   s3Key: { accessKey: string; secretKey: string } | undefined,
-  linkKey?: { id: string; secret: string }
+  linkKey?: { id: string; secret: string },
+  signing?: Signing
 ): Record<string, string | number | boolean> {
   const env: Record<string, string | number | boolean> = {}
   const settings = pickValid(saved ?? {})
@@ -117,46 +122,48 @@ export function storageServiceEnv(
     env.S3_PROTOCOL_ACCESS_KEY_ID = s3Key.accessKey
     env.S3_PROTOCOL_ACCESS_KEY_SECRET = s3Key.secretKey
   }
-  if (linkKey) {
-    // Storage signs new links with this key and names it in them. A link without a name is
+  if (signing) Object.assign(env, storageKeysEnv(signing))
+  if (linkKey || signing) {
+    // Storage signs new links with the link key and names it in them. A link without a name is
     // from before, and Storage goes on checking those with the project's JWT secret.
     env.JWT_JWKS = JSON.stringify({
-      keys: [],
-      urlSigningKey: { kty: 'oct', alg: 'HS512', kid: linkKey.id, k: linkKey.secret },
+      keys: signing ? keyList(signing) : [],
+      ...(linkKey
+        ? { urlSigningKey: { kty: 'oct', alg: 'HS512', kid: linkKey.id, k: linkKey.secret } }
+        : {}),
     })
   }
   return env
 }
 
-/** There is one, for the default project. */
-export const S3_KEY_PURPOSE = 'storage-s3:default'
-const LINK_KEY_PURPOSE = 'storage-link-key:default'
+/** What a key is sealed for: one project's key does not open as another's. */
+export const s3KeyPurpose = (ref: string) => `storage-s3:${ref}`
+const linkKeyPurpose = (ref: string) => `storage-link-key:${ref}`
 
 async function readS3Key(): Promise<SavedS3Key | undefined> {
-  const saved = await getProjectSetting<SavedS3Key>('default', 'storage_s3')
+  const saved = await getProjectSetting<SavedS3Key>(currentStack().ref, 'storage_s3')
   return saved?.id && saved.access_key ? saved : undefined
 }
 
 /**
- * Brings the storage service in line with what is saved. Does nothing when it already is.
+ * Brings the current project's storage service in line with what is saved. Does nothing when
+ * it already is.
  * @returns whether the service was started again
  */
 export async function syncStorageService(): Promise<boolean> {
-  return runWithDefaultStack(async () => {
-    const saved = await getProjectSetting<Partial<StorageSettings>>('default', 'storage')
-    const key = await readS3Key()
-    const secret = key ? openSecret(key.secret_key, S3_KEY_PURPOSE) : undefined
-    const linkKey = await readLinkKey()
-    const linkSecret = linkKey ? openSecret(linkKey.secret, LINK_KEY_PURPOSE) : undefined
-    return applyServiceEnv(
-      'storage',
-      storageServiceEnv(
-        saved,
-        key && secret ? { accessKey: key.access_key, secretKey: secret } : undefined,
-        linkKey && linkSecret ? { id: linkKey.id, secret: linkSecret } : undefined
-      )
+  const { ref } = currentStack()
+  const key = await readS3Key()
+  const secret = key ? openSecret(key.secret_key, s3KeyPurpose(ref)) : undefined
+  const linkKey = await readLinkKey()
+  const linkSecret = linkKey ? openSecret(linkKey.secret, linkKeyPurpose(ref)) : undefined
+  return applyStorageEnv(
+    storageServiceEnv(
+      await readSavedSettings(),
+      key && secret ? { accessKey: key.access_key, secretKey: secret } : undefined,
+      linkKey && linkSecret ? { id: linkKey.id, secret: linkSecret } : undefined,
+      readSigning(ref)
     )
-  })
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -172,28 +179,36 @@ type SavedLinkKey = { id: string; created_at: string; /** Encrypted */ secret: s
 export type LinkKey = { available: boolean; reason?: string; createdAt: string | null }
 
 async function readLinkKey(): Promise<SavedLinkKey | undefined> {
-  const saved = await getProjectSetting<SavedLinkKey>('default', 'storage_link_key')
+  const saved = await getProjectSetting<SavedLinkKey>(currentStack().ref, 'storage_link_key')
   return saved?.id && saved.secret ? saved : undefined
 }
 
 export async function getLinkKey(): Promise<LinkKey> {
-  if (currentStack().kind !== 'default') {
-    return { available: false, reason: OWN_STACK_ONLY_DEFAULT, createdAt: null }
-  }
   return { available: true, createdAt: (await readLinkKey())?.created_at ?? null }
 }
 
 export async function changeLinkKey(): Promise<LinkKey> {
-  assertDefaultProject()
-  if (!serviceConfigAvailable()) await syncStorageService() // throws the reason
+  await newLinkKey()
+  await syncStorageService()
+  return getLinkKey()
+}
+
+/**
+ * Gives links a key of their own when they have none, so that they outlive the project's
+ * signing secret. The caller brings Storage in line.
+ */
+export async function ensureLinkKey(): Promise<void> {
+  if (!(await readLinkKey())) await newLinkKey()
+}
+
+async function newLinkKey() {
+  assertStorageSettingsAvailable()
   const saved: SavedLinkKey = {
     id: `url-signing-key-${crypto.randomUUID()}`,
     created_at: new Date().toISOString(),
-    secret: sealSecret(crypto.randomBytes(64).toString('base64url'), LINK_KEY_PURPOSE),
+    secret: sealSecret(crypto.randomBytes(64).toString('base64url'), linkKeyPurpose(currentStack().ref)),
   }
-  await setProjectSetting('default', 'storage_link_key', saved)
-  await syncStorageService()
-  return getLinkKey()
+  await setProjectSetting(currentStack().ref, 'storage_link_key', saved)
 }
 
 export async function updateStorageSettings(input: {
@@ -201,10 +216,16 @@ export async function updateStorageSettings(input: {
   imageTransformation?: unknown
   s3Protocol?: unknown
 }): Promise<StorageSettings> {
-  assertDefaultProject()
-  const next = validateStorageSettings(input, await getStorageSettings())
-  if (!serviceConfigAvailable()) await syncStorageService() // throws the reason
-  await setProjectSetting('default', 'storage', next)
+  const current = await getStorageSettings()
+  const next = validateStorageSettings(input, current)
+  if (currentStack().kind === 'stack' && next.imageTransformation !== current.imageTransformation) {
+    throw new SettingsError(
+      'Switch Image resizing on or off for this project under Project Settings, General, Services.',
+      409
+    )
+  }
+  assertStorageSettingsAvailable()
+  await setProjectSetting(currentStack().ref, 'storage', next)
   await syncStorageService()
   return next
 }
@@ -216,24 +237,22 @@ export async function updateStorageSettings(input: {
 // The storage service takes one access key from its start values, so there is one at a time.
 
 export async function listS3Keys() {
-  if (currentStack().kind !== 'default') return []
   const key = await readS3Key()
   return key ? [{ id: key.id, description: key.description, created_at: key.created_at }] : []
 }
 
 export async function createS3Key(description: unknown) {
-  assertDefaultProject()
   const text = typeof description === 'string' ? description.trim() : ''
   if (!text || text.length > 200) {
     throw new SettingsError('Give the access key a description of 1 to 200 characters')
   }
   if (await readS3Key()) {
     throw new SettingsError(
-      'This server holds one S3 access key at a time. Delete the current key before you create another.',
+      'A project holds one S3 access key at a time. Delete the current key before you create another.',
       409
     )
   }
-  if (!serviceConfigAvailable()) await syncStorageService() // throws the reason
+  assertStorageSettingsAvailable()
 
   const accessKey = crypto.randomBytes(16).toString('hex')
   const secretKey = crypto.randomBytes(32).toString('hex')
@@ -242,9 +261,9 @@ export async function createS3Key(description: unknown) {
     description: text,
     created_at: new Date().toISOString(),
     access_key: accessKey,
-    secret_key: sealSecret(secretKey, S3_KEY_PURPOSE),
+    secret_key: sealSecret(secretKey, s3KeyPurpose(currentStack().ref)),
   }
-  await setProjectSetting('default', 'storage_s3', saved)
+  await setProjectSetting(currentStack().ref, 'storage_s3', saved)
   await syncStorageService()
   // The only time the secret is shown
   return {
@@ -256,9 +275,8 @@ export async function createS3Key(description: unknown) {
 }
 
 export async function deleteS3Key(id: string) {
-  assertDefaultProject()
   const key = await readS3Key()
   if (!key || key.id !== id) throw new SettingsError('This access key does not exist', 404)
-  await deleteProjectSetting('default', 'storage_s3')
+  await deleteProjectSetting(currentStack().ref, 'storage_s3')
   await syncStorageService()
 }

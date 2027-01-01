@@ -5,6 +5,7 @@
 // settings as the server it runs on, whatever release that server was installed from.
 
 import { assertMajor, imageOf, majorOf, movedVolumes } from './postgres.mjs'
+import { DATA_API_COMMAND, checkSigning, dataApiEnv } from './signing.mjs'
 
 export const PROJECT_REF_PATTERN = /^[a-z][a-z0-9]{3,39}$/
 
@@ -48,6 +49,8 @@ export function projectNames(ref) {
     dbData: `${prefix}-db-data`,
     dbConfig: `${prefix}-db-config`,
     storageData: `${prefix}-storage-data`,
+    // Storage's settings saved in Studio, see storage-settings.mjs
+    storageConfig: `${prefix}-storage-config`,
     // Only on a joined server, where the Auth settings cannot come from Studio's volume
     authConfig: `${prefix}-auth-config`,
     relay: `${prefix}-relay`,
@@ -61,7 +64,7 @@ export function projectResource(ref, suffix) {
 }
 
 export const PROJECT_ROLES = ['db', 'auth', 'rest', 'storage']
-const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData']
+const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData', 'storageConfig']
 
 /** The volumes a new project gets. */
 export function projectVolumes(ref) {
@@ -119,6 +122,8 @@ export const STORAGE_PREPARE_SQL = [
 
 /** Where Storage finds the catalog of analytics buckets, in a volume all projects share. */
 const CATALOG_FOLDER = '/opt/socket'
+/** Where Storage reads the settings saved in Studio when it starts. */
+export const SETTINGS_FOLDER = '/etc/socket-config'
 
 /**
  * @param {object} input
@@ -127,6 +132,7 @@ const CATALOG_FOLDER = '/opt/socket'
  * @param {string} input.network  the network the default stack shares
  * @param {{jwtSecret: string, anonKey: string, serviceKey: string, dbPassword: string}} input.secrets
  * @param {string} input.apiExternalUrl  the public address of the default API
+ * @param {object} [input.signing]  the signing keys in use, once the first secret was replaced
  * @param {number} [input.dbMemoryMb]
  * @param {boolean} [input.remote]  for a joined server: nothing may point at a folder or a
  *   volume of this server. The database's start scripts and the Auth settings are sent
@@ -145,6 +151,7 @@ export function buildProjectContainers({
   remote = false,
   postgres,
   dbVolumes,
+  signing,
 }) {
   const names = projectNames(ref)
   const jwtSecret = assertSecret('jwtSecret', secrets.jwtSecret)
@@ -230,10 +237,12 @@ export function buildProjectContainers({
 
   const restEnv = envToMap(base.rest.Config.Env)
   restEnv.set('PGRST_DB_URI', dbUrl('authenticator'))
-  restEnv.set('PGRST_JWT_SECRET', jwtSecret)
-  restEnv.set('PGRST_APP_SETTINGS_JWT_SECRET', jwtSecret)
+  for (const [key, value] of Object.entries(dataApiEnv(checkSigning(signing), jwtSecret))) {
+    restEnv.set(key, value)
+  }
   restEnv.set('PGRST_DB_SCHEMAS', 'public,storage,graphql_public')
   const rest = common('rest', base.rest, restEnv, {})
+  rest.body.Cmd = DATA_API_COMMAND
 
   const storageEnv = envToMap(base.storage.Config.Env)
   storageEnv.set('ANON_KEY', anonKey)
@@ -266,6 +275,8 @@ export function buildProjectContainers({
     Binds: [
       `${names.storageData}:${storagePath}`,
       ...(catalog?.Name && !remote ? [`${catalog.Name}:${CATALOG_FOLDER}:ro`] : []),
+      // A joined server writes them into the container itself, see cluster/projects.mjs
+      ...(remote ? [] : [`${names.storageConfig}:${SETTINGS_FOLDER}:ro`]),
     ],
   })
 
@@ -432,10 +443,11 @@ export const STORAGE_MOVE_STARTS = ['check', 'move', 'clear']
  * @param {string} program  the text of storage-move.mjs
  * @param {string} pass     what to do, see storage-move.mjs
  * @param {string} network  the network with the database and a way out, for the S3 service
+ * @param {string} [ref]    the project, when it is not the default one
  */
-export function buildStorageMoveContainer({ storage, program, pass, network }) {
+export function buildStorageMoveContainer({ storage, program, pass, network, ref }) {
   const mounts = storage.Mounts ?? []
-  const config = mounts.find((mount) => mount.Destination === '/etc/socket-config')
+  const config = mounts.find((mount) => mount.Destination === SETTINGS_FOLDER)
   if (!config) {
     throw new Error(
       'This server cannot move files yet. Update docker-compose.yml to the current release and run docker compose up -d.'
@@ -452,7 +464,7 @@ export function buildStorageMoveContainer({ storage, program, pass, network }) {
       'SOCKET_CONFIG_DIR=/etc/socket-config',
       `SOCKET_STORAGE_PASS=${pass}`,
     ],
-    Labels: { 'socket.storage-move': pass },
+    Labels: { 'socket.storage-move': pass, ...(ref ? { 'socket.project': ref } : {}) },
     HostConfig: {
       Binds: mounts.map((mount) => `${mount.Name ?? mount.Source}:${mount.Destination}`),
       NetworkMode: network,

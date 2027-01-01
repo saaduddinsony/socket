@@ -78,6 +78,8 @@
         "SOCKET_RELAY_REF",
         "SOCKET_RELAY_TOKEN",
         "SOCKET_NODE_IMAGE",
+        "SOCKET_CONFIG_DIR",
+        "SOCKET_STORAGE_PASS",
         "SOCKET_CLUSTER_DATA",
         "SOCKET_COPY_KEEP_MB",
         "SOCKET_FEED_PORT",

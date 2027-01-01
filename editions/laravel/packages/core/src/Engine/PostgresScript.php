@@ -177,7 +177,7 @@ final class PostgresScript
             $is('alter') && preg_match('/\sowner\s+to\s+\S+\s*$/i', $sql) === 1 => null,
             $is('create policy|alter policy|drop policy') => $this->policy(Parser::statement($sql)),
             $is('grant|revoke|alter default privileges') => $this->rights($sql),
-            $is('create role|create user|alter role|alter user|drop role|drop user|create group|alter database|reassign owned|vacuum|set session authorization') => null,
+            $is('create role|create user(?! mapping)|alter role|alter user(?! mapping)|drop role|drop user(?! mapping)|create group|alter database|reassign owned|vacuum|set session authorization') => null,
             $is('create extension') => $this->extension($sql),
             $is('drop extension') => $this->dropExtension(Parser::statement($sql)),
             $is('create event trigger') => $this->keep('event trigger', explode(' ', $words)[3] ?? 'event trigger', $sql, 'Only a superuser of the database can make an event trigger'),
@@ -528,7 +528,8 @@ final class PostgresScript
         foreach ($tokens as $index => $token) {
             $word = $token[0] === 'id' ? $token[1] : '';
             $next = $tokens[$index + 1][1] ?? '';
-            $ours = $starts && $token[2] >= $at && (in_array($word, ['grant', 'revoke'], true) || ($next === 'policy' && in_array($word, ['create', 'alter', 'drop'], true)) || ($word === 'alter' && in_array($next, ['default', 'role', 'user'], true)) || ($word === 'create' && in_array($next, ['role', 'user', 'extension'], true)));
+            // "create user mapping" is about another server and no role
+            $ours = $starts && $token[2] >= $at && ($tokens[$index + 2][1] ?? '') !== 'mapping' && (in_array($word, ['grant', 'revoke'], true) || ($next === 'policy' && in_array($word, ['create', 'alter', 'drop'], true)) || ($word === 'alter' && in_array($next, ['default', 'role', 'user'], true)) || ($word === 'create' && in_array($next, ['role', 'user', 'extension'], true)));
             $dynamic = $starts && $token[2] >= $at && $word === 'execute';
             if ($ours || $dynamic) {
                 for ($end = $index; $tokens[$end][0] !== 'end' && ! ($tokens[$end][0] === 'op' && $tokens[$end][1] === ';'); $end++) {

@@ -4,10 +4,12 @@ namespace Socket\Core\Storage;
 
 use Socket\Core\Caller;
 use Socket\Core\Data\Own;
+use Socket\Core\Db\DbError;
 use Socket\Core\Engine\Literal;
 use Socket\Core\Fail;
 use Socket\Core\Project;
 use Socket\Core\Schema\Values;
+use Socket\Core\Sql\SqlError;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Time;
 
@@ -143,8 +145,10 @@ final class Buckets
             });
         } catch (Tried $done) {
             if ($done->count === 0) {
-                throw new Fail(403, 'Unauthorized', 'new row violates row-level security policy');
+                throw Objects::denied();
             }
+        } catch (SqlError|DbError $error) {
+            throw $error->sqlstate === '42501' ? Objects::denied() : $error;
         }
     }
 

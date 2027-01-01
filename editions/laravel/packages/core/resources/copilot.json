@@ -1,0 +1,664 @@
+{
+ "tools": {
+  "modify_workflow": {
+   "description": "Apply a structured diff to the current workflow. All fields are optional arrays. Use this to add, remove, or update blocks and edges on the canvas.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "add_blocks": {
+      "type": "array",
+      "description": "Blocks to add to the workflow.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string",
+         "description": "Unique block ID (convention: type_N, e.g. agent_1)"
+        },
+        "type": {
+         "type": "string",
+         "description": "Block type key"
+        },
+        "name": {
+         "type": "string",
+         "description": "Display name"
+        },
+        "position": {
+         "type": "object",
+         "properties": {
+          "x": {
+           "type": "number"
+          },
+          "y": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "x",
+          "y"
+         ]
+        },
+        "config": {
+         "type": "object",
+         "description": "Block configuration. Keys vary by block type:\n- starter: {input: {key: \"type\", ...}} where each key defines an input variable\n- agent: {agent_id: \"...\" OR model: \"...\", system_prompt: \"...\", input: \"<Block Name.output>\", temperature: 0.7}\n- code: {code: \"output = ...\", language: \"javascript\"}\n- response: {output: \"<Block Name.output>\", status_code: \"200\"}\n- condition: {branches: [{expression: \"<Block Name.output.field> == 'value'\"}]}\n- split: {branches: 2}\n- platform_api: {resource: \"...\", agents_operation: \"run\", ...}\n- general_api: {url: \"...\", method: \"POST\", headers: {}, body: \"...\"}"
+        }
+       },
+       "required": [
+        "id",
+        "type",
+        "position"
+       ]
+      }
+     },
+     "remove_blocks": {
+      "type": "array",
+      "description": "Names of blocks to remove (use the block's display name, not a UUID).",
+      "items": {
+       "type": "string"
+      }
+     },
+     "update_blocks": {
+      "type": "array",
+      "description": "Blocks to update (merges config). Use the block's display name as id.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string",
+         "description": "Block display name (not UUID)"
+        },
+        "config": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "id",
+        "config"
+       ]
+      }
+     },
+     "add_edges": {
+      "type": "array",
+      "description": "Edges to add. Use block names (for existing blocks) or copilot IDs (for new blocks in the same diff) as source/target.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "description": "Block name or copilot ID (e.g. 'Input' or 'agent_1')"
+        },
+        "target": {
+         "type": "string",
+         "description": "Block name or copilot ID (e.g. 'Summarizer' or 'response_1')"
+        },
+        "sourceHandle": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "target"
+       ]
+      }
+     },
+     "remove_edges": {
+      "type": "array",
+      "description": "Edges to remove. Use block names as source/target. Optionally include sourceHandle for condition/split blocks.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "description": "Block name"
+        },
+        "target": {
+         "type": "string",
+         "description": "Block name"
+        },
+        "sourceHandle": {
+         "type": "string",
+         "description": "Optional handle to disambiguate edges from condition/split blocks."
+        }
+       },
+       "required": [
+        "source",
+        "target"
+       ]
+      }
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "get_block_info": {
+   "description": "Get detailed information about a block type including sub-blocks, copilot hints, and connection patterns.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "block_type": {
+      "type": "string",
+      "description": "The block type key (e.g. 'agent', 'code', 'starter')"
+     }
+    },
+    "required": [
+     "block_type"
+    ]
+   }
+  },
+  "get_db_schema": {
+   "description": "Look at the tables of the project. Without table_name, returns the names of all tables in the public schema. With table_name, returns its columns, types and keys.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "table_name": {
+      "type": "string",
+      "description": "Optional table name to get columns for"
+     }
+    }
+   }
+  },
+  "list_project_assets": {
+   "description": "List available project assets (agents, knowledge bases, or sources). Use this proactively to discover what's available before configuring blocks.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "asset_type": {
+      "type": "string",
+      "enum": [
+       "agents",
+       "knowledge_bases",
+       "sources"
+      ],
+      "description": "Type of asset to list"
+     }
+    },
+    "required": [
+     "asset_type"
+    ]
+   }
+  },
+  "execute_public_sql": {
+   "description": "Run one SQL statement in the public schema, in Postgres syntax: SELECT, INSERT, UPDATE, DELETE, or CREATE, ALTER and DROP for tables, indexes and views. Only common built-in functions may be called, and other schemas (ai, auth, storage and so on) are out of reach. Ask the user before anything that deletes or overwrites data.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sql": {
+      "type": "string",
+      "description": "The SQL statement to execute"
+     }
+    },
+    "required": [
+     "sql"
+    ]
+   }
+  },
+  "get_asset_details": {
+   "description": "Get full details of a specific project asset by type and ID. Use after list_project_assets to drill into a specific agent, knowledge base, or source. Returns full configuration, attached resources, and status information.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "asset_type": {
+      "type": "string",
+      "enum": [
+       "agent",
+       "knowledge_base",
+       "source"
+      ],
+      "description": "Type of asset (singular form)"
+     },
+     "asset_id": {
+      "type": "string",
+      "description": "The asset UUID from list_project_assets"
+     }
+    },
+    "required": [
+     "asset_type",
+     "asset_id"
+    ]
+   }
+  },
+  "get_workflow_run_logs": {
+   "description": "Get execution logs for a workflow. Without execution_id, returns the most recent executions (status, error, timing). With execution_id, returns per-block logs showing each block's status, input, output, error, and duration. Use this to debug workflow failures.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "workflow_id": {
+      "type": "string",
+      "description": "The workflow UUID (from the current workflow state)"
+     },
+     "execution_id": {
+      "type": "string",
+      "description": "Optional execution UUID to get detailed per-block logs"
+     }
+    },
+    "required": [
+     "workflow_id"
+    ]
+   }
+  },
+  "manage_project_asset": {
+   "description": "Create, update, or delete a project asset (agent, knowledge base, or source metadata). Use list_project_assets and get_asset_details first to discover existing assets. IMPORTANT: Always confirm with the user before deleting.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "create",
+       "update",
+       "delete"
+      ],
+      "description": "The operation to perform"
+     },
+     "asset_type": {
+      "type": "string",
+      "enum": [
+       "agent",
+       "knowledge_base",
+       "source"
+      ],
+      "description": "Type of asset to manage"
+     },
+     "asset_id": {
+      "type": "string",
+      "description": "Asset UUID (required for update and delete, omit for create)"
+     },
+     "config": {
+      "type": "object",
+      "description": "Asset configuration. Fields vary by asset_type.",
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "Asset name (required for create on agent and knowledge_base)"
+       },
+       "model": {
+        "type": "string",
+        "description": "Agent only: LLM model. Leave it out for the project's default"
+       },
+       "system_prompt": {
+        "type": "string",
+        "description": "Agent only: system prompt"
+       },
+       "settings": {
+        "type": "object",
+        "description": "Agent only: additional settings"
+       },
+       "attach_knowledge_bases": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Agent only: KB UUID strings to attach"
+       },
+       "detach_knowledge_bases": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Agent only: KB UUID strings to detach"
+       },
+       "description": {
+        "type": "string",
+        "description": "Knowledge base only: description"
+       },
+       "indexing_config": {
+        "type": "object",
+        "description": "Knowledge base only. Must include 'strategy'. Fields by strategy:\n  chunk_embed: chunk_size (tokens, default 2000), overlap (tokens, default 50), embedding_model\n  full_document: summary_model, embedding_model\nLeave out what the user did not ask for: the project's own defaults apply.",
+        "properties": {
+         "strategy": {
+          "type": "string",
+          "enum": [
+           "chunk_embed",
+           "full_document"
+          ],
+          "description": "Indexing strategy (required)"
+         },
+         "chunk_size": {
+          "type": "integer"
+         },
+         "overlap": {
+          "type": "integer"
+         },
+         "embedding_model": {
+          "type": "string"
+         },
+         "summary_model": {
+          "type": "string"
+         }
+        }
+       },
+       "retrieval_config": {
+        "type": "object",
+        "description": "Knowledge base only: how a search finds text",
+        "properties": {
+         "method": {
+          "type": "string",
+          "enum": [
+           "hybrid",
+           "vector_search",
+           "full_text"
+          ],
+          "description": "Retrieval method (required)"
+         },
+         "top_k": {
+          "type": "integer",
+          "description": "Number of results (default 5)"
+         },
+         "vector_weight": {
+          "type": "number",
+          "description": "hybrid only: meaning against words, 0-1 (default 0.5)"
+         },
+         "ts_language": {
+          "type": "string",
+          "description": "Language of a search by words (default 'english')"
+         }
+        }
+       },
+       "attach_sources": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Knowledge base only: source UUID strings to index into this KB"
+       },
+       "reindex": {
+        "type": "boolean",
+        "description": "Knowledge base only: trigger reindexing of all sources"
+       },
+       "metadata": {
+        "type": "object",
+        "description": "Source only: custom key-value pairs"
+       }
+      }
+     }
+    },
+    "required": [
+     "action",
+     "asset_type"
+    ]
+   }
+  }
+ },
+ "blocks": {
+  "starter": {
+   "type": "starter",
+   "name": "Starter",
+   "description": "Entry point — passes input variables through",
+   "subBlocks": [
+    "input (json-kv)",
+    "schedule_enabled (switch)",
+    "schedule_type (dropdown)",
+    "schedule_interval_value (short-input)",
+    "schedule_interval_unit (dropdown)",
+    "schedule_cron (short-input)",
+    "schedule_timezone (short-input)",
+    "schedule_start_at (short-input)",
+    "schedule_end_at (short-input)",
+    "schedule_max_runs (short-input)"
+   ],
+   "outputs": "Dynamic — keys from input config",
+   "connectionPatterns": {
+    "downstream": [
+     "agent",
+     "code",
+     "condition",
+     "platform_api",
+     "general_api"
+    ]
+   },
+   "copilotHints": "Keys defined in `input` become the workflow's input parameters AND output fields. Reference as `<Input.output.keyName>`."
+  },
+  "webhook": {
+   "type": "webhook",
+   "name": "Webhook",
+   "description": "Entry point for a call from outside, with an address and a secret of its own",
+   "subBlocks": [
+    "webhook_id (auto)",
+    "webhook_secret (auto)"
+   ],
+   "outputs": {
+    "body": "json",
+    "headers": "json"
+   },
+   "connectionPatterns": {
+    "downstream": [
+     "agent",
+     "code",
+     "condition",
+     "platform_api",
+     "general_api"
+    ]
+   },
+   "copilotHints": "webhook_id and webhook_secret are auto-generated by the frontend — do NOT set them in config. Just add the block with an empty config or only set non-credential fields. Access payload via <Webhook.output.body>."
+  },
+  "response": {
+   "type": "response",
+   "name": "Response",
+   "description": "Terminal node — returns output with status code",
+   "subBlocks": [
+    "output (long-input)",
+    "status_code (dropdown)",
+    "headers (json-kv)"
+   ],
+   "outputs": {
+    "response": "json"
+   },
+   "connectionPatterns": {
+    "upstream": [
+     "agent",
+     "code",
+     "platform_api",
+     "general_api"
+    ]
+   },
+   "copilotHints": "Use <Block Name.output> references in the output field. status_code defaults to 200."
+  },
+  "condition": {
+   "type": "condition",
+   "name": "Condition",
+   "description": "If/elif/else branching based on expressions",
+   "subBlocks": [
+    "branches (table of expressions)"
+   ],
+   "outputs": {
+    "output": "any (passthrough)"
+   },
+   "outputHandles": [
+    "if",
+    "elif_N",
+    "else"
+   ],
+   "connectionPatterns": {
+    "upstream": [
+     "starter",
+     "agent",
+     "code"
+    ],
+    "downstream": [
+     "any block type"
+    ]
+   },
+   "copilotHints": "Branches is an array of {expression: string}. First branch = 'if', subsequent = 'elif_N'. 'else' handle always exists. Expressions use <Block Name.output> references and JS-like comparisons."
+  },
+  "split": {
+   "type": "split",
+   "name": "Split",
+   "description": "Fan-out to N parallel branches",
+   "subBlocks": [
+    "branches (number, default 2)"
+   ],
+   "outputs": {
+    "output": "any (passthrough per branch)"
+   },
+   "outputHandles": [
+    "1",
+    "2",
+    "...",
+    "N"
+   ],
+   "copilotHints": "Set branches to the number of paths. Each gets the same input. They run one after another."
+  },
+  "agent": {
+   "type": "agent",
+   "name": "Agent",
+   "description": "LLM call — reference an existing agent or configure inline",
+   "subBlocks": [
+    "agent_id (agent-select)",
+    "model (dropdown)",
+    "system_prompt (long-input)",
+    "input (long-input)",
+    "temperature (slider)",
+    "max_tokens (short-input)",
+    "knowledge_bases (kb-select)",
+    "api_key (short-input)"
+   ],
+   "outputs": {
+    "output": "string"
+   },
+   "connectionPatterns": {
+    "upstream": [
+     "starter",
+     "webhook",
+     "code",
+     "agent",
+     "platform_api",
+     "general_api"
+    ],
+    "downstream": [
+     "response",
+     "code",
+     "condition",
+     "agent",
+     "platform_api",
+     "general_api"
+    ]
+   },
+   "copilotHints": "If agent_id is set, model/system_prompt/temperature/knowledge_bases are all ignored — the existing agent's own config and KB attachments are used automatically. Only set input. For inline (no agent_id): set model + system_prompt + input. To attach knowledge bases to an INLINE agent block, call list_project_assets('knowledge_bases') first to get the UUIDs, then set knowledge_bases as an array of objects: [{\"id\": \"<uuid>\"}]. NEVER use KB names — only UUIDs. Do NOT set knowledge_bases when using agent_id."
+  },
+  "code": {
+   "type": "code",
+   "name": "Code",
+   "description": "Runs JavaScript or TypeScript on a server with Deno",
+   "subBlocks": [
+    "language (dropdown: javascript or typescript)",
+    "code"
+   ],
+   "outputs": {
+    "output": "any"
+   },
+   "connectionPatterns": {
+    "upstream": [
+     "starter",
+     "webhook",
+     "agent",
+     "platform_api",
+     "general_api"
+    ],
+    "downstream": [
+     "response",
+     "agent",
+     "condition",
+     "platform_api",
+     "general_api"
+    ]
+   },
+   "copilotHints": "Set language to 'javascript' or 'typescript': there is no Python here. The variable `input_data` holds what earlier blocks said, by the display name of a block, and each value has an `output`: input_data['Classifier'].output is the text of an agent called Classifier, input_data['Input'].output.query a variable of a starter called Input. Each block is also there by its name as a plain variable, with _ for spaces: Fetch_Data.output. Give the result back with `return` or put it into `output`. await and import from npm: or jsr: work. Code reaches addresses on the internet only, and no secrets."
+  },
+  "platform_api": {
+   "type": "platform_api",
+   "name": "Platform API",
+   "description": "Call internal platform services (agents, KBs, sources, sessions, context handlers, database)",
+   "subBlocks": [
+    "resource (dropdown)",
+    "operation (dropdown)",
+    "various config fields per resource/operation"
+   ],
+   "outputs": {
+    "output": "json",
+    "status": "number"
+   },
+   "connectionPatterns": {
+    "upstream": [
+     "starter",
+     "webhook",
+     "agent",
+     "code"
+    ],
+    "downstream": [
+     "response",
+     "agent",
+     "code",
+     "condition"
+    ]
+   },
+   "copilotHints": "resource is one of agents, knowledge_bases, sources, sessions, context_handlers, database. The operation goes into a field of the resource: agents_operation (list, get, create, update, delete, run), kb_operation (list, get, create, update, delete, search), sources_operation (list, get, delete), sessions_operation (get, list_messages, delete), ch_operation (list, get, create), db_operation. resource_id names the one that is meant. To run an agent: agents_run_message. To search a knowledge base: kb_search_query, kb_search_top_k. Use <Block Name.output> refs in config fields."
+  },
+  "general_api": {
+   "type": "general_api",
+   "name": "General API",
+   "description": "HTTP requests to external APIs",
+   "subBlocks": [
+    "url (short-input)",
+    "method (dropdown)",
+    "headers (json-kv)",
+    "body (long-input)",
+    "body_type (dropdown)"
+   ],
+   "outputs": {
+    "output": "json",
+    "status": "number"
+   },
+   "connectionPatterns": {
+    "upstream": [
+     "starter",
+     "webhook",
+     "agent",
+     "code"
+    ],
+    "downstream": [
+     "response",
+     "agent",
+     "code",
+     "condition"
+    ]
+   },
+   "copilotHints": "Set url, method, optional headers/body. body_type: json (default) or form. Use <Block Name.output> refs."
+  }
+ },
+ "needs": {
+  "agent": [
+   "input",
+   "system_prompt",
+   "model"
+  ],
+  "code": [
+   "code"
+  ],
+  "response": [
+   "output"
+  ],
+  "condition": [
+   "branches"
+  ],
+  "starter": [
+   "input"
+  ],
+  "general_api": [
+   "url",
+   "method"
+  ],
+  "platform_api": [
+   "resource"
+  ]
+ },
+ "says": {
+  "modify_workflow": "Modifying workflow...",
+  "get_block_info": "Looking up block details...",
+  "get_db_schema": "Checking database schema...",
+  "list_project_assets": "Discovering project assets...",
+  "get_asset_details": "Fetching asset details...",
+  "execute_public_sql": "Running SQL query...",
+  "get_workflow_run_logs": "Reading execution logs...",
+  "manage_project_asset": "Managing project asset..."
+ }
+}

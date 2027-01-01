@@ -222,7 +222,7 @@ The login in your `.env` (`DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`) is the **s
 | Owner | Everything in the organization, including its name, its deletion and other owners |
 | Administrator | Invite and remove members up to their own role, change project settings and keys, read the audit log |
 | Developer | Work in projects: tables, SQL, storage, auth users, AI. See the API keys. No project settings, no members |
-| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords |
+| Read-only | Look at projects and settings. No SQL, no table rows, no keys or passwords. Saved queries by name, running queries and database webhooks without their text, address and headers |
 
 The server checks the role on every request. Things to know before you hand out roles:
 
@@ -238,7 +238,8 @@ The server checks the role on every request. Things to know before you hand out 
 
 ```bash
 ./reset-dashboard-login.sh                          # list the logins
-./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login
+./reset-dashboard-login.sh --two-step-off server    # lost the authenticator of the server login, or
+                                                    # the dashboard does not know that login any more
 ./reset-dashboard-login.sh --two-step-off <email>   # ...or of someone else
 ./reset-dashboard-login.sh --sign-out everyone      # end every session
 ```
@@ -437,6 +438,7 @@ docker compose up -d
 | --- | --- |
 | Redeploy, also many times, also a deployment that fails | Kept. Database, users, uploaded files and backups are in Docker volumes, outside the code folder. |
 | Change `.env` values and redeploy | Kept. (A changed `POSTGRES_PASSWORD` or `JWT_SECRET` does not change the database: the services then cannot sign in to it until you put the old value back.) |
+| Replace a project's signing secret (Settings, JWT Keys), then update or redeploy | Kept. The new keys are not in `.env`; they are sealed next to the backups and win over it ([docs/signing-secret.md](docs/signing-secret.md)). |
 | Delete the app and set it up again, under any name, **without** deleting its volumes | Kept. Uploaded files are in a volume with a fixed name. The database volumes carry the app's name, so before the database starts the `install-guard` service looks for the older app's database and copies it into the new app, with its settings, backups and encryption key. The old volumes are only read, and stay on the server as a second copy until you remove them. Use the same `POSTGRES_PASSWORD`, `JWT_SECRET` and other secrets as before. |
 | Delete the app **with** "also delete volumes", "Deploy with fresh volumes", `docker compose down -v`, `docker volume rm` or `docker system prune --volumes` | **Deleted for good.** These tell Docker to delete the data, and nothing inside Socket can stop Docker. Only a backup kept somewhere else helps. |
 

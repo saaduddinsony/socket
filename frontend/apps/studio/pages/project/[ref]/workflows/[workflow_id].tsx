@@ -33,6 +33,8 @@ import {
 } from "@/components/interfaces/AI/Workflows/WorkflowExecutionPanel";
 import ConfirmationModal from "ui-patterns/Dialogs/ConfirmationModal";
 import type { WorkflowCanvasHandle } from "@/components/interfaces/AI/Workflows/WorkflowCanvas";
+import { CopilotPanel } from "@/components/interfaces/AI/Workflows/CopilotPanel";
+import { IS_PHP_EDITION } from "@/lib/edition";
 
 const WorkflowCanvas = dynamic(
   () =>
@@ -90,9 +92,14 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
 
   const router = useRouter();
   const { activeSidebar, toggleSidebar } = useSidebarManagerSnapshot();
-  const isCopilotOpen = activeSidebar?.id === SIDEBAR_KEYS.PROJECT_COPILOT;
+  // The PHP edition has no Project Copilot, and builds workflows with the one that knows only them
+  const [showCopilot, setShowCopilot] = useState(false);
+  const isCopilotOpen = IS_PHP_EDITION
+    ? showCopilot
+    : activeSidebar?.id === SIDEBAR_KEYS.PROJECT_COPILOT;
   const handleToggleCopilot = () => {
-    toggleSidebar(SIDEBAR_KEYS.PROJECT_COPILOT);
+    if (IS_PHP_EDITION) setShowCopilot((open) => !open);
+    else toggleSidebar(SIDEBAR_KEYS.PROJECT_COPILOT);
   };
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -142,6 +149,15 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
       setShowPanel(true);
     }
   }, [executeMutation.data]);
+
+  // A run that failed says which blocks were done before it did
+  useEffect(() => {
+    const failed = (executeMutation.error as { data?: Partial<ExecutionResult> } | null)?.data;
+    if (failed?.execution_id && failed.block_logs) {
+      setExecutionResult({ output: null, block_outputs: {}, status: "failed", ...failed } as ExecutionResult);
+      setShowPanel(true);
+    }
+  }, [executeMutation.error]);
 
   // Poll executions while listening for webhook trigger, or while deployed
   const isDeployed = workflow?.state === "deployed";
@@ -715,6 +731,9 @@ const WorkflowEditorPage: NextPageWithLayout = () => {
             saveStatus={saveStatus}
           />
         </div>
+        {IS_PHP_EDITION && showCopilot && workflowId && (
+          <CopilotPanel workflowId={workflowId} canvasRef={canvasRef} />
+        )}
       </div>
 
       {/* Bottom panel: execution results + history */}

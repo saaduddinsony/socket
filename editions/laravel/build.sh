@@ -31,5 +31,6 @@ if [ -n "$dashboard" ]; then cp -R "$dashboard" "$top/system/dashboard"; fi
 find "$top" -type d -exec chmod 755 {} +
 find "$top" -type f -exec chmod 644 {} +
 mkdir -p "$out"
-(cd "$work" && zip -qr -X "$zip" socket)
+# The note on what this is comes last. An update is complete once it is there, see public/index.php
+(cd "$work" && zip -qr -X "$zip" socket -x socket/system/package.php && zip -q -X "$zip" socket/system/package.php)
 echo "$zip"

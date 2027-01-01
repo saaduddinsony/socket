@@ -22,6 +22,7 @@ final class Guard
             $anonymous => ['RATE_LIMIT_ANONYMOUS_USERS', 3600],
             in_array($route, ['POST /otp', 'POST /magiclink', 'POST /recover', 'POST /resend'], true) => ['RATE_LIMIT_OTP', 300],
             $route === 'POST /verify', $route === 'GET /verify', $route === 'POST /passkeys/authentication/verify' => ['RATE_LIMIT_VERIFY', 300],
+            $route === 'POST /token' && $request->param('grant_type') === 'web3' => ['RATE_LIMIT_WEB3', 300],
             $refreshes, $route === 'POST /passkeys/authentication/options' => ['RATE_LIMIT_TOKEN_REFRESH', 300],
             default => [null, 0],
         };

@@ -273,7 +273,7 @@ describe('knowledge bases', () => {
     const id = await base({ name: 'Plain', description: 'd' })
     const one = ok(await api('GET', `/knowledge-bases/${id}`))
     assert.deepEqual([one.name, one.description, one.indexing_config.strategy, one.retrieval_config.method, one.source_counts.total, one.drift], ['Plain', 'd', 'chunk_embed', 'hybrid', 0, 'none'])
-    for (const body of [{}, { name: ' ' }, { name: 'x', indexing_config: { strategy: 'page_index' } }, { name: 'x', indexing_config: { strategy: 'none' } }, { name: 'x', indexing_config: { chunk_size: 3 } }, { name: 'x', indexing_config: { overlap: 3000 } }, { name: 'x', indexing_config: { embedding_model: 'nobody/none' } }, { name: 'x', retrieval_config: { top_k: 0 } }, { name: 'x', retrieval_config: { method: 'tree' } }, { name: 'x', retrieval_config: { min_per_source: -1 } }, { name: 'x', retrieval_config: { ts_language: 'klingon' } }, { name: 'x', retrieval_config: { reranker: { enabled: true, model: 'a' } } }, { name: 'x', indexing_config: [1] }]) {
+    for (const body of [{}, { name: ' ' }, { name: 'x', indexing_config: { strategy: 'none' } }, { name: 'x', indexing_config: { chunk_size: 3 } }, { name: 'x', indexing_config: { overlap: 3000 } }, { name: 'x', indexing_config: { embedding_model: 'nobody/none' } }, { name: 'x', retrieval_config: { top_k: 0 } }, { name: 'x', retrieval_config: { method: 'tree' } }, { name: 'x', retrieval_config: { min_per_source: -1 } }, { name: 'x', retrieval_config: { ts_language: 'klingon' } }, { name: 'x', retrieval_config: { reranker: { enabled: true, model: 'a' } } }, { name: 'x', retrieval_config: { reranker: { model: 'voyage/rerank-2.5', candidate_count: 0 } } }, { name: 'x', retrieval_config: { reranker: { model: 'voyage/rerank-2.5', api_key: 'k' } } }, { name: 'x', retrieval_config: { query_enrichment: { enabled: true, model: 'nobody/none' } } }, { name: 'x', indexing_config: [1] }]) {
       assert.equal((await api('POST', '/knowledge-bases', body)).status, 400, JSON.stringify(body))
     }
     const changed = ok(await api('PATCH', `/knowledge-bases/${id}`, { name: 'Other', retrieval_config: { method: 'full_text', top_k: 3 } }))
@@ -330,6 +330,137 @@ describe('knowledge bases', () => {
     const [long, boats, cars] = await kinds({ min_per_source: 1 })
     assert.ok(long >= 1 && boats >= 1 && cars >= 1)
     await kinds({})
+  })
+
+  test('look a second time with a reranker, and go on without it when it fails', async () => {
+    const asked = []
+    let status = 200
+    ai.other = ({ area, path, body, headers }) => {
+      asked.push({ area, path, body, key: headers.authorization })
+      if (status !== 200) return { status, body: { message: 'too many' } }
+      // It likes what is about boats, and names it by its place
+      const list = body.documents.map((text, index) => ({ index, relevance_score: text.includes('sloop') ? 0.99 : index / 1000 }))
+      return { body: area === 'voyage' ? { data: list } : { results: list } }
+    }
+    const set = (reranker, more = {}) => api('PATCH', `/knowledge-bases/${kb}`, { retrieval_config: { method: 'vector_search', reranker, ...more } })
+    const red = { query: 'price of a vehicle, red', top_k: 2 }
+    ok(await set({ model: 'cohere/rerank-english-v3.0', candidate_count: 30 }))
+    const plain = ok(await api('POST', `/knowledge-bases/${kb}/search`, red))
+    assert.match(plain.results[0].text, /red automobile/)
+    assert.match(plain.warning, /needs your key at Cohere/)
+    ok(await api('PUT', '/settings', { settings: { COHERE_API_KEY: 'co', VOYAGE_API_KEY: 'vo', JINA_API_KEY: 'ji', ZEROENTROPY_API_KEY: 'ze' } }))
+    for (const [model, area, name, many, path] of [['cohere/rerank-english-v3.0', 'cohere', 'rerank-english-v3.0', 'top_n', '/v2/rerank'], ['voyage/rerank-2.5', 'voyage', 'rerank-2.5', 'top_k', '/v1/rerank'], ['jina_ai/jina-reranker-v2-base-multilingual', 'jina_ai', 'jina-reranker-v2-base-multilingual', 'top_n', '/v1/rerank'], ['zerank-2', 'zerank', 'zerank-2', 'top_n', '/v1/models/rerank']]) {
+      ok(await set({ model, candidate_count: 200 }))
+      const [first, ...rest] = await find(kb, red.query, { top_k: 2 })
+      assert.match(first.text, /sloop/, model)
+      assert.deepEqual([rest.length, first.score, first.meta.reranker_score, first.meta.reranker_config], [1, 0.99, 0.99, { model, candidate_count: 200 }])
+      assert.ok(first.meta.vector_similarity_score < 0.99)
+      const last = asked.at(-1)
+      assert.deepEqual([last.area, last.path, last.body.model, last.body.query, last.body[many] === last.body.documents.length, last.key], [area, path, name, red.query, true, `Bearer ${area.slice(0, 2)}`])
+    }
+    ok(await set({ model: 'zerank-2', candidate_count: 3 }))
+    await find(kb, red.query, { top_k: 2 })
+    assert.equal(asked.at(-1).body.documents.length, 3)
+    // The limits for each document hold for the new order
+    ok(await set({ model: 'zerank-2', candidate_count: 200 }, { max_per_source: 1 }))
+    const each = (await find(kb, 'sentence of nothing much, sloop', { top_k: 10 })).map(({ source_id: id }) => id)
+    assert.ok(each.length > 1 && new Set(each).size === each.length)
+    const handler = ok(await api('POST', '/context-handlers', { query: red.query, knowledge_bases: [{ id: kb, top_k: 2 }] }))
+    assert.equal(handler.metadata.per_kb[0].reranker.model, 'zerank-2')
+    assert.equal(handler.retrieved_context[1].reranker_score, 0.99)
+    assert.ok(handler.retrieved_context[1].retrieval_score < 0.99)
+    status = 429
+    ok(await set({ model: 'voyage/rerank-2.5', candidate_count: 30 }))
+    assert.match((await find(kb, red.query, { top_k: 2 }))[0].text, /red automobile/)
+    const failed = ok(await api('POST', '/context-handlers', { query: red.query, knowledge_bases: [{ id: kb }] }))
+    assert.equal(failed.status, 'completed')
+    assert.match(failed.errors.find(({ type }) => type === 'reranker_error').message, /429: too many/)
+    const text = (await api('GET', '/settings')).text
+    assert.ok(text.includes('COHERE_API_KEY') && !/"value":"(co|vo|ji|ze)"/.test(text))
+    ok(await set({ enabled: false, model: 'zerank-2' }))
+    assert.equal(ok(await api('GET', `/knowledge-bases/${kb}`)).retrieval_config.reranker, undefined)
+    ai.other = () => null
+  })
+
+  test('ask a model to write the question anew', async () => {
+    ok(await api('PATCH', `/knowledge-bases/${kb}`, { retrieval_config: { method: 'hybrid', query_enrichment: { enabled: true, model: 'gpt-5-mini', reasoning_effort: 'low' } } }))
+    const keywords = 'zebrafish OR "sloop boat"'
+    ai.script = () => [{ text: `Here: ${JSON.stringify({ enriched_query: 'What is a zebrafish sloop?', keywords })}` }]
+    const said = ok(await api('POST', `/knowledge-bases/${kb}/search`, { query: 'and that one?', top_k: 1 }))
+    assert.equal(said.results[0].source_id, papers.boats.id)
+    assert.deepEqual(said.query_enrichment, { original_query: 'and that one?', enriched_query: 'What is a zebrafish sloop?', keyword_query: keywords, model: 'gpt-5-mini', method: 'llm_enrichment' })
+    assert.match(JSON.stringify(ai.seen.at(-1).body), /User query: and that one\?/)
+    const before = ai.seen.length
+    const two = ok(await api('POST', '/context-handlers', { query: 'and that one?', knowledge_bases: [{ id: kb }, { id: kb }] }))
+    assert.equal(ai.seen.length, before + 1, 'once for all of them')
+    assert.equal(two.metadata.query_enrichment.enriched_query, 'What is a zebrafish sloop?')
+    // Without an answer, the question goes as it is
+    ai.script = () => [{ text: 'I would rather not' }]
+    const plain = ok(await api('POST', `/knowledge-bases/${kb}/search`, { query: 'zebrafish', top_k: 1 }))
+    assert.equal(plain.results[0].source_id, papers.boats.id)
+    assert.match(plain.query_enrichment.error, /did not answer/)
+    ai.script = () => ({ status: 400, body: { error: { message: 'no' } } })
+    assert.match(ok(await api('POST', `/knowledge-bases/${kb}/search`, { query: 'zebrafish', top_k: 1 })).query_enrichment.error, /failed/)
+    ok(await api('PATCH', `/knowledge-bases/${kb}`, { retrieval_config: { method: 'hybrid', top_k: 5 } }))
+  })
+
+  test('read details from every piece, and show them where they are found', async () => {
+    const at = `/knowledge-bases/${kb}/enrichment`
+    const fields = [{ name: 'topic', type: 'enum', description: 'What it is about', enum_values: ['Cars', 'Boats', 'Other'] }, { name: 'about_price', type: 'boolean', description: 'Does it speak of a price?' }, { name: 'count', type: 'number', description: 'How many' }, { name: 'gist', type: 'text', description: 'The gist' }]
+    assert.equal(ok(await api('GET', at)).config, null)
+    for (const bad of [[], [{ name: 'item_id', type: 'text', description: 'x' }], [{ name: 'a b', type: 'text', description: 'x' }], [{ name: 'a', type: 'date', description: 'x' }], [{ name: 'a', type: 'enum', description: 'x', enum_values: ['one'] }], [{ name: 'a', type: 'text' }], [fields[0], fields[0]]]) assert.equal((await api('PUT', at, { fields: bad })).status, 400, JSON.stringify(bad))
+    assert.equal((await api('PUT', at, { fields, use_multimodal: true })).status, 400)
+    let trouble = null
+    const asked = []
+    ai.script = ({ body }) => {
+      const said = JSON.stringify(body)
+      asked.push(said)
+      if (trouble) return trouble(said)
+      const topic = /sloop/.test(said) ? 'boats' : /automobile/.test(said) ? 'CARS' : 'nonsense'
+      return [{ text: JSON.stringify({ topic, about_price: 'yes', count: '3', gist: `about ${topic}`, more: 1 }) }]
+    }
+    const ready = () => until(at, ({ config }) => config.status !== 'enriching')
+    trouble = (said) => (/sloop/.test(said) ? [{ text: 'no idea' }] : [{ text: '{"topic":"Cars","about_price":null,"count":"many","gist":"g"}' }])
+    const made = await api('PUT', at, { fields, llm_model: 'gpt-5-mini', max_tokens: 500 })
+    assert.deepEqual([made.status, made.json.config.status, made.json.re_enrichment_triggered], [201, 'enriching', true])
+    assert.equal((await api('PUT', at, { fields: fields.slice(1), llm_model: 'gpt-5-mini' })).status, 409)
+    let { config } = await ready()
+    assert.equal(config.status, 'completed_with_errors')
+    assert.match(config.error_message, /items failed: The model did not answer with JSON/)
+    assert.ok(config.enriched_count > 5 && config.enriched_count < config.total_count)
+    // Only those that failed are read again
+    trouble = null
+    asked.length = 0
+    ok(await api('POST', `${at}/run`, { retry_failed: true }))
+    ;({ config } = await ready())
+    assert.deepEqual([config.status, config.enriched_count, asked.length < 5], ['completed', config.total_count, true])
+    ok(await api('POST', `${at}/run`, {}))
+    ;({ config } = await ready())
+    assert.equal(config.status, 'completed')
+    const [sloop] = await find(kb, 'zebrafish', { retrieval_method: 'full_text' })
+    assert.deepEqual(sloop.meta.enrichment, { topic: 'Boats', about_price: true, count: 3, gist: 'about boats' })
+    const shown = ok(await api('GET', `${at}/results?item_ids=${sloop.chunk_id},00000000-0000-4000-8000-000000000000,x`))
+    assert.deepEqual([shown.results, shown.item_errors, shown.fields.length], [{ [sloop.chunk_id]: { topic: 'Boats', about_price: true, count: 3, gist: 'about boats' } }, {}, 4])
+    const handler = ok(await api('POST', '/context-handlers', { query: 'zebrafish', knowledge_bases: [{ id: kb, retrieval_method: 'full_text' }] }))
+    assert.match(handler.formatted_context, /topic: Boats \| about_price: true \| count: 3/)
+    assert.equal(ok(await api('GET', '/knowledge-bases')).knowledge_bases.find(({ id }) => id === kb).enrichment_status, 'enriched')
+    // A document that comes later is read by itself, and only that one
+    asked.length = 0
+    const late = await source('late.txt', 'The narwhal automobile, a late arrival.')
+    await put(kb, late.id)
+    ;({ config } = await until(at, ({ config }) => config.status === 'completed' && asked.length > 0))
+    assert.equal(asked.length, 1)
+    assert.equal((await find(kb, 'narwhal', { retrieval_method: 'full_text' }))[0].meta.enrichment.topic, 'Cars')
+    ok(await api('DELETE', `/sources/${late.id}`))
+    // A provider that refuses everything ends it
+    trouble = () => ({ status: 401, body: { error: { message: 'bad key' } } })
+    ok(await api('POST', `${at}/run`, {}))
+    ;({ config } = await ready())
+    assert.deepEqual([config.status, config.error_message], ['failed', 'bad key'])
+    ok(await api('DELETE', at))
+    assert.equal((await api('POST', `${at}/run`, {})).status, 404)
+    assert.equal((await find(kb, 'zebrafish', { retrieval_method: 'full_text' }))[0].meta.enrichment, undefined)
+    ai.script = () => [{ text: 'Hello.' }]
   })
 
   test('look only where they are told', async () => {

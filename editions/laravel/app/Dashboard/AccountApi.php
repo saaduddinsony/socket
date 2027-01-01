@@ -28,7 +28,7 @@ final class AccountApi
     /** Who signed in with this request */
     public ?string $signedIn = null;
 
-    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions, private Tokens $tokens) {}
+    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions, private Tokens $tokens, private Connections $connections) {}
 
     private static function allow(string $method, array $methods): void
     {
@@ -92,6 +92,9 @@ final class AccountApi
             'GET /self-hosted/me' => Reply::json($this->me($who)),
             'POST /self-hosted/password' => $this->password($who),
             'GET /self-hosted/two-step', 'POST /self-hosted/two-step', 'DELETE /self-hosted/two-step' => $this->twoStep($method, $who),
+            'GET /self-hosted/oauth/authorize', 'POST /self-hosted/oauth/authorize' => $this->connections->ask($method, $body, $who),
+            'GET /self-hosted/oauth/connections' => Reply::json($this->connections->list(), 200, ['cache-control' => 'no-store']),
+            'DELETE /self-hosted/oauth/connections' => $this->connections->end((string) ($_GET['id'] ?? '')) ? Reply::json(['id' => (int) $_GET['id']]) : throw new Fail(404, 'not_found', 'No such connection'),
             'GET /self-hosted/updates' => Reply::json(['currentVersion' => \App\Socket\Package::name(), 'checkEnabled' => false, 'latest' => null, 'updateAvailable' => false, 'checkedAt' => null, 'checkError' => null, 'canInstall' => false, 'cannotInstallReason' => 'To update, upload the new package over this one in your host\'s file manager. The database, files, settings and keys stay as they are.', 'job' => ['state' => 'idle']]),
             'GET /self-hosted/server-location' => Reply::json(['location' => null, 'source' => 'none']),
             'GET /self-hosted/servers' => Reply::json(['servers' => []]),
@@ -308,6 +311,11 @@ final class AccountApi
         return ['id' => 1, 'name' => $this->install->get('organization', 'My organization'), 'slug' => self::SLUG, 'billing_email' => null, 'billing_partner' => null, 'is_owner' => true, 'opt_in_tags' => [], 'plan' => ['id' => 'enterprise', 'name' => 'Enterprise'], 'restriction_data' => null, 'restriction_status' => null, 'stripe_customer_id' => null, 'subscription_id' => null, 'usage_billing_enabled' => false, 'organization_requires_mfa' => false, 'organization_missing_address' => false, 'integration_source' => null];
     }
 
+    private function shortOrg(): array
+    {
+        return ['id' => 1, 'name' => $this->org()['name'], 'slug' => self::SLUG];
+    }
+
     private function organization(string $method, string $path, Who $who): ?Reply
     {
         $admin = function () use ($who) {
@@ -337,6 +345,12 @@ final class AccountApi
             return Reply::json(new \stdClass);
         }
 
+        if (preg_match('#^/webhooks(/.*)?$#D', $path, $m)) {
+            $admin();
+
+            return app(Webhooks::class)->answer($method, $m[1] ?? '', null, $this->body, $who->email ?: $who->username);
+        }
+
         switch ("{$method} {$path}") {
             case 'GET ':
                 return Reply::json($this->org());
@@ -347,6 +361,7 @@ final class AccountApi
                     throw new Fail(400, 'invalid_name', 'Organization name cannot be empty');
                 }
                 $this->install->change(fn (array $config) => ['organization' => mb_substr($name, 0, 100)] + $config);
+                Webhooks::tell('organization.updated', ['organization' => $this->shortOrg()]);
 
                 return Reply::json($this->org());
             case 'GET /projects':
@@ -404,6 +419,7 @@ final class AccountApi
 
             return $config;
         });
+        Webhooks::tell('organization.member_invited', ['organization' => $this->shortOrg(), 'member' => ['email' => $email, 'role' => Accounts::ROLES[$role][0]]]);
 
         return Reply::json($this->showInvitation($one, $who), 201);
     }
@@ -459,13 +475,14 @@ final class AccountApi
 
     private function removeMember(string $id, Who $who): Reply
     {
-        $this->mayTouch($id, $who);
+        $person = $this->mayTouch($id, $who);
         $this->install->change(function (array $config) use ($id) {
             unset($config['users'][$id]);
 
             return $config;
         });
         $this->sessions->stopAll($id);
+        Webhooks::tell('organization.member_removed', ['organization' => $this->shortOrg(), 'member' => ['email' => $person['email'] ?? '', 'role' => Accounts::ROLES[$person['role']][0]]]);
 
         return Reply::json(new \stdClass);
     }
@@ -523,6 +540,7 @@ final class AccountApi
             $ref = substr($ref, 0, 33).'-'.bin2hex(random_bytes(3));
         }
         $this->projects->create(mb_substr($name, 0, 100), $ref);
+        Webhooks::tell('project.created', ['project' => Webhooks::about($this->install->get('projects')[$ref])], $ref);
 
         return $ref;
     }
@@ -536,7 +554,10 @@ final class AccountApi
             if ($ref === 'default') {
                 throw new Fail(400, 'default_project', 'Cannot delete the default project');
             }
+            $entry = $this->install->get('projects')[$ref];
             $this->projects->remove($ref);
+            Webhooks::tell('project.deleted', ['project' => Webhooks::about($entry)], $ref);
+            app(Webhooks::class)->removeOf($ref);
 
             return Reply::json(['success' => true]);
         }
@@ -553,6 +574,7 @@ final class AccountApi
             return $config;
         });
         $this->projects->forget($ref);
+        Webhooks::tell('project.updated', ['project' => Webhooks::about($this->install->get('projects')[$ref])], $ref);
 
         return Reply::json((new ProjectApi($this->projects->find($ref), $who))->describe());
     }

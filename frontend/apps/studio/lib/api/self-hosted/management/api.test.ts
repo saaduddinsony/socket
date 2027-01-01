@@ -7,6 +7,7 @@ import { cliRefOf } from './cli-ref'
 const mocks = vi.hoisted(() => ({
   verifyAccessToken: vi.fn(),
   executeQuery: vi.fn(),
+  executeReadOnlySql: vi.fn(),
   getSocketProjects: vi.fn(),
   createLoginRole: vi.fn(),
   generateTypescriptTypes: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../access-tokens', async (original) => ({
 }))
 vi.mock('../query', () => ({ executeQuery: mocks.executeQuery }))
 vi.mock('../project-role', () => ({ executeProjectSql: mocks.executeQuery }))
+vi.mock('../read-only-sql', () => ({ executeReadOnlySql: mocks.executeReadOnlySql }))
 vi.mock('../generate-types', () => ({ generateTypescriptTypes: mocks.generateTypescriptTypes }))
 vi.mock('../migrations', () => ({
   applyAndTrackMigrations: mocks.applyAndTrackMigrations,
@@ -166,29 +168,29 @@ describe('the management API', () => {
   describe('SQL', () => {
     it('runs as the read-only role for a token that may only read', async () => {
       mocks.verifyAccessToken.mockResolvedValue(grant(READ))
+      mocks.executeReadOnlySql.mockResolvedValue({ data: [], error: undefined })
       const { status } = await call('POST', 'projects/default/database/query', {
         query: 'delete from todos',
         read_only: false,
       })
       expect(status).toBe(201)
-      expect(mocks.executeQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ query: 'delete from todos', readOnly: true })
-      )
+      expect(mocks.executeReadOnlySql).toHaveBeenLastCalledWith({
+        query: 'delete from todos',
+        parameters: undefined,
+        caller: { token: 9 },
+      })
+      expect(mocks.executeQuery).not.toHaveBeenCalled()
     })
 
     it('writes for a token that may write, unless asked to read only', async () => {
+      mocks.executeReadOnlySql.mockReset().mockResolvedValue({ data: [], error: undefined })
       await call('POST', 'projects/default/database/query', { query: 'select 1' })
-      expect(mocks.executeQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ readOnly: false })
-      )
+      expect(mocks.executeQuery).toHaveBeenCalledTimes(1)
+      expect(mocks.executeReadOnlySql).not.toHaveBeenCalled()
       await call('POST', 'projects/default/database/query', { query: 'select 1', read_only: true })
-      expect(mocks.executeQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ readOnly: true })
-      )
       await call('POST', 'projects/default/database/query/read-only', { query: 'select 1' })
-      expect(mocks.executeQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ readOnly: true })
-      )
+      expect(mocks.executeReadOnlySql).toHaveBeenCalledTimes(2)
+      expect(mocks.executeQuery).toHaveBeenCalledTimes(1)
     })
 
     it('passes on what the database said about the statement', async () => {

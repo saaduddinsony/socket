@@ -5,6 +5,7 @@ namespace App\Dashboard;
 use App\Socket\Address;
 use App\Socket\Install;
 use App\Socket\Projects;
+use Socket\Core\Access;
 use Socket\Core\Contract\Api;
 use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\Logs;
@@ -43,7 +44,7 @@ final class Mcp
 
     private bool $functions = false;
 
-    public function __construct(private Install $install, private Projects $projects, private Tokens $tokens) {}
+    public function __construct(private Install $install, private Projects $projects, private Tokens $tokens, private Connections $connections) {}
 
     public function answer(string $path): Reply
     {
@@ -73,13 +74,13 @@ final class Mcp
     private function enter(Request $request, string $ref): void
     {
         $key = Tokens::sent($request->headers);
-        $grant = $this->tokens->read($key);
+        $grant = $this->tokens->read($key) ?? $this->connections->read($key);
         $ref = $this->projects->has($ref) ? $ref : (array_values(array_filter(array_column($this->projects->all(), 'ref'), fn ($name) => Management::letters($name) === $ref))[0] ?? $ref);
         $project = $this->projects->has($ref) ? $this->projects->find($ref) : null;
         $writes = $request->param('read_only') === 'false';
         if ($grant === null) {
-            if ($project === null || $key === '' || ! hash_equals($project->config['service_key'], $key)) {
-                throw new Fail(401, 'unauthorized', 'Send an access token or the service role key of this project as "Authorization: Bearer <key>"', headers: ['www-authenticate' => 'Bearer realm="Socket MCP"']);
+            if ($project === null || $key === '' || str_starts_with($key, 'sb_') || (new Access($project))->keyRole($key) !== 'service_role') {
+                throw new Fail(401, 'unauthorized', 'Send an access token or the service role key of this project as "Authorization: Bearer <key>"', headers: ['www-authenticate' => $this->connections->challenge($project === null ? 'default' : $ref, $writes, $key !== '')]);
             }
             $this->who = new Who('service-key', 'service_role', 'The service role key', Who::DEVELOPER);
             $this->functions = $writes;
@@ -91,7 +92,7 @@ final class Mcp
                 throw new Fail(403, 'forbidden', 'This access token may not read the database');
             }
             if ($writes && ! $grant->allows('database_write')) {
-                throw new Fail(403, 'forbidden', 'This access token is read only. Remove read_only=false from the address, or make a token that may write.');
+                throw new Fail(403, 'forbidden', 'This access token is read only. Remove read_only=false from the address, or make a token that may write.', headers: ['www-authenticate' => 'Bearer realm="Socket MCP", error="insufficient_scope", scope="database:read database:write"']);
             }
             $this->who = $grant->who(Who::DEVELOPER);
             // A function runs with the service key, so only a token that may read that key deploys one
@@ -184,7 +185,7 @@ final class Mcp
             }
         }
         if ($tool[3] || ($name === 'execute_sql' && ! $this->looks && ! Audit::reads($given['query']))) {
-            $this->named = ['tool.call', ['tool' => $name] + array_filter(['sql' => is_string($given['query'] ?? null) ? mb_substr($given['query'], 0, 500) : null, 'name' => is_string($given['name'] ?? null) ? mb_substr($given['name'], 0, 100) : null])];
+            $this->named = ['tool.call', ['tool' => $name] + array_filter(['sql' => is_string($given['query'] ?? null) ? mb_substr($given['query'], 0, 20_000) : null, 'name' => is_string($given['name'] ?? null) ? mb_substr($given['name'], 0, 100) : null])];
         }
         try {
             return $say($this->{lcfirst(str_replace(' ', '', ucwords(str_replace('_', ' ', $name))))}($given));

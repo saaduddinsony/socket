@@ -46,12 +46,16 @@ export default {
     const source = ctx.base.functions
     const network = functionsNetwork(ctx, source)
     const env = envToMap(source.Config.Env)
+    // The first project's keys can be in a file that only its own service has
+    env.delete('SOCKET_KEYS_FILE')
     env.set('SOCKET_PROJECT_REF', ctx.ref)
     env.set('SOCKET_API_URL', ctx.gatewayUrl)
     env.set('SOCKET_PUBLIC_URL', ctx.publicUrl)
-    env.set('SOCKET_ANON_KEY', ctx.secrets.anonKey)
-    env.set('SOCKET_SERVICE_KEY', ctx.secrets.serviceKey)
-    env.set('SOCKET_JWT_SECRET', ctx.secrets.jwtSecret)
+    env.set('SOCKET_ANON_KEY', ctx.keys.anonKey)
+    env.set('SOCKET_SERVICE_KEY', ctx.keys.serviceKey)
+    env.set('SOCKET_JWT_SECRET', ctx.keys.jwtSecret)
+    if (ctx.keys.otherSecrets) env.set('SOCKET_OTHER_JWT_SECRETS', ctx.keys.otherSecrets)
+    if (ctx.keys.publicKeys) env.set('SOCKET_JWT_PUBLIC_KEYS', ctx.keys.publicKeys)
     return [
       ctx.copy(
         'functions',

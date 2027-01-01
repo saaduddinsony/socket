@@ -14,12 +14,16 @@ use Socket\Core\Support\Time;
 /** What the owner can tune, by the names and limits of the full edition */
 final class Settings
 {
-    private const MASK = '••••••••';
+    public const MASK = '••••••••';
 
     /** The full edition reads these from its server's environment, which a website does not have */
     private const HERE = [
         ['key' => 'EXA_API_KEY', 'category' => 'tools', 'label' => 'Exa API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at exa.ai. The web search tool needs it.'],
         ['key' => 'FIRECRAWL_API_KEY', 'category' => 'tools', 'label' => 'Firecrawl API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at firecrawl.dev, for pages that need a browser. Without it the web page tool reads pages by itself.'],
+        ['key' => 'COHERE_API_KEY', 'category' => 'knowledge-retrieval', 'label' => 'Cohere API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at cohere.com, for its rerankers.'],
+        ['key' => 'JINA_API_KEY', 'category' => 'knowledge-retrieval', 'label' => 'Jina AI API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at jina.ai, for its rerankers.'],
+        ['key' => 'VOYAGE_API_KEY', 'category' => 'knowledge-retrieval', 'label' => 'Voyage API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at voyageai.com, for its rerankers.'],
+        ['key' => 'ZEROENTROPY_API_KEY', 'category' => 'knowledge-retrieval', 'label' => 'ZeroEntropy API Key', 'type' => 'str', 'default' => '', 'secret' => true, 'description' => 'Your key at zeroentropy.dev, for its reranker.'],
     ];
 
     private static ?array $resource = null;
@@ -43,6 +47,17 @@ final class Settings
     private static function known(): array
     {
         return array_column([...self::resource()['settings'], ...self::HERE], null, 'key');
+    }
+
+    /** @return ?string what is wrong with a value */
+    public static function refuses(string $key, mixed $value): ?string
+    {
+        return self::wrong(self::known()[$key], $value);
+    }
+
+    public function set(string $key, string $value): void
+    {
+        $this->change([$key => $value]);
     }
 
     public function get(string $key): mixed

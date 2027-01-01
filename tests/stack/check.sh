@@ -166,6 +166,15 @@ code=$(curl -sS -o "$work/types" -w '%{http_code}' -H "Authorization: Bearer $to
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   -d '{"query":"create table public.stack_check_refused (id int)"}' "$base/v1/projects/$cli_ref/database/query")
 [ "$code" = 400 ] || fail "a read-only token's write answered $code, expected 400"
+read_sql() {
+  curl -sS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d "{\"query\":\"$1\"}" "$base/v1/projects/$cli_ref/database/query"
+}
+sql_login=$(read_sql 'select 1; select session_user as name' | json 'd[0]["name"]')
+[[ "$sql_login" == cli_login_* ]] || fail "a read-only token ran its SQL as $sql_login"
+read_sql 'begin read write; create extension if not exists tcn; commit' >/dev/null
+code=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select count(*) from pg_extension where extname = 'tcn'")
+[ "$code" = 0 ] || fail "a read-only token added an extension"
 mcp() {
   curl -sS -o "$work/mcp" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -179,7 +188,55 @@ answer=$(studio DELETE "/api/platform/profile/access-tokens/$token_id")
 [ "$(status_of "$answer")" = 200 ] || fail "deleting the token answered $(status_of "$answer")"
 code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/v1/projects")
 [ "$code" = 401 ] || fail "a deleted token still answered $code"
+code=$(docker exec default-db psql -U supabase_admin -d postgres -Atc "select count(*) from pg_roles where rolname = '$sql_login'")
+[ "$code" = 0 ] || fail "the database login of a deleted token is still there"
 echo "/v1 and /mcp: token let in, service key and no key refused on /v1, writes refused, deleted token refused"
+
+step "The management API honours token scope and the 501 contract"
+make_token() { body_of "$(studio POST /api/platform/profile/access-tokens "{\"name\":\"$1\",\"access\":\"$2\"}")"; }
+drop_token() { studio DELETE "/api/platform/profile/access-tokens/$1" >/dev/null; }
+mgmt() { curl -sS -o "$work/mgmt" -w '%{http_code}' "$@"; }
+
+# A write-scoped token may change the database. A temporary table proves it writes without
+# depending on CREATE on the public schema, which the token's limited login may not hold.
+wt=$(make_token 'stack check write' write)
+wtok=$(json 'd["token"]' <<<"$wt"); wtid=$(json 'd["id"]' <<<"$wt")
+code=$(mgmt -X POST -H "Authorization: Bearer $wtok" -H 'Content-Type: application/json' \
+  -d '{"query":"create temporary table stack_check_w (id int); insert into stack_check_w values (1),(2); select count(*)::int as n from stack_check_w"}' \
+  "$base/v1/projects/$cli_ref/database/query")
+{ [ "$code" = 200 ] || [ "$code" = 201 ]; } || fail "a write token's write answered $code, expected 200/201"
+n=$(json 'd[0]["n"]' <"$work/mgmt")
+[ "$n" = 2 ] || fail "a write token's insert returned $n, expected 2"
+# A write token lacks api_keys_read: it sees the names of the function secrets and changes none.
+code=$(mgmt -X POST -H "Authorization: Bearer $wtok" -H 'Content-Type: application/json' \
+  -d '[{"name":"STACK_CHECK_W","value":"not-to-be-kept"}]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 403 ] || fail "a write token set a function secret ($code), expected 403"
+code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 200 ] || fail "listing the names of the secrets answered $code, expected 200"
+if grep -q 'STACK_CHECK_W\|not-to-be-kept' "$work/mgmt"; then fail "the write token's secret was kept"; fi
+[ "$(json "[s['value'] for s in d if s['value']]" <"$work/mgmt")" = "[]" ] || fail "the list of secrets shows a value"
+# Every route Socket does not offer answers 501, not 404 or 200.
+code=$(mgmt -H "Authorization: Bearer $wtok" "$base/v1/projects/$cli_ref/read-replicas")
+[ "$code" = 501 ] || fail "an unsupported /v1 route answered $code, expected 501"
+grep -q "management API has no" "$work/mgmt" || fail "the 501 body did not explain itself"
+drop_token "$wtid"
+
+# A full token manages the function secrets: set, list names (never the value), delete.
+ft=$(make_token 'stack check full' full)
+ftok=$(json 'd["token"]' <<<"$ft"); ftid=$(json 'd["id"]' <<<"$ft")
+code=$(mgmt -X POST -H "Authorization: Bearer $ftok" -H 'Content-Type: application/json' \
+  -d '[{"name":"STACK_CHECK","value":"a-secret-value-xyz"}]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 201 ] || fail "setting a secret answered $code, expected 201"
+mgmt -H "Authorization: Bearer $ftok" "$base/v1/projects/$cli_ref/secrets" >/dev/null
+grep -q STACK_CHECK "$work/mgmt" || fail "the secret was not listed"
+if grep -q a-secret-value-xyz "$work/mgmt"; then fail "the secret's value came back from the list"; fi
+code=$(mgmt -X DELETE -H "Authorization: Bearer $ftok" -H 'Content-Type: application/json' \
+  -d '["STACK_CHECK"]' "$base/v1/projects/$cli_ref/secrets")
+[ "$code" = 200 ] || fail "deleting the secret answered $code, expected 200"
+mgmt -H "Authorization: Bearer $ftok" "$base/v1/projects/$cli_ref/secrets" >/dev/null
+if grep -q STACK_CHECK "$work/mgmt"; then fail "the secret is still listed after a delete"; fi
+drop_token "$ftid"
+echo "/v1: write token writes but changes no secret, 501 for unknown routes, full token manages secrets without leaking values"
 
 step "Logs: what the services wrote can be read in the dashboard, without keys in it"
 # A key in an address is the usual way a secret ends up in a log
@@ -1042,12 +1099,22 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || fail "no backup after two minutes"
   sleep 2
 done
+# A server login that was changed since the backup must open the dashboard after it all the same
+answer=$(studio PATCH /api/platform/profile '{"first_name":"Stack","last_name":"Check"}')
+[ "$(status_of "$answer")" = 200 ] || fail "the profile answered $(status_of "$answer"): $(body_of "$answer")"
 ./restore-backup.sh "$backup" --yes
 for attempt in $(seq 60); do
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H "apikey: $service" -H "Authorization: Bearer $service" "$base/rest/v1/" || true)
   [ "$code" = 200 ] && break
   [ "$attempt" -lt 60 ] || fail "the default Data API answered $code after the restore"
   sleep 5
+done
+for attempt in $(seq 40); do # up to a minute until Socket has looked through its records
+  studio POST /api/self-hosted/sign-in "$login" >/dev/null || true
+  answer=$(studio GET /api/platform/profile || true)
+  [ "$(status_of "$answer")" = 200 ] && break
+  [ "$attempt" -lt 40 ] || fail "the server login does not open the dashboard after the restore: $(body_of "$answer")"
+  sleep 3
 done
 for attempt in $(seq 12); do # the schema service starts a little after the Data API
   answer=$(studio GET "/api/platform/projects/$ref/status" || true)
@@ -1431,6 +1498,22 @@ grep -q "^API_EXTERNAL_URL=.*/projects/$internal\"$" <<<"$given" ||
   fail "the Auth service of the joined server did not get the project's address"
 [ "$(status_of "$(studio DELETE "/api/platform/projects/$copied")")" = 200 ] || fail "deleting the copy failed"
 echo "vector buckets, old versions and a copy on the main server work; what needs the main server says so"
+
+step "Its signing secret stays as it is: replacing one is not there yet for a joined server"
+answer=$(studio GET "/api/platform/projects/$ref/signing-keys")
+[ "$(status_of "$answer")" = 200 ] || fail "the signing keys answered $(status_of "$answer")"
+body_of "$answer" | python3 -c '
+import json, sys
+seen = json.load(sys.stdin)
+sys.exit(not (seen["available"] is False and "joined server" in seen["reason"] and seen["step"] == "first"))' ||
+  fail "the page of the signing keys does not say that a joined server has to wait"
+answer=$(studio POST "/api/platform/projects/$ref/signing-keys" '{"action":"prepare"}')
+[ "$(status_of "$answer")" = 409 ] || fail "replacing the secret answered $(status_of "$answer")"
+[ "$(body_of "$(studio GET "/api/platform/projects/$ref/connection")" | json "d['service_role_key']")" = "$key" ] ||
+  fail "the project has another key after a refused replacement"
+answer=$(project GET '/rest/v1/notes?select=body')
+[ "$(status_of "$answer")" = 200 ] || fail "the Data API answered $(status_of "$answer") after a refused replacement"
+echo "it says why, and the project keeps its keys"
 
 step "The joined server is kept for its project, which pauses, resumes and is deleted there"
 answer=$(studio DELETE "/api/self-hosted/servers/$server")

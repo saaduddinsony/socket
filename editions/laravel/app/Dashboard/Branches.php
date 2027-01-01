@@ -193,6 +193,7 @@ final class Branches
         } finally {
             $db->unlock($lock);
         }
+        $this->tell('project.branch_created', $of, $this->entry($ref)['branch']);
         $this->projects->find($of)->host->later(fn () => $this->make($ref));
 
         return $ref;
@@ -274,6 +275,12 @@ final class Branches
             throw new Fail(409, 'busy', 'This branch is still being made. Delete it when that has finished.');
         }
         $this->projects->remove($ref);
+        $this->tell('project.branch_deleted', $branch['of'], $branch);
+    }
+
+    private function tell(string $type, string $of, array $branch): void
+    {
+        Webhooks::tell($type, ['project' => Webhooks::about($this->entry($of)), 'branch' => ['id' => $branch['id'], 'name' => $branch['name']]], $of);
     }
 
     // ------------------------------------------------------------------ merging

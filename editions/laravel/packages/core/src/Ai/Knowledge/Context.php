@@ -30,19 +30,28 @@ final class Context
      * @param  list<array>  $bases  each with an id, and how to search it
      * @param  ?\Closure(list<array>):list<int>  $register  gives each item the number that an answer cites it by
      * @param  array<string,string>  $run  keys that came with a run
+     * @param  ?\Closure():list<array>  $history  what was said before
      * @return array{formatted_context:string,retrieved_context:list<array>,metadata:array,errors:list<array>,status:string,items:list<array>}
      */
-    public function look(string $question, array $bases, ?int $room = null, ?\Closure $register = null, array $run = []): array
+    public function look(string $question, array $bases, ?int $room = null, ?\Closure $register = null, array $run = [], ?\Closure $history = null): array
     {
         $room = max(1, $room ?? (int) $this->settings->get('KB_DEFAULT_MAX_CONTEXT_TOKENS'));
         $search = new Search($this->project, $this->settings, $this->keys);
         $items = $errors = $per = $about = [];
+        $rows = [];
+        $asked = Question::plain($question);
         foreach ($bases as $given) {
+            $id = Uuid::normal($given['id'] ?? null);
+            $rows[] = $row = ($id === null ? null : $this->own->one('ai.knowledge_bases', ['id' => $id]));
+            // The question is written anew once, for all of them
+            $asked->about === null && $row !== null && $asked = Question::of($question, Bases::opened($row)['retrieval_config'], $this->settings, $this->keys, $history, $run);
+        }
+        foreach ($bases as $at => $given) {
             $id = Uuid::normal($given['id'] ?? null);
             $failed = function (string $message, string $type) use (&$errors, $given) {
                 $errors[] = ['type' => 'kb_retrieval_error', 'knowledge_base_id' => $given['id'] ?? null, 'message' => $message, 'error_type' => $type, 'timestamp' => Time::json(Time::now())];
             };
-            $row = $id === null ? null : $this->own->one('ai.knowledge_bases', ['id' => $id]);
+            $row = $rows[$at];
             if ($row === null) {
                 $failed('Knowledge base not found: '.(is_scalar($given['id'] ?? null) ? $given['id'] : ''), 'ValueError');
 
@@ -51,17 +60,22 @@ final class Context
             $row = Bases::opened($row);
             $how = $row['retrieval_config'];
             $about[$id] = ['kb_name' => $row['name'], 'indexing_strategy' => $row['indexing_config']['strategy'] ?? 'chunk_embed', 'chunk_size' => $row['indexing_config']['chunk_size'] ?? null, 'overlap' => $row['indexing_config']['overlap'] ?? null];
-            $method = $given['retrieval_method'] ?? $how['method'] ?? 'hybrid';
+            $method = Search::method($row, is_string($given['retrieval_method'] ?? null) ? $given['retrieval_method'] : null);
             $found = [];
+            $search->failed = null;
             try {
                 $top = (int) ($given['top_k'] ?? $how['top_k'] ?? 0) ?: (int) $this->settings->get('KB_DEFAULT_TOP_K');
-                $found = $search->in($row, $question, $top, is_string($method) ? $method : null, (float) ($given['similarity_threshold'] ?? 0), $given['source_ids'] ?? [], $run, is_array($given['filter_metadata'] ?? null) ? $given['filter_metadata'] : []);
+                $found = $search->in($row, $question, $top, $method, (float) ($given['similarity_threshold'] ?? 0), $given['source_ids'] ?? [], $run, is_array($given['filter_metadata'] ?? null) ? $given['filter_metadata'] : [], $asked);
             } catch (Nothing|Fail $error) {
                 $failed($error->getMessage(), 'ValueError');
             } catch (LlmError $error) {
                 $failed($error->getMessage(), 'ProviderError');
             }
-            $per[$id] = ['method' => $method, 'found' => count($found)];
+            $ranker = $found[0]['meta']['reranker_config'] ?? null;
+            if ($search->failed !== null) {
+                $errors[] = ['type' => 'reranker_error', 'knowledge_base_id' => $id, 'message' => $search->failed.' The results are in the order of the first search.', 'error_type' => 'ProviderError', 'timestamp' => Time::json(Time::now())];
+            }
+            $per[$id] = ['method' => $method, 'ranker' => $ranker === null ? [] : ['reranker' => ['model' => $ranker['model'], 'config' => $ranker]]];
             array_push($items, ...$found);
         }
         usort($items, fn ($a, $b) => $b['score'] <=> $a['score']);
@@ -75,12 +89,11 @@ final class Context
         $in = array_flip($diagnostics['included_indices']);
         $shown = [];
         foreach ($items as $at => $item) {
-            $whole = $about[$item['knowledge_base_id']]['indexing_strategy'] === 'full_document';
             $fits = isset($in[$at]);
             $shown[] = [
-                '_type' => $whole ? 'full_document' : 'text_embedding_chunk', 'id' => $item['id'],
+                '_type' => ['full_document' => 'full_document', 'page_index' => 'page_index_node'][$about[$item['knowledge_base_id']]['indexing_strategy']] ?? 'text_embedding_chunk', 'id' => $item['id'],
                 'text' => $fits || mb_strlen($item['text']) <= self::LEFT_OUT ? $item['text'] : mb_substr($item['text'], 0, self::LEFT_OUT)."\n\n[... truncated]",
-                'score' => $item['score'], 'retrieval_score' => $item['score'], 'reranker_score' => null, 'source_id' => $item['source_id'], 'source_name' => $item['meta']['source_name'], 'knowledge_base_id' => $item['knowledge_base_id'], 'meta' => $item['meta'], 'included_in_context' => $fits,
+                'score' => $item['score'], 'retrieval_score' => $item['meta']['hybrid_search_score'] ?? $item['meta'][($item['meta']['retrieval_method'] ?? '') === 'full_text' ? 'bm25_score' : 'vector_similarity_score'] ?? $item['score'], 'reranker_score' => $item['meta']['reranker_score'] ?? null, 'source_id' => $item['source_id'], 'source_name' => $item['meta']['source_name'], 'knowledge_base_id' => $item['knowledge_base_id'], 'meta' => $item['meta'], 'included_in_context' => $fits,
                 'retrieval_method' => $item['meta']['retrieval_method'] ?? null, 'citation_key' => $labels[$at],
             ] + $about[$item['knowledge_base_id']];
         }
@@ -97,9 +110,9 @@ final class Context
                 $of = array_values(array_filter($shown, fn ($one) => $one['knowledge_base_id'] === $id));
                 $fits = array_filter($of, fn ($one) => $one['included_in_context']);
 
-                return ['knowledge_base_id' => $id, 'items_retrieved' => count($of), 'items_included' => count($fits), 'items_dropped' => count($of) - count($fits), 'estimated_tokens' => $sum($fits), 'item_ids' => array_column($of, 'id'), 'retrieval_method' => $per[$id]['method']];
+                return ['knowledge_base_id' => $id, 'items_retrieved' => count($of), 'items_included' => count($fits), 'items_dropped' => count($of) - count($fits), 'estimated_tokens' => $sum($fits), 'item_ids' => array_column($of, 'id'), 'retrieval_method' => $per[$id]['method']] + $per[$id]['ranker'];
             }, array_keys($per)),
-            'query_enrichment' => ['original_query' => $question, 'extracted_tokens' => $words, 'token_count' => count($words), 'method' => 'tokenization'],
+            'query_enrichment' => $asked->about ?? ['original_query' => $question, 'extracted_tokens' => $words, 'token_count' => count($words), 'method' => 'tokenization'],
         ];
         $only = array_filter($errors, fn ($one) => $one['type'] !== 'kb_retrieval_error') === [];
 
@@ -128,6 +141,7 @@ final class Context
                 $about = array_filter([
                     ($meta['headers'] ?? []) === [] ? '' : 'Section: '.implode(' > ', $meta['headers']),
                     ($meta['pages'] ?? []) === [] ? '' : 'Page'.(count($meta['pages']) > 1 ? 's' : '').': '.implode(', ', $meta['pages']),
+                    ...Details::lines($meta),
                 ]);
                 $text = trim($item['text']);
                 $again = array_filter($said[$source] ?? [], fn ($one) => str_contains($one, $text)) !== [];

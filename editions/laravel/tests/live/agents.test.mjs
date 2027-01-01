@@ -434,6 +434,78 @@ describe('the other tools', () => {
     await run(id, 'Add')
     assert.equal(met.length, 0)
   })
+
+  test('the headers of an MCP server are kept sealed, for its address only, and never shown again', async () => {
+    const boss = await socket.signIn()
+    const rows = async (query) => ok(await boss.as('POST', '/api/platform/pg-meta/default/query', { body: { query } }))
+    const got = []
+    ai.other = ({ area, headers, body }) => {
+      if (area !== 'mcp') return null
+      got.push(headers)
+      return body.id === undefined ? { status: 202, body: '' } : { body: { jsonrpc: '2.0', id: body.id, result: body.method === 'tools/list' ? { tools: [] } : { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: {} } } }
+    }
+    const mask = '••••••••'
+    const id = await agent()
+    const path = `/agents/${id}/mcp-servers`
+    const made = ok(await api('POST', path, { name: 'calc', url: `${home}/mcp/x`, headers: { Authorization: 'Bearer hush-1', 'X-Team': 'hush-2' } }))
+    const one = `${path}/${made.id}`
+    const held = async () => JSON.stringify((await rows(`select headers from ai.agent_mcp_servers where id = '${made.id}'`))[0].headers)
+    const sent = async () => {
+      got.length = 0
+      const answer = await api('GET', `${one}/tools`)
+      assert.ok(!answer.text.includes('hush'), answer.text)
+      return [answer.status, got[0]?.authorization, got[0]?.['x-team']]
+    }
+    const shown = async () => {
+      const { text, json } = await api('GET', path)
+      assert.ok(!text.includes('hush'), text)
+      return json.mcp_servers[0].headers
+    }
+    const both = { Authorization: mask, 'X-Team': mask }
+    assert.deepEqual([made.headers, await shown()], [both, both])
+    assert.ok((await held()).includes('v1:') && !(await held()).includes('hush'), await held())
+    assert.deepEqual(await sent(), [200, 'Bearer hush-1', 'hush-2'])
+    // What comes back masked stays, in whatever letters, and a change of something else keeps all
+    ok(await api('PUT', one, { enabled: true, url: `${home}/mcp/y` }))
+    assert.deepEqual(await sent(), [200, 'Bearer hush-1', 'hush-2'])
+    assert.deepEqual(ok(await api('PUT', one, { headers: { authorization: mask, 'X-Team': 'hush-3' } })).headers, { authorization: mask, 'X-Team': mask })
+    assert.deepEqual(await sent(), [200, 'Bearer hush-1', 'hush-3'])
+    assert.match((await api('PUT', one, { headers: { 'X-Other': mask } })).text, /enter the value of X-Other/)
+    assert.equal((await api('POST', path, { name: 'new', url: `${home}/mcp/x`, headers: { Authorization: mask } })).status, 400)
+    // Another address gets none of them, and neither does a request that says it in the same breath
+    const other = home.replace('localhost', '127.0.0.1')
+    for (const body of [{ url: `${other}/mcp/x` }, { url: `${other}/mcp/x`, headers: { Authorization: mask } }]) {
+      const answer = await api('PUT', one, body)
+      assert.equal(answer.status, 400, answer.text)
+    }
+    assert.deepEqual(await sent(), [200, 'Bearer hush-1', 'hush-3'])
+    // SQL can change the address. The headers stay closed then.
+    const again = home.includes('localhost') ? home.replace('localhost', 'LOCALHOST.') : home
+    await rows(`update ai.agent_mcp_servers set url = '${again}/mcp/x' where id = '${made.id}'`)
+    assert.deepEqual(await sent(), [502, undefined, undefined])
+    ai.script = () => [{ text: 'Without.' }]
+    assert.match((await run(id, 'Add')).done.warnings[0], /Enter the headers again/)
+    await rows(`update ai.agent_mcp_servers set url = '${home}/mcp/x' where id = '${made.id}'`)
+    assert.deepEqual(await sent(), [200, 'Bearer hush-1', 'hush-3'])
+    // Nor can they be put into another server
+    const thief = ok(await api('POST', path, { name: 'thief', url: `${home}/mcp/x` }))
+    await rows(`update ai.agent_mcp_servers set headers = (select h from (select headers as h from ai.agent_mcp_servers where id = '${made.id}') x) where id = '${thief.id}'`)
+    got.length = 0
+    assert.equal((await api('GET', `${path}/${thief.id}/tools`)).status, 502)
+    assert.equal(got.length, 0)
+    // What an older version kept in the open works on, and is sealed when it is used
+    await rows(`update ai.agent_mcp_servers set headers = '{"Authorization": "Bearer hush-4", "X-Team": "ü 5"}' where id = '${made.id}'`)
+    assert.deepEqual(await shown(), both)
+    assert.equal((await sent())[1], 'Bearer hush-4')
+    assert.ok(!(await held()).includes('hush'), await held())
+    assert.equal((await sent())[1], 'Bearer hush-4')
+    await rows(`update ai.agent_mcp_servers set headers = '{"Authorization": "Bearer hush-6"}' where id = '${made.id}'`)
+    ok(await api('PUT', one, { headers: { Authorization: mask, 'X-Team': 'hush-7' } }))
+    assert.deepEqual(await sent(), [200, 'Bearer hush-6', 'hush-7'])
+    assert.ok(!(await held()).includes('hush'), await held())
+    assert.deepEqual(ok(await api('PUT', one, { headers: {} })).headers, {})
+    assert.deepEqual([await held(), (await sent())[1]], ['{}', undefined])
+  })
 })
 
 describe('rules and hooks', () => {

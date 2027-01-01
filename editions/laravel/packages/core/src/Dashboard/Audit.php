@@ -2,13 +2,26 @@
 
 namespace Socket\Core\Dashboard;
 
+use Socket\Core\Dashboard\Copilot\Definition;
 use Socket\Core\Project;
+use Socket\Core\Support\Seal;
 use Socket\Core\Support\Time;
 
-/** The record of who did what in the dashboard. It is kept with the first project, for the whole install. */
+/**
+ * The record of who did what in the dashboard. It is kept with the first project, for the whole install.
+ *
+ * Only owners and administrators read it, and everybody the lines about themselves. But it lies in a database where
+ * developers run SQL, and their tokens and AI tools too. So each line is sealed: in the table are its time and a mark for
+ * the person that only Socket can work out. Values typed into SQL are in no line at all.
+ */
 final class Audit
 {
     public const DAYS = 365;
+
+    /** What the column `action` of a sealed line says */
+    private const SEALED = 'sealed';
+
+    private const SQL = 500;
 
     private const ROLES = [Who::OWNER => 'Owner', Who::ADMINISTRATOR => 'Administrator', Who::DEVELOPER => 'Developer', Who::READ_ONLY => 'Read-only'];
 
@@ -19,6 +32,7 @@ final class Audit
         '#^/platform/projects/[^/]+/(api-keys/temporary|analytics/.*)$#',
         '#^/ai/#',
         '#^/platform/project-api/[^/]+/ai/#',
+        '#^/platform/project-api/[^/]+/project-copilot/(sessions|changes)(/|$)#',
         '#^/self-hosted/gateway-check$#',
     ];
 
@@ -56,13 +70,17 @@ final class Audit
         }
         $refused = $status === 401 || $status === 403 ? ['refused' => 'The role does not allow it'] : ($status >= 400 ? ['failed' => true] : []);
         if (preg_match('#^/platform/pg-meta/[^/]+/query$#', $path)) {
-            return self::reads($body['query'] ?? '') ? null : ['sql.run', ['sql' => $text('query', 500)] + $refused];
+            return self::reads($body['query'] ?? '') ? null : ['sql.run', ['sql' => $text('query', 20_000)] + $refused];
         }
         $named = match (true) {
             $path === '/self-hosted/sign-out' => ['sign_out', []],
             $path === '/self-hosted/password' => ['password.change', []],
+            $path === '/self-hosted/oauth/authorize' => $text('decision') === 'allow' ? ['app.connect', ['app' => is_array($body['request'] ?? null) && is_string($body['request']['client_id'] ?? null) ? mb_substr($body['request']['client_id'], 0, 200) : '', 'access' => ($body['write'] ?? false) === true ? 'write' : 'read']] : ['', []],
+            $path === '/self-hosted/oauth/connections' => ['app.disconnect', []],
             $path === '/self-hosted/two-step' && $method === 'DELETE' => ['two_step.off', []],
             $path === '/self-hosted/two-step' => $text('action') === 'confirm' ? ['two_step.on', []] : ['', []],
+            (bool) preg_match('#^/platform/projects/[^/]+/signing-keys$#', $path) => ['signing_keys.'.(in_array($text('action'), Signing::ACTIONS, true) ? $text('action') : 'change'), []],
+            (bool) preg_match('#^/platform/projects/[^/]+/integrations/cloudflare$#', $path) => [$method === 'DELETE' ? 'cloudflare.disconnect' : ($text('action') === 'purge' ? 'cloudflare.purge' : 'cloudflare.connect'), []],
             $path === '/platform/profile' => ['profile.update', []],
             (bool) preg_match('#/members/invitations$#', $path) => ['member.invite', ['member' => $text('email')]],
             (bool) preg_match('#/members/invitations/[0-9a-f]{8}$#', $path) => ['member.invite_revoke', []],
@@ -114,15 +132,93 @@ final class Audit
     /** @param ?array{id:string,email:?string,role:int} $actor */
     public function add(?array $actor, string $action, array $detail, string $method, string $path, int $status, ?string $project, string $ip): void
     {
-        $db = $this->first->db;
-        $table = $this->first->table('socket.audit');
-        if ($action === 'keys.view' && $db->value("select count(*) from {$table} where action = 'keys.view' and actor_id = ? and project_ref = ? and occurred_at > ?", [$actor['id'] ?? '', $project ?? '', Time::in(-600)]) > 0) {
+        if ($action === 'keys.view' && $this->sawKeys($actor['id'] ?? '', $project)) {
             return; // the pages read the keys often: one line per person and project every ten minutes
         }
         $clip = fn (?string $value, int $max) => $value === null ? null : mb_substr(mb_scrub($value), 0, $max);
-        $db->run("insert into {$table} (occurred_at, actor_id, actor_email, actor_role, action, method, path, status, project_ref, ip, detail) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
-            Time::now(), $clip($actor['id'] ?? null, 100), $clip($actor['email'] ?? null, 254), self::ROLES[$actor['role'] ?? 0] ?? null, $clip($action, 100), $clip($method, 10), $clip('/api'.$path, 500), $status, $clip($project, 100), $clip($ip, 100), json_encode((object) $detail, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+        $line = $this->clean([
+            'actor_id' => $clip($actor['id'] ?? null, 100), 'actor_email' => $clip($actor['email'] ?? null, 254), 'actor_role' => self::ROLES[$actor['role'] ?? 0] ?? null, 'action' => $clip($action, 100),
+            'method' => $clip($method, 10), 'path' => $clip('/api'.$path, 500), 'status' => $status, 'project_ref' => $clip($project, 100), 'ip' => $clip($ip, 100), 'detail' => $detail,
         ]);
+        $this->first->db->run("insert into {$this->table()} (occurred_at, actor_id, action, detail) values (?, ?, ?, ?)", [Time::now(), $this->mark($line['actor_id']), self::SEALED, $this->close($line)]);
+    }
+
+    private function table(): string
+    {
+        return $this->first->table('socket.audit');
+    }
+
+    private function sawKeys(string $id, ?string $project): bool
+    {
+        foreach ($this->first->db->all("select * from {$this->table()} where actor_id = ? and occurred_at > ? order by id desc limit 300", [$this->mark($id), Time::in(-600)]) as $row) {
+            $line = $this->open($row);
+            if ($line !== null && $line['action'] === 'keys.view' && $line['project_ref'] === $project) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // ------------------------------------------------------------------ what a line says, and what the table shows of it
+
+    /** The same for the same person, and nobody else can work it out */
+    private function mark(?string $id): ?string
+    {
+        return $id === null ? null : substr(Seal::code($this->first, 'activity log', $id), 0, 32);
+    }
+
+    private function close(array $line): string
+    {
+        return json_encode([self::SEALED => Seal::close($this->first, 'activity log', json_encode($line, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE))]);
+    }
+
+    /** @return ?array null for a line that was sealed by another installation */
+    private function open(array $row): ?array
+    {
+        $detail = json_decode($row['detail'] ?? '{}', true) ?: [];
+        if ($row['action'] !== self::SEALED) {
+            // From before package 36
+            return $this->clean(['detail' => $detail] + array_diff_key($row, ['id' => 1, 'occurred_at' => 1]));
+        }
+        $text = Seal::open($this->first, 'activity log', (string) ($detail[self::SEALED] ?? ''));
+
+        return $text === null ? null : json_decode($text, true);
+    }
+
+    /** Takes out what nobody should find in a log: the values in SQL, a link that lets somebody in, and a password typed in place of a name */
+    private function clean(array $line): array
+    {
+        if (is_string($line['detail']['sql'] ?? null)) {
+            $line['detail']['sql'] = Definition::bare($line['detail']['sql'], self::SQL, isset($line['detail']['failed']) || (int) $line['status'] >= 400);
+        }
+        $login = $line['detail']['login'] ?? null;
+        if (is_string($login) && filter_var($login, FILTER_VALIDATE_EMAIL) === false && ! in_array(mb_strtolower($login), array_map(mb_strtolower(...), $this->first->host?->members() ?? []), true)) {
+            $line['detail']['login'] = 'a name that nobody here has';
+        }
+        $line['path'] = is_string($line['path'] ?? null) ? preg_replace('#/[0-9a-f]{40,}(?=/|$)#D', '/…', $line['path']) : null;
+
+        return $line;
+    }
+
+    /** Seals the lines from before package 36. It takes as long as it may, and goes on with the next call. @return bool whether all are */
+    public function seal(int $seconds): bool
+    {
+        $until = microtime(true) + $seconds;
+        $db = $this->first->db;
+        do {
+            $some = $db->transaction(function () use ($db) {
+                $rows = $db->all("select * from {$this->table()} where action <> ? order by id limit 200 for update", [self::SEALED]);
+                foreach ($rows as $row) {
+                    $line = $this->open($row);
+                    $db->run("update {$this->table()} set actor_id = ?, actor_email = null, actor_role = null, action = ?, method = null, path = null, status = null, project_ref = null, ip = null, detail = ? where id = ?", [$this->mark($line['actor_id']), self::SEALED, $this->close($line), $row['id']]);
+                }
+
+                return count($rows);
+            });
+        } while ($some === 200 && microtime(true) < $until);
+
+        return $some < 200;
     }
 
     /** @return array the shape that the pages read */
@@ -132,26 +228,27 @@ final class Audit
         $where = 'occurred_at >= ? and occurred_at <= ?';
         $params = [$time($from, time() - 86_400), $time($to, time() + 60)];
         if ($actor !== null) {
-            $where .= ' and actor_id = ?';
-            $params[] = $actor;
+            $where .= ' and (actor_id = ? or (actor_id = ? and action <> ?))';
+            array_push($params, $this->mark($actor), $actor, self::SEALED);
         }
-        $rows = $this->first->db->all("select * from {$this->first->table('socket.audit')} where {$where} order by occurred_at desc, id desc limit 1000", $params);
+        $rows = $this->first->db->all("select * from {$this->table()} where {$where} order by occurred_at desc, id desc limit 1000", $params);
 
-        return ['result' => array_map($this->show(...), $rows), 'retention_period' => self::DAYS];
+        return ['result' => array_map(fn ($row) => $this->show($row['occurred_at'], $this->open($row) ?? ['actor_id' => null, 'actor_email' => null, 'actor_role' => null, 'action' => 'unreadable', 'method' => null, 'path' => null, 'status' => null, 'project_ref' => null, 'ip' => null, 'detail' => []]), $rows), 'retention_period' => self::DAYS];
     }
 
     public function tidy(): void
     {
-        $this->first->db->exec("delete from {$this->first->table('socket.audit')} where occurred_at < ?", [Time::in(-self::DAYS * 86_400)]);
+        $this->first->db->exec("delete from {$this->table()} where occurred_at < ?", [Time::in(-self::DAYS * 86_400)]);
+        $this->seal(5);
     }
 
-    private function show(array $row): array
+    private function show(string $at, array $row): array
     {
-        $detail = json_decode($row['detail'] ?? '{}', true) ?: [];
+        $detail = $row['detail'];
         $ref = $row['project_ref'];
 
         return [
-            'occurred_at' => Time::zulu($row['occurred_at']),
+            'occurred_at' => Time::zulu($at),
             'action' => ['name' => self::label($row['action'], $detail), 'metadata' => [array_filter(['event' => $row['action'], 'method' => $row['method'], 'route' => $row['path'], 'status' => $row['status'] === null ? null : (int) $row['status']], fn ($value) => $value !== null) + $detail]],
             'actor' => ['id' => $row['actor_id'] ?? '', 'type' => $row['actor_id'] === null ? 'unknown' : 'user', 'metadata' => [array_filter(['email' => $row['actor_email'], 'ip' => $row['ip'], 'role' => $row['actor_role']], fn ($value) => $value !== null)]],
             'target' => ['description' => $row['path'] ?? $row['action'], 'metadata' => ['org_slug' => 'default-org-slug', 'project_ref' => $ref, 'ref' => $ref, 'slug' => 'default-org-slug']],
@@ -168,8 +265,13 @@ final class Audit
             'member.role' => 'Made '.$member.' '.($detail['role'] ?? 'another role'), 'member.remove' => "Removed {$member}",
             'password.change' => 'Changed their password', 'two_step.on' => 'Turned on two-step sign-in', 'two_step.off' => 'Turned off two-step sign-in',
             'keys.view' => 'Viewed the API keys', 'sql.run' => 'Ran SQL that changes something', 'database.import' => 'Imported a database file', 'profile.update' => 'Changed their profile',
+            'app.connect' => 'Connected an app to a project', 'app.disconnect' => 'Disconnected an app',
             'token.sql' => 'Ran SQL with an access token', 'tool.call' => 'An AI tool used '.($detail['tool'] ?? 'a tool'),
+            'cloudflare.connect' => 'Connected Cloudflare', 'cloudflare.disconnect' => 'Disconnected Cloudflare', 'cloudflare.purge' => 'Cleared the Cloudflare cache',
+            'signing_keys.prepare' => 'Prepared a new signing secret', 'signing_keys.switch' => 'Switched to the new signing secret', 'signing_keys.retire' => 'Ended the old signing secret', 'signing_keys.undo' => 'Went one step back with the signing secret',
+            'signing_keys.replace' => 'Replaced the signing secret at once', 'signing_keys.pair' => 'Made a key pair for sign-in tokens', 'signing_keys.pair_stop' => 'Stopped the key pair for sign-in tokens', 'signing_keys.pair_end' => 'Ended the earlier key pairs for sign-in tokens',
             'backups.create' => 'Started a backup', 'backups.delete' => 'Deleted a backup', 'backups.restore' => 'Restored a backup', 'backups.undo' => 'Undid a restore', 'backups.keep' => 'Removed the data from before a restore', 'backups.view' => 'Downloaded a backup',
+            'unreadable' => 'A line that only another installation can read',
             default => null,
         };
         if ($label === null) {

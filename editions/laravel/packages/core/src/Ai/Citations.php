@@ -83,9 +83,15 @@ final class Citations
     {
         $runs = $this->project->db->column($this->project->sql("select r.id from {ai.agent_runs} r where r.session_id = ? and r.status = 'completed' and exists (select 1 from {ai.message_citations} c where c.run_id = r.id and c.cited) order by r.created_at desc, r.id limit ".self::RUNS), [$session]);
         $all = self::of($this->project, $runs);
+        $this->take(array_filter(array_map(fn ($run) => $all[$run] ?? [], array_combine($runs, $runs))));
+    }
+
+    /** @param array<string,list<array>> $all what runs cited, the newest run first */
+    public function take(array $all): void
+    {
         $known = [];
-        foreach ($runs as $run) {
-            foreach ($all[$run] ?? [] as $unit) {
+        foreach ($all as $run => $units) {
+            foreach ($units as $unit) {
                 $same = $unit['item_id'] ?? json_encode([$unit['kind'], $unit['tool_name'], $unit['call_id'], $unit['url'], $unit['title'], $unit['text_excerpt']]);
                 if (! isset($known[$same])) {
                     if (count($known) >= self::UNITS) {

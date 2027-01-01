@@ -24,6 +24,9 @@ final class ProjectController
         $ref = 'default';
         if (preg_match('#^/projects/([a-z0-9-]+)(/.*)$#', $path, $m)) {
             [, $ref, $path] = $m;
+        } elseif (preg_match('#^/\.well-known/([a-z-]+)(?:/projects/([a-z0-9-]+))?/auth/v1$#D', $path, $m)) {
+            // Where RFC 8414 looks for what a provider with a path in its address can do
+            [$ref, $path] = [($m[2] ?? '') ?: 'default', "/auth/v1/.well-known/{$m[1]}"];
         }
         $project = $projects->find($ref);
         if ($project === null) {

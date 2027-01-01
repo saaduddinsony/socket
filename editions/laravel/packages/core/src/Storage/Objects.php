@@ -130,17 +130,17 @@ final class Objects
      *
      * @return array the row
      */
-    public function write(Caller $caller, string $bucket, string $name, string $version, array $metadata, mixed $userMetadata, bool $upsert, bool $trial = false): array
+    public function write(Caller $caller, string $bucket, string $name, string $version, array $metadata, mixed $userMetadata, bool $upsert, bool $trial = false, string $place = 'disk'): array
     {
         $home = (new Buckets($this->project))->find($bucket) ?? throw Buckets::missing();
 
-        return $this->project->db->transaction(function () use ($caller, $home, $bucket, $name, $version, $metadata, $userMetadata, $upsert, $trial) {
+        return $this->project->db->transaction(function () use ($caller, $home, $bucket, $name, $version, $metadata, $userMetadata, $upsert, $trial, $place) {
             $there = $this->project->db->one($this->project->sql('select * from {storage.objects} where bucket_id = ? and name_hash = ? for update'), [$bucket, self::hash($name)]);
             if ($there !== null && ! $upsert) {
                 throw new Fail(409, 'Duplicate', 'The resource already exists');
             }
             $now = Time::json(Time::now());
-            $values = ['version' => $version, 'metadata' => $metadata, 'user_metadata' => $userMetadata, 'owner' => $caller->id(), 'owner_id' => $caller->claims['sub'] ?? null, 'updated_at' => $now, 'last_accessed_at' => $now, 'place' => 'disk'];
+            $values = ['version' => $version, 'metadata' => $metadata, 'user_metadata' => $userMetadata, 'owner' => $caller->id(), 'owner_id' => $caller->claims['sub'] ?? null, 'updated_at' => $now, 'last_accessed_at' => $now, 'place' => $place];
             try {
                 if ($there === null) {
                     $row = ['id' => Uuid::v4(), 'bucket_id' => $bucket, 'name' => $name, 'name_hash' => self::hash($name)] + $values;
@@ -244,11 +244,11 @@ final class Objects
         $row ?? throw self::missing();
         $this->mayWrite($caller, $toBucket, $to, $upsert);
         $version = Uuid::v4();
-        $this->disk->copy($row['version'], $version);
+        $place = $this->disk->copy($row['version'], $version);
         try {
-            return $this->write($caller, $toBucket, $to, $version, $metadata ?? Json::arrays($row['metadata']), $userMetadata ?? ($row['user_metadata'] === null ? null : Json::decode($row['user_metadata'])), $upsert);
+            return $this->write($caller, $toBucket, $to, $version, $metadata ?? Json::arrays($row['metadata']), $userMetadata ?? ($row['user_metadata'] === null ? null : Json::decode($row['user_metadata'])), $upsert, place: $place);
         } catch (\Throwable $error) {
-            @unlink($this->disk->path($version));
+            $this->disk->undo($version);
             throw $error;
         }
     }
@@ -297,6 +297,47 @@ final class Objects
         return $list;
     }
 
+    /**
+     * The files under a prefix by the letters of their names, whatever order the database has for words. With a
+     * delimiter, those that share what comes before it are one folder.
+     *
+     * @return array{0:list<array{folder?:string,id?:string,name?:string}>,1:bool} and whether there are more
+     */
+    public function walk(Caller $caller, string $bucket, string $prefix, string $after, int $limit, string $delimiter): array
+    {
+        $name = 't.name collate "C"';
+        $where = 't.bucket_id = '.Literal::text($bucket).($prefix === '' ? '' : " and ({$name}) like ".self::like($prefix));
+        $found = [];
+        $folder = null;
+        $last = $after;
+        try {
+            do {
+                $rows = $this->engine->cells($caller, "select t.id as id, t.name as name from storage.objects as t where {$where}".($last === '' ? '' : " and ({$name}) > ".Literal::text($last))." order by {$name} limit ".($limit + 1), ['id', 'name']);
+                foreach ($rows as $row) {
+                    $last = json_decode($row['name']);
+                    if ($folder !== null && str_starts_with($last, $folder)) {
+                        continue;
+                    }
+                    $at = $delimiter === '' ? false : strpos($last, $delimiter, strlen($prefix));
+                    $folder = $at === false ? null : substr($last, 0, $at + strlen($delimiter));
+                    $found[] = $folder === null ? ['id' => json_decode($row['id']), 'name' => $last] : ['folder' => $folder];
+                    if (count($found) > $limit) {
+                        break 2;
+                    }
+                }
+                // The next look skips what else lies in the folder that this one ended in
+                $last = $folder === null ? $last : $folder.self::END;
+            } while (count($rows) > $limit);
+        } catch (SqlError|DbError $error) {
+            throw $this->explain($error);
+        }
+
+        return [array_slice($found, 0, $limit), count($found) > $limit];
+    }
+
+    /** After every name in a folder */
+    public const END = "\u{10FFFF}";
+
     /** The newer list: by cursor, with folders on request, and with old versions for the owner */
     public function listV2(Caller $caller, string $bucket, array $body): array
     {
@@ -305,43 +346,12 @@ final class Objects
         $after = is_string($body['cursor'] ?? null) ? (string) base64_decode($body['cursor'], true) : '';
         $exact = ($body['exactMatch'] ?? false) === true;
         $folders = ($body['with_delimiter'] ?? false) === true;
-        $where = ['t.bucket_id = '.Literal::text($bucket)];
         if ($exact) {
-            $where[] = 't.name_hash = '.Literal::text(self::hash($prefix));
-        } elseif ($prefix !== '') {
-            $where[] = 't.name like '.self::like($prefix);
+            $row = $this->find($caller, $bucket, $prefix);
+            [$found, $more] = [$row === null ? [] : [['id' => $row['id'], 'name' => $row['name']]], false];
+        } else {
+            [$found, $more] = $this->walk($caller, $bucket, $prefix, $after, $limit, $folders ? '/' : '');
         }
-        $found = [];
-        $seen = [];
-        $last = $after;
-        try {
-            // With folders, each query skips what lies inside the folder it found last
-            do {
-                $from = $last === '' ? [] : ['t.name > '.Literal::text($last)];
-                $rows = $this->engine->cells($caller, 'select t.id as id, t.name as name from storage.objects as t where '.implode(' and ', [...$where, ...$from]).' order by t.name limit '.($limit + 1), ['id', 'name']);
-                $jumped = false;
-                foreach ($rows as $row) {
-                    $name = json_decode($row['name']);
-                    $slash = $folders ? strpos($name, '/', strlen($prefix)) : false;
-                    if ($slash !== false) {
-                        $folder = substr($name, 0, $slash + 1);
-                        if (! isset($seen[$folder])) {
-                            $seen[$folder] = true;
-                            $found[] = ['folder' => $folder];
-                        }
-                        $last = $folder."\u{10FFFF}";
-                        $jumped = true;
-                        break;
-                    }
-                    $found[] = ['id' => json_decode($row['id']), 'name' => $name];
-                    $last = $name;
-                }
-            } while ($jumped && count($found) <= $limit);
-        } catch (SqlError|DbError $error) {
-            throw $this->explain($error);
-        }
-        $more = count($found) > $limit;
-        $found = array_slice($found, 0, $limit);
         $ids = array_values(array_filter(array_column($found, 'id')));
         $rows = $ids === [] ? [] : array_column($this->own->all('storage.objects', ['id' => $ids]), null, 'id');
         $objects = [];
@@ -362,7 +372,7 @@ final class Objects
         }
         $end = end($found);
 
-        return ['hasNext' => $more, 'nextCursor' => $more && $end !== false ? base64_encode(isset($end['folder']) ? $end['folder']."\u{10FFFF}" : $end['name']) : null,
+        return ['hasNext' => $more, 'nextCursor' => $more && $end !== false ? base64_encode(isset($end['folder']) ? $end['folder'].self::END : $end['name']) : null,
             'folders' => array_values(array_map(fn ($item) => ['key' => rtrim($item['folder'], '/'), 'name' => $item['folder']], array_filter($found, fn ($item) => isset($item['folder'])))), 'objects' => $objects];
     }
 

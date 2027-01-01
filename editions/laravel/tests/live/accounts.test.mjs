@@ -140,12 +140,10 @@ test('with a captcha nobody gets by without solving it', async () => {
   assert.equal((await auth('token?grant_type=password', { email: member, password })).status, 200)
 })
 
-test('what does nothing here yet cannot be switched on', async () => {
-  for (const name of ['OAUTH_SERVER_ENABLED', 'EXTERNAL_WEB3_SOLANA_ENABLED']) {
-    const { status, text } = await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { [name]: true } })
-    assert.equal(status, 400, name)
-    assert.match(text, /not in this edition yet/i)
-  }
+test('a setting that this edition does not know is refused, not forgotten', async () => {
+  const { status, text } = await (await socket.signIn()).as('PATCH', '/api/platform/auth/default/config', { body: { EXTERNAL_NOBODY_ENABLED: true } })
+  assert.equal(status, 400)
+  assert.match(text, /not in this edition yet/i)
 })
 
 test('the dashboard takes away the second step of somebody who lost it', async () => {

@@ -29,6 +29,7 @@ import { evaluateCondition } from "./condition-utils";
 import { useWorkflowState } from "./WorkflowContext";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { agentsApi, hasAiAuth, knowledgeBasesApi } from "@/lib/ai-api";
+import { useConnectionInfoQuery } from "@/data/project-connection/connection-query";
 
 // Backend page size ceiling (list endpoints clamp limit to [1, 100]).
 const MAX_KBS_FOR_PICKER = 100;
@@ -374,9 +375,10 @@ function BlockNodeComponent({ id, data, selected }: NodeProps<BlockNodeData>) {
     return typeConfig?.description || "Ready";
   })();
 
+  const { data: connectionInfo } = useConnectionInfoQuery();
   const handleCopyWebhook = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const webhookUrl = `${window.location.origin}/api/ai/workflows/webhook/${data.config?.webhook_id || id}`;
+    const webhookUrl = `${connectionInfo?.api_url ?? window.location.origin}/api/webhooks/${data.config?.webhook_id || id}`;
     navigator.clipboard.writeText(webhookUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);

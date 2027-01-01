@@ -49,8 +49,8 @@ final class Admin
         if (preg_match('#^/admin/sso/providers(?:/([^/]+))?$#', $path, $m)) {
             return (new Sso($this->project, $this->settings))->admin($method, $m[1] ?? null, $this->body);
         }
-        if ($path === '/admin/oauth/clients') {
-            return Reply::json(['clients' => []]);
+        if (preg_match('#^/admin/oauth/clients(?:/([^/]+)(/regenerate_secret)?)?$#D', $path, $m)) {
+            return (new OAuthServer($this->project, $this->settings, $this->users, $this->sessions))->admin($method, $m[1] ?? null, isset($m[2]), $this->body);
         }
         if (preg_match('#^/admin/custom-providers(?:/(.+))?$#', $path, $m)) {
             return $this->customProviders($method, isset($m[1]) ? rawurldecode($m[1]) : null);

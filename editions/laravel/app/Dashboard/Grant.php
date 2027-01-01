@@ -15,6 +15,12 @@ final class Grant
         return $this->projects === null || in_array($ref, $this->projects, true);
     }
 
+    /** The role that whoever made the token has now */
+    public function role(): int
+    {
+        return $this->who->role;
+    }
+
     public function allows(string $permission): bool
     {
         return in_array($permission, $this->permissions, true);

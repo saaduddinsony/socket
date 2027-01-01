@@ -5,7 +5,7 @@
 > `docker compose pull` is enough. Release tooling does not write here — the
 > commit-derived record lives in `CHANGELOG-RELEASES.md`.
 
-All notable changes to the Powabase OSS self-hosted stack.
+All notable changes to the Socket self-hosted stack.
 
 Changes are grouped by component rather than by change type, and only changes
 that affect a self-hosted deployment are listed here.
@@ -30,6 +30,208 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Sign-in tokens, and ID tokens for apps** · **[image]**
+
+- **New: a project can sign the tokens of its users with a key pair** (ES256), next to its secret,
+  under Settings, JWT Keys, Sign-in tokens. Another server then checks a user's token with the
+  public address `/auth/v1/.well-known/jwks.json`, without a secret, and apps that use the project
+  as their login get the ID tokens of OpenID Connect. The `anon` and `service_role` keys stay with
+  the secret. Switching it on, making a new pair, off and end work like the steps for the secret,
+  and nobody is signed out. A project that does not switch it on is unchanged.
+- The data API, Storage, Realtime, the functions runtime and the AI service all check a user's
+  token with the key pair too, each taking the algorithm from the key and never from the token.
+  A third-party sign-in provider cannot publish a key under the project's own name.
+- The AI service is `0.15.0-socket.6`. A project of its own gets it with **Update services**.
+
+**Cloudflare cache** · **[image]**
+
+- **New: clear a project's Cloudflare cache from Project Settings, General.** Connect a zone with a
+  Cloudflare API token that has the Cache Purge permission, then clear the whole cache with one
+  button after a change. The token is kept with the project's other service keys, out of SQL,
+  access tokens and backups. It is never shown again, and only Cloudflare's own API is asked.
+
+**AI, approving a tool** · **[image]**
+
+- **Fixed: a double click on Approve answers one question only.** Each question of a run now has an
+  id of its own, and an answer counts for the question it was given to. Apps that answer such
+  questions themselves send the `approval_id` of the `approval_requested` event back.
+
+**Code runner** · **[image]**
+
+- **Fixed: a program that needs more memory than it may have is stopped by itself.** Its answer says
+  so, and programs that run next to it keep theirs. The code runner is `1.0.1`; where it is switched
+  on, the update replaces it.
+
+**Replace a project's signing secret** · **[image]**
+
+- **Fixed: Realtime takes every accepted key from the moment it starts.** The first project's Realtime
+  now gets the list of keys with its start. A step under Settings, JWT Keys could be taken back with
+  "Realtime does not take the key"; no key and no data was lost by that.
+
+**AI, a project's own Firecrawl** · **[image]**
+
+- **Changed: the key for Firecrawl's own address is never sent anywhere else.** A project that sets
+  `FIRECRAWL_API_BASE` to another Firecrawl now gives that one its own key under Project Settings
+  (Firecrawl API Key). This matters when several clients share one server.
+- Code blocks in workflows are for people you trust with the server. A later release runs them in
+  the code runner.
+- The AI service is `0.15.0-socket.5`. A project of its own gets it with **Update services**.
+
+**AI, addresses that agents ask** · **[config]** · **[image]**
+
+- **Changed: agents and workflows ask public addresses only.** This covers the web request tool,
+  MCP servers, webhooks of hooks, the API block of a workflow, imports from web addresses, and
+  addresses you type for a reranker or for Firecrawl. A request also ends when its answer gets very
+  large or takes very long. If one of them has to reach a service inside your own private network,
+  set `SOCKET_AGENT_PRIVATE_ADDRESSES=on`. [`docs/ai-addresses.md`](docs/ai-addresses.md) says what
+  that opens.
+- **Fixed: a rule can be added to an agent's hooks in the dashboard.** The service refused the form
+  that the page sent. The timeout of a webhook hook now counts too.
+- The AI service is `0.15.0-socket.4`. A project of its own gets it with **Update services**.
+
+**Merging a branch** · **[image]**
+
+- **Fixed: a branch that drops tables which point at each other can be merged.** The foreign keys
+  between them are dropped first. A merge that fails still changes nothing: it runs in one
+  transaction.
+
+**Project Copilot** · **[config]** · **[image]**
+
+- **New: Project Copilot is a real assistant.** It answers with an AI model of your own provider
+  and looks things up in the project: tables, policies, functions, buckets, logs, and the checks
+  of the Advisors page. Each lookup follows the role of the person who asks. It needs the AI
+  service and a key under Project Settings, LLM provider keys. Without one it says so and
+  gives no answers. The prepared texts it used before are gone.
+- **New: it writes changes, and you run them.** A card shows the whole SQL. Nothing runs before you
+  press **Run**, and the card then shows what the database really answered. Each run is in the
+  audit log.
+- **New: Project Settings, Project Copilot** picks the model and decides whether Copilot may read
+  rows, which then go to the provider of the model. That is off at first.
+  Columns whose name says that they hold a secret stay out either way, whatever a query calls
+  them. The page lists them, and you can add columns with a plain name that have to stay out.
+  Log lines and database errors reach the model without the values in them.
+- **Changed: a chat belongs to one person in one project**, and is stored encrypted. Chats from
+  before stay with the login from `.env`.
+- [`docs/project-copilot.md`](docs/project-copilot.md) says what leaves the server.
+- The AI service is `0.15.0-socket.5`. A project of its own gets it with **Update services**.
+
+**Access tokens that only read**
+
+- **Changed: SQL of a read-only access token, of a sign-in that only reads, and of `/mcp` as it is by
+  default runs under a database login of its own.** It lasts an hour, starts with `cli_login_`, and goes
+  with the token. It takes one or several statements that read, as before.
+
+**AI, deleting an agent** · **[config]** · **[image]**
+
+- **Fixed: an agent with a database tool can be deleted.** Since 0.24.0 the dashboard answered "The
+  agent could not be deleted".
+- The AI service is `0.15.0-socket.3`. A project of its own gets it with **Update services**.
+
+**Agents that run programs** · **[config]** · **[image]**
+
+- **New: an agent can write and run a short Python or JavaScript program**: count the rows of a
+  table, draw a chart, turn one file into another. Python has `numpy`, `pandas`, `matplotlib`,
+  `pillow` and `openpyxl`.
+- **It is off.** Switch on the **Code runner** in Project Settings, General, Services, then give an
+  agent the `code_execute` tool. A server where nobody does this downloads and runs nothing new.
+- **An agent asks a person before every program**, and shows all of it, with its length, the
+  number of every line, and every invisible or direction-changing character as its code. This can be switched off
+  for one agent, on its Tools tab.
+- **Programs are closed in.** They have no network, no keys and no access to the database, and
+  every one runs in a new process that ends with it. Every project has a runner of its own. A
+  program gets 30 seconds and 640 MB of memory; `SOCKET_CODE_*` in `.env` changes that.
+- **No sandbox is perfect.** `code-runner/README.md` says what holds a program in and what does
+  not. Leave it off on a server that holds projects of people who don't know each other.
+- Files that programs make, up to 20 MB in a run, are kept in a private bucket, `agent-files`,
+  until you delete them. If you have a public bucket with that name, it stays as it is and the
+  files go to `agent-files-private`.
+- A new image, `ghcr.io/saaduddinsony/socket-code-runner`, for Intel/AMD and ARM.
+- The AI service is `0.15.0-socket.2`. A project of its own gets it with **Update services**.
+
+**The SQL and code assistants** · **[image]**
+
+- **Fixed: they work on the project they are opened in**, for members of its organization.
+
+**Data pipelines** · **[image]**
+
+- **New: Issues and alerts tell of a pipeline** that cannot send its changes for five minutes,
+  or that stopped and has to start over. The reason stays on the Pipelines page. One that sends
+  the same changes again and again, because the destination refuses one row, counts too.
+
+**Replace a project's signing secret** · **[config]** · **[image]**
+
+- **New: Settings, JWT Keys** replaces the secret that signs a project's tokens and its anon and
+  service_role keys, for every project on the main server. In three steps, so that nobody is locked out: the new keys
+  first work next to the old ones, then they sign, and at last the old ones end. Until then every
+  step can be undone, and for 7 days after it too. When a secret got out, one button does all
+  three at once. See [docs/signing-secret.md](docs/signing-secret.md).
+- `.env` keeps the secret the server was installed with, also after it was replaced. Do not change
+  `JWT_SECRET`, `ANON_KEY` or `SERVICE_ROLE_KEY` there: the dashboard's keys win, and they stay in
+  use through an update and a redeploy.
+- `docker-compose.yml` has a small service `keys-init` that runs once at every start, and a volume
+  for the keys. Both are needed by the Data API: update the file and the images together.
+- The dashboard signs its own sessions with a key of the server, no longer with the secret of the
+  first project. Nobody is signed out by the update.
+
+**Every project gets what the first one has** · **[image]**
+
+- **New: storage settings for every project.** The upload size limit, the S3 access key, the key
+  for signed links and "Where files are kept" (an outside S3 bucket) worked on the first project
+  only. Each project now has its own. A project that has none keeps running as it does; saving
+  the first setting starts its Storage service again, which takes a few seconds. Each project
+  needs a bucket of its own.
+- **New: Realtime limits for every project** that has Realtime switched on.
+- Projects on a joined server get the storage settings once Socket on that server is updated
+  too. An outside bucket and Realtime are not available there yet, and the pages say so.
+- For projects other than the first, the address of an outside S3 service must be public. For
+  one inside your private network, set `SOCKET_PIPELINES_PRIVATE_ADDRESSES=on`.
+- **New: live MySQL tables work** (Database, MySQL connections), in every project on Postgres 17.
+  On Postgres 15 the page says so and offers a one-time copy. The connection to MySQL is not
+  encrypted, so use it inside a private network or for data that may travel openly.
+- **New: Custom Reports are saved**, in Socket's own database, and their charts show requests and
+  traffic of the last 7 days. They could not be saved before.
+- **New: stop a query or close a session** under Observability, Database connections, which also
+  shows what holds a waiting query up.
+- **New: Authentication, Audit log** lists sign-ins, sign-ups and account changes, with search.
+- **Fixed: the S3 address** shown under Storage, S3 left out the project for every project but
+  the first.
+- **Fixed: copying a project** waits for a backup that is running. It could refuse or fail when the
+  automatic backup started in the same moment.
+- **Fixed: Advisors** no longer lists tables that belong to Socket and its services.
+- **Fixed: links to documentation** that led nowhere, and names left over from before Socket.
+
+**Saved queries belong to a project** · **[image]**
+
+- **Changed: every project has its own saved queries and folders** in the SQL Editor. A branch
+  works with the queries of its project.
+- **Queries from before** move to the first project by themselves on a server that has no other
+  project. On a server with several, nothing says where a query belongs, so they stay where they
+  are, and the owners of the server get a note in the SQL Editor to put them into a project. No
+  query is deleted.
+- **Changed: storage gateways, remote workers and copilot chats** answer in the project they were
+  made in. A worker takes the tasks of its own project. One that did the tasks of several
+  projects has to be connected in each of them.
+
+**What the Read-only role shows** · **[image]**
+
+- **Changed: Read-only members see saved queries by name.** Opening one needs Developer.
+- **Changed: running queries and triggers are listed without their text** for them: Database
+  connections leaves out the SQL, and database webhooks the address and the headers. Searching
+  the logs chart needs Developer, as reading the logs does.
+- The same goes for Developers on the first project, where they read along like Read-only.
+
+**Signing in to the dashboard after a restore** · **[image]**
+
+- **Fixed: a restore could leave nobody able to sign in to the dashboard.** It happened since
+  0.23.0 when the backup of the first project was older than the last change of the server's own
+  login (its name, two-step sign-in, or signing out everywhere). The login now works within a
+  minute after the restore, with the settings it had on the day of the backup, and its password
+  is the one in `.env` as always. Projects and their data were never affected.
+- A server that is in this state comes out of it with this update. On an older version, run
+  `./reset-dashboard-login.sh --two-step-off server` on the server and sign in again.
+- **Fixed:** the sign-in page took the password and then showed itself again. It now says what
+  is wrong and what to do.
+
 **Postgres 17** · **[config]** · **[image]**
 
 - **New: new servers and new projects start with Postgres 17.** The version of a new project can
@@ -49,6 +251,23 @@ untested; the pins are validated together.
   project had an unlogged queue.
 - **Changed: `restore-backup.sh`** follows the same rules as a restore from the dashboard, and
   refuses a backup from a newer Postgres version before it changes anything.
+
+**AI, approving an agent's tool** · **[image]**
+
+- **Fixed: a run that waits for an approval now shows its question** on the Runs page, and the
+  answer reaches the run. Before, the page showed nothing until the wait was over, and the
+  tool was then refused. Approving through the API was not affected.
+- **Fixed: the Runs page shows an answer while it is being written**, instead of all at once at
+  the end.
+- **Fixed: a second question in the same run** stayed hidden after the first was answered.
+
+**Project Copilot** · **[image]**
+
+- **Fixed: Project Copilot said "Action Confirmed and Executed"** when it was told to delete
+  something, although it never ran anything. It now says that nothing was deleted, and where
+  to do it. Its texts and its settings page no longer promise more than it does: its answers
+  are prepared, it uses no AI model yet, and the only thing it reads is the list of tables. The
+  switch for a warning before a deletion is gone, because there was nothing to warn about.
 
 **Copying and moving projects, custom domains, webhooks** · **[config]** · **[image]**
 
@@ -79,7 +298,10 @@ untested; the pins are validated together.
 - **Fixed: the callback address shown for Google, GitHub and the others** was not the one the
   Auth service uses when the project's ID had been chosen or changed.
 - **Fixed: a restore into a new project** brings the roles and the Vault key of the project
-  the backup is from, so Vault secrets can be read there.
+  the backup is from, so Vault secrets can be read there. It also no longer fails when the
+  first scheduled backup of the new project runs at the same moment.
+- **Fixed: an undo right after a restore of the default project** was refused for a few seconds.
+
 **AI service** `ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1` · **[image]**
 
 - **New image name.** The AI service is now built from `ai/` in this repository, for Intel/AMD
@@ -102,6 +324,7 @@ untested; the pins are validated together.
 - **Fixed:** the second passage of one page went missing from what the model read, and a
   document lost its page numbers when Storage was busy while it was indexed.
 - See [docs/ai-runs.md](docs/ai-runs.md).
+
 **Several servers** · **[config]** **[image]**
 
 - **Added: read copies of a database.** **Database → Read copies** makes a live copy of a
@@ -130,6 +353,7 @@ untested; the pins are validated together.
   project's database first, and a version that does not start is taken back.
 - **Kept apart:** image resizers are on a network of their own that no database is on, and
   each project's AI queue asks for a password.
+
 **Storage in an S3 bucket** · **[config]** **[image]**
 
 - **Added: the default project's files can live in an S3 bucket** (Amazon S3, Cloudflare R2,
@@ -149,11 +373,13 @@ untested; the pins are validated together.
 - **Changed: the gateway asks for a service's address again after one second**
   (`KONG_DNS_NOT_FOUND_TTL`). It went on answering 503 for up to 30 seconds after a service
   had been started again.
+
 **Studio** · **[image]**
 
 - **Added: Notebooks.** Queries, charts and notes on one page, saved per project and ready
   to run again. Queries only read unless you allow changes. Notebooks download and import
   as Markdown files. See `docs/notebooks.md`.
+
 **Project home** · **[image]**
 
 - **Changed: the globe is drawn with dots, in black, white and grey.** The land is a field of
@@ -162,6 +388,7 @@ untested; the pins are validated together.
   Space stops it. It does not move by itself when your device asks for less motion. A line
   is drawn only between servers that are joined. The photo of the Earth (267 KB) is no
   longer part of Studio, and the globe no longer needs WebGL.
+
 **Terraform, Stripe and Vercel** · **[image]**
 
 - **Added: Terraform works with your server, using Supabase's own provider.** It creates, renames
@@ -181,6 +408,7 @@ untested; the pins are validated together.
 - The keys you enter for Stripe and Vercel are kept in a file in Studio's volume
   (`default_studio-snippets`), not in the database and not in backups. After a restore on another
   server, enter them again.
+
 **Several servers** · **[config]** **[image]**
 
 - **Added: read copies of a database.** **Database → Read copies** makes a live copy of a

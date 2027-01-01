@@ -2,6 +2,7 @@
 
 namespace Socket\Core\Dashboard;
 
+use Socket\Core\Auth\OAuthServer;
 use Socket\Core\Auth\Settings;
 use Socket\Core\Auth\Sso;
 use Socket\Core\Auth\Texts;
@@ -12,9 +13,6 @@ use Socket\Core\Support\Outside;
 /** The sign-in settings as the dashboard's forms read and write them. */
 final class AuthSettings
 {
-    /** What can be set in the other edition, and does nothing here yet. It cannot be switched on, so that nobody relies on it. */
-    private const NOT_YET = '/^(EXTERNAL_WEB3_.+|OAUTH_SERVER)_ENABLED$/';
-
     public function __construct(private Project $project) {}
 
     public function all(): array
@@ -59,9 +57,6 @@ final class AuthSettings
                 continue;
             }
             $save[$name] = $this->value($name, $field, $value);
-            if ($save[$name] === true && preg_match(self::NOT_YET, $name)) {
-                $unknown[] = $name;
-            }
         }
         if ($unknown !== []) {
             throw new Fail(400, 'invalid_setting', 'Not in this edition yet: '.implode(', ', $unknown).'. Nothing was saved.');
@@ -73,6 +68,9 @@ final class AuthSettings
         $this->hooks($save);
         $this->texts($save);
         $save += $this->companies($save);
+        if (($save['OAUTH_SERVER_ENABLED'] ?? false) === true && (string) (new Settings($this->project))->get('OAUTH_SERVER_PRIVATE_KEY') === '') {
+            $save += OAuthServer::newKey();
+        }
 
         foreach ($save as $name => $value) {
             // What was there before stays as it is, and is asked about when it is called

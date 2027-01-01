@@ -52,6 +52,9 @@ final class Api
 
     private function failed(Fail $fail): Reply
     {
+        if ($fail instanceof OAuthFail) {
+            return Reply::json(['error' => $fail->errorCode, 'error_description' => $fail->getMessage()], $fail->status, ['cache-control' => 'no-store']);
+        }
         // Libraries since 2024 ask for errors whose code is a word
         if ($this->request->header('x-supabase-api-version') >= '2024-01-01') {
             return Reply::json(['code' => $fail->errorCode, 'message' => $fail->getMessage()] + ($fail->errorCode === 'weak_password' ? ['weak_password' => ['reasons' => ['length']]] : []), $fail->status, $fail->headers + ['x-supabase-api-version' => '2024-01-01']);
@@ -73,8 +76,18 @@ final class Api
                 return $sso->metadata(in_array($this->request->param('download'), ['true', '1'], true));
             },
             $path === '/sso/saml/acs' && $method === 'POST' => fn () => $this->fromCompany(),
-            $path === '/.well-known/jwks.json' => fn () => Reply::json(['keys' => []], 200, ['cache-control' => 'public, max-age=600']),
-            $path === '/.well-known/openid-configuration' => fn () => Reply::json(['issuer' => $this->settings->issuer(), 'authorization_endpoint' => $this->settings->issuer().'/authorize', 'token_endpoint' => $this->settings->issuer().'/token', 'userinfo_endpoint' => $this->settings->issuer().'/user', 'jwks_uri' => $this->settings->issuer().'/.well-known/jwks.json']),
+            $path === '/.well-known/jwks.json' => fn () => $this->server()->keys(),
+            $path === '/.well-known/openid-configuration' => fn () => $this->server()->discovery(),
+            $path === '/.well-known/oauth-authorization-server' => function () {
+                $this->server()->mustBeOn();
+
+                return $this->server()->discovery();
+            },
+            // Apps of others have no key of this project
+            $path === '/oauth/authorize' && $method === 'GET' => fn () => $this->server()->authorize($this->request),
+            $path === '/oauth/token' && $method === 'POST' => fn () => $this->server()->token($this->request, $this->form()),
+            $path === '/oauth/clients/register' && $method === 'POST' => fn () => $this->server()->registerItself($this->request->ip, $this->request->fields()),
+            $path === '/oauth/userinfo' && in_array($method, ['GET', 'POST'], true) => fn () => $this->server()->userInfo(...$this->signedIn(true)),
             default => null,
         };
         $guard = new Guard($this->project, $this->settings);
@@ -103,7 +116,7 @@ final class Api
             "{$method} {$path}" === 'POST /resend' => $this->resend(),
             "{$method} {$path}" === 'POST /verify' => $this->verify(),
             "{$method} {$path}" === 'POST /logout' => $this->logout(),
-            "{$method} {$path}" === 'GET /user' => $this->answerUser($this->signedIn()[0]),
+            "{$method} {$path}" === 'GET /user' => $this->answerUser($this->signedIn(true)[0]),
             "{$method} {$path}" === 'PUT /user' => $this->updateUser(),
             "{$method} {$path}" === 'GET /reauthenticate' => $this->reauthenticate(),
             "{$method} {$path}" === 'GET /user/identities/authorize' => $this->linkIdentity(),
@@ -119,7 +132,9 @@ final class Api
             $method === 'DELETE' && preg_match('#^/factors/([^/]+)$#', $path, $m) === 1 => $this->mfa(fn (Mfa $mfa, array $user, array $claims) => $mfa->unenroll($user, $claims, $m[1])),
             str_starts_with($path, '/passkeys') => $this->passkeys($method, rtrim(substr($path, 9), '/')),
             "{$method} {$path}" === 'POST /sso' => $this->toCompany(),
-            str_starts_with($path, '/oauth/') => throw new Fail(404, 'feature_disabled', 'This way to sign in is not available on this install'),
+            preg_match('#^/oauth/authorizations/([^/]+)(/consent)?$#D', $path, $m) === 1 && $method === (isset($m[2]) ? 'POST' : 'GET') => isset($m[2])
+                ? $this->server()->decide($this->request, rawurldecode($m[1]), $this->signedIn()[0], $this->body) : $this->server()->details($this->request, rawurldecode($m[1]), $this->signedIn()[0]),
+            $path === '/user/oauth/grants' && in_array($method, ['GET', 'DELETE'], true) => $this->server()->grants($method, $this->request, $this->signedIn()[0]),
             default => throw new Fail(404, 'not_found', 'There is nothing at this address'),
         };
     }
@@ -178,7 +193,24 @@ final class Api
     // ------------------------------------------------------------------ who asks
 
     /** @return array{0:array,1:array} the user and the claims of the token */
-    private function signedIn(): array
+    private function server(): OAuthServer
+    {
+        return new OAuthServer($this->project, $this->settings, $this->users, $this->sessions);
+    }
+
+    /** What an app sends when it asks for tokens: a form, or JSON */
+    private function form(): array
+    {
+        if (str_contains(strtolower($this->request->header('content-type')), 'application/json')) {
+            return $this->request->fields();
+        }
+        parse_str($this->request->body(), $fields);
+
+        return $fields;
+    }
+
+    /** @param bool $apps whether the token of an app that somebody signed in to with this project is enough */
+    private function signedIn(bool $apps = false): array
     {
         $token = Access::bearer($this->request);
         if ($token === '') {
@@ -195,10 +227,16 @@ final class Api
         if (Users::isBanned($user)) {
             throw new Fail(403, 'user_banned', 'User is banned');
         }
+        if (isset($claims['client_id']) && ! isset($claims['session_id'])) {
+            throw new Fail(403, 'bad_jwt', 'invalid JWT: OAuth client tokens must reference a session');
+        }
         if (isset($claims['session_id'])) {
             $session = $this->sessions->find((string) $claims['session_id']);
             if ($session === null || $session['user_id'] !== $user['id']) {
                 throw new Fail(403, 'session_not_found', 'Session from session_id claim in JWT does not exist');
+            }
+            if ($session['oauth_client_id'] !== null && ! $apps) {
+                throw new Fail(403, 'no_authorization', 'OAuth client access tokens are not allowed to access this endpoint');
             }
             // What the session has now counts, not what the token said when it was made
             $claims['aal'] = $session['aal'];
@@ -407,6 +445,7 @@ final class Api
             'refresh_token' => $this->sessions->refresh($this->text('refresh_token')),
             'pkce' => $this->pkce(),
             'id_token' => $this->idToken(),
+            'web3' => $this->wallet(),
             default => throw new Fail(400, 'validation_failed', 'unsupported_grant_type'),
         }, 200, ['cache-control' => 'no-store']);
     }
@@ -503,6 +542,18 @@ final class Api
         $found = $this->providers()->fromToken($name, $this->text('id_token'), $this->text('nonce') ?: null);
 
         return $this->start($this->external($name, $found, null), 'oauth', $name);
+    }
+
+    private function wallet(): array
+    {
+        $found = (new Wallet($this->project, $this->settings))->read($this->text('chain'), is_string($this->body['message'] ?? null) ? $this->body['message'] : '', $this->text('signature'));
+        foreach ($found['others'] as $other) {
+            if ((new Own($this->project))->one('auth.identities', ['provider' => 'web3', 'provider_id' => $other]) !== null) {
+                $found['id'] = $found['data']['sub'] = $other;
+            }
+        }
+
+        return $this->start($this->external('web3', $found, null), 'web3', 'web3');
     }
 
     // ------------------------------------------------------------------ mails

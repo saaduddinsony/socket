@@ -25,12 +25,13 @@ final class Project
     public bool $studying = false;
 
     /**
-     * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,url:string,site_url?:string,data_dir:string}  $config
+     * @param  array{ref:string,name:string,prefix:string,jwt_secret:string,anon_key:string,service_key:string,signing?:array,url:string,site_url?:string,data_dir:string}  $config
      * @param  array<string,mixed>  $settings  what the owner can change: sign-in, mail, storage
      */
     public function __construct(
         public readonly Db $db,
-        public readonly array $config,
+        /** Changes only when somebody replaces the keys of the project */
+        public array $config,
         public array $settings = [],
         public readonly ?Host $host = null,
     ) {}
@@ -90,7 +91,7 @@ final class Project
     /** SQL in which {auth.users} stands for the table */
     public function sql(string $sql): string
     {
-        return preg_replace_callback('/\{([a-z_]+\.[a-z_]+)\}/', fn ($m) => $this->table($m[1]), $sql);
+        return preg_replace_callback('/\{([a-z_]+\.[a-z0-9_]+)\}/', fn ($m) => $this->table($m[1]), $sql);
     }
 
     /** The name a table has in MySQL, where all schemas share one database */

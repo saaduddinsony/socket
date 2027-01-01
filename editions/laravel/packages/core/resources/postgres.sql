@@ -46,7 +46,7 @@ $$;
 -- Statements about roles inside a DO block are noted down here and done after the block
 create or replace function socket.instead(statement text) returns text language plpgsql as $$
 begin
-  if statement ~* '^\s*(grant|revoke|(create|alter|drop)\s+(policy|role|user|extension)|alter\s+default\s+privileges)\M' then
+  if statement ~* '^\s*(grant|revoke|(create|alter|drop)\s+(policy|role|user(?!\s+mapping)|extension)|alter\s+default\s+privileges)\M' then
     insert into pg_temp.socket_later (sql) values (statement);
     return 'select 1';
   end if;

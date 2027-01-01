@@ -8,6 +8,10 @@ export const configKeys = {
   storage: (projectRef: string | undefined) => ['projects', projectRef, 'storage'] as const,
   storageLocation: (projectRef: string | undefined) =>
     ['projects', projectRef, 'storage-location'] as const,
+  signingKeys: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'signing-keys'] as const,
+  newestKeys: (projectRef: string | undefined) =>
+    ['projects', projectRef, 'signing-keys', 'newest'] as const,
   storageLinkKey: (projectRef: string | undefined) =>
     ['projects', projectRef, 'storage-link-key'] as const,
   upgradeEligibility: (projectRef: string | undefined) =>

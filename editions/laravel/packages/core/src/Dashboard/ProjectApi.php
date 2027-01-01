@@ -18,6 +18,8 @@ use Socket\Core\Schema\Migrations;
 use Socket\Core\Schema\TypeScript;
 use Socket\Core\Server;
 use Socket\Core\Sql\SqlError;
+use Socket\Core\Storage\Away;
+use Socket\Core\Storage\S3;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\Seal;
 use Socket\Core\Support\Time;
@@ -205,12 +207,17 @@ final class ProjectApi
             'HEAD /api/rest' => new Reply(200),
             'POST /api/graphql' => $this->graphql(),
             'GET /billing/addons' => Reply::json(['ref' => $this->project->ref(), 'selected_addons' => [], 'available_addons' => []]),
-            'GET /run-lints' => Reply::json([]),
+            'GET /run-lints' => Reply::json((new Advisors($this->project))->look()),
             'GET /services' => Reply::json(['ref' => $this->project->ref(), 'ownStack' => false, 'services' => [], 'job' => null, 'outdated' => [], 'updateJob' => null]),
             'GET /copy' => Reply::json(['problem' => 'Copying a project is not part of this edition yet.', 'copy' => null]),
+            'GET /daily-stats' => Reply::json(Traffic::days($this->project, $param('attribute'), $param('startDate'), $param('endDate'))),
             'GET /metrics/auth' => Reply::json(Traffic::auth($this->project, (string) $this->request->param('range'))),
             'GET /metrics/storage' => Reply::json(['buckets' => Traffic::storage($this->project)]),
-            'GET /config/storage-location' => Reply::json(['available' => false, 'reason' => 'The files are in this host\'s own space. Keeping them in S3 is not part of this edition yet.']),
+            'GET /config/storage-location' => Reply::json((new Away($this->project))->status()),
+            'POST /config/storage-location' => $this->moveFiles(),
+            'GET /signing-keys' => $this->signing(fn (Signing $signing) => $signing->view()),
+            'GET /signing-keys/newest' => $this->signing(fn (Signing $signing) => $signing->newest()),
+            'POST /signing-keys' => $this->signing(fn (Signing $signing) => $signing->take((string) (is_string($this->body['action'] ?? null) ? $this->body['action'] : ''))),
             'GET /config/storage-link-key' => Reply::json($this->linkKey()),
             'POST /config/storage-link-key' => $this->newLinkKey(),
             'GET /branches/merges', 'GET /pipelines', 'GET /notebooks', 'GET /webhooks' => Reply::json([]),
@@ -218,6 +225,9 @@ final class ProjectApi
             'GET /infra-monitoring' => Reply::json(['data' => [], 'series' => new \stdClass]),
             'GET /copies' => Reply::json(['copies' => [], 'servers' => []]),
             'GET /custom-domain' => Reply::json(['domain' => null, 'record' => null, 'mode' => 'unavailable', 'reason' => 'Add the domain in your host\'s control panel and point it at the folder that Socket is in.', 'forward' => ['path' => '']]),
+            'GET /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => $cloudflare->view()),
+            'POST /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => ($this->body['action'] ?? '') === 'purge' ? $cloudflare->purge() : $cloudflare->connect($this->body['zone'] ?? null, $this->body['token'] ?? null)),
+            'DELETE /integrations/cloudflare' => $this->cloudflare(fn (Cloudflare $cloudflare) => $cloudflare->forget()),
             'GET /integrations/vercel' => Reply::json(['connected' => false]),
             'POST /api-keys/temporary' => Reply::json(['api_key' => $this->temporaryKey((int) ($param('authorization_exp') ?? 300))]),
             default => null,
@@ -226,7 +236,7 @@ final class ProjectApi
 
     private function temporaryKey(int $seconds): string
     {
-        return \Socket\Core\Support\Jwt::sign(['role' => 'service_role', 'iss' => 'socket', 'iat' => time(), 'exp' => time() + min(3600, max(30, $seconds))], $this->project->config['jwt_secret']);
+        return \Socket\Core\Support\Jwt::sign(['role' => 'service_role', 'iss' => 'socket', 'iat' => time(), 'exp' => time() + min(3600, max(30, $seconds))], $this->project->config['jwt_secret'], isset($this->project->config['signing']['kid']) ? ['kid' => $this->project->config['signing']['kid']] : []);
     }
 
     private function dataApi(): array
@@ -266,8 +276,30 @@ final class ProjectApi
     private function storageSettings(): array
     {
         return ['capabilities' => ['iceberg_catalog' => false, 'list_v2' => true], 'databasePoolMode' => 'single_use', 'external' => ['upstreamTarget' => 'main'],
-            'features' => ['icebergCatalog' => ['enabled' => false, 'maxCatalogs' => 0, 'maxNamespaces' => 0, 'maxTables' => 0], 'imageTransformation' => ['enabled' => extension_loaded('gd')], 's3Protocol' => ['enabled' => false], 'vectorBuckets' => ['enabled' => false, 'maxBuckets' => 0, 'maxIndexes' => 0]],
+            'features' => ['icebergCatalog' => ['enabled' => false, 'maxCatalogs' => 0, 'maxNamespaces' => 0, 'maxTables' => 0], 'imageTransformation' => ['enabled' => extension_loaded('gd')], 's3Protocol' => ['enabled' => S3::isOn($this->project)], 'vectorBuckets' => ['enabled' => false, 'maxBuckets' => 0, 'maxIndexes' => 0]],
             'fileSizeLimit' => (int) $this->project->setting('storage.file_size_limit', 52_428_800), 'migrationVersion' => ''];
+    }
+
+    /** Files on this host, or in a bucket of an S3 service */
+    private function moveFiles(): Reply
+    {
+        $this->admin();
+
+        return Reply::json((new Away($this->project))->answer($this->body));
+    }
+
+    private function cloudflare(\Closure $do): Reply
+    {
+        $this->admin();
+
+        return Reply::json($do(new Cloudflare($this->project)));
+    }
+
+    private function signing(\Closure $do): Reply
+    {
+        $this->admin();
+
+        return Reply::json($do(new Signing($this->project)), headers: ['cache-control' => 'no-store']);
     }
 
     private function linkKey(): array
@@ -284,6 +316,35 @@ final class ProjectApi
         return Reply::json($this->linkKey());
     }
 
+    /** The keys that programs use at the S3 address. The secret is shown once, when a key is made. */
+    private function s3Keys(string $method, string $id): ?Reply
+    {
+        $show = fn (array $row) => ['id' => $row['id'], 'description' => $row['description'], 'access_key' => $row['access_key'], 'created_at' => Time::json($row['created_at'])];
+        if ($method === 'GET' && $id === '') {
+            return Reply::json(['data' => array_map($show, $this->own->all('storage.s3_access_keys', [], 'created_at'))]);
+        }
+        $this->admin();
+        if ($method === 'POST' && $id === '') {
+            $about = is_string($this->body['description'] ?? null) ? trim($this->body['description']) : '';
+            if ($about === '' || mb_strlen($about) > 200) {
+                throw new Fail(400, 'invalid_description', 'Describe the key in up to 200 letters');
+            }
+            if (count($this->own->all('storage.s3_access_keys')) >= 100) {
+                throw new Fail(400, 'too_many', 'A project has up to 100 access keys. Delete one that nobody uses any more.');
+            }
+            $id = Uuid::v4();
+            $secret = bin2hex(random_bytes(32));
+            $this->own->insert('storage.s3_access_keys', ['id' => $id, 'description' => $about, 'access_key' => bin2hex(random_bytes(16)), 'secret_key' => Seal::close($this->project, "s3-key:{$id}", $secret)]);
+
+            return Reply::json($show($this->own->one('storage.s3_access_keys', ['id' => $id])) + ['secret_key' => $secret], 201);
+        }
+        if ($method === 'DELETE' && preg_match('#^/([0-9a-f-]{36})$#D', $id, $m)) {
+            return $this->own->delete('storage.s3_access_keys', ['id' => $m[1]]) === 0 ? throw new Fail(404, 'not_found', 'There is no such key') : Reply::json(new \stdClass);
+        }
+
+        return null;
+    }
+
     private function saveStorageSettings(): Reply
     {
         $this->admin();
@@ -293,6 +354,9 @@ final class ProjectApi
                 throw new Fail(400, 'invalid_limit', 'The largest file is between 1 byte and 500 GB');
             }
             $this->saveSettings('storage', ['file_size_limit' => $limit]);
+        }
+        if (is_bool($this->body['features']['s3Protocol']['enabled'] ?? null)) {
+            $this->saveSettings('storage', ['s3' => $this->body['features']['s3Protocol']['enabled']]);
         }
 
         return Reply::json($this->storageSettings());
@@ -377,11 +441,14 @@ final class ProjectApi
     private function content(string $method, string $path): ?Reply
     {
         $param = $this->request->param(...);
+        $whose = new Content($this->project);
+        $read = fn (array $filter) => array_values(array_filter($this->own->all('socket.content', $filter), fn ($row) => $whose->mayRead($row, $this->who)));
+        $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', (string) $param('ids')))));
         if ($path === '' && $method === 'PUT') {
             return Reply::json($this->saveContent());
         }
         if ($path === '' && $method === 'DELETE') {
-            $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', (string) $param('ids')))));
+            $ids = $ids === [] ? [] : array_column($read(['id' => $ids]), 'id');
             if ($ids !== []) {
                 $this->own->delete('socket.content', ['id' => $ids]);
             }
@@ -393,8 +460,12 @@ final class ProjectApi
 
             return Reply::json(['data' => $rows, 'cursor' => $cursor]);
         }
+        // Every project of this edition has had its own saved queries from the start, so none waits for one
+        if ($path === 'unassigned') {
+            return Reply::json($method === 'POST' ? ['moved' => 0] : ['data' => []]);
+        }
         if ($path === 'count' && $method === 'GET') {
-            $rows = $this->own->all('socket.content', ['type' => $param('type') ?? 'sql']);
+            $rows = $read(['type' => $param('type') ?? 'sql']);
             if ($param('name') !== null) {
                 return Reply::json(['count' => count(array_filter($rows, fn ($row) => stripos($row['name'], $param('name')) !== false))]);
             }
@@ -405,7 +476,7 @@ final class ProjectApi
             if (! $this->who->atLeast(Who::DEVELOPER)) {
                 throw new Fail(403, 'forbidden', 'Members who may only look see the names of saved queries, not their SQL');
             }
-            $row = Uuid::normal($m[1]) === null ? null : $this->own->one('socket.content', ['id' => $m[1]]);
+            $row = Uuid::normal($m[1]) === null ? null : $read(['id' => $m[1]])[0] ?? null;
 
             return $row === null ? Reply::json(['message' => 'Content not found.'], 404) : Reply::json($this->showContent($row, true));
         }
@@ -421,9 +492,11 @@ final class ProjectApi
                 return Reply::json($this->showFolder(['id' => $id, 'name' => $name]), 201);
             }
             if ($method === 'DELETE') {
-                $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', (string) $param('ids')))));
                 if ($ids !== []) {
-                    $this->own->delete('socket.content', ['folder_id' => $ids]);
+                    // Folders are everybody's. What others keep in them for themselves stays, outside of a folder.
+                    $mine = array_column($read(['folder_id' => $ids]), 'id');
+                    $mine === [] || $this->own->delete('socket.content', ['id' => $mine]);
+                    $this->own->update('socket.content', ['folder_id' => $ids], ['folder_id' => null]);
                     $this->own->delete('socket.content_folders', ['id' => $ids]);
                 }
 
@@ -454,7 +527,7 @@ final class ProjectApi
 
     private function showContent(array $row, bool $whole): array
     {
-        $person = ['id' => 1, 'username' => $row['owner'] ?? $this->who->username];
+        $person = ['id' => 1, 'username' => (new Content($this->project))->name($row)];
 
         return ['id' => $row['id'], 'inserted_at' => Time::zulu($row['inserted_at']), 'updated_at' => Time::zulu($row['updated_at']), 'type' => $row['type'], 'name' => $row['name'], 'description' => $row['description'] ?? '', 'favorite' => (bool) $row['favorite'],
             'visibility' => $row['visibility'], 'project_id' => 1, 'folder_id' => $row['folder_id'], 'owner_id' => 1, 'owner' => $person, 'updated_by' => $person] + ($whole ? ['content' => Json::decode($row['content'])] : []);
@@ -464,7 +537,8 @@ final class ProjectApi
     private function contents(array $filter): array
     {
         $rows = $this->own->all('socket.content', array_filter(['type' => $filter['type'], 'visibility' => $filter['visibility'] ?? null], fn ($value) => $value !== null));
-        $rows = array_filter($rows, fn ($row) => (! array_key_exists('folder', $filter) || ($filter['name'] ?? null) !== null || $row['folder_id'] === $filter['folder']) && (($filter['name'] ?? null) === null || stripos($row['name'], $filter['name']) !== false)
+        $whose = new Content($this->project);
+        $rows = array_filter($rows, fn ($row) => $whose->mayRead($row, $this->who) && (! array_key_exists('folder', $filter) || ($filter['name'] ?? null) !== null || $row['folder_id'] === $filter['folder']) && (($filter['name'] ?? null) === null || stripos($row['name'], $filter['name']) !== false)
             && (($filter['favorite'] ?? null) !== 'true' || (bool) $row['favorite']));
         $by = $this->request->param('sort_by') === 'name' ? 'name' : 'inserted_at';
         usort($rows, fn ($a, $b) => strnatcasecmp($a[$by], $b[$by]) ?: strcmp($a['id'], $b['id']));
@@ -498,10 +572,18 @@ final class ProjectApi
         if (isset($content->content)) {
             $set['content'] = Json::encode($content->content);
         }
-        if ($this->own->one('socket.content', ['id' => $id]) !== null) {
+        $row = $this->own->one('socket.content', ['id' => $id]);
+        if ($row !== null) {
+            $whose = new Content($this->project);
+            if (! $whose->mayRead($row, $this->who)) {
+                throw new Fail(404, 'not_found', 'Content not found.');
+            }
+            if (($set['visibility'] ?? 'project') !== 'project' && ! $whose->isTheirs($row, $this->who)) {
+                throw new Fail(403, 'forbidden', 'Only who saved it can make it private');
+            }
             $this->own->update('socket.content', ['id' => $id], $set);
         } else {
-            $this->own->insert('socket.content', ['id' => $id, 'type' => (string) ($this->body['type'] ?? 'sql'), 'owner' => $this->who->username] + $set + ['name' => 'Untitled', 'content' => '{}']);
+            $this->own->insert('socket.content', ['id' => $id, 'type' => (string) ($this->body['type'] ?? 'sql'), 'owner' => Content::owner($this->who)] + $set + ['name' => 'Untitled', 'content' => '{}']);
         }
 
         return $this->showContent($this->own->one('socket.content', ['id' => $id]), true);
@@ -522,6 +604,9 @@ final class ProjectApi
         }
         if ($path === '/version') {
             return Reply::json(['version' => \Socket\Core\Contract\Api::VERSION]);
+        }
+        if ($path === '/audit-log' && $method === 'GET') {
+            return Reply::json(SignInLog::page($this->project, fn (string $name) => $this->request->param($name)));
         }
         if ($path === '/users' && $method === 'POST') {
             return $this->pass($this->ask('POST', '/auth/v1/admin/users', $this->request->body()));
@@ -595,8 +680,8 @@ final class ProjectApi
         if ($path === '/bucket-types') {
             return Reply::json(['files' => true, 'analytics' => false, 'vectors' => false]);
         }
-        if ($path === '/credentials' && $method === 'GET') {
-            return Reply::json(['data' => []]);
+        if ($path === '/credentials' || str_starts_with($path, '/credentials/')) {
+            return $this->s3Keys($method, substr($path, 12));
         }
         if (str_starts_with($path, '/analytics-buckets') || str_starts_with($path, '/vector-buckets')) {
             return $method === 'GET' ? Reply::json(['data' => [], 'vectorBuckets' => []]) : self::failed('This kind of bucket needs a server that keeps programs running', 400);
@@ -814,6 +899,9 @@ final class ProjectApi
 
             return Reply::json($this->showKey($row, $this->request->param('reveal') === 'true' && $this->who->atLeast(Who::DEVELOPER)));
         }
+        if (preg_match('#^/config/auth/third-party-auth(?:/([^/]+))?$#D', $path, $m)) {
+            return (new \Socket\Core\Auth\ThirdParty($this->project))->answer($method, $m[1] ?? '', $this->body);
+        }
         if ($method === 'GET' && $path === '/branches') {
             return Reply::json([]);
         }
@@ -825,7 +913,7 @@ final class ProjectApi
         if ($method === 'GET' && $path === '/database/migrations') {
             return Reply::json((new Migrations($this->project))->all());
         }
-        if ($method === 'GET' && in_array($path, ['/config/auth/third-party-auth', '/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
+        if ($method === 'GET' && in_array($path, ['/compute/nodes', '/storage/gateways', '/database/mysql-connectors'], true)) {
             return Reply::json([]);
         }
 

@@ -25,8 +25,8 @@ export function NewProjectLimitReached({
     <Panel.Content>
       <Admonition
         type="default"
-        title="Free plan can only provision 1 project"
-        description="Please contact hello@powabase.ai if you want to upgrade."
+        title="This organization has reached its number of projects"
+        description="Ask the person who runs this server for more."
       />
     </Panel.Content>
   )

@@ -62,6 +62,8 @@ final class Host implements Contract
         });
     }
 
+    private const KEYS = ['jwt_secret', 'anon_key', 'service_key', 'signing'];
+
     public function log(string $service, string $level, string $message, array $context = []): void
     {
         try {
@@ -87,6 +89,35 @@ final class Host implements Contract
         $projects = app(Projects::class);
 
         return $projects->find($projects->create($name));
+    }
+
+    public function refresh(Project $project): void
+    {
+        $project->settings = Install::read($this->install->path('projects/'.$project->ref().'/settings.php')) ?? [];
+        $this->useKeys($project, Install::read($this->install->path('config.php'))['projects'][$project->ref()] ?? []);
+    }
+
+    private function useKeys(Project $project, array $entry): void
+    {
+        if (isset($entry['jwt_secret'])) {
+            $project->config = array_intersect_key($entry, array_flip(self::KEYS)) + array_diff_key($project->config, ['signing' => 1]);
+        }
+    }
+
+    public function members(): array
+    {
+        return ['owner' => (string) ($this->install->get('login')['username'] ?? '')] + array_map(fn ($person) => (string) $person['username'], $this->install->get('users', []));
+    }
+
+    public function changeKeys(Project $project, \Closure $change): void
+    {
+        $this->install->change(function (array $config) use ($project, $change) {
+            $entry = $config['projects'][$project->ref()];
+            $config['projects'][$project->ref()] = array_intersect_key($change(array_intersect_key($entry, array_flip(self::KEYS))), array_flip(self::KEYS)) + array_diff_key($entry, ['signing' => 1]);
+
+            return $config;
+        });
+        $this->useKeys($project, $this->install->get('projects')[$project->ref()]);
     }
 
     public function saveSettings(Project $project, array $settings): void

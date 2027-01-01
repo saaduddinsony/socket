@@ -55,6 +55,21 @@ const facts = (...policies: MessagesPolicy[]): ReplayFacts => ({
 })
 
 describe('parseScope', () => {
+  it('reads them from the PHP edition, whose column is a varchar', () => {
+    const text = "((extension)::text = 'broadcast'::text)"
+    expect(parseScope(text, 'read')).toEqual({ kind: 'all' })
+    expect(parseScope(`(${text} AND ${PREFIX})`, 'read')).toEqual({ kind: 'prefix', prefix: 'room:' })
+    for (const list of [
+      "(ARRAY['broadcast'::character varying, 'persistence'::character varying])::text[]",
+      "ARRAY[('broadcast'::character varying)::text, ('persistence'::character varying)::text]",
+    ]) {
+      const store = `((extension)::text = ANY (${list}))`
+      expect(parseScope(store, 'store')).toEqual({ kind: 'all' })
+      expect(parseScope(`(${store} AND ${OWN})`, 'store')).toEqual({ kind: 'own', prefix: 'user:' })
+      expect(parseScope(store, 'read')).toBeUndefined()
+    }
+  })
+
   it('reads back each kind of scope this page writes', () => {
     expect(parseScope(READ, 'read')).toEqual({ kind: 'all' })
     expect(parseScope(`(${READ} AND ${PREFIX})`, 'read')).toEqual({

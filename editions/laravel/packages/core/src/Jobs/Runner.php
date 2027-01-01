@@ -10,6 +10,8 @@ use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Realtime\Feed;
 use Socket\Core\Sql\Lexer;
+use Socket\Core\Sql\Near;
+use Socket\Core\Storage\Away;
 use Socket\Core\Storage\Lifecycle;
 use Socket\Core\Support\Outside;
 use Socket\Core\Support\Time;
@@ -89,7 +91,32 @@ final class Runner
             $this->project->db->unlock($this->project->config['prefix'].'jobs');
         }
         if ($this->patient) {
+            try {
+                (new \Socket\Core\Ai\Flow\Flows($this->project, new \Socket\Core\Ai\Settings($this->project)))->tick(50);
+            } catch (\Throwable $error) {
+                $this->project->host?->log('ai', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
             self::study($this->project, 50);
+            try {
+                (new Away($this->project))->tick();
+            } catch (\Throwable $error) {
+                $this->project->host?->log('storage', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
+            try {
+                (new \Socket\Core\Auth\ThirdParty($this->project))->tick();
+            } catch (\Throwable $error) {
+                $this->project->host?->log('auth', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
+            try {
+                (new \Socket\Core\Dashboard\Signing($this->project))->tidy();
+            } catch (\Throwable $error) {
+                $this->project->host?->log('auth', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
+            try {
+                Near::tidy($this->project, microtime(true) + 10);
+            } catch (\Throwable $error) {
+                $this->project->host?->log('database', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine()]);
+            }
             try {
                 (new Backups($this->project))->tick();
             } catch (\Throwable $error) {

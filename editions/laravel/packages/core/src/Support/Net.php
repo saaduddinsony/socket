@@ -11,16 +11,17 @@ final class Net
     /**
      * @param  array<string,string>  $headers
      * @param  ?array{0:string,1:string}  $at  the host, and the only address that it may be found at
+     * @param  ?\Closure(string):void  $into  takes what a good answer holds, piece by piece, in place of the body. What it throws comes out here.
      * @return array{status:int,headers:array<string,string>,body:string,error:?string}
      */
-    public static function request(string $method, string $url, array $headers = [], ?string $body = null, int $milliseconds = 10_000, int $most = 5_000_000, ?array $at = null): array
+    public static function request(string $method, string $url, array $headers = [], ?string $body = null, int $milliseconds = 10_000, int $most = 5_000_000, ?array $at = null, ?\Closure $into = null): array
     {
         $failed = fn (string $why) => ['status' => 0, 'headers' => [], 'body' => '', 'error' => $why];
         if (! preg_match('#^https?://#i', $url) || preg_match('/[\s\x00-\x1f]/', $url)) {
             return $failed('Only http and https addresses can be called');
         }
         if (! function_exists('curl_init')) {
-            if ($at !== null) {
+            if ($at !== null || $into !== null) {
                 return $failed('This needs the curl extension of PHP');
             }
 
@@ -29,6 +30,7 @@ final class Net
         $handle = curl_init($url);
         $answer = '';
         $found = [];
+        $thrown = null;
         curl_setopt_array($handle, [
             CURLOPT_CUSTOMREQUEST => strtoupper($method),
             CURLOPT_HTTPHEADER => array_map(fn ($name, $value) => str_replace(["\r", "\n"], '', "{$name}: {$value}"), array_keys($headers), $headers),
@@ -44,12 +46,28 @@ final class Net
 
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => function ($handle, string $part) use (&$answer, $most) {
+            CURLOPT_WRITEFUNCTION => function ($handle, string $part) use (&$answer, $most, $into, &$thrown) {
+                if ($into !== null && intdiv((int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE), 100) === 2) {
+                    try {
+                        $into($part);
+                    } catch (\Throwable $error) {
+                        $thrown = $error;
+
+                        return 0;
+                    }
+
+                    return strlen($part);
+                }
                 $answer .= $part;
 
                 return strlen($answer) > $most ? 0 : strlen($part);
             },
         ]);
+        if ($into !== null) {
+            // A large file may take long, as long as it goes on
+            curl_setopt($handle, CURLOPT_LOW_SPEED_LIMIT, 100);
+            curl_setopt($handle, CURLOPT_LOW_SPEED_TIME, 60);
+        }
         if (self::$meanwhile !== null) {
             curl_setopt($handle, CURLOPT_NOPROGRESS, false);
             curl_setopt($handle, CURLOPT_XFERINFOFUNCTION, function () {
@@ -71,6 +89,9 @@ final class Net
             curl_setopt($handle, CURLOPT_NOBODY, true);
         }
         $done = curl_exec($handle);
+        if ($thrown !== null) {
+            throw $thrown;
+        }
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         $error = $done === false ? curl_error($handle) : null;
         if ($at !== null && $error === null && inet_pton((string) curl_getinfo($handle, CURLINFO_PRIMARY_IP)) !== inet_pton($at[1])) {

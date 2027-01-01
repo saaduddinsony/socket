@@ -10,6 +10,7 @@ import {
   INTEGRATION_TYPES,
 } from './ThirdPartyAuthForm.utils'
 import { ThirdPartyAuthIntegration } from '@/data/third-party-auth/integrations-query'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 interface IntegrationCardProps {
   integration: ThirdPartyAuthIntegration
@@ -21,8 +22,8 @@ export const getIntegrationTypeDescription = (type: INTEGRATION_TYPES) => {
   const provider = type === 'custom' ? 'this provider' : getIntegrationTypeLabel(type)
   return (
     <>
-      A user signed in with {provider} counts as a signed-in user on the data API of this project,
-      whatever role the token names. Tell users apart in your row level security policies with{' '}
+      A user signed in with {provider} counts as a signed-in user on{' '}
+      {IS_PHP_EDITION ? 'this project' : 'the data API of this project'}, whatever role the token names. Tell users apart in your row level security policies with{' '}
       <code>auth.jwt() -&gt;&gt; 'sub'</code>. Socket reads the provider's signing keys again every
       hour.
     </>

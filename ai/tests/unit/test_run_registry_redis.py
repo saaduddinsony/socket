@@ -247,6 +247,75 @@ class TestForwarding:
         assert ctx.get_approval_event().wait(timeout=3.0)
         assert ctx.get_approval_decision() == {"approved": False}
 
+    def test_second_gate_answered_through_the_other_worker(self, connect):
+        """Two approval questions in one run, both answered from the OTHER worker. The gate id must
+        survive the Redis hop (wire_decision carries it), or the second answer arrives looking id-less
+        and — the run having opened a second gate — is refused. Guards the cross-worker half of the
+        double-click fix."""
+        a = _registry(connect, "pod-a:1:aaaa", start_thread=True)
+        b = _registry(connect, "pod-b:2:bbbb")
+        ctx = self._waiting_context("run_1")
+        a.register("run_1", ctx)
+        assert _wait_until(lambda: b.lookup_remote("run_1") is not None)
+
+        # Question 1 opens on the owner; answered through B with its id.
+        id1 = a.note_approval_gate("run_1")
+        assert (
+            b.deliver_remote("run_1", b.lookup_remote("run_1"), {"approved": True, "approval_id": id1})
+            == Delivery.RESUMED
+        )
+        assert ctx.get_approval_event().wait(timeout=3.0)
+
+        # The run consumes the decision and opens question 2.
+        ctx.reset_approval()
+        id2 = a.note_approval_gate("run_1")
+        assert id2 != id1
+        # The second answer carries the SECOND gate's id; it must resume, not be refused as id-less.
+        assert (
+            b.deliver_remote(
+                "run_1", b.lookup_remote("run_1"), {"approved": False, "approval_id": id2}
+            )
+            == Delivery.RESUMED
+        )
+        assert ctx.get_approval_event().wait(timeout=3.0)
+        # The hook reads only `approved`/`reason`; the carried id rides along harmlessly, as it does
+        # on the in-process path (the route stores the whole body too).
+        assert ctx.get_approval_decision()["approved"] is False
+
+    def test_a_stale_id_through_the_other_worker_does_not_answer_the_next_question(self, connect):
+        """The flip side: a decision naming an already-answered gate, arriving from the other worker,
+        must not claim the live question — it is dropped (GONE) and the real answer still lands."""
+        a = _registry(connect, "pod-a:1:aaaa", start_thread=True)
+        b = _registry(connect, "pod-b:2:bbbb")
+        ctx = self._waiting_context("run_1")
+        a.register("run_1", ctx)
+        assert _wait_until(lambda: b.lookup_remote("run_1") is not None)
+
+        stale = a.note_approval_gate("run_1")  # question 1's id
+        assert (
+            b.deliver_remote("run_1", b.lookup_remote("run_1"), {"approved": True, "approval_id": stale})
+            == Delivery.RESUMED
+        )
+        assert ctx.get_approval_event().wait(timeout=3.0)
+        ctx.reset_approval()
+        live = a.note_approval_gate("run_1")  # question 2 opens with a new id
+        # The stale id (question 1's) must not answer question 2.
+        assert (
+            b.deliver_remote(
+                "run_1", b.lookup_remote("run_1"), {"approved": True, "approval_id": stale}
+            )
+            == Delivery.GONE
+        )
+        assert not ctx.get_approval_event().is_set()
+        # The real answer, naming the live gate, still lands.
+        assert (
+            b.deliver_remote(
+                "run_1", b.lookup_remote("run_1"), {"approved": True, "approval_id": live}
+            )
+            == Delivery.RESUMED
+        )
+        assert ctx.get_approval_event().wait(timeout=3.0)
+
     def test_delivery_to_a_gone_process_reports_false(self, connect):
         b = _registry(connect, "pod-b:2:bbbb")
         gone = RemoteRun(instance="pod-dead:9:dead", owner_user_id=None)

@@ -8,6 +8,7 @@ use Socket\Core\Project;
 use Socket\Core\Schema\Values;
 use Socket\Core\Sql\SqlError;
 use Socket\Core\Sql\Types;
+use Socket\Core\Sql\Unsupported;
 use Socket\Core\Support\Outside;
 
 /** SQL from the dashboard: the editor's, and what the pages send to show and change things. */
@@ -57,7 +58,7 @@ final class Query
             $hint = $error->hint ?? ($looks && $error->sqlstate === '42501' ? 'Password hashes, codes and keys are hidden from members who may only look. Name the columns that you need.' : null);
             $text = "ERROR:  {$error->sqlstate}: {$error->getMessage()}".($error->details === null ? '' : "\nDETAIL:  {$error->details}").($hint === null ? '' : "\nHINT:  {$hint}");
 
-            return Reply::json(['message' => $error->getMessage(), 'code' => $error->sqlstate, 'formattedError' => $text, 'error' => $text], 400);
+            return Reply::json(['message' => $error->getMessage(), 'code' => $error->sqlstate, 'formattedError' => $text, 'error' => $text] + ($error instanceof Unsupported ? ['unavailable' => true] : []), 400);
         }
     }
 

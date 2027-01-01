@@ -21,6 +21,7 @@ import SQLEditorLoadingSnippets from './SQLEditorLoadingSnippets'
 import { DEFAULT_SECTION_STATE, type SectionState } from './SQLEditorNav.constants'
 import { formatFolderResponseForTreeView, getLastItemIds, ROOT_NODE } from './SQLEditorNav.utils'
 import { SQLEditorTreeViewItem } from './SQLEditorTreeViewItem'
+import { UnassignedQueries } from './UnassignedQueries'
 import { UnshareSnippetModal } from './UnshareSnippetModal'
 import DownloadSnippetModal from '@/components/interfaces/SQLEditor/DownloadSnippetModal'
 import { MoveQueryModal } from '@/components/interfaces/SQLEditor/MoveQueryModal'
@@ -37,6 +38,7 @@ import { Snippet, SnippetFolder, useSQLSnippetFoldersQuery } from '@/data/conten
 import { useSqlSnippetsQuery } from '@/data/content/sql-snippets-query'
 import { useLocalStorage } from '@/hooks/misc/useLocalStorage'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { IS_PLATFORM } from '@/lib/constants'
 import { useProfile } from '@/lib/profile'
 import { useSnippetFolders, useSqlEditorV2StateSnapshot } from '@/state/sql-editor-v2'
 import { createTabId, useTabsStateSnapshot } from '@/state/tabs'
@@ -629,7 +631,7 @@ export const SQLEditorNav = ({ sort = 'inserted_at' }: SQLEditorNavProps) => {
         className="px-0"
       >
         <InnerSideMenuCollapsibleTrigger
-          title={`PRIVATE
+          title={`${IS_PLATFORM ? 'PRIVATE' : 'SAVED'}
             ${numPrivateSnippets > 0 ? ` (${numPrivateSnippets})` : ''}`}
         />
         <InnerSideMenuCollapsibleContent className="group-data-[state=open]:pt-2">
@@ -760,6 +762,8 @@ export const SQLEditorNav = ({ sort = 'inserted_at' }: SQLEditorNavProps) => {
         onCancel={() => setShowRenameModal(false)}
         onComplete={() => setShowRenameModal(false)}
       />
+
+      <UnassignedQueries />
 
       <MoveQueryModal
         snippets={selectedSnippets}

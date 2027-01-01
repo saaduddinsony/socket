@@ -22,4 +22,17 @@ interface Host
 
     /** Keeps the project's settings after they changed */
     public function saveSettings(Project $project, array $settings): void;
+
+    /**
+     * Changes the keys of a project, one request after the other
+     *
+     * @param \Closure(array{jwt_secret:string,anon_key:string,service_key:string,signing?:array}):array $change gives what they are from now on
+     */
+    public function changeKeys(Project $project, \Closure $change): void;
+
+    /** Who may sign in to the dashboard. @return array<string,string> id => user name, the server's own login first */
+    public function members(): array;
+
+    /** Reads the project's settings and its keys again, for work that goes on while somebody may change them */
+    public function refresh(Project $project): void;
 }

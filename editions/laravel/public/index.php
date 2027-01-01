@@ -14,6 +14,21 @@ define('LARAVEL_START', microtime(true));
 // In the package the program lies beside this file. In the repository it is one folder up.
 $root = is_dir(__DIR__.'/system/bootstrap') ? __DIR__.'/system' : dirname(__DIR__);
 
+// PHP keeps the program that it has read, on some hosts for minutes after an update. Old and new parts would then work
+// together that don't fit. So the note on what was unpacked is read from the disk too, and when it says something else, PHP
+// reads everything again.
+$about = $root.'/package.php';
+$unpacked = is_file($about) ? (string) @file_get_contents($about) : '';
+if ($unpacked !== '') {
+    foreach ((array) require $about as $said) {
+        if (strpos($unpacked, "'".$said."'") === false) {
+            @ini_set('opcache.enable', '0');
+            function_exists('opcache_reset') && @opcache_reset();
+            break;
+        }
+    }
+}
+
 require $root.'/vendor/autoload.php';
 
 try {

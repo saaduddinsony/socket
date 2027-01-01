@@ -2,9 +2,10 @@ import { Database, KeyRound, Plug, Sparkles } from 'lucide-react'
 
 import { Button, Dialog, DialogContent, DialogHeader, DialogSection, DialogTitle } from 'ui'
 import { GUIDE_SEQUENCES } from '@/components/interfaces/AI/GuideBubbles/guide-sequences'
+import { SOCKET_URL } from '@/lib/constants'
 
-const DOCS_CONNECTION = 'https://docs.powabase.ai/guides/auth-connection'
-const INTEGRATIONS = 'https://powabase.ai/integrations/'
+const DOCS_CONNECTION = `${SOCKET_URL}#readme`
+const INTEGRATIONS = `${SOCKET_URL}/tree/main/docs`
 
 /** Quick-start chips that launch a guide sequence. */
 const QUICK_STARTS: Array<{ id: string; label: string }> = [
@@ -16,7 +17,7 @@ const QUICK_STARTS: Array<{ id: string; label: string }> = [
 ]
 
 /**
- * The connection-guide content shared by the empty-panel state and the
+ * The connection guide shared by the empty-panel state and the
  * first-entry modal. Templated (no LLM call) — the very first thing a new user
  * sees is how to connect their coding agent / vibe-coding platform.
  *
@@ -26,18 +27,17 @@ const QUICK_STARTS: Array<{ id: string; label: string }> = [
  */
 export const ProjectCopilotWelcomeBody = ({
   onStartGuide,
-  onPromptClick,
 }: {
-  onStartGuide?: (sequenceId: string) => void
-  onPromptClick?: (prompt: string) => void
+  onStartGuide: (sequenceId: string) => void
 }) => {
   return (
     <div className="flex flex-col gap-y-4">
 
       <div className="flex flex-col gap-y-1">
         <p className="text-sm text-foreground-light">
-          👋 Welcome to your Socket project. I&apos;m your Project Copilot — I can walk you
-          through the app, write queries, manage tables, and execute actions on your behalf.
+          Welcome to your Socket project. I can answer questions about your tables, policies and
+          logs, walk you through the dashboard, and write changes for you. Each change is shown
+          first and runs only when you press Run.
         </p>
       </div>
 
@@ -55,7 +55,7 @@ export const ProjectCopilotWelcomeBody = ({
             type="primary"
             size="tiny"
             icon={<KeyRound size={14} />}
-            onClick={() => (onStartGuide ? onStartGuide('connect') : onPromptClick?.('Show me how to connect'))}
+            onClick={() => onStartGuide('connect')}
           >
             Show me how to connect
           </Button>
@@ -81,7 +81,7 @@ export const ProjectCopilotWelcomeBody = ({
               type="default"
               size="tiny"
               icon={q.id === 'create-table' ? <Database size={14} /> : <Sparkles size={14} />}
-              onClick={() => (onStartGuide ? onStartGuide(q.id) : onPromptClick?.(q.label))}
+              onClick={() => onStartGuide(q.id)}
             >
               {q.label}
             </Button>
@@ -90,7 +90,7 @@ export const ProjectCopilotWelcomeBody = ({
       </div>
 
       <p className="text-sm text-foreground-light">
-        Or just ask me anything below — like “how do I add a source to a knowledge base?”
+        Or ask below, for example “Add a table for orders that only their owners can read”.
       </p>
     </div>
   )

@@ -100,7 +100,11 @@ export const POSTHOG_URL =
 
 export const USAGE_APPROACHING_THRESHOLD = 0.75
 
-export const DOCS_URL = process.env.NEXT_PUBLIC_DOCS_URL || 'https://github.com/saaduddinsony/socket'
+/** Where Socket's own documentation is */
+export const SOCKET_URL = 'https://github.com/saaduddinsony/socket'
+// The services behind these pages are Supabase's, so links with a path (`/guides/...`) lead to
+// its documentation. Without a path, use getDocsLandingUrl(), which leads to Socket's own.
+export const DOCS_URL = process.env.NEXT_PUBLIC_DOCS_URL || 'https://supabase.com/docs'
 
 // Where "Feedback" in the header sends people on a self-hosted server. It stays empty, and
 // the Feedback button stays hidden, until Issues is switched on for the repository:

@@ -17,11 +17,16 @@ const mocks = vi.hoisted(() => ({
   /** What the statements were, and what each kind answers */
   sql: vi.fn(),
   settings: new Map<string, unknown>(),
+  applyStorageEnv: vi.fn(),
 }))
 
 vi.mock('../access-tokens', async (original) => ({
   ...(await original<typeof import('../access-tokens')>()),
   verifyAccessToken: mocks.verifyAccessToken,
+}))
+vi.mock('../storage-settings-files', () => ({
+  assertStorageSettingsAvailable: vi.fn(),
+  applyStorageEnv: mocks.applyStorageEnv,
 }))
 vi.mock('../query', () => ({ executeQuery: mocks.sql }))
 vi.mock('../generate-types', () => ({ generateTypescriptTypes: vi.fn() }))
@@ -31,6 +36,7 @@ vi.mock('../migrations', () => ({
 }))
 vi.mock('../util', () => ({ pgMetaHeaders: () => ({}) }))
 vi.mock('./login-role', () => ({ createLoginRole: vi.fn() }))
+vi.mock('../read-only-sql', () => ({ executeReadOnlySql: vi.fn() }))
 vi.mock('../project-settings', async (original) => ({
   ...(await original<typeof import('../project-settings')>()),
   ensureProjectSettingsTable: vi.fn(),
@@ -54,6 +60,7 @@ vi.mock('../metadata', () => ({
     anonKey: `anon-of-${ref}`,
     serviceKey: `service-of-${ref}`,
     postgresPassword: 'the-password-it-has',
+    services: {},
   })),
 }))
 
@@ -427,8 +434,19 @@ describe('Auth and storage', () => {
     const { body } = await call('GET', address)
     expect(body.features.imageTransformation).toEqual({ enabled: false })
     expect((await call('PATCH', address, { fileSizeLimit: body.fileSizeLimit })).status).toBe(200)
-    // A project with a stack of its own has its limit from the server
-    expect((await call('PATCH', address, { fileSizeLimit: 1000 })).status).toBe(400)
+    expect(mocks.applyStorageEnv).not.toHaveBeenCalled()
+    // Every project has a limit of its own
+    const changed = await call('PATCH', address, { fileSizeLimit: 1000 })
+    expect(changed).toMatchObject({ status: 200, body: { fileSizeLimit: 1000 } })
+    expect(mocks.applyStorageEnv).toHaveBeenCalledWith(
+      expect.objectContaining({ FILE_SIZE_LIMIT: 1000, UPLOAD_FILE_SIZE_LIMIT: 1000 })
+    )
+    expect(mocks.settings.has('default/storage')).toBe(false)
+    // Image resizing is a service of its own there
+    expect(
+      (await call('PATCH', address, { features: { imageTransformation: { enabled: true } } }))
+        .status
+    ).toBe(409)
     expect(
       (
         await call('PATCH', address, {

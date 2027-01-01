@@ -32,6 +32,11 @@ final class CronController
         }
 
         app()->instance('socket.ref', 'default');
+        try {
+            app(\App\Dashboard\Webhooks::class)->tick();
+        } catch (\Throwable $error) {
+            app(\App\Socket\Host::class)->log('webhooks', 'error', $error->getMessage(), ['at' => basename($error->getFile()).':'.$error->getLine(), 'ref' => 'default']);
+        }
         app(\App\Socket\Health::class)->run();
 
         return "ok {$ran}";

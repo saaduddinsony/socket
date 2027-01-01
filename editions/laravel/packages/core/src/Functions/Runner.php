@@ -33,7 +33,7 @@ final class Runner
             $store->log($row['slug'], 'request', $status >= 500 ? 'error' : 'info', "{$request->method} {$request->path}", $status, (int) round((microtime(true) - $began) * 1000), $run);
         };
         try {
-            $reply = self::isPhp($row) ? $this->php($row, $request, $store, $log) : $this->typescript($store->unpack($row), $row, $request, $store, $log);
+            $reply = self::isPhp($row) ? $this->php($row, $request, $store, $log) : $this->typescript($store->unpack($row), $row, $request, $store->environment(), $log);
         } catch (Fail $fail) {
             $done($fail->status);
             throw $fail;
@@ -60,7 +60,7 @@ final class Runner
         }
         $folder = $store->unpack($row);
         $token = Access::bearer($request);
-        $claims = $token === '' ? null : (new Access($this->project))->claims($token);
+        $claims = $token === '' ? null : (new Access($this->project))->anyone($token);
         $context = new Context($this->project, $request, $store->environment(), $claims, $log);
         $level = ob_get_level();
         ob_start();
@@ -112,16 +112,42 @@ final class Runner
         return $found;
     }
 
-    private function typescript(string $folder, array $row, Request $request, Store $store, \Closure $log): Reply
+    /**
+     * Runs a piece of JavaScript or TypeScript that belongs to no function, for a workflow. It gets what it works on
+     * and nothing else: no secrets of the project, and the same walls around it as a function.
+     *
+     * @return array{status:int,body:string,logs:list<string>}
+     */
+    public function piece(string $source, string $input, int $seconds): array
+    {
+        $folder = $this->project->path('cache/piece-'.bin2hex(random_bytes(8)));
+        if (! @mkdir($folder, 0700, true) || @file_put_contents("{$folder}/index.ts", $source) !== strlen($source)) {
+            throw new Fail(507, 'no_space', 'There is no room left on this server');
+        }
+        $logs = [];
+        try {
+            $reply = $this->typescript($folder, ['slug' => 'code', 'entrypoint' => 'index.ts'], new Request('POST', '/code', '', ['content-type' => 'application/json'], $input), ['SUPABASE_URL' => $this->project->url()], function (string $level, string $message) use (&$logs) {
+                count($logs) < 200 && $logs[] = mb_strcut($message, 0, 2000);
+            }, $seconds);
+            $body = $reply->text(true);
+        } finally {
+            @unlink("{$folder}/index.ts");
+            @rmdir($folder);
+        }
+
+        return ['status' => $reply->status, 'body' => $body, 'logs' => $logs];
+    }
+
+    /** @param array<string,string> $environment */
+    private function typescript(string $folder, array $row, Request $request, array $environment, \Closure $log, ?int $seconds = null): Reply
     {
         $deno = self::deno($this->project);
         if ($deno === null) {
             throw new Fail(503, 'TYPESCRIPT_UNAVAILABLE', 'This server has no Deno, which TypeScript functions need. The function is stored. It runs once Socket is on a server with Deno, or write it in PHP.');
         }
-        $limit = min(400, max(1, (int) $this->project->setting('functions.seconds', 60)));
+        $limit = min(400, max(1, $seconds ?? (int) $this->project->setting('functions.seconds', 60)));
         $cache = $this->project->path('cache/deno-files');
         @mkdir($cache, 0700, true);
-        $environment = $store->environment();
         $wrapper = \Socket\Core\Support\Resource::file($this->project, 'functions.js');
         [$closed, $relay] = Walls::around($this->project, $deno);
         $command = [$deno, 'run', '--quiet', '--no-prompt', '--no-lock', '--allow-net', "--deny-net={$closed}", '--allow-env', "--allow-read={$folder},{$wrapper}", '--v8-flags=--max-old-space-size=256'];

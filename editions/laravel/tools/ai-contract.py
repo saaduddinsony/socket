@@ -24,7 +24,10 @@ SETTINGS = {
     "VISION_MODEL", "CHUNK_EMBED_DEFAULT_CHUNK_SIZE", "CHUNK_EMBED_DEFAULT_OVERLAP", "CHUNK_EMBED_EMBEDDING_MODEL",
     "FULLDOC_SUMMARY_MODEL", "FULLDOC_EMBEDDING_MODEL", "FULLDOC_SUMMARY_INPUT_CHARS", "FULLDOC_SUMMARY_MAX_TOKENS",
     "EXTRACTION_DEFAULT_METHOD", "EMBEDDING_MAX_TOKENS_PER_BATCH", "KB_DEFAULT_TOP_K", "KB_DEFAULT_MAX_CONTEXT_TOKENS",
-    "HYBRID_DEFAULT_VECTOR_WEIGHT", "URL_IMPORT_MAX_PAGES",
+    "HYBRID_DEFAULT_VECTOR_WEIGHT", "RERANKER_DEFAULT_MODEL", "RERANKER_CANDIDATE_COUNT",
+    "QUERY_ENRICHMENT_DEFAULT_MODEL", "QUERY_ENRICHMENT_TEMPERATURE", "METADATA_ENRICHMENT_DEFAULT_MODEL",
+    "METADATA_ENRICHMENT_DEFAULT_MAX_TOKENS", "METADATA_ENRICHMENT_MAX_RETRIES", "METADATA_ENRICHMENT_MAX_INPUT_CHARS", "URL_IMPORT_MAX_PAGES",
+    "copilot_model", "COPILOT_TEMPERATURE", "COPILOT_MAX_STEPS", "COPILOT_REASONING_EFFORT",
 }
 EMBEDDINGS = ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002", "gemini/gemini-embedding-001",
               "gemini/gemini-embedding-2", "openrouter/openai/text-embedding-3-small", "openrouter/openai/text-embedding-3-large"]
@@ -80,8 +83,16 @@ def tools():
     raise SystemExit("The full edition's tools were not found")
 
 
+def copilot():
+    tree = ast.parse((service / "services/copilot_config.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "COPILOT_MODEL_OPTIONS":
+            return [{"label": label, "value": value} for label, value in ast.literal_eval(node.value)]
+    raise SystemExit("The models of the full edition's copilot were not found")
+
+
 found, categories, models = settings()
-text = json.dumps({"settings": found, "categories": categories, "models": models, "tools": tools()}, indent=1, ensure_ascii=False) + "\n"
+text = json.dumps({"settings": found, "categories": categories, "models": models, "tools": tools(), "copilot": copilot()}, indent=1, ensure_ascii=False) + "\n"
 if "--check" in sys.argv:
     if target.read_text() != text:
         raise SystemExit("ai.json is behind the full edition. Run this without --check.")

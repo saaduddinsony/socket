@@ -49,6 +49,26 @@ final class Traffic
         return ['from' => gmdate('Y-m-d\TH:i:s.000\Z', $from), 'to' => gmdate('Y-m-d\TH:i:s.000\Z', $to), 'points' => array_values($points)];
     }
 
+    /** What each day added up to, for the charts of a custom report. The counts are kept for a week. */
+    public static function days(Project $project, mixed $attribute, mixed $start, mixed $end): array
+    {
+        is_string($attribute) || throw new Fail(400, 'refused', 'Which figure?');
+        [$start, $end] = array_map(fn ($day) => is_string($day) ? substr($day, 0, 10) : '', [$start, $end]);
+        foreach ([$start, $end] as $day) {
+            preg_match('/^\d{4}-\d\d-\d\d$/D', $day) || throw new Fail(400, 'refused', 'The first and the last day are dates');
+        }
+        $days = [];
+        if (preg_match('/^total_(?:(rest|auth|storage|realtime)_)?(requests|egress|ingress)$/D', $attribute, $m)) {
+            $sum = ['requests' => 'requests', 'egress' => 'bytes_out', 'ingress' => 'bytes_in'][$m[2]];
+            $day = $project->db->mysql ? "date_format(at, '%Y-%m-%d')" : "to_char(at, 'YYYY-MM-DD')";
+            $rows = $project->db->all($project->sql("select {$day} as period, sum({$sum}) as total from {socket.traffic} where at >= ? and at <= ?".($m[1] === '' ? '' : ' and service = ?').' group by 1 order by 1'), ["{$start} 00:00:00", "{$end} 23:59:59", ...$m[1] === '' ? [] : [$m[1]]]);
+            $days = array_map(fn ($row) => ['period_start' => $row['period'], $attribute => (int) $row['total']], $rows);
+        }
+        $values = array_column($days, $attribute);
+
+        return ['data' => $days, 'format' => isset($m[2]) && $m[2] !== 'requests' ? 'bytes' : '', 'total' => array_sum($values), 'yAxisLimit' => max([0, ...$values]), 'hasNoData' => $values === []];
+    }
+
     /** What people did, from the tables of the sign-in part */
     public static function auth(Project $project, string $range): array
     {
@@ -63,7 +83,7 @@ final class Traffic
     /** @return list<array{name:string,files:int,bytes:int}> the largest first */
     public static function storage(Project $project): array
     {
-        $size = $project->db->mysql ? "cast(json_value(metadata, '$.size') as decimal(20))" : "(metadata->>'size')::bigint";
+        $size = $project->db->mysql ? "cast(json_unquote(json_extract(metadata, '$.size')) as decimal(20))" : "(metadata->>'size')::bigint";
         $buckets = [];
         foreach ($project->db->all($project->sql('select id, name from {storage.buckets}')) as $row) {
             $buckets[$row['id']] = ['name' => $row['name'], 'files' => 0, 'bytes' => 0];

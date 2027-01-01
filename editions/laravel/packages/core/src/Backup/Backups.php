@@ -8,6 +8,7 @@ use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Schema\Postgres;
 use Socket\Core\Schema\Setup;
+use Socket\Core\Storage\Away;
 
 /**
  * The backups of a project: made every day and on request, kept beside its files, and put back.
@@ -18,11 +19,22 @@ use Socket\Core\Schema\Setup;
  */
 final class Backups
 {
+    /** What belongs to the server and not to the time that a backup is from. A restore leaves it. */
+    private const KEPT = ['socket.audit', 'socket.logs', 'socket.traffic', ...self::OURS];
+
+    /** Those of them that people change, where what they did since counts when a restore is taken back */
+    private const OURS = ['socket.webhook_endpoints', 'socket.webhook_deliveries', 'socket.copilot_settings', 'socket.copilot_sessions', 'socket.copilot_messages', 'socket.copilot_changes'];
+
     private const UNDO_DAYS = 7;
 
-    private const NAME = '/^socket-\d{8}T\d{6}Z-(scheduled|manual)$/';
+    public const NAME = '/^socket-\d{8}T\d{6}Z-(scheduled|manual)$/';
 
-    public function __construct(private Project $project) {}
+    private Offsite $offsite;
+
+    public function __construct(private Project $project)
+    {
+        $this->offsite = new Offsite($project);
+    }
 
     private function path(string $inside = ''): string
     {
@@ -75,11 +87,12 @@ final class Backups
         return $found;
     }
 
-    private function find(string $name): string
+    /** @param bool $outside whether one that only the storage outside this host has will do */
+    private function find(string $name, bool $outside = false): string
     {
         // The dashboard of the full edition names its files with an ending
         $name = preg_replace('/\.(dump|zip)$/', '', $name);
-        if (! preg_match(self::NAME, $name) || Copy::manifest($this->path($name)) === null) {
+        if (! preg_match(self::NAME, $name) || (Copy::manifest($this->path($name)) === null && ! ($outside && isset($this->offsite->index()[$name])))) {
             throw new Fail(404, 'not_found', 'There is no such backup');
         }
 
@@ -97,12 +110,27 @@ final class Backups
         $undo = $this->read('restored');
 
         return [
-            'enabled' => true, 'running' => ($job['state'] ?? '') === 'running', 'job' => $job === null ? null : array_diff_key($job, array_flip(['touched', 'tries', 'waiting', 'leftover'])), 'intervalHours' => $this->project->setting('backups.daily', true) ? 24 : 0, 'retentionDays' => $this->days(), 'undoDays' => self::UNDO_DAYS, 'lastError' => $this->read('failed'),
-            'backups' => array_map(fn ($name, $about) => ['name' => "{$name}.zip", 'kind' => str_ends_with($name, 'scheduled') ? 'scheduled' : 'manual', 'createdAt' => $about['made_at'], 'sizeBytes' => $about['bytes'], 'local' => true, 'offsite' => false, 'offsiteError' => null, 'files' => $about['files'], 'postgres' => null, 'filesOutside' => false], array_keys($found = $this->finished()), $found),
+            'enabled' => true, 'running' => ($job['state'] ?? '') === 'running', 'job' => $job === null ? null : array_diff_key($job, array_flip(['touched', 'tries', 'waiting', 'leftover', 'only'])), 'intervalHours' => $this->project->setting('backups.daily', true) ? 24 : 0, 'retentionDays' => $this->days(), 'undoDays' => self::UNDO_DAYS, 'lastError' => $this->read('failed'),
+            'backups' => $this->listed(),
             'restore' => $undo === null ? null : ['at' => $undo['at'], 'backup' => "{$undo['backup']}.zip", 'state' => $undo['state'], 'undoUntil' => $undo['until'], 'canUndo' => $undo['state'] === 'restored', 'otherServer' => ($undo['ours'] ?? true) ? null : ['keysDiffer' => false]],
-            'newProject' => $this->newProject($job), 'offsite' => ['configured' => false, 'enabled' => false, 'endpoint' => null, 'bucket' => null, 'region' => null, 'prefix' => null, 'accessKeyId' => null, 'keyId' => null, 'retentionDays' => 0],
+            'newProject' => $this->newProject($job), 'offsite' => $this->offsite->status(),
             'pitr' => ['enabled' => false, 'from' => null, 'archiveBytes' => 0, 'maxBytes' => 0, 'days' => 0, 'gapAt' => null, 'error' => null, 'checkedAt' => null], 'onJoinedServer' => false,
         ];
+    }
+
+    /** The backups here and in the storage outside, newest first */
+    private function listed(): array
+    {
+        $here = $this->finished();
+        $there = $this->offsite->index();
+        $all = $here + $there;
+        krsort($all);
+
+        return array_map(function ($name, $about) use ($here, $there) {
+            $state = isset($here[$name]) && $this->offsite->isOn() ? $this->offsite->state($name) : [];
+
+            return ['name' => "{$name}.zip", 'kind' => str_ends_with($name, 'scheduled') ? 'scheduled' : 'manual', 'createdAt' => $about['made_at'], 'sizeBytes' => $about['bytes'], 'local' => isset($here[$name]), 'offsite' => isset($there[$name]), 'offsiteError' => ($state['state'] ?? '') === 'failed' ? $state['error'] : null, 'files' => $about['files'], 'postgres' => null, 'filesOutside' => ($about['outside'] ?? 0) > 0];
+        }, array_map(strval(...), array_keys($all)), $all);
     }
 
     private function newProject(?array $job): ?array
@@ -138,6 +166,14 @@ final class Backups
 
     private function failed(array $job, string $why): array
     {
+        if ($job['type'] === 'backup' && Copy::manifest($this->path($job['backup'])) !== null) {
+            // It is here and whole. Only the copy outside is missing, which is tried again.
+            $this->offsite->mark($job['backup'], 'failed', $why);
+            $job = ['state' => 'done', 'finishedAt' => gmdate('Y-m-d\TH:i:s\Z'), 'steps' => array_map(fn ($step) => ['state' => $step['key'] === 'offsite' ? 'failed' : 'done'] + $step, $job['steps'])] + $job;
+            $this->save('job', $job);
+
+            return $job;
+        }
         $job = ['state' => 'failed', 'error' => $why, 'finishedAt' => gmdate('Y-m-d\TH:i:s\Z'), 'steps' => array_map(fn ($step) => $step['state'] === 'running' ? ['state' => 'failed'] + $step : $step, $job['steps'])] + $job;
         $this->save('job', $job);
         $job['type'] === 'backup' && $this->save('failed', ['message' => $why, 'at' => $job['finishedAt']]);
@@ -149,6 +185,7 @@ final class Backups
     /** What an unfinished piece of work left behind */
     private function clean(array $job): void
     {
+        // One that was on its way back stays for a while, so that the next try goes on where this one ended
         if ($job['type'] === 'backup' && $job['backup'] !== null && Copy::manifest($this->path($job['backup'])) === null) {
             self::wipe($this->path($job['backup']));
         }
@@ -163,19 +200,19 @@ final class Backups
     }
 
     /** @param list<array{0:string,1:string}> $steps */
-    private function start(string $type, ?string $backup, array $steps): void
+    private function start(string $type, ?string $backup, array $steps, array $more = []): void
     {
         if (($this->job()['state'] ?? '') === 'running') {
             throw new Fail(409, 'busy', 'A backup or a restore is still running');
         }
         $this->save('job', ['id' => bin2hex(random_bytes(6)), 'type' => $type, 'state' => 'running', 'backup' => $backup, 'startedAt' => gmdate('Y-m-d\TH:i:s\Z'), 'finishedAt' => null, 'error' => null, 'waiting' => true, 'touched' => time(), 'tries' => 0,
-            'steps' => array_map(fn ($step) => ['key' => $step[0], 'label' => $step[1], 'state' => 'waiting'], $steps)]);
+            'steps' => array_map(fn ($step) => ['key' => $step[0], 'label' => $step[1], 'state' => 'waiting'], $steps)] + $more);
         $this->project->host?->later(fn () => (new self($this->project))->work());
     }
 
     public function make(string $kind): void
     {
-        $this->start('backup', 'socket-'.gmdate('Ymd\THis\Z')."-{$kind}", [['database', 'Copy the database'], ['files', 'Add the uploaded files']]);
+        $this->start('backup', 'socket-'.gmdate('Ymd\THis\Z')."-{$kind}", [['database', 'Copy the database'], ['files', 'Add the uploaded files'], ...($this->offsite->isOn() ? [['offsite', 'Copy it to the off-server storage']] : [])]);
     }
 
     /** Makes one while the caller waits. @return string its name */
@@ -194,19 +231,24 @@ final class Backups
 
     public function restore(string $name): void
     {
-        $name = $this->find($name);
-        $this->start('restore', $name, [['before', $this->project->db->mysql ? 'Get ready' : 'Back up what is there now'], ['database', 'Put the database back'], ['files', 'Put the files back'], ['switch', 'Switch the project over']]);
+        $name = $this->find($name, true);
+        $this->start('restore', $name, [...$this->fetching($name), ['before', $this->project->db->mysql ? 'Get ready' : 'Back up what is there now'], ['database', 'Put the database back'], ['files', 'Put the files back'], ['switch', 'Switch the project over']]);
     }
 
     public function restoreNew(string $name, string $title): void
     {
-        $name = $this->find($name);
+        $name = $this->find($name, true);
         $title = mb_substr(trim($title), 0, 100);
         if ($title === '') {
             throw new Fail(400, 'invalid_name', 'The new project needs a name');
         }
-        $this->start('restore', $name, [['before', 'Make the new project'], ['database', 'Put the database in'], ['files', 'Put the files in']]);
+        $this->start('restore', $name, [...$this->fetching($name), ['before', 'Make the new project'], ['database', 'Put the database in'], ['files', 'Put the files in']]);
         $this->save('new', ['ref' => '', 'name' => $title, 'state' => 'creating', 'job' => $this->read('job')['id']]);
+    }
+
+    private function fetching(string $name): array
+    {
+        return Copy::manifest($this->path($name)) === null ? [['fetch', 'Get the backup from the off-server storage']] : [];
     }
 
     public function undo(): void
@@ -244,12 +286,21 @@ final class Backups
 
     public function delete(string $name): void
     {
-        $name = $this->find($name);
+        $name = $this->find($name, true);
         $job = $this->job();
         if (($job['state'] ?? '') === 'running' && $job['backup'] === $name) {
             throw new Fail(409, 'busy', 'This backup is in use');
         }
+        if (isset($this->offsite->index()[$name])) {
+            $this->offsite->remove($name);
+        }
+        $this->letGo($name);
+    }
+
+    private function letGo(string $name): void
+    {
         self::wipe($this->path($name));
+        $this->offsite->forget($name);
     }
 
     public function download(string $name): Reply
@@ -290,6 +341,23 @@ final class Backups
         if (($undo['state'] ?? '') === 'restored' && strtotime($undo['until']) < time()) {
             $this->drop();
         }
+        foreach (glob($this->path('socket-*'), GLOB_ONLYDIR) ?: [] as $folder) {
+            if (Copy::manifest($folder) === null && filemtime($folder) < time() - 2 * 86_400) {
+                self::wipe($folder);
+            }
+        }
+        $this->daily();
+        foreach (array_keys($this->finished()) as $name) {
+            if ($this->offsite->owes($name)) {
+                $this->start('backup', $name, [['offsite', 'Copy it to the off-server storage']], ['only' => 'offsite']);
+                $this->work();
+                break;
+            }
+        }
+    }
+
+    private function daily(): void
+    {
         if (! $this->project->setting('backups.daily', true)) {
             return;
         }
@@ -305,7 +373,7 @@ final class Backups
         if (($this->read('job')['state'] ?? '') === 'done') {
             foreach (array_slice($names, 0) as $name) {
                 if (strtotime(substr($name, 7, 16)) < time() - $this->days() * 86_400) {
-                    self::wipe($this->path($name));
+                    $this->letGo($name);
                 }
             }
         }
@@ -355,13 +423,13 @@ final class Backups
             };
             try {
                 match ($job['type']) {
-                    'backup' => $this->doBackup($job['backup'], $tell),
+                    'backup' => $this->doBackup($job['backup'], $tell, ($job['only'] ?? '') === 'offsite'),
                     'restore' => $this->doRestore($job, $tell),
                     'undo' => $this->doUndo($tell),
                 };
                 $job['steps'] = array_map(fn ($step) => ['state' => 'done'] + $step, $job['steps']);
                 $this->save('job', array_diff_key(['state' => 'done', 'finishedAt' => gmdate('Y-m-d\TH:i:s\Z')] + $job, ['leftover' => 1]));
-                $job['type'] === 'backup' && $this->save('failed', null);
+                $job['type'] === 'backup' && ! isset($job['only']) && $this->save('failed', null);
             } catch (\Throwable $error) {
                 $this->project->useCatalog(null);
                 $this->failed($job, $error instanceof Fail ? $error->getMessage() : 'It did not work: '.$error->getMessage());
@@ -372,7 +440,25 @@ final class Backups
         }
     }
 
-    private function doBackup(string $name, \Closure $tell): void
+    private function doBackup(string $name, \Closure $tell, bool $only): void
+    {
+        $only || $this->copyHere($name, $tell);
+        if (! $this->offsite->isOn()) {
+            return;
+        }
+        // The backup is good without it. What goes wrong here stands beside it and is tried again.
+        $this->offsite->mark($name, 'trying');
+        $tell('offsite', []);
+        try {
+            $this->offsite->push($name, $tell);
+            $this->offsite->mark($name);
+        } catch (\Throwable $error) {
+            $this->offsite->mark($name, 'failed', $error instanceof Fail ? $error->getMessage() : 'It did not work: '.$error->getMessage());
+            $this->project->host?->log('backups', 'error', 'The copy outside this host failed: '.$error->getMessage(), ['backup' => $name]);
+        }
+    }
+
+    private function copyHere(string $name, \Closure $tell): void
     {
         self::wipe($this->path($name));
         if (! @mkdir($this->path($name), 0700, true)) {
@@ -385,6 +471,9 @@ final class Backups
     {
         $db = $this->project->db;
         $folder = $this->path($job['backup']);
+        if (Copy::manifest($folder) === null) {
+            $this->offsite->pull($job['backup'], $tell);
+        }
         $about = Copy::manifest($folder) ?? throw new Fail(400, 'bad_backup', 'This backup is not complete');
         $tell('before', []);
         $new = $this->read('new');
@@ -393,6 +482,7 @@ final class Backups
             $this->save('new', ['ref' => $target->ref(), 'state' => 'restoring'] + $new);
             $this->project->host->saveSettings($target, Carried::into($target, json_decode((string) @file_get_contents("{$folder}/settings.json"), true)));
             (new Copy($target, $folder, $tell))->load();
+            (new Away($target))->adopt($this->project);
 
             return;
         }
@@ -408,8 +498,9 @@ final class Backups
             $this->save('job', $job);
             Setup::bring($target);
             (new Copy($target, $folder, $tell))->load();
+            (new Away($target))->adopt();
             $tell('switch', []);
-            foreach (['socket.audit', 'socket.logs', 'socket.traffic'] as $kept) {
+            foreach (self::KEPT as $kept) {
                 $db->run("insert into {$target->table($kept)} select * from {$this->project->table($kept)}");
             }
             $this->project->host->usePrefix($this->project, $target->config['prefix']);
@@ -422,6 +513,7 @@ final class Backups
         @mkdir($this->path('before'), 0700, true);
         (new Copy($this->project, $this->path('before')))->write();
         $this->replace($folder, $tell);
+        (new Away($this->project))->adopt();
         $this->save('restored', $undo);
     }
 
@@ -430,16 +522,15 @@ final class Backups
     {
         $db = $this->project->db;
         $db->transaction(function () use ($db, $folder, $tell) {
-            $kept = ['socket.audit', 'socket.logs', 'socket.traffic'];
-            foreach ($kept as $index => $table) {
+            foreach (self::KEPT as $index => $table) {
                 $db->run("create temporary table socket_kept_{$index} on commit drop as select * from {$table}");
             }
             (new Postgres($db))->remove($this->project);
             $this->project->useCatalog(null);
             Setup::bring($this->project);
             (new Copy($this->project, $folder, $tell))->load();
-            foreach ($kept as $index => $table) {
-                $id = $table === 'socket.traffic' ? '' : ' overriding system value';
+            foreach (self::KEPT as $index => $table) {
+                $id = in_array($table, ['socket.audit', 'socket.logs'], true) ? ' overriding system value' : '';
                 $db->run("insert into {$table}{$id} select * from pg_temp.socket_kept_{$index}");
                 $id !== '' && $db->run("select setval(pg_get_serial_sequence('{$table}', 'id'), greatest((select max(id) from {$table}), 1))");
             }
@@ -454,6 +545,16 @@ final class Backups
         $undo = $this->read('restored');
         if ($this->project->db->mysql) {
             $restored = $this->project->config['prefix'];
+            $old = $this->as($undo['prefix']);
+            // A newer version of Socket may have come between
+            Setup::bring($old);
+            // Webhooks and chats that were made or changed since stay as they are now, and what the activity log says
+            foreach (['socket.audit', 'socket.webhook_endpoints', 'socket.copilot_settings', 'socket.copilot_sessions'] as $first) {
+                $this->project->db->run("delete from {$old->table($first)}");
+            }
+            foreach (['socket.audit', ...self::OURS] as $kept) {
+                $this->project->db->run("insert into {$old->table($kept)} select * from {$this->project->table($kept)}");
+            }
             $this->project->host->usePrefix($this->project, $undo['prefix']);
             $this->save('restored', ['state' => 'undone'] + $undo);
             Setup::remove($this->as($restored));
@@ -518,6 +619,21 @@ final class Backups
                 $sure();
 
                 return Reply::json(['removed' => $this->drop()]);
+            case 'GET /offsite':
+                return Reply::json($this->offsite->status() + ($request->param('reveal') === 'key' ? ['backupKey' => $this->offsite->key()] : []), headers: ['cache-control' => 'no-store']);
+            case 'PUT /offsite':
+                $new = $this->offsite->save($body);
+
+                return Reply::json($this->offsite->status() + ['newKey' => $new], headers: ['cache-control' => 'no-store']);
+            case 'POST /offsite':
+                $this->offsite->isOn() || throw new Fail(400, 'off', 'The off-server storage is not set up');
+                $this->offsite->refresh();
+
+                return Reply::json(['refreshed' => true]);
+            case 'DELETE /offsite':
+                $this->offsite->disable();
+
+                return Reply::json($this->offsite->status());
             case 'GET /restore':
                 return Reply::json(['keys' => null]);
         }

@@ -4,7 +4,7 @@ import { Button, copyToClipboard } from 'ui'
 
 import type { StepContentProps } from '@/components/interfaces/ConnectSheet/Connect.types'
 
-const SKILLS_COMMAND = 'npx skills add powabase-ai/agent-skills'
+const SKILLS_COMMAND = 'npx skills add saaduddinsony/socket-claude-plugin'
 
 function SkillsInstallContent(_props: StepContentProps) {
   const [copyLabel, setCopyLabel] = useState('Copy')
@@ -27,7 +27,6 @@ function SkillsInstallContent(_props: StepContentProps) {
           size="tiny"
           icon={<Copy size={14} />}
           onClick={handleCopy}
-          className="opacity-0 group-hover:opacity-100 transition-opacity"
         >
           {copyLabel}
         </Button>

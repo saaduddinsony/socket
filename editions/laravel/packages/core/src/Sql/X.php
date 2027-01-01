@@ -24,6 +24,10 @@ final class X
         public bool $aggregate = false,
         /** never null, so an index can sort it */
         public bool $solid = false,
+        /** text that is put in order by its letters alone (collate "C") */
+        public bool $plain = false,
+        /** the hidden column with the number of a vector, see Near */
+        public ?string $key = null,
     ) {}
 
     public function kind(): string

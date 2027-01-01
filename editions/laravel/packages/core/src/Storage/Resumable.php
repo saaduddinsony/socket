@@ -137,7 +137,7 @@ final class Resumable
             try {
                 $this->objects->write($caller, $row['bucket_id'], $row['name'], $version, $facts, $about['own'] === null ? null : json_decode($about['own']), (bool) $row['upsert']);
             } catch (\Throwable $error) {
-                @unlink($this->disk->path($version));
+                $this->disk->undo($version);
                 throw $error;
             } finally {
                 $this->own->delete('storage.uploads', ['id' => $row['id']]);

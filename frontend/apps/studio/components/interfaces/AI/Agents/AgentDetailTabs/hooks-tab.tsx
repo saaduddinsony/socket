@@ -4,9 +4,13 @@ import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
 import { agentHooksApi, hasAiAuth, type AgentHook } from "@/lib/ai-api";
 import { orchestrationsApi } from "@/lib/ai-api/orchestrations-api";
+import { describeRules, ruleCondition } from "./hook-config";
 
 const HOOK_EVENTS = ["PreToolUse", "PostToolUse", "PreResponse", "OnRunStart", "OnRunComplete"];
 const HOOK_TYPES = ["approval", "http", "rule"];
+// Nobody can be asked in the middle of an orchestration's own steps, and the server refuses such a hook.
+// A member's hooks can ask.
+const ORCHESTRATION_HOOK_TYPES = ["http", "rule"];
 
 interface HooksTabProps {
   agentId: string;
@@ -24,14 +28,15 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
   const [showAdd, setShowAdd] = useState(false);
   const [newEvent, setNewEvent] = useState("PreToolUse");
   const [newMatcher, setNewMatcher] = useState("");
-  const [newType, setNewType] = useState("approval");
+  const hookTypes = orchestrationId ? ORCHESTRATION_HOOK_TYPES : HOOK_TYPES;
+  const [newType, setNewType] = useState(hookTypes[0]);
   const [isAdding, setIsAdding] = useState(false);
 
   // Type-specific config state
   const [approvalMessage, setApprovalMessage] = useState("");
   const [httpUrl, setHttpUrl] = useState("");
   const [httpTimeout, setHttpTimeout] = useState(10);
-  const [ruleField, setRuleField] = useState("input");
+  const [ruleField, setRuleField] = useState("");
   const [ruleOperator, setRuleOperator] = useState("CONTAINS");
   const [ruleValue, setRuleValue] = useState("");
   const [ruleMessage, setRuleMessage] = useState("");
@@ -64,9 +69,13 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
       case "approval":
         return { message: approvalMessage };
       case "http":
-        return { url: httpUrl, timeout: httpTimeout };
+        return { url: httpUrl, timeout_seconds: httpTimeout };
       case "rule":
-        return { field: ruleField, operator: ruleOperator, value: ruleValue, action: "deny", message: ruleMessage };
+        return {
+          condition: ruleCondition(ruleField, ruleOperator, ruleValue),
+          action: "deny",
+          ...(ruleMessage.trim() && { message: ruleMessage }),
+        };
       default:
         return {};
     }
@@ -114,11 +123,11 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
   const resetForm = () => {
     setNewEvent("PreToolUse");
     setNewMatcher("");
-    setNewType("approval");
+    setNewType(hookTypes[0]);
     setApprovalMessage("");
     setHttpUrl("");
     setHttpTimeout(10);
-    setRuleField("input");
+    setRuleField("");
     setRuleOperator("CONTAINS");
     setRuleValue("");
     setRuleMessage("");
@@ -140,7 +149,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
       case "http":
         return `${matcher} → http — ${cfg.url || ""}`;
       case "rule":
-        return `${matcher} → rule — ${cfg.field || ""} ${cfg.operator || ""} '${cfg.value || ""}' → deny`;
+        return `${matcher} → rule — ${describeRules(hook.config)} → deny`;
       default:
         return `${matcher} → ${hook.type}`;
     }
@@ -234,7 +243,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
               onChange={(e) => setNewType(e.target.value)}
               className="w-full max-w-xs px-3 py-2 bg-surface-200 border border-default rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
             >
-              {HOOK_TYPES.map((t) => (
+              {hookTypes.map((t) => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
@@ -285,7 +294,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                     type="text"
                     value={ruleField}
                     onChange={(e) => setRuleField(e.target.value)}
-                    placeholder="input"
+                    placeholder="query"
                     className="w-full px-3 py-2 bg-surface-200 border border-default rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand-400"
                   />
                 </div>
@@ -313,6 +322,10 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                   />
                 </div>
               </div>
+              <p className="text-xs text-foreground-lighter">
+                The field is one of the tool&apos;s inputs, such as query or url. For PostToolUse it is
+                output, which is what the tool answered.
+              </p>
               <div>
                 <label className="block text-xs text-foreground-lighter mb-1">Denial message</label>
                 <input

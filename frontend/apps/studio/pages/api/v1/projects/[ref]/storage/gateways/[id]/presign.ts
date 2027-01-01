@@ -13,7 +13,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: { message: `Method ${req.method} Not Allowed` } })
   }
 
-  const { id } = req.query
+  const { id, ref } = req.query
   const gatewayId = parseInt(Array.isArray(id) ? id[0] : id || '', 10)
 
   if (isNaN(gatewayId)) {
@@ -26,7 +26,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   try {
-    const gw = await getSocketStorageGatewayById(gatewayId)
+    const gw = await getSocketStorageGatewayById(ref as string, gatewayId)
     if (!gw) {
       return res.status(404).json({ error: { message: 'Gateway not found' } })
     }

@@ -268,3 +268,29 @@ describe('what differs between databases', () => {
     assert.equal(new Set(got).size, 12, `handed out: ${got}`)
   })
 })
+
+test('a column under a partial or an expression index can be renamed, changed and dropped', async () => {
+  const run = async (sql, status = 200) => {
+    const answer = await socket.sql(sql)
+    assert[status === 200 ? 'equal' : 'notEqual'](answer.status, 200, `${sql}\n${answer.text}`)
+  }
+  await run(`create table public.kept (id integer primary key, mail text, state text);
+    create unique index kept_mail on public.kept (lower(mail)) where state = 'on';
+    insert into public.kept values (1, 'Ann', 'on');`)
+  await run('alter table public.kept rename column mail to address')
+  await run('alter table public.kept rename column state to mood')
+  await run("insert into public.kept values (2, 'ANN', 'on')", 400)
+  await run("insert into public.kept values (2, 'ANN', 'off')")
+  await run('alter table public.kept alter column address type varchar(200)')
+  await run("insert into public.kept values (3, 'aNN', 'on')", 400)
+  await run('alter table public.kept drop column address')
+  await run("insert into public.kept values (3, 'on')")
+  await run('drop table public.kept')
+})
+
+test('to_char() writes dates as Postgres does', async () => {
+  const boss = await socket.signIn()
+  const formats = ['YYYY-MM-DD"T"HH24:MI:SS.MS"Z"', 'FMDay, DD Mon YYYY', 'Day|Month|DAY|MONTH|day|month', 'DY dy MON mon', 'HH12:MI AM', 'HH:MI pm', 'IYYY-IW-ID', 'Q', 'D DDD', 'FMHH24 100%', 'FMMonth FMDD', 'YYYY-MM-DD HH24:MI:SS TZ', '"at" US', 'YYMMDD']
+  const { json, text } = await boss.as('POST', '/api/platform/pg-meta/default/query', { body: { query: `select ${formats.map((one, i) => `to_char(timestamptz '2026-03-04 05:06:07.089123+00', '${one}') as f${i}`).join(', ')}` } })
+  assert.deepEqual(Object.values(json[0] ?? {}), ['2026-03-04T05:06:07.089Z', 'Wednesday, 04 Mar 2026', 'Wednesday|March    |WEDNESDAY|MARCH    |wednesday|march    ', 'WED wed MAR mar', '05:06 AM', '05:06 am', '2026-10-3', '1', '4 063', '5 100%', 'March 4', '2026-03-04 05:06:07 UTC', 'at 089123', '260304'], text)
+})

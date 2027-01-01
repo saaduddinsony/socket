@@ -23,8 +23,8 @@ final class Copy
 {
     public const FORMAT = 1;
 
-    /** What says nothing about the project: what runs right now, and what was noted along the way */
-    private const LEFT_OUT = ['socket.logs', 'socket.traffic', 'socket.audit', 'socket.function_logs', 'auth.attempts', 'cron.job_run_details'];
+    /** What says nothing about the project: what runs right now, what was noted along the way, and uploads whose pieces have not all come */
+    private const LEFT_OUT = ['socket.logs', 'socket.traffic', 'socket.audit', 'socket.webhook_endpoints', 'socket.webhook_deliveries', 'socket.copilot_settings', 'socket.copilot_sessions', 'socket.copilot_messages', 'socket.copilot_changes', 'socket.function_logs', 'auth.attempts', 'auth.oauth_authorizations', 'cron.job_run_details', 'storage.uploads', 'storage.s3_multipart_uploads', 'storage.s3_multipart_uploads_parts', 'storage.s3_leftovers', 'ai.vector_cache'];
 
     /** Socket's own tables whose policies and rights belong to the app */
     private const OPEN = ['storage.objects', 'storage.buckets', 'realtime.messages'];
@@ -149,7 +149,8 @@ final class Copy
             'format' => self::FORMAT, 'made_at' => gmdate('Y-m-d\TH:i:s\Z'), 'version' => Api::VERSION, 'ref' => $this->project->ref(), 'name' => $this->project->config['name'], 'engine' => $db->mysql ? 'mysql' : 'postgres', 'database' => $db->version, 'mark' => self::mark($this->project),
             'tables' => $counts, 'sequences' => (object) $sequences,
             'catalog' => ['stored' => $catalog->stored, 'extensions' => $catalog->extensions, 'defaults' => $catalog->defaults, 'oids' => array_map(fn ($table) => $table['oid'], $catalog->tables)],
-            'objects' => ! isset($tables['storage.objects']) ? [] : $db->all($this->project->sql('select version from {storage.objects} where version is not null union select version from {storage.object_versions} where version is not null')),
+            'objects' => ! isset($tables['storage.objects']) ? [] : $db->all($this->project->sql("select version from {storage.objects} where place = 'disk' union select version from {storage.object_versions} where place = 'disk' and not is_delete_marker")),
+            'outside' => ! isset($tables['storage.objects']) ? 0 : (int) $db->value($this->project->sql("select count(*) from {storage.objects} where place = 's3'")),
         ];
     }
 
@@ -247,6 +248,10 @@ final class Copy
         }
         $this->project->store()->save($catalog);
         $this->project->useCatalog(null);
+        // A backup from before package 34 holds them in the open
+        (new \Socket\Core\Ai\Headers($this->project))->seal();
+        // One from before package 36 has user names with the saved queries
+        (new \Socket\Core\Dashboard\Content($this->project))->claim();
         $this->bringFiles();
     }
 

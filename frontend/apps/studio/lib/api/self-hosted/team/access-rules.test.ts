@@ -98,7 +98,9 @@ describe('what a read-only member can reach', () => {
 
   it('is sent without secrets: every such route goes through apiWrapper', () => {
     for (const { file } of readable) {
-      expect(readFileSync(file, 'utf8'), file).toMatch(/apiWrapper|functionsRoute|versionsRoute/)
+      expect(readFileSync(file, 'utf8'), file).toMatch(
+        /apiWrapper|functionsRoute|versionsRoute|savedQueriesRoute/
+      )
     }
   })
 
@@ -180,11 +182,32 @@ describe('a project that shares its database with Socket itself', () => {
     }
   })
 
+  it('shows saved queries without a project to the owners of the server only', () => {
+    for (const method of ['GET', 'POST']) {
+      const need = needOf(method, '/api/platform/projects/own/content/unassigned')
+      const allowed = (id: string) => decide(callerOf(directory, id)!, need, directory).allowed
+      expect(['owner', 'admin', 'dev', 'outsider'].map(allowed)).toEqual([true, false, false, false])
+    }
+  })
+
   it('reads every ID a project or an organization has had', () => {
     for (const id of ['ownstack', 'my-shop', 'old-shop']) {
       expect(may('dev', 'GET', `/api/platform/projects/${id}`).allowed).toBe(true)
       expect(may('outsider', 'GET', `/api/platform/projects/${id}`).allowed).toBe(false)
     }
     expect(may('dev', 'GET', '/api/platform/organizations/first').allowed).toBe(true)
+  })
+})
+
+describe('the Cloudflare cache integration', () => {
+  const address = '/api/platform/projects/abc/integrations/cloudflare'
+  it('lets only an administrator or owner read it, connect a zone or clear it', () => {
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      expect(needOf(method, address)).toEqual({
+        scope: 'project',
+        ref: 'abc',
+        min: ROLE.ADMINISTRATOR,
+      })
+    }
   })
 })

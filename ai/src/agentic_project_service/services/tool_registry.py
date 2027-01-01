@@ -724,7 +724,7 @@ def _introspect_table_metadata(db_session, schemas_config: dict[str, list[str]])
 
 # Built-in tools (other than the database tools) that reach project data and
 # so must act as the run's caller.
-_CALLER_SCOPED_TOOLS = frozenset({"storage_read", "storage_write"})
+_CALLER_SCOPED_TOOLS = frozenset({"storage_read", "storage_write", "code_execute"})
 
 
 def _with_caller(handler, caller: ToolCaller | None, agent_id: str):
@@ -977,8 +977,9 @@ def load_all_tools_for_agent(
 
 
 # A supervisor has no login of its own in the database, and that login is what
-# limits these tools to the tables they were given. Give them to an agent.
-SUPERVISOR_REFUSED_TOOLS = frozenset({"database_query", "database_write"})
+# limits these tools to the tables they were given. It can't ask a person for an
+# approval either, which code_execute does before every run. Give them to an agent.
+SUPERVISOR_REFUSED_TOOLS = frozenset({"database_query", "database_write", "code_execute"})
 
 
 def supervisor_tool_error(config) -> str | None:

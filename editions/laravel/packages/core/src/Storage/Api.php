@@ -106,7 +106,10 @@ final class Api
 
             return $this->serve($m[1], $m[2], $wanted);
         }
-        if (str_starts_with($path, '/vector') || str_starts_with($path, '/iceberg') || str_starts_with($path, '/s3')) {
+        if ($path === '/s3' || str_starts_with($path, '/s3/')) {
+            return (new S3($this->project))->handle($this->request->below(3));
+        }
+        if (str_starts_with($path, '/vector') || str_starts_with($path, '/iceberg')) {
             $this->caller();
             throw new Fail(400, 'FeatureNotEnabled', 'This kind of storage is not available on this install');
         }
@@ -210,21 +213,37 @@ final class Api
 
     // ------------------------------------------------------------------ signed addresses
 
-    /** A key of its own, so that a signed address is never a sign-in token, nor the other way round */
-    private function secret(): string
+    /** Keys of their own, so that a signed address is never a sign-in token, nor the other way round. The first one signs. */
+    private function secrets(): array
     {
-        return hash_hmac('sha256', 'socket storage addresses'.($this->project->settings['storage']['link_key'] ?? ''), $this->project->config['jwt_secret'], true);
+        $config = $this->project->config;
+        $own = $this->project->settings['storage']['link_own'] ?? null;
+        // Until a project replaces its secret for the first time, the addresses hang on that one
+        $from = [...$own === null ? [] : [$own], $config['jwt_secret'], ...isset($config['signing']['other']) ? [$config['signing']['other']['secret']] : []];
+
+        return array_map(fn ($secret) => hash_hmac('sha256', 'socket storage addresses'.($this->project->settings['storage']['link_key'] ?? ''), $secret, true), $from);
+    }
+
+    private function read(string $token): ?array
+    {
+        foreach ($this->secrets() as $secret) {
+            if (($claims = Jwt::read($token, $secret)) !== null) {
+                return $claims;
+            }
+        }
+
+        return null;
     }
 
     private function token(string $bucket, string $name, int $seconds, array $more = []): string
     {
-        return Jwt::sign(['url' => "{$bucket}/{$name}", 'iat' => time(), 'exp' => time() + $seconds] + $more, $this->secret());
+        return Jwt::sign(['url' => "{$bucket}/{$name}", 'iat' => time(), 'exp' => time() + $seconds] + $more, $this->secrets()[0]);
     }
 
     /** @return array<string,mixed> */
     private function checkToken(string $token, string $bucket, string $name, bool $upload): array
     {
-        $claims = Jwt::read($token, $this->secret());
+        $claims = $this->read($token);
         if ($claims === null || ($claims['url'] ?? null) !== "{$bucket}/{$name}" || isset($claims['upload']) !== $upload) {
             throw new Fail(400, 'InvalidSignature', 'The signature of this address is not valid');
         }
@@ -238,7 +257,7 @@ final class Api
     /** The claims of a signed upload that arrives in pieces */
     private function signature(): array
     {
-        $claims = Jwt::read($this->request->header('x-signature'), $this->secret());
+        $claims = $this->read($this->request->header('x-signature'));
         if ($claims === null || ! isset($claims['upload'], $claims['exp']) || $claims['exp'] <= time()) {
             throw new Fail(400, 'InvalidSignature', 'The signature of this upload is not valid');
         }
@@ -336,14 +355,14 @@ final class Api
         throw new Fail(415, 'invalid_mime_type', "mime type {$type} is not supported");
     }
 
-    public static function describe(string $path, int $size, string $type, string $cache): array
+    public static function describe(string $path, int $size, string $type, string $cache, ?string $etag = null): array
     {
         $cache = preg_match('/^\d+$/', $cache) ? "max-age={$cache}" : ($cache === '' ? 'no-cache' : $cache);
 
-        return ['eTag' => '"'.md5_file($path).'"', 'size' => $size, 'mimetype' => $type, 'cacheControl' => preg_replace('/[^\w=, -]/', '', $cache), 'lastModified' => gmdate('Y-m-d\TH:i:s.000\Z'), 'contentLength' => $size, 'httpStatusCode' => 200];
+        return ['eTag' => '"'.($etag ?? md5_file($path)).'"', 'size' => $size, 'mimetype' => $type, 'cacheControl' => preg_replace('/[^\w=, -]/', '', $cache), 'lastModified' => gmdate('Y-m-d\TH:i:s.000\Z'), 'contentLength' => $size, 'httpStatusCode' => 200];
     }
 
-    private static function type(string $type, string $name): string
+    public static function type(string $type, string $name): string
     {
         $type = trim(preg_replace('/[^\w\/;=.+ "*-]/', '', $type));
 
@@ -422,7 +441,7 @@ final class Api
         try {
             return $this->objects->write($caller, $bucket, $name, $version, $about, $metadata, $upsert);
         } catch (\Throwable $error) {
-            @unlink($this->disk->path($version));
+            $this->disk->undo($version);
             throw $error;
         }
     }
@@ -498,57 +517,30 @@ final class Api
         [$row, $signed] = $this->open($way, $rest);
         $about = Json::arrays($row['metadata']);
         $type = (string) ($about['mimetype'] ?? 'application/octet-stream');
-        $path = $this->disk->path($row['version']);
         $etag = (string) ($about['eTag'] ?? '');
-        if (! is_file($path)) {
+        $missing = function () use ($row): Fail {
             $this->project->host?->log('storage', 'error', 'A file is missing on the disk', ['object' => $row['id']]);
-            throw Objects::missing();
-        }
+
+            return Objects::missing();
+        };
         $how = $wanted === null ? null : ($way === 'sign' ? $signed : Images::read($wanted));
         if ($how !== null) {
-            [$path, $type] = (new Images($this->project))->get($path, $row['version'], strtolower(explode(';', $type)[0]), $how, str_contains($this->request->header('accept'), 'image/webp'));
+            [$path, $type] = (new Images($this->project))->get(fn () => $this->disk->local($row['version']) ?? throw $missing(), $row['version'], strtolower(explode(';', $type)[0]), $how, str_contains($this->request->header('accept'), 'image/webp'));
             $etag = '"'.basename($path).'"';
+            $file = [(int) filesize($path), Sending::disk($path)];
+        } else {
+            $file = $this->disk->open($row['version'], (int) ($about['size'] ?? 0)) ?? throw $missing();
         }
-        $size = (int) filesize($path);
         $headers = [
-            'content-type' => $type, 'etag' => $etag, 'accept-ranges' => 'bytes', 'last-modified' => gmdate('D, d M Y H:i:s', Time::unix($row['updated_at'])).' GMT',
-            'cache-control' => $way === 'public' ? (string) ($about['cacheControl'] ?? 'no-cache') : 'private, '.($about['cacheControl'] ?? 'no-cache'), 'x-content-type-options' => 'nosniff',
+            'content-type' => $type, 'etag' => $etag, 'last-modified' => gmdate('D, d M Y H:i:s', Time::unix($row['updated_at'])).' GMT',
+            'cache-control' => $way === 'public' ? (string) ($about['cacheControl'] ?? 'no-cache') : 'private, '.($about['cacheControl'] ?? 'no-cache'),
         ];
-        // The dashboard may have the same address as the files. A page or a drawing that somebody
-        // uploaded opens without scripts and without the address's own rights.
-        if (! preg_match('#^(image/(png|jpeg|gif|webp|avif|bmp)|video/|audio/|application/pdf|font/|text/(plain|csv))#', $type)) {
-            $headers['content-security-policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; frame-ancestors 'self'";
-        }
         $download = $this->request->param('download');
         if ($download !== null) {
             $name = str_replace(['"', '\\', "\r", "\n"], '', $download === '' || $download === 'true' ? basename($row['name']) : $download);
             $headers['content-disposition'] = 'attachment; filename="'.preg_replace('/[^\x20-\x7e]/', '_', $name)."\"; filename*=UTF-8''".rawurlencode($name);
         }
-        if ($etag !== '' && in_array($etag, array_map(trim(...), explode(',', str_replace('W/', '', $this->request->header('if-none-match')))), true)) {
-            return new Reply(304, '', $headers);
-        }
-        [$start, $end, $status] = [0, $size - 1, 200];
-        if (preg_match('/^bytes=(\d*)-(\d*)$/', $this->request->header('range'), $m) && ($m[1] !== '' || $m[2] !== '') && $size > 0) {
-            $start = $m[1] === '' ? max(0, $size - (int) $m[2]) : (int) $m[1];
-            $end = $m[1] === '' || $m[2] === '' ? $size - 1 : min((int) $m[2], $size - 1);
-            if ($start > $end) {
-                throw new Fail(416, 'InvalidRange', 'The requested range is not satisfiable', headers: ['content-range' => "bytes */{$size}"]);
-            }
-            $status = 206;
-            $headers['content-range'] = "bytes {$start}-{$end}/{$size}";
-        }
-        $headers['content-length'] = (string) max(0, $end - $start + 1);
 
-        return new Reply($status, function () use ($path, $start, $end) {
-            $file = fopen($path, 'rb');
-            fseek($file, $start);
-            for ($left = $end - $start + 1; $left > 0 && ! feof($file) && ! Reply::isInVain();) {
-                $part = (string) fread($file, min(262_144, $left));
-                $left -= strlen($part);
-                echo $part;
-                flush();
-            }
-            fclose($file);
-        }, $headers);
+        return Sending::reply($this->request, $file[0], $headers, $file[1]);
     }
 }

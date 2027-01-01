@@ -77,7 +77,82 @@ postgres_version() { sql default-db "show server_version"; sql "$project_db" "sh
 postgres_before=$(postgres_version)
 sql "$project_db" "create table public.kept (id int primary key); insert into public.kept select generate_series(1, 300)"
 project_key=$(studio GET "/api/platform/projects/$ref/connection" | json "d['service_role_key']")
+project_anon=$(studio GET "/api/platform/projects/$ref/connection" | json "d['anon_key']")
 echo "agent $agent, AI tables at $ai_before, project $ref"
+
+step "A person stays signed in, the dashboard stays open, and a backup is made of all of it"
+curl -sSf -X POST -H "apikey: $anon" -H 'Content-Type: application/json' \
+  -d '{"email":"kept@example.com","password":"a-long-password-1"}' "$base/auth/v1/token?grant_type=password" >"$old/session"
+token=$(json "d['access_token']" <"$old/session")
+refresh=$(json "d['refresh_token']" <"$old/session")
+link=$(curl -sSf "${as_service[@]}" -H 'Content-Type: application/json' -d '{"expiresIn":36000}' "$base/storage/v1/object/sign/kept/a/kept.bin" | json "d['signedURL']")
+cp "$SOCKET_JAR" "$old/jar"
+sql default-db "create table public.moment (body text); insert into public.moment values ('at the backup'); notify pgrst, 'reload schema'"
+last_job() { # prints what the last backup or restore of the first project came to
+  studio GET /api/platform/database/default/backups 2>/dev/null |
+    json "'running' if d['socket']['running'] else (d['socket']['job']['type'] + ' ' + d['socket']['job']['state'])" 2>/dev/null || true
+}
+known=$(studio GET /api/platform/database/default/backups | json "' '.join(b['name'] for b in d['socket']['backups'])")
+studio POST /api/platform/database/default/backups >/dev/null
+for attempt in $(seq 90); do
+  backup=$(studio GET /api/platform/database/default/backups |
+    KNOWN="$known" json "'' if d['socket']['running'] else next((b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split()), '')")
+  [ -n "$backup" ] && break
+  [ "$attempt" -lt 90 ] || fail "no backup after three minutes"
+  sleep 2
+done
+sql default-db "update public.moment set body = 'after the backup'"
+
+# What a request answers: services can still be starting, so it gets two minutes
+answers() { # wanted, what it is, curl arguments
+  local wanted=$1 what=$2 code attempt
+  shift 2
+  for attempt in $(seq 40); do
+    code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$@" || true)
+    [ "$code" = "$wanted" ] && { echo "$what: $code"; return 0; }
+    sleep 3
+  done
+  fail "$when: $what answers $code, not $wanted"
+}
+# The code runner, switched on by a person before the update, runs a program of an agent
+runs_programs() { # when, image
+  local attempt got
+  for attempt in $(seq 60); do
+    got=$(docker exec default-project-api python -c '
+from agentic_project_service.services import code_runner
+print(code_runner.run_program("python", "print(6 * 7)", [], 20)["stdout"].strip())' 2>/dev/null || true)
+    [ "$got" = 42 ] && [ "$(docker inspect -f '{{.Config.Image}}' socket-default-code-runner)" = "$2" ] &&
+      { echo "the code runner $1: $2"; return 0; }
+    sleep 3
+  done
+  fail "$1: the code runner answers '$got' and is $(docker inspect -f '{{.Config.Image}} {{.State.Status}}' socket-default-code-runner), not $2"
+}
+runner_of() { sed -n "s/^export const CODE_RUNNER_IMAGE = '\(.*\)'/\1/p"; }
+studio PATCH /api/platform/projects/default/code-runner '{"enabled":true}' >/dev/null
+runs_programs "before" "$(git -C "$new" show "${SOCKET_OLD_RELEASE:-origin/stable}:frontend/apps/studio/provisioner/code-runner.mjs" | runner_of)"
+
+nobody=$(python3 -c 'import jwt,time; print(jwt.encode({"role":"service_role","exp":int(time.time())+36000}, "a-made-up-secret-0123456789-0123456789", algorithm="HS256"))')
+still_works() { # when
+  when=$1
+  answers 200 "the anon key at the Data API" -H "apikey: $anon" "$base/rest/v1/kept?limit=1"
+  answers 200 "the anon key at Auth" -H "apikey: $anon" "$base/auth/v1/settings"
+  answers 202 "the anon key at Realtime" -X POST -H "apikey: $anon" -H 'Content-Type: application/json' \
+    -d '{"messages":[{"topic":"kept","event":"kept","payload":{}}]}' "$base/realtime/v1/api/broadcast"
+  answers 200 "the service key at the Data API" "${as_service[@]}" "$base/rest/v1/kept?limit=1"
+  answers 200 "the service key at Storage" "${as_service[@]}" "$base/storage/v1/bucket/kept"
+  answers 200 "the service key at the AI service" "${as_service[@]}" "$base/api/agents/$agent"
+  answers 200 "the token of the person at Auth" -H "apikey: $anon" -H "Authorization: Bearer $token" "$base/auth/v1/user"
+  answers 200 "the token of the person at the Data API" -H "apikey: $anon" -H "Authorization: Bearer $token" "$base/rest/v1/kept?limit=1"
+  answers 200 "the link to a file" "$base/storage/v1$link"
+  answers 200 "the anon key of the other project" -H "apikey: $project_anon" "$base/projects/$ref/rest/v1/kept?limit=1"
+  answers 401 "a token of nobody" -H "apikey: $nobody" -H "Authorization: Bearer $nobody" "$base/rest/v1/kept?limit=1"
+  answers 200 "signing in to the dashboard" -X POST -H 'Content-Type: application/json' -d "$(python3 -c 'import json,sys; print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' \
+    "$(env_value DASHBOARD_USERNAME)" "$(env_value DASHBOARD_PASSWORD)")" "$base/api/self-hosted/sign-in"
+  sign_in
+  studio GET /api/platform/projects | grep -q "$ref" || fail "$when: the dashboard does not list the project"
+}
+still_works "before"
+answers 200 "the session of the dashboard" -b "$old/jar" "$base/api/platform/projects"
 
 if [ "$way" = button ]; then
   SOCKET_RELEASE_SOURCE=$new SOCKET_RELEASE_IMAGE=$image:stack-test "$new/tests/stack/update.sh"
@@ -118,4 +193,35 @@ done
 [ "$(postgres_version)" = "$postgres_before" ] || fail "Postgres changed from $postgres_before to $(postgres_version)"
 sql default-db "create table public.after_update (id int); drop table public.after_update"
 echo "rows, user, file, agent and project are all there; AI tables $ai_before -> $ai_after"
+
+step "Every key, token and login from before works after the update"
+still_works "after the update"
+runs_programs "after the update" "$(runner_of <"$new/frontend/apps/studio/provisioner/code-runner.mjs")"
+answers 200 "the session of the dashboard from before" -b "$old/jar" "$base/api/platform/projects"
+
+step "And after a redeploy that makes every container again"
+docker compose up -d --force-recreate 2>&1 | tail -n 3
+wait_healthy
+still_works "after the redeploy"
+answers 200 "the session of the dashboard from before" -b "$old/jar" "$base/api/platform/projects"
+
+step "And after a restore of the backup from before the update"
+[ "$(sql default-db 'select body from public.moment')" = "after the backup" ] || fail "a row changed by itself"
+studio POST /api/platform/database/default/backups/restore "{\"name\":\"$backup\",\"confirm\":\"default\"}" >/dev/null
+for attempt in $(seq 100); do
+  sign_in || true
+  state=$(last_job)
+  case "$state" in "restore done") break ;; "restore failed") fail "the restore failed" ;; esac
+  [ "$attempt" -lt 100 ] || fail "the restore ended with: $state"
+  sleep 3
+done
+[ "$(sql default-db 'select body from public.moment')" = "at the backup" ] || fail "the restore did not bring the row back"
+[ "$(sql default-db 'select public.kept_count()')" = 500 ] || fail "rows are missing after the restore"
+still_works "after the restore"
+curl -sSf "${as_service[@]}" "$base/storage/v1/object/kept/a/kept.bin" | cmp - "$old/kept.bin" || fail "the file is not the same after the restore"
+answers 200 "the person renews the session" -X POST -H "apikey: $anon" -H 'Content-Type: application/json' \
+  -d "{\"refresh_token\":\"$refresh\"}" "$base/auth/v1/token?grant_type=refresh_token"
+docker compose up -d --force-recreate 2>&1 | tail -n 3
+wait_healthy
+still_works "after the restore and another redeploy"
 printf '\nMoving a published release to this checkout works on %s (%s).\n' "$(uname -m)" "$way"

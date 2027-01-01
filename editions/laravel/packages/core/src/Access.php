@@ -4,16 +4,61 @@ namespace Socket\Core;
 
 use Socket\Core\Http\Request;
 use Socket\Core\Support\Jwt;
+use Socket\Core\Support\Oidc;
 
 /** Works out who a request comes from. */
 final class Access
 {
+    /** What a token of the secret before can be: one of the two keys, or somebody's own */
+    public const KINDS = ['anon', 'service', 'user'];
+
     public function __construct(private Project $project) {}
 
     /** The claims of a token this project signed, or null */
     public function claims(string $token): ?array
     {
-        return Jwt::read($token, $this->project->config['jwt_secret']);
+        $claims = Jwt::read($token, $this->project->config['jwt_secret']);
+        $signing = $this->project->config['signing'] ?? [];
+        if ($claims !== null || $signing === []) {
+            return $claims;
+        }
+        if (isset($signing['other']) && ($claims = Jwt::read($token, $signing['other']['secret'])) !== null) {
+            $signing['step'] === 'switched' && $this->note($claims);
+
+            return $claims;
+        }
+        $pairs = [...isset($signing['pair']) ? [$signing['pair']['jwk']] : [], ...array_column(array_filter($signing['past'] ?? [], fn ($one) => strtotime($one['until']) > time()), 'jwk')];
+        $claims = $pairs === [] ? null : Oidc::signed($token, $pairs);
+
+        // Only people get tokens of a pair. A key of the project is signed with the secret.
+        return isset($claims['sub']) ? $claims : null;
+    }
+
+    /** Writes down, once a minute, that something still comes with the secret that is about to end */
+    private function note(array $claims): void
+    {
+        $kind = isset($claims['sub']) ? 'user' : (($claims['role'] ?? '') === 'service_role' ? 'service' : 'anon');
+        $file = $this->project->path("old-{$kind}.seen");
+        if (@filemtime($file) < time() - 60) {
+            @touch($file);
+        }
+    }
+
+    /** A token for somebody, signed with the project's key pair where it has one, and with its secret otherwise */
+    public function sign(array $claims): string
+    {
+        $config = $this->project->config;
+        $pair = $config['signing']['pair'] ?? null;
+
+        return $pair === null ? Jwt::sign($claims, $config['jwt_secret'], isset($config['signing']['kid']) ? ['kid' => $config['signing']['kid']] : []) : Jwt::signPair($claims, $pair['private'], $pair['jwk']['kid']);
+    }
+
+    /** The claims of somebody's token: one that this project signed, or that of another sign-in service it accepts */
+    public function anyone(string $token): ?array
+    {
+        $claims = $this->claims($token);
+
+        return $claims === null ? (new Auth\ThirdParty($this->project))->claims($token) : (Jwt::expired($claims) ? null : $claims);
     }
 
     /** The role of one of the project's two keys, or null for anything else */
@@ -80,6 +125,10 @@ final class Access
             return new Caller($role, ['role' => $role], $this->settings($request));
         }
         $claims = $this->claims($token);
+        if ($claims === null) {
+            $others = new Auth\ThirdParty($this->project);
+            $claims = $others->claims($token) ?? ($others->hasRunOut($token) ? ['exp' => 1] : null);
+        }
         if ($claims === null) {
             throw new Fail(401, 'PGRST301', 'JWSError JWSInvalidSignature', headers: ['www-authenticate' => 'Bearer error="invalid_token"']);
         }

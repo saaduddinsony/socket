@@ -365,8 +365,7 @@ const JWTSettings = () => {
 
               {isJwtSecretUpdateFailed && (
                 <Admonition type="warning" title="Failed to update JWT secret">
-                  Please try again. If the failures persist, please contact Powabase support with
-                  the following details: <br />
+                  Please try again. If it keeps failing, these details help to find out why: <br />
                   Change tracking ID: {data?.changeTrackingId} <br />
                   Error message: {jwtSecretUpdateErrorMessage}
                 </Admonition>

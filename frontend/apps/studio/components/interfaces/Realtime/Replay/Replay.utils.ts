@@ -1,5 +1,7 @@
 import { joinSqlFragments, literal, safeSql, type SafeSqlFragment } from '@supabase/pg-meta'
 
+import { IS_PHP_EDITION } from '@/lib/edition'
+
 /**
  * Replay hands a client the messages it missed on a private channel. Realtime keeps them in
  * `realtime.messages` for 72 hours, and row security on that table decides who may join a
@@ -109,9 +111,11 @@ const unquote = (value: string) => value.replace(/''/g, "'")
 const TEXT = String.raw`'((?:[^']|'')*)'::text`
 const TOPIC = String.raw`\( ?SELECT (?:realtime\.)?topic\(\) AS topic\)`
 const USER_ID = String.raw`\(\( ?SELECT (?:auth\.)?uid\(\) AS uid\)\)::text`
+// The PHP edition keeps `extension` as varchar, which Postgres prints with its casts, and in one
+// of two ways, by whether the policy was written once or read back and written again.
 const EXTENSION = {
-  read: String.raw`\(extension = 'broadcast'::text\)`,
-  store: String.raw`\(extension = ANY \(ARRAY\['broadcast'::text, 'persistence'::text\]\)\)`,
+  read: String.raw`(?:\(extension = 'broadcast'::text\)|\(\(extension\)::text = 'broadcast'::text\))`,
+  store: String.raw`(?:\(extension = ANY \(ARRAY\['broadcast'::text, 'persistence'::text\]\)\)|\(\(extension\)::text = ANY \((?:\(ARRAY\['broadcast'::character varying, 'persistence'::character varying\]\)::text\[\]|ARRAY\[\('broadcast'::character varying\)::text, \('persistence'::character varying\)::text\])\)\))`,
 }
 
 /** Reads the channels a policy covers, or undefined when this page did not write it like that. */
@@ -288,9 +292,13 @@ export type StoredMessagesPage = {
 }
 
 /** The newest messages a client could still be sent, with how many there are. */
-export function storedMessagesSql(channel = ''): SafeSqlFragment {
+export function storedMessagesSql(
+  channel = '',
+  { phpEdition = IS_PHP_EDITION }: { phpEdition?: boolean } = {}
+): SafeSqlFragment {
   const topic = channel.trim()
   const filter = topic ? safeSql`and starts_with(topic, ${literal(topic)})` : safeSql``
+  if (phpEdition) return storedMessagesOfPhpEdition(filter)
   // The same conditions Realtime uses when it replays
   const replayable = safeSql`private and extension = 'broadcast'
       and coalesce(expires_at, 'infinity'::timestamp) > (now() at time zone 'utc')
@@ -329,6 +337,37 @@ select
   ), '[]'::json) as messages;
 `
 }
+
+/** The same from the PHP edition's table, which has no partitions and no binary messages. */
+const storedMessagesOfPhpEdition = (filter: SafeSqlFragment) => safeSql`
+with counted as (
+  select topic, length(payload::text) as size from realtime.messages
+  where private and persisted and expires_at > now() ${filter}
+  limit ${literal(STORED_COUNT_LIMIT + 1)}
+), newest as (
+  select uuid, topic, event, inserted_at, expires_at, payload::text as payload from realtime.messages
+  where private and persisted and expires_at > now() ${filter}
+  order by inserted_at desc
+  limit ${literal(STORED_MESSAGES_PAGE)}
+)
+select
+  (select count(*)::int from counted) as count,
+  (select count(distinct topic)::int from counted) as channels,
+  (select coalesce(sum(size), 0)::float8 from counted) as bytes,
+  coalesce((
+    select json_agg(json_build_object(
+      'id', uuid,
+      'topic', topic,
+      'event', event,
+      'inserted_at', to_char(inserted_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'expires_at', to_char(expires_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'payload', left(payload, ${literal(PAYLOAD_PREVIEW_LENGTH)}),
+      'payload_length', coalesce(length(payload), 0),
+      'binary_bytes', null
+    ) order by inserted_at desc)
+    from newest
+  ), '[]'::json) as messages;
+`
 
 export function formatPayload(message: StoredMessage): string {
   if (message.payload === null) {

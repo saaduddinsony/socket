@@ -45,7 +45,7 @@ export function getMcpUrl({
 
   let clientConfig: McpClientConfig = {
     mcpServers: {
-      powabase: {
+      socket: {
         url: mcpUrl,
         // Hosted signs in with OAuth. Self-hosted has no OAuth server, so it needs a key.
         ...(!isPlatform && { headers: SELF_HOSTED_MCP_HEADERS }),

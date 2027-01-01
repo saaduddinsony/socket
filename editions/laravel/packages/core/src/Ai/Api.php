@@ -24,7 +24,7 @@ final class Api
     public const AREAS = ['agents', 'ai-provider-keys', 'config', 'context-handlers', 'copilot', 'database', 'internal', 'knowledge-bases', 'observability', 'orchestrations', 'project-copilot', 'sessions', 'settings', 'sources', 'tools', 'webhooks', 'workflows'];
 
     /** Of these, what this edition does not have yet */
-    private const LATER = ['copilot', 'internal', 'orchestrations', 'project-copilot', 'webhooks', 'workflows'];
+    private const LATER = ['internal', 'project-copilot'];
 
     private Settings $settings;
 
@@ -40,8 +40,10 @@ final class Api
     public function handle(Request $request, bool $known = false): Reply
     {
         try {
-            $known || (new Access($this->project))->service($request);
-            $reply = $this->route($request) ?? throw new Fail(404, 'not_found', 'There is nothing at this address');
+            // A webhook is called by strangers, who show its own secret
+            $hook = preg_match('#^/webhooks/([^/]+)/?$#D', $request->path, $m) === 1;
+            $known || $hook || (new Access($this->project))->service($request);
+            $reply = ($hook ? $this->webhook($m[1], $request) : $this->route($request)) ?? throw new Fail(404, 'not_found', 'There is nothing at this address');
         } catch (Refused $refused) {
             $reply = Reply::json($refused->body, $refused->status);
         } catch (Fail $fail) {
@@ -54,6 +56,11 @@ final class Api
         $reply->headers += ['cache-control' => 'no-store'];
 
         return $reply;
+    }
+
+    private function webhook(string $id, Request $request): ?Reply
+    {
+        return $request->method === 'POST' ? (new Flow\Flows($this->project, $this->settings))->webhook($id, $request) : throw new Fail(405, 'method_not_allowed', 'Send this as a POST');
     }
 
     private function route(Request $request): ?Reply
@@ -81,6 +88,9 @@ final class Api
 
         return match ($area) {
             'agents' => $this->agents($method, $path, $body, $raw, $request),
+            'workflows' => (new Flow\Flows($this->project, $this->settings))->answer($method, $path, $body, $raw, $request),
+            'copilot' => (new Copilot($this->project, $this->settings))->answer($method, $path, $body, $request),
+            'orchestrations' => (new Team\Teams($this->project, $this->settings))->answer($method, $path, $body, $raw, $request),
             'sessions' => (new Sessions($this->project))->answer($method, $path, $request),
             'settings' => $this->settings->answer($method, $path, $body),
             'ai-provider-keys' => (new Keys($this->project))->answer($method, $path, $body),
@@ -149,14 +159,22 @@ final class Api
             return Reply::json($done);
         }
 
-        return new Reply(200, function () use ($runner, $job) {
+        return self::streamed(fn (\Closure $say) => $runner->run($job, $say));
+    }
+
+    /** @param \Closure(\Closure(?array):void):mixed $run */
+    public static function streamed(\Closure $run): Reply
+    {
+        self::patient();
+
+        return new Reply(200, function () use ($run) {
             self::patient();
             while (ob_get_level() > 0 && @ob_end_flush());
             $say = function (?array $event) {
                 echo $event === null ? ": keepalive\n\n" : 'data: '.Sessions::json($event)."\n\n";
                 @flush();
             };
-            $runner->run($job, $say);
+            $run($say);
         }, ['content-type' => 'text/event-stream; charset=utf-8', 'cache-control' => 'no-cache, no-transform', 'x-accel-buffering' => 'no']);
     }
 
@@ -277,7 +295,7 @@ final class Api
                     'activeRuns' => (int) $db->value($sql("select count(*) from {ai.agent_runs} where status = 'running'")),
                     'failedRuns24h' => (int) $db->value($sql("select count(*) from {ai.agent_runs} where status = 'failed' and created_at >= ?"), [Time::in(-86_400)]),
                     'stuckExtractions' => (int) $db->value($sql("select count(*) from {ai.sources} where extraction_status in ('pending', 'extracting') and updated_at < ?"), [Time::in(-3600)]),
-                    'failedIndexedSources' => (int) $db->value($sql("select count(*) from {ai.indexed_sources} where index_status = 'failed'")), 'runningWorkflows' => 0,
+                    'failedIndexedSources' => (int) $db->value($sql("select count(*) from {ai.indexed_sources} where index_status = 'failed'")), 'runningWorkflows' => (int) $db->value($sql("select count(*) from {ai.workflow_executions} where status = 'running' and started_at < ?"), [Time::in(-600)]),
                 ]);
             case '/agent-runs':
                 [$where, $params] = $since('created_at');
@@ -297,11 +315,24 @@ final class Api
                 $ids = array_values(array_filter(array_map(Uuid::normal(...), explode(',', $request->param('ids') ?? ''))));
 
                 return Reply::json(['agents' => $ids === [] ? [] : $db->all($sql('select id, name from {ai.agents} where id in ('.implode(', ', array_fill(0, count($ids), '?')).')'), $ids)]);
-            case '/orchestration-runs':
             case '/workflow-runs':
-                return Reply::json(['runs' => [], 'truncated' => false]);
+                [$where, $params] = $since('created_at');
+                $limit = Sessions::number($request, 'limit', 5000, 1, 20_000);
+                $rows = $db->all($sql("select id, status, created_at, started_at, completed_at, error, workflow_id from {ai.workflow_executions} where {$where} order by created_at desc limit {$limit}"), $params);
+
+                return Reply::json(['runs' => array_map(fn ($row) => ['created_at' => Time::json($row['created_at']), 'started_at' => Time::json($row['started_at']), 'completed_at' => Time::json($row['completed_at'])] + $row, $rows), 'truncated' => count($rows) === $limit]);
+            case '/orchestration-runs':
+                [$where, $params] = $since('created_at');
+                $limit = Sessions::number($request, 'limit', 50_000, 1, 50_000);
+                $rows = $db->all($sql("select id, created_at, status, model, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens from {ai.orchestration_runs} where {$where} order by created_at desc limit {$limit}"), $params);
+
+                return Reply::json(['runs' => array_map(fn ($row) => ['created_at' => Time::json($row['created_at']), 'prompt_tokens' => $whole($row['prompt_tokens']), 'completion_tokens' => $whole($row['completion_tokens']), 'reasoning_tokens' => $whole($row['reasoning_tokens']), 'total_tokens' => $whole($row['total_tokens'])] + $row, $rows), 'truncated' => count($rows) === $limit]);
             case '/workflow-block-logs':
-                return Reply::json(['logs' => [], 'truncated' => false]);
+                [$where, $params] = $since('created_at');
+                $limit = Sessions::number($request, 'limit', 50_000, 1, 50_000);
+                $rows = $db->all($sql("select id, created_at, status, block_type, model, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens from {ai.workflow_block_logs} where block_type = 'agent' and {$where} order by created_at desc limit {$limit}"), $params);
+
+                return Reply::json(['logs' => array_map(fn ($row) => ['created_at' => Time::json($row['created_at']), 'prompt_tokens' => $whole($row['prompt_tokens']), 'completion_tokens' => $whole($row['completion_tokens']), 'reasoning_tokens' => $whole($row['reasoning_tokens']), 'total_tokens' => $whole($row['total_tokens'])] + $row, $rows), 'truncated' => count($rows) === $limit]);
             case '/extraction-status':
                 return Reply::json(['sources' => [], 'indexed_sources' => []]);
         }

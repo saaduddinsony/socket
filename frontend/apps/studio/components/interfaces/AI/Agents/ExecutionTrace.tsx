@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { useProjectSupabaseClient } from "@/hooks/ai/useProjectSupabaseClient";
+import { linesOf } from "@/components/interfaces/AI/Shared/hidden-characters";
+import { ProgramText, VisibleText } from "@/components/interfaces/AI/Shared/ProgramText";
 import { hasAiAuth } from "@/lib/ai-api";
 import { storageApi } from "@/lib/ai-api/storage";
-import { CodeBlock } from "ui-patterns/CodeBlock";
+import { ProgramOutput, readProgramResult } from "./ProgramOutput";
 
 export interface TraceStep {
   type: "tool_call" | "tool_result" | "delegation" | "response";
@@ -322,11 +324,6 @@ function TraceStepItem({
   );
 }
 
-function codeExecLang(lang?: string): "python" | "js" {
-  if (lang === "javascript") return "js";
-  return "python";
-}
-
 function ToolCallItem({
   step,
   indent,
@@ -342,7 +339,10 @@ function ToolCallItem({
   hasExpandableOutput: boolean;
   isMultimodal: boolean;
 }) {
-  const [outputExpanded, setOutputExpanded] = useState(false);
+  const program =
+    step.tool_name === "code_execute" ? readProgramResult(step.fullOutput ?? step.output) : null;
+  // What a program printed and drew is what the reader came for
+  const [outputExpanded, setOutputExpanded] = useState(program !== null);
   const [inputExpanded, setInputExpanded] = useState(false);
   const inputStr = step.input ? JSON.stringify(step.input, null, 2) : null;
   const hasExpandableInput = inputStr != null && inputStr.length > 150;
@@ -370,7 +370,7 @@ function ToolCallItem({
           <span className="text-destructive-600 text-[10px]">error</span>
         )}
       </div>
-      {step.tool_name === "code_execute" && step.input?.code ? (
+      {step.tool_name === "code_execute" && typeof step.input?.code === "string" && step.input.code ? (
         <div className="ml-5 mt-1">
           <button
             onClick={() => setInputExpanded(!inputExpanded)}
@@ -380,22 +380,17 @@ function ToolCallItem({
           </button>
           {!inputExpanded && (() => {
             const code = step.input!.code as string;
-            const firstLine = code.split("\n")[0];
-            const truncated = firstLine.length > 80 || code.includes("\n");
+            const firstLine = (linesOf(code)[0] ?? "").replace(/\n$/, "");
+            const truncated = firstLine.length > 80 || linesOf(code).length > 1;
             return (
               <code className="ml-1 bg-surface-200 px-1 rounded text-[10px] text-foreground-lighter">
-                {firstLine.slice(0, 80)}{truncated ? "…" : ""}
+                <VisibleText text={firstLine.slice(0, 80)} />{truncated ? "…" : ""}
               </code>
             );
           })()}
           {inputExpanded && (
-            <div className="mt-1 rounded overflow-hidden max-h-[300px] overflow-y-auto text-[11px]">
-              <CodeBlock
-                language={codeExecLang(step.input.language as string)}
-                hideLineNumbers={false}
-                hideCopy={false}
-                value={step.input.code as string}
-              />
+            <div className="mt-1">
+              <ProgramText code={step.input.code as string} className="max-h-[300px] p-2 text-[11px]" />
             </div>
           )}
         </div>
@@ -411,25 +406,25 @@ function ToolCallItem({
               </button>
               {inputExpanded && (
                 <pre className="mt-1 bg-surface-200 px-2 py-1.5 rounded text-[10px] text-foreground-lighter whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto">
-                  {inputStr}
+                  <VisibleText text={inputStr} />
                 </pre>
               )}
               {!inputExpanded && (
                 <code className="bg-surface-200 px-1 rounded text-[10px] text-foreground-lighter">
-                  {JSON.stringify(step.input).slice(0, 150)}
+                  <VisibleText text={JSON.stringify(step.input).slice(0, 150)} />
                 </code>
               )}
             </>
           ) : (
             <code className="bg-surface-200 px-1 rounded text-[10px] text-foreground-lighter">
-              {JSON.stringify(step.input).slice(0, 150)}
+              <VisibleText text={JSON.stringify(step.input).slice(0, 150)} />
             </code>
           )}
         </div>
       ) : null}
       {(previewText || fullOutputStr) && (
         <div className="ml-5 mt-0.5">
-          {hasExpandableOutput ? (
+          {hasExpandableOutput || program ? (
             <>
               <button
                 onClick={() => setOutputExpanded(!outputExpanded)}
@@ -442,7 +437,8 @@ function ToolCallItem({
                   → {previewText.slice(0, 150)}
                 </code>
               )}
-              {outputExpanded && (
+              {outputExpanded && program && <ProgramOutput result={program} />}
+              {outputExpanded && !program && (
                 isMultimodal && Array.isArray(step.fullOutput)
                   ? <MultimodalOutput blocks={step.fullOutput as Array<Record<string, unknown>>} />
                   : <pre className={`mt-1 bg-surface-200 px-2 py-1.5 rounded text-[10px] whitespace-pre-wrap break-words max-h-[400px] overflow-y-auto ${hasError ? "text-destructive-600" : "text-foreground-lighter"}`}>

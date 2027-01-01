@@ -2,7 +2,7 @@
 
 namespace Socket\Core\Support;
 
-/** Tokens signed with a shared secret (HS256), and nothing else. */
+/** Tokens signed with a shared secret (HS256). Those of a key pair are made here, and checked in Oidc. */
 final class Jwt
 {
     public static function sign(array $claims, string $secret, array $header = []): string
@@ -11,6 +11,25 @@ final class Jwt
         $body = self::pack(Json::encode($claims));
 
         return "{$head}.{$body}.".self::pack(hash_hmac('sha256', "{$head}.{$body}", $secret, true));
+    }
+
+    /** @param string $private an EC key on the curve P-256, as PEM */
+    public static function signPair(array $claims, string $private, string $kid): string
+    {
+        $text = self::pack(Json::encode(['alg' => 'ES256', 'typ' => 'JWT', 'kid' => $kid])).'.'.self::pack(Json::encode($claims));
+        if (! openssl_sign($text, $der, $private, OPENSSL_ALGO_SHA256)) {
+            throw new \RuntimeException('The key pair of this project cannot sign: '.(openssl_error_string() ?: 'openssl gives no reason'));
+        }
+        // OpenSSL gives two numbers in a frame. A token has them next to each other, 32 bytes each.
+        $at = 2;
+        $signature = '';
+        for ($part = 0; $part < 2; $part++) {
+            $size = ord($der[$at + 1]);
+            $signature .= str_pad(ltrim(substr($der, $at + 2, $size), "\0"), 32, "\0", STR_PAD_LEFT);
+            $at += 2 + $size;
+        }
+
+        return "{$text}.".self::pack($signature);
     }
 
     /** @return ?array<string,mixed> the claims, or null when the token is not one of ours */

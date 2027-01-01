@@ -36,6 +36,8 @@ final class Work
 
     private Shelf $shelf;
 
+    private Details $details;
+
     private float $until = 0;
 
     public function __construct(private Project $project)
@@ -44,12 +46,13 @@ final class Work
         $this->settings = new Settings($project);
         $this->keys = new Keys($project);
         $this->shelf = new Shelf($project);
+        $this->details = new Details($project, $this->settings, $this->keys);
     }
 
     /** @return ?array{0:string,1:array} the table and the row that comes next */
     private function next(): ?array
     {
-        foreach (['ai.sources' => ['extraction_status', 'extracting'], 'ai.indexed_sources' => ['index_status', 'indexing']] as $table => [$column, $busy]) {
+        foreach (['ai.sources' => ['extraction_status', 'extracting'], 'ai.indexed_sources' => ['index_status', 'indexing'], 'ai.enrichment_configs' => ['status', 'enriching']] as $table => [$column, $busy]) {
             $row = $this->project->db->one($this->project->sql("select * from {{$table}} where {$column} in ('pending', '{$busy}') and (alive_at is null or alive_at <= ?) order by created_at, id limit 1"), [Time::now()]);
             if ($row !== null) {
                 return [$table, $row];
@@ -86,7 +89,7 @@ final class Work
     private function one(string $table, array $row): void
     {
         $source = $table === 'ai.sources';
-        [$column, $busy] = $source ? ['extraction_status', 'extracting'] : ['index_status', 'indexing'];
+        [$column, $busy] = $source ? ['extraction_status', 'extracting'] : ($table === 'ai.enrichment_configs' ? ['status', 'enriching'] : ['index_status', 'indexing']);
         $mine = ['id' => $row['id'], 'task_id' => $row['task_id']];
         $save = fn (array $set) => $this->own->update($table, $mine + [$column => $busy], $set);
         if ((int) $row['attempts'] >= self::TRIES) {
@@ -117,13 +120,18 @@ final class Work
         };
         $failed = null;
         try {
-            $done = $source ? $this->extract($row, $goOn, $further) : $this->index($row, $goOn, $further);
+            $done = match ($table) {
+                'ai.sources' => $this->extract($row, $goOn, $further),
+                'ai.indexed_sources' => $this->index($row, $goOn, $further),
+                default => $this->details->read($row, $goOn, $further),
+            };
             if ($done !== null) {
                 $kept = $save($done + ['error_message' => null, 'attempts' => 0, 'alive_at' => null] + ($source ? ['error_code' => null, 'updated_at' => Time::now()] : []));
                 if ($kept === 0 && $source && $this->own->one($table, ['id' => $row['id']]) === null) {
                     // Deleted in the last moment. What was written meanwhile belongs to nobody.
                     $this->shelf->clear($row['id']);
                 }
+                $kept > 0 && $table === 'ai.indexed_sources' && $this->details->wake($row['knowledge_base_id']);
             } else {
                 // The next turn goes on, and does not count this one
                 $save(['attempts' => 0]);
@@ -222,39 +230,64 @@ final class Work
             throw new Unreadable("Source must be extracted first (status: {$source['extraction_status']})");
         }
         $config = json_decode($base['indexing_config'] ?: '{}', true) ?: [];
-        $strategy = $config['strategy'] ?? 'chunk_embed';
         $state = json_decode($row['stats'] ?: '{}', true) ?: [];
         $made = json_decode($source['derivatives'] ?: '{}', true) ?: [];
         $place = $made['markdown'][0]['storage_path'] ?? '';
-        $model = (string) ($config['embedding_model'] ?? $this->settings->get($strategy === 'full_document' ? 'FULLDOC_EMBEDDING_MODEL' : 'CHUNK_EMBED_EMBEDDING_MODEL'));
-        $key = $this->keys->for($model);
-        $table = $strategy === 'full_document' ? 'full_documents' : 'chunks';
+        $kind = Kinds::of($config);
+        $strategy = Kinds::name($config);
+        $model = $kind['embedding'] === null ? null : (string) ($config['embedding_model'] ?? $this->settings->get($kind['embedding']));
+        $key = $model === null ? '' : $this->keys->for($model);
+        $table = $kind['table'];
+        $trees = new Trees($this->project, $this->settings, $this->keys);
         if (($state['task'] ?? null) !== $row['task_id']) {
             $text = $this->shelf->read($place) ?? throw new Unreadable('The text of this source is no longer in Storage. Extract it again.');
-            $rows = $strategy === 'full_document' ? [$this->summary($config, $text, $place, $goOn, $made)] : $this->chunks($config, $text, $made);
-            $state = ['task' => $row['task_id'], 'artifact_count' => count($rows), 'total_chars' => mb_strlen($text), 'cost' => 0]
-                + ($strategy === 'full_document' ? ['summary_chars' => mb_strlen($rows[0]['summary']), 'summary_tokens' => $rows[0]['summary_tokens'], 'full_text_tokens' => $rows[0]['full_text_tokens'], 'summary_model' => $rows[0]['summary_model'], 'strategy' => $strategy]
-                    : ['total_tokens' => array_sum(array_column($rows, 'tokens'))]) + ['embedding_model' => $model];
+            // A long document may take a model several turns. What it found so far stands in the stats meanwhile.
+            $sofar = ($state['making']['task'] ?? null) === $row['task_id'] ? $state['making'] : [];
+            $keep = fn (array $sofar): bool => $goOn() ? $further(['stats' => self::json(['making' => ['task' => $row['task_id']] + $sofar])]) : throw new Stopped;
+            $rows = match ($strategy) {
+                'full_document' => [$this->summary($config, $text, $place, $goOn, $made)],
+                'page_index', 'graph_index' => $trees->build($strategy, $config, $text, array_map(fn ($page) => [$page['start'], $page['end']], $made['page_text'] ?? []), $sofar, $goOn, $keep),
+                'doc2json' => ($one = (new Extraction($this->settings, $this->keys))->read($config, $text, $sofar, $goOn, $keep)) === null ? null : [$one],
+                default => $this->chunks($config, $text, $made),
+            };
+            if ($rows === null) {
+                return null;
+            }
+            $toc = $kind['toc'] === null ? null : ['id' => Uuid::v4(), 'doc_name' => $source['name'], 'structure' => self::json(Tree::structure($rows))];
+            $state = ['task' => $row['task_id'], 'artifact_count' => count($rows), 'total_chars' => mb_strlen($text), 'cost' => 0] + match ($strategy) {
+                'full_document' => ['summary_chars' => mb_strlen($rows[0]['summary']), 'summary_tokens' => $rows[0]['summary_tokens'], 'full_text_tokens' => $rows[0]['full_text_tokens'], 'summary_model' => $rows[0]['summary_model'], 'strategy' => $strategy],
+                'doc2json' => ['summary_chars' => mb_strlen($rows[0]['summary']), 'summary_tokens' => $rows[0]['summary_tokens'], 'input_tokens' => $rows[0]['input_tokens'], 'window_count' => $rows[0]['window_count'], 'extraction_model' => $rows[0]['extraction_model'], 'strategy' => $strategy],
+                'page_index', 'graph_index' => ['total_tokens' => array_sum(array_column($rows, 'tokens')), 'node_count' => count($rows), 'strategy' => $strategy],
+                default => ['total_tokens' => array_sum(array_column($rows, 'tokens'))],
+            } + ($model === null ? [] : ['embedding_model' => $model]);
             unset($text);
             if (! $goOn()) {
                 throw new Stopped;
             }
             // What was there goes when the new is ready to take its place, and not before
-            $this->project->db->transaction(function () use ($row, $table, $rows, $further, $state) {
-                foreach (['embeddings', 'chunks', 'full_documents'] as $old) {
+            $this->project->db->transaction(function () use ($row, $kind, $toc, $rows, $further, $state) {
+                foreach (Kinds::TABLES as $old) {
                     $this->project->db->run($this->project->sql("delete from {ai.{$old}} where indexed_source_id = ?"), [$row['id']]);
                 }
                 $belongs = ['indexed_source_id' => $row['id'], 'knowledge_base_id' => $row['knowledge_base_id'], 'source_id' => $row['source_id']];
-                $this->fill("ai.{$table}", array_map(fn ($one) => ['id' => Uuid::v4()] + $belongs + $one + ['created_at' => Time::now()], $rows));
+                if ($toc !== null) {
+                    $this->fill("ai.{$kind['toc']}", [$toc + $belongs + ['created_at' => Time::now()]]);
+                    $belongs['toc_id'] = $toc['id'];
+                    $rows = array_map(fn ($one) => ['meta' => self::json($one['meta'])] + $one, $rows);
+                }
+                $this->fill("ai.{$kind['table']}", array_map(fn ($one) => ['id' => Uuid::v4()] + $belongs + $one + ['created_at' => Time::now()], $rows));
                 $further(['stats' => self::json($state)]);
             });
             unset($rows);
         }
+        if ($kind['toc'] !== null && ! $trees->study($strategy, $config, $row, $goOn, $further)) {
+            return null;
+        }
         $db = $this->project->db;
-        $column = Db::quote($table === 'chunks' ? 'text' : 'summary');
+        $column = $strategy === 'graph_index' ? 'coalesce(c.summary, c.text)' : 'c.'.Db::quote($kind['words']);
         $most = max(10_000, (int) $this->settings->get('EMBEDDING_MAX_TOKENS_PER_BATCH'));
-        while (true) {
-            $wait = $db->all($this->project->sql("select c.id, c.{$column} as words, c.meta from {ai.{$table}} c left join {ai.embeddings} e on e.item_id = c.id and e.embedding_model = ? where c.indexed_source_id = ? and e.item_id is null order by c.id limit ".Vectors::TOGETHER), [$model, $row['id']]);
+        while ($model !== null) {
+            $wait = $db->all($this->project->sql("select c.id, {$column} as words, c.meta from {ai.{$table}} c left join {ai.embeddings} e on e.item_id = c.id and e.embedding_model = ? where c.indexed_source_id = ? and e.item_id is null order by c.id limit ".Vectors::TOGETHER), [$model, $row['id']]);
             if ($wait === []) {
                 break;
             }
@@ -286,7 +319,7 @@ final class Work
         $cost = $state['cost'];
         unset($state['task'], $state['cost']);
 
-        return ['index_status' => 'indexed', 'indexed_at' => Time::now(), 'stats' => self::json($state + ['embedding_tokens' => $cost]), 'indexing_config_snapshot' => self::json($config)];
+        return ['index_status' => 'indexed', 'indexed_at' => Time::now(), 'stats' => self::json($state + ($model === null ? [] : ['embedding_tokens' => $cost])), 'indexing_config_snapshot' => self::json($config)];
     }
 
     /** @return list<array> */

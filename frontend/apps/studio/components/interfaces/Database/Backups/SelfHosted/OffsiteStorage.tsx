@@ -26,6 +26,7 @@ import {
   useSaveOffsiteMutation,
 } from '@/data/database/self-hosted-backups-query'
 import type { OffsiteStatus } from '@/lib/api/self-hosted/backups'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const FIELDS = [
   ['endpoint', 'Endpoint', 'https://s3.eu-central-1.amazonaws.com'],
@@ -145,8 +146,10 @@ export const OffsiteStorage = ({
         <h2 className="text-base text-foreground m-0">Copies off this server</h2>
         <p className="text-sm text-foreground-light mt-1 m-0 max-w-2xl">
           Every backup is encrypted on this server and copied to a storage you choose: any
-          S3-compatible one, such as Amazon S3, Cloudflare R2, Backblaze B2, Wasabi or MinIO. One
-          storage serves all projects of this server.
+          S3-compatible one, such as Amazon S3, Cloudflare R2, Backblaze B2, Wasabi or MinIO.{' '}
+          {IS_PHP_EDITION
+            ? 'Each project has its own details and backup key here.'
+            : 'One storage serves all projects of this server.'}
         </p>
       </div>
 

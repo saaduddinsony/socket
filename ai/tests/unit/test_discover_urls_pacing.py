@@ -2,7 +2,18 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 import agentic_project_service.routes.sources as sources_mod
+
+
+@pytest.fixture(autouse=True)
+def example_com_is_public(monkeypatch):
+    """The page to read is looked up before Firecrawl gets its address."""
+    monkeypatch.setattr(
+        "agentic_project_service.services.outbound._getaddrinfo",
+        lambda host, port, *_: [(2, 1, 6, "", ("93.184.215.14", port))],
+    )
 
 
 def _settings(key):
@@ -33,13 +44,14 @@ def test_denied_limiter_skips_map_and_uses_fallback(monkeypatch):
             calls.append(("post", url))
             raise AssertionError("must not call Firecrawl /map when denied")
 
-        def get(self, url, **kw):
-            calls.append(("get", url))
-            r = MagicMock()
-            r.raise_for_status.return_value = None
-            r.text = '<a href="https://example.com/page1">x</a>'
-            return r
+    def get(url, **kw):
+        calls.append(("get", url))
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.text = '<a href="https://example.com/page1">x</a>'
+        return r
 
+    monkeypatch.setattr(sources_mod.outbound, "get", get)
     monkeypatch.setattr(sources_mod.httpx, "Client", FakeClient)
     urls = sources_mod._discover_urls_crawl("https://example.com", 10)
     assert ("get", "https://example.com") in calls
@@ -99,12 +111,13 @@ def test_map_auth_failure_logs_error(monkeypatch, caplog):
                 response=type("R", (), {"status_code": 401})(),
             )
 
-        def get(self, url, **kw):
-            r = MagicMock()
-            r.raise_for_status.return_value = None
-            r.text = '<a href="https://example.com/page1">x</a>'
-            return r
+    def get(url, **kw):
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.text = '<a href="https://example.com/page1">x</a>'
+        return r
 
+    monkeypatch.setattr(sources_mod.outbound, "get", get)
     monkeypatch.setattr(sources_mod.httpx, "Client", FakeClient)
     urls = sources_mod._discover_urls_crawl("https://example.com", 10)
     assert "https://example.com/page1" in urls  # fallback still works

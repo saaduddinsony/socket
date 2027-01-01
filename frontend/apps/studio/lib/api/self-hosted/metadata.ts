@@ -17,6 +17,7 @@ import {
   stackOfProject,
 } from './project-stack'
 import { gatewayKeysByProject, legacyKeysEnabled } from './api-keys'
+import { deleteSnippetsOf } from '../snippets.utils'
 import { writeAuthAddress } from './custom-domains/auth-address'
 import { removeDomainOf } from './custom-domains/store'
 import { getIntegrationSecrets, setIntegrationSecrets } from './integrations/secrets'
@@ -35,7 +36,7 @@ import { projectIdProblem, suggestProjectId } from './project-id'
 import { invalidateDirectory } from './team/directory-cache'
 import { type ProjectPlace, projectPlaceIsGenuine, signProjectPlace } from './team/records'
 import { refreshThirdPartyKeys } from './third-party-auth'
-import { SettingsError } from './project-settings'
+import { deleteProjectSettingsOf, SettingsError } from './project-settings'
 import { callCluster, ClusterError, clusterControlToken, relayToken } from './cluster'
 import { copiesForGateway, removeCopiesOf, setCopiesRunning } from './copies'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
@@ -53,6 +54,9 @@ import {
   storeSecret,
 } from './server-keys'
 import { writeServiceFile } from './service-config'
+import { acceptedKeys, signingForHelper } from './signing/state'
+import { AUTH_KEYS_FILE } from './signing/files'
+import { dropSigning, readSigning } from './signing/store'
 import { PROJECT_ENDPOINT, PROJECT_ENDPOINT_PROTOCOL } from '@/lib/constants/api'
 export { executeQuery } from './query'
 
@@ -317,6 +321,30 @@ export async function ensureMetadataSchema(): Promise<void> {
       model TEXT DEFAULT 'auto',
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    -- Whose chat it is, what Project Copilot proposed, and whether it may read rows, or could
+    -- when it wrote an answer
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS saw_rows BOOLEAN;
+    ALTER TABLE _socket_metadata.copilot_sessions ADD COLUMN IF NOT EXISTS member TEXT;
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS read_rows BOOLEAN NOT NULL DEFAULT FALSE;
+    -- Columns that an administrator keeps from it, and how often one was added
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_columns JSONB NOT NULL DEFAULT '[]';
+    ALTER TABLE _socket_metadata.copilot_settings ADD COLUMN IF NOT EXISTS kept_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE _socket_metadata.copilot_messages ADD COLUMN IF NOT EXISTS kept_version INTEGER;
+    CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_changes (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES _socket_metadata.copilot_sessions(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      project_ref TEXT NOT NULL,
+      member TEXT NOT NULL,
+      sealed TEXT NOT NULL,
+      removes BOOLEAN NOT NULL DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'waiting',
+      sealed_result TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decided_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS copilot_changes_session_idx ON _socket_metadata.copilot_changes (session_id);
 
     INSERT INTO _socket_metadata.copilot_settings (project_ref, warn_on_delete)
     VALUES ('default', TRUE)
@@ -979,8 +1007,36 @@ async function secretsOfContainers(
   }
 }
 
-/** A row as the database returned it, with its secrets opened. */
+/** The keys the default project works with, under the names of a project's row. */
+function defaultKeys() {
+  const { jwtSecret, anonKey, serviceKey } = defaultStack()
+  return {
+    jwt_secret: jwtSecret || undefined,
+    anon_key: anonKey || undefined,
+    service_role_key: serviceKey || undefined,
+  }
+}
+
+/**
+ * A row as the database returned it, with its secrets opened. The keys are the ones in use:
+ * once a project's signing secret was replaced, those of the row are only what its containers
+ * were made with. See signing/state.ts.
+ */
 async function openProjectRow(
+  row: SocketProject
+): Promise<{ project: SocketProject; readable: boolean }> {
+  const { project, readable } = await openStoredRow(row)
+  // A project of the old kind is a part of the default one and uses its keys
+  const current = readSigning(row.stack_kind === 'stack' ? row.ref : 'default')?.current
+  if (current && readable) {
+    project.jwt_secret = current.secret
+    project.anon_key = current.anonKey
+    project.service_role_key = current.serviceKey
+  }
+  return { project, readable }
+}
+
+async function openStoredRow(
   row: SocketProject
 ): Promise<{ project: SocketProject; readable: boolean }> {
   const project = { ...row }
@@ -996,9 +1052,7 @@ async function openProjectRow(
   if (readable || row.stack_kind !== 'stack') {
     if (!readable) {
       // A project of the old kind is a schema of the default database and uses its keys
-      project.jwt_secret = process.env.AUTH_JWT_SECRET
-      project.anon_key = process.env.SUPABASE_ANON_KEY
-      project.service_role_key = process.env.SUPABASE_SERVICE_KEY
+      Object.assign(project, defaultKeys())
     }
     return { project, readable: true }
   }
@@ -1092,8 +1146,7 @@ export async function getSocketProjects(orgSlug?: string): Promise<SocketProject
         status: 'ACTIVE_HEALTHY',
         region: 'local',
         db_schema: 'public',
-        anon_key: process.env.SUPABASE_ANON_KEY,
-        service_role_key: process.env.SUPABASE_SERVICE_KEY,
+        ...defaultKeys(),
         inserted_at: new Date().toISOString(),
       },
     ]
@@ -1129,9 +1182,7 @@ export async function getSocketProjectByRef(
         status: 'ACTIVE_HEALTHY',
         region: 'local',
         db_schema: 'public',
-        anon_key: process.env.SUPABASE_ANON_KEY,
-        service_role_key: process.env.SUPABASE_SERVICE_KEY,
-        jwt_secret: process.env.AUTH_JWT_SECRET,
+        ...defaultKeys(),
         inserted_at: new Date().toISOString(),
       }
     }
@@ -1143,14 +1194,12 @@ export async function getSocketProjectByRef(
 
   // The default project is the stack itself, so its keys are the ones Kong, Auth and PostgREST were
   // started with. Never generate keys for it: the gateway would reject them. Rows written by older
-  // versions can hold such generated keys, so the environment always wins.
+  // versions can hold such generated keys, so what the stack runs with always wins.
   if (project.ref === 'default') {
     return {
       ...project,
       db_schema: project.db_schema || 'public',
-      anon_key: process.env.SUPABASE_ANON_KEY,
-      service_role_key: process.env.SUPABASE_SERVICE_KEY,
-      jwt_secret: process.env.AUTH_JWT_SECRET,
+      ...defaultKeys(),
     }
   }
 
@@ -1393,9 +1442,9 @@ const pushedAuthConfig = new Map<string, string>()
 export async function pushRemoteAuthConfig(ref: string, serverId: string): Promise<void> {
   const dir = projectAuthConfigDir(ref)
   if (!dir) return
-  // One file there, in the order that the Auth service reads the two files here
+  // One file there, in the order that the Auth service reads the files here
   const parts = await Promise.all(
-    ['40-address.env', '50-studio.env'].map((name) =>
+    ['40-address.env', '50-studio.env', AUTH_KEYS_FILE].map((name) =>
       fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
     )
   )
@@ -1663,6 +1712,8 @@ export function statusFromHelper(current: string, helper: HelperStatus): string 
     (container) => container!.state === 'running' && (container!.health ?? 'healthy') === 'healthy'
   )
   if (ready) return 'ACTIVE_HEALTHY'
+  // New keys or services start containers again, one after the other
+  if (helper.serviceJob?.state === 'running') return current
   return current === 'COMING_UP' || current === 'RESTORING' ? current : 'UNKNOWN'
 }
 
@@ -1707,21 +1758,40 @@ function syncGateway(projects: SocketProject[]): Promise<void> {
   gatewayTurn = mine.catch(() => {})
   return mine
 }
+
+/** While a project's signing secret is being replaced, the gateway accepts two pairs of keys. */
+function otherKeysForGateway(ref: string) {
+  const signing = readSigning(ref)
+  if (!signing?.other) return {}
+  const { kid, anonKey, serviceKey } = signing.other
+  return {
+    other: { kid, anon: anonKey, service: serviceKey },
+    newest: acceptedKeys(signing).at(-1)!.kid,
+  }
+}
+
 async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
   // Read by the gateway at its own start, before this helper call can reach it
+  const first = readSigning('default')?.current
   writeServiceFile('kong', {
     SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+    ...(first ? { SUPABASE_ANON_KEY: first.anonKey, SUPABASE_SERVICE_KEY: first.serviceKey } : {}),
   })
   await callProvisioner('POST', '/gateway', {
-    default: defaults,
+    default: {
+      ...defaults,
+      ...(first ? { signing: { anonKey: first.anonKey, serviceKey: first.serviceKey } } : {}),
+      ...otherKeysForGateway('default'),
+    },
     projects: projects
       .filter((project) => !project.removed_at)
       .map((project) => ({
         ref: project.ref,
         anonKey: project.anon_key,
         serviceKey: project.service_role_key,
+        ...otherKeysForGateway(project.ref),
         legacy: keys.get(project.ref)?.legacy ?? true,
         keys: keys.get(project.ref)?.keys ?? [],
         // The project ID and the ones before it: other addresses of the same services
@@ -1784,13 +1854,34 @@ async function purgeRemovedProject(project: SocketProject): Promise<boolean> {
   const authDir = projectAuthConfigDir(ref)
   if (authDir) await fs.rm(authDir, { recursive: true, force: true }).catch(() => {})
   await removeProjectBackups(ref).catch(() => {})
+  await deleteSnippetsOf(ref).catch((cause) =>
+    console.error('Could not delete the saved queries of project', ref, cause)
+  )
   await forgetIntegrations(ref).catch(() => {})
   await removeProjectEndpoints(ref)
-  // Loaded here, because that file needs this one
+  // Loaded here, because those files need this one
   const { deleteFunctionsOf } = await import('./functions/store')
-  await deleteFunctionsOf(ref).catch((cause) =>
-    console.error('Could not delete the functions of project', ref, cause)
-  )
+  const { deleteSavedContentOf } = await import('./saved-content')
+  const { deleteCopilotOf } = await import('./copilot/store')
+  const forget = {
+    functions: () => deleteFunctionsOf(ref),
+    settings: () => deleteProjectSettingsOf(ref),
+    'signing keys': async () => dropSigning(ref),
+    reports: () => deleteSavedContentOf(ref),
+    'chats with Copilot': () => deleteCopilotOf(ref),
+    'MySQL connections': async () => {
+      const { error } = await executeQuery({
+        query: `DELETE FROM _socket_metadata.remote_mysql_servers WHERE project_ref = $1`,
+        parameters: [ref],
+      })
+      if (error) throw error
+    },
+  }
+  for (const [what, run] of Object.entries(forget)) {
+    await run().catch((cause) =>
+      console.error(`Could not delete the ${what} of project`, ref, cause)
+    )
+  }
   return true
 }
 
@@ -1931,7 +2022,8 @@ export async function copyServiceSecrets(from: string, to: string): Promise<void
 
 /** The public key in a project's row, for a query that reads the row itself */
 export const openAnonKey = (ref: string, stored: string | null | undefined) =>
-  stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined
+  readSigning(ref)?.current.anonKey ??
+  (stored ? readSecret(stored, projectSecretPurpose(ref, 'anon_key')) : undefined)
 
 /**
  * The secrets the services of a project need beside the project's own, made the first time
@@ -1961,17 +2053,33 @@ async function serviceSecretsFor(
   return secrets
 }
 
-function helperInput(project: SocketProject, services: Record<string, boolean>) {
+async function helperInput(project: SocketProject, services: Record<string, boolean>) {
+  const first = await firstKeysOf(project.ref)
   return {
     apiExternalUrl: defaultStack().publicUrl,
+    // What its containers were made with, which never changes
     secrets: {
-      jwtSecret: project.jwt_secret,
-      anonKey: project.anon_key,
-      serviceKey: project.service_role_key,
+      jwtSecret: first.jwt_secret,
+      anonKey: first.anon_key,
+      serviceKey: first.service_role_key,
       dbPassword: project.db_password,
     },
+    signing: signingForHelper(readSigning(project.ref)),
     services,
   }
+}
+
+/** The keys a project with a stack of its own was made with, whichever it works with now. */
+async function firstKeysOf(ref: string) {
+  const { data } = await executeQuery<SocketProject>({
+    query: `SELECT ${PROJECT_COLUMNS} FROM _socket_metadata.projects WHERE ref = $1`,
+    parameters: [ref],
+  })
+  const { project, readable } = data?.[0]
+    ? await openStoredRow(data[0])
+    : { project: undefined, readable: false }
+  if (!project || !readable) throw new ProjectKeysUnreadableError(ref)
+  return project
 }
 
 async function saveServiceSwitches(
@@ -2085,7 +2193,7 @@ export async function updateSocketProjectStack(ref: string): Promise<ProjectServ
     )
   }
   await callProvisioner('POST', `/projects/${ref}/update`, {
-    ...helperInput(project, services),
+    ...(await helperInput(project, services)),
     serviceSecrets: await serviceSecretsFor(ref, services),
   })
   return getSocketProjectServices(ref)
@@ -2139,7 +2247,7 @@ export async function setSocketProjectServices(
   }
 
   await callProvisioner('POST', `/projects/${ref}/services`, {
-    ...helperInput(project, services),
+    ...(await helperInput(project, services)),
     serviceSecrets: await serviceSecretsFor(ref, services),
   })
   // A switch a person has set no longer carries Socket's own reason for leaving it off
@@ -2149,6 +2257,45 @@ export async function setSocketProjectServices(
   // The routes of a service are added now. Until it answers, they answer "not ready".
   await syncGateway(await listStackProjects()).catch(() => {})
   return getSocketProjectServices(ref)
+}
+
+/**
+ * Brings the containers of a project to its signing keys in use, see signing/services.ts. Auth
+ * and Storage read theirs from files; this is for the Data API and the optional services, which
+ * start again. Waits until they run.
+ */
+export async function giveProjectKeys(ref: string): Promise<void> {
+  const project = await getSocketProjectByRef(ref)
+  if (!project || !hasOwnStack(project)) throw new Error('Project not found')
+  const input = await helperInput(project, project.services ?? {})
+  const server = remoteServerOf(project)
+  if (server) {
+    await callCluster(
+      'POST',
+      `/servers/${server}/projects/${ref}/signing`,
+      { signing: input.signing, jwtSecret: input.secrets.jwtSecret },
+      { timeoutMs: 220_000 }
+    )
+    return
+  }
+  const services = project.services ?? {}
+  await callProvisioner('POST', `/projects/${ref}/signing`, {
+    ...input,
+    serviceSecrets: await serviceSecretsFor(ref, services),
+  })
+  const deadline = Date.now() + 10 * 60 * 1000
+  for (;;) {
+    const { serviceJob } = await callProvisioner<HelperStatus>('GET', `/projects/${ref}`)
+    if (serviceJob?.state === 'failed') throw new Error(serviceJob.error || serviceJob.step)
+    if (serviceJob?.state !== 'running') return
+    if (Date.now() > deadline) throw new Error('The services of the project did not start in time')
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+}
+
+/** What Studio remembers about the keys and state of a project is read again. */
+export function forgetProjectStack(ref: string) {
+  stackCache.delete(ref)
 }
 
 /** The keys of other services that were kept for a project, and what was set up with them. */
@@ -2508,119 +2655,6 @@ export async function getSocketAuditLogs(): Promise<any[]> {
   return []
 }
 
-export async function getOrCreateCopilotSession(
-  ref: string = 'default'
-): Promise<{ id: string; created_at: string }> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{ id: string; created_at: string }>({
-    query: `SELECT id, created_at FROM _socket_metadata.copilot_sessions WHERE project_ref = $1 ORDER BY updated_at DESC LIMIT 1`,
-    parameters: [ref],
-  })
-
-  if (data && data.length > 0) {
-    return data[0]
-  }
-
-  const newId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
-  await executeQuery({
-    query: `INSERT INTO _socket_metadata.copilot_sessions (id, project_ref) VALUES ($1, $2)`,
-    parameters: [newId, ref],
-  })
-
-  return { id: newId, created_at: new Date().toISOString() }
-}
-
-export async function deleteCopilotSession(sessionId: string): Promise<boolean> {
-  await ensureMetadataSchema()
-  await executeQuery({
-    query: `DELETE FROM _socket_metadata.copilot_sessions WHERE id = $1`,
-    parameters: [sessionId],
-  })
-  return true
-}
-
-export async function getCopilotMessages(sessionId: string): Promise<any[]> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{
-    id: string
-    role: string
-    content: string
-    guide_event: any
-    created_at: string
-  }>({
-    query: `SELECT id, role, content, guide_event, created_at FROM _socket_metadata.copilot_messages WHERE session_id = $1 ORDER BY created_at ASC`,
-    parameters: [sessionId],
-  })
-  return data ?? []
-}
-
-export async function saveCopilotMessage(
-  sessionId: string,
-  message: { id: string; role: string; content: string; guide_event?: any }
-): Promise<void> {
-  await ensureMetadataSchema()
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.copilot_messages (id, session_id, role, content, guide_event)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (id) DO UPDATE SET content = $4
-    `,
-    parameters: [
-      message.id,
-      sessionId,
-      message.role,
-      message.content,
-      JSON.stringify(message.guide_event ?? null),
-    ],
-  })
-
-  await executeQuery({
-    query: `UPDATE _socket_metadata.copilot_sessions SET updated_at = NOW() WHERE id = $1`,
-    parameters: [sessionId],
-  })
-}
-
-export async function getCopilotSettings(
-  ref: string = 'default'
-): Promise<{ warn_on_delete: boolean; model: string }> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{
-    warn_on_delete: boolean
-    model: string
-  }>({
-    query: `SELECT warn_on_delete, model FROM _socket_metadata.copilot_settings WHERE project_ref = $1 LIMIT 1`,
-    parameters: [ref],
-  })
-
-  if (data && data.length > 0) {
-    return {
-      warn_on_delete: data[0].warn_on_delete ?? true,
-      model: data[0].model ?? 'auto',
-    }
-  }
-
-  return { warn_on_delete: true, model: 'auto' }
-}
-
-export async function updateCopilotSettings(
-  ref: string = 'default',
-  settings: { warn_on_delete?: boolean; model?: string }
-): Promise<boolean> {
-  await ensureMetadataSchema()
-  await executeQuery({
-    query: `
-      INSERT INTO _socket_metadata.copilot_settings (project_ref, warn_on_delete, model, updated_at)
-      VALUES ($1, coalesce($2, true), coalesce($3, 'auto'), NOW())
-      ON CONFLICT (project_ref) DO UPDATE
-      SET warn_on_delete = coalesce($2, _socket_metadata.copilot_settings.warn_on_delete),
-          model = coalesce($3, _socket_metadata.copilot_settings.model),
-          updated_at = NOW()
-    `,
-    parameters: [ref, settings.warn_on_delete ?? null, settings.model ?? null],
-  })
-  return true
-}
-
 export interface SocketBranch {
   id: string
   project_ref: string
@@ -2750,25 +2784,30 @@ function branchIdentity(b: any) {
   }
 }
 
-export async function updateSocketBranchDomain(branchId: string, domain: string): Promise<boolean> {
+export async function updateSocketBranchDomain(
+  ref: string,
+  branchId: string,
+  domain: string
+): Promise<boolean> {
   await ensureMetadataSchema()
   const cleanDomain = domain
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
-  const { error } = await executeQuery({
+  const { data, error } = await executeQuery({
     query: `
       UPDATE _socket_metadata.branches
       SET custom_domain = $2,
           ssl_status = 'active',
           updated_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND project_ref = $3
+      RETURNING id
     `,
-    parameters: [branchId, cleanDomain],
+    parameters: [branchId, cleanDomain, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 export async function createSocketBranch({
@@ -3078,23 +3117,24 @@ export async function createSocketStorageGateway(
   return openStorageGateway(data[0])
 }
 
-export async function deleteSocketStorageGateway(id: number): Promise<boolean> {
+export async function deleteSocketStorageGateway(ref: string, id: number): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.remote_storage_gateways WHERE id = $1`,
-    parameters: [id],
+  const { data, error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.remote_storage_gateways WHERE id = $1 AND project_ref = $2 RETURNING id`,
+    parameters: [id, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 export async function updateSocketStorageGateway(
+  ref: string,
   id: number,
   updates: Partial<
     Pick<SocketStorageGateway, 'name' | 'endpoint_url' | 'region' | 'access_key' | 'secret_key'>
   >
 ): Promise<SocketStorageGateway> {
-  const current = await getSocketStorageGatewayById(id)
+  const current = await getSocketStorageGatewayById(ref, id)
   if (!current) throw new Error('Failed to update storage gateway')
   // Sealed again in any case: the secret belongs to the address it was saved with
   const secretKey = updates.secret_key || current.secret_key
@@ -3111,7 +3151,7 @@ export async function updateSocketStorageGateway(
         region = COALESCE($4, region),
         access_key = COALESCE($5, access_key),
         secret_key = COALESCE($6, secret_key)
-      WHERE id = $1
+      WHERE id = $1 AND project_ref = $7
       RETURNING *;
     `,
     parameters: [
@@ -3121,6 +3161,7 @@ export async function updateSocketStorageGateway(
       updates.region || null,
       updates.access_key || null,
       secretKey ? storeSecret(secretKey, purpose) : null,
+      ref,
     ],
   })
   if (error || !data || data.length === 0) {
@@ -3129,13 +3170,15 @@ export async function updateSocketStorageGateway(
   return openStorageGateway(data[0])
 }
 
+/** The gateway with this number, when it is one of the project. */
 export async function getSocketStorageGatewayById(
+  ref: string,
   id: number
 ): Promise<SocketStorageGateway | null> {
   await ensureMetadataSchema()
   const { data } = await executeQuery<SocketStorageGateway>({
-    query: `SELECT * FROM _socket_metadata.remote_storage_gateways WHERE id = $1`,
-    parameters: [id],
+    query: `SELECT * FROM _socket_metadata.remote_storage_gateways WHERE id = $1 AND project_ref = $2`,
+    parameters: [id, ref],
   })
   if (!data || data.length === 0) return null
   return openStorageGateway(data[0])
@@ -3211,8 +3254,8 @@ export function createSigV4PresignedUrl({
   return `${urlObj.origin}${path}?${canonicalQueryString}&X-Amz-Signature=${signature}`
 }
 
-export async function listRemoteGatewayBuckets(id: number): Promise<string[]> {
-  const gw = await getSocketStorageGatewayById(id)
+export async function listRemoteGatewayBuckets(ref: string, id: number): Promise<string[]> {
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3239,11 +3282,12 @@ export interface RemoteGatewayFile {
 }
 
 export async function listRemoteGatewayFiles(
+  ref: string,
   id: number,
   bucket: string,
   prefix?: string
 ): Promise<RemoteGatewayFile[]> {
-  const gw = await getSocketStorageGatewayById(id)
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3298,11 +3342,12 @@ export async function listRemoteGatewayFiles(
 }
 
 export async function deleteRemoteGatewayFile(
+  ref: string,
   id: number,
   bucket: string,
   key: string
 ): Promise<boolean> {
-  const gw = await getSocketStorageGatewayById(id)
+  const gw = await getSocketStorageGatewayById(ref, id)
   if (!gw) throw new Error('Gateway not found')
 
   const cleanUrl = gw.endpoint_url.trim().replace(/\/+$/, '')
@@ -3316,492 +3361,12 @@ export async function deleteRemoteGatewayFile(
   return true
 }
 
-export interface SocketMySQLConnector {
-  id: number
-  project_ref: string
-  name: string
-  host: string
-  port: number
-  database_name: string
-  username: string
-  foreign_schema: string
-  status: string
-  auto_sync_enabled?: boolean
-  sync_interval_mins?: number
-  last_synced_at?: string
-  sync_status?: string
-  table_count?: number
-  created_at: string
-}
-
-export async function getSocketMySQLConnectors(
-  projectRef: string
-): Promise<SocketMySQLConnector[]> {
-  await ensureMetadataSchema()
-  const { data, error } = await executeQuery<SocketMySQLConnector>({
-    query: `
-      SELECT id, project_ref, name, host, port, database_name, username, foreign_schema, status,
-             auto_sync_enabled, sync_interval_mins, last_synced_at, sync_status, table_count, created_at
-      FROM _socket_metadata.remote_mysql_servers
-      WHERE project_ref = $1
-      ORDER BY id DESC
-    `,
-    parameters: [projectRef],
-  })
-  if (error || !data) return []
-  return data
-}
-
-/** The address is part of it, so that the password cannot be sent anywhere else. */
+/**
+ * What seals the password of a remote MySQL server. The address is part of it, so that the
+ * password cannot be sent anywhere else.
+ */
 export const mysqlPurpose = (row: { project_ref: string; host: string; port: number }) =>
   `mysql:${JSON.stringify([row.project_ref, row.host, Number(row.port)])}`
-
-/** The Postgres image of docker-compose.yml comes without this extension. */
-async function requireMySqlFdw(): Promise<void> {
-  const available = await executeOrThrow<{ name: string }>({
-    query: `SELECT name FROM pg_available_extensions WHERE name = 'mysql_fdw'`,
-  })
-  if (!available?.length) {
-    throw new Error(
-      'This Postgres server does not have the mysql_fdw extension, which foreign MySQL tables need. Install it on the database server first.'
-    )
-  }
-  await executeOrThrow({ query: `CREATE EXTENSION IF NOT EXISTS mysql_fdw` })
-}
-
-/**
- * Who may use the tables imported from a remote MySQL server. They have no row security,
- * so visitors and signed-in app users get nothing: an operator who adds the schema to the
- * Data API would otherwise open the whole remote database to them. Running it again on a
- * sync also takes the rights away on servers that imported with an older version.
- */
-export function foreignSchemaGrants(safeSchema: string) {
-  return [
-    `REVOKE ALL ON ALL TABLES IN SCHEMA "${safeSchema}" FROM anon, authenticated;`,
-    `REVOKE ALL ON SCHEMA "${safeSchema}" FROM anon, authenticated;`,
-    `GRANT USAGE ON SCHEMA "${safeSchema}" TO postgres, service_role;`,
-    `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${safeSchema}" TO postgres, service_role;`,
-  ].join('\n')
-}
-
-export async function syncSocketMySQLConnector(id: number): Promise<{
-  success: boolean
-  table_count: number
-  tables: Array<{ table_name: string; column_count: number }>
-}> {
-  await ensureMetadataSchema()
-  const { data: rows, error: fetchErr } = await executeQuery<{
-    id: number
-    project_ref: string
-    host: string
-    port: number
-    database_name: string
-    username: string
-    password: string
-    foreign_schema: string
-  }>({
-    query: `SELECT id, project_ref, host, port, database_name, username, password, foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
-    parameters: [id],
-  })
-
-  if (fetchErr || !rows || rows.length === 0) {
-    throw new Error('Connector not found')
-  }
-
-  const password = readSecret(rows[0].password, mysqlPurpose(rows[0]))
-  if (password === undefined) {
-    throw new Error('The saved password of this connection cannot be read. Add it again.')
-  }
-  const connector = { ...rows[0], password }
-  const safeSchema = connector.foreign_schema
-  const serverName = `mysql_srv_${safeSchema}`
-  const port = connector.port || 3306
-
-  await executeQuery({
-    query: `UPDATE _socket_metadata.remote_mysql_servers SET sync_status = 'syncing' WHERE id = $1`,
-    parameters: [id],
-  })
-
-  try {
-    // 1. Ensure foreign server and mapping exist
-    await requireMySqlFdw()
-    await executeOrThrow({
-      query: `
-        CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
-        DROP SERVER IF EXISTS "${serverName}" CASCADE;
-        CREATE SERVER "${serverName}"
-          FOREIGN DATA WRAPPER mysql_fdw
-          OPTIONS (host '${connector.host.trim().replace(/'/g, "''")}', port '${port}');
-        CREATE USER MAPPING FOR postgres
-          SERVER "${serverName}"
-          OPTIONS (username '${connector.username.trim().replace(/'/g, "''")}', password '${connector.password.replace(/'/g, "''")}');
-        CREATE USER MAPPING FOR supabase_admin
-          SERVER "${serverName}"
-          OPTIONS (username '${connector.username.trim().replace(/'/g, "''")}', password '${connector.password.replace(/'/g, "''")}');
-      `,
-    })
-
-    // 2. Re-import Foreign Schema
-    await executeOrThrow({
-      query: `
-        IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
-          FROM SERVER "${serverName}"
-          INTO "${safeSchema}";
-        ${foreignSchemaGrants(safeSchema)}
-      `,
-    })
-
-    // 3. Query imported tables
-    const { data: tables } = await executeQuery<{
-      table_name: string
-      column_count: string
-    }>({
-      query: `
-        SELECT 
-          c.relname as table_name,
-          (SELECT count(*)::text FROM information_schema.columns WHERE table_schema = $1 AND table_name = c.relname) as column_count
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = $1 AND c.relkind = 'f'
-        ORDER BY c.relname ASC
-      `,
-      parameters: [safeSchema],
-    })
-
-    const tableList = (tables || []).map((t) => ({
-      table_name: t.table_name,
-      column_count: parseInt(t.column_count || '0', 10),
-    }))
-
-    await executeQuery({
-      query: `
-        UPDATE _socket_metadata.remote_mysql_servers
-        SET sync_status = 'synced',
-            last_synced_at = NOW(),
-            table_count = $2
-        WHERE id = $1
-      `,
-      parameters: [id, tableList.length],
-    })
-
-    return {
-      success: true,
-      table_count: tableList.length,
-      tables: tableList,
-    }
-  } catch (err: any) {
-    await executeQuery({
-      query: `UPDATE _socket_metadata.remote_mysql_servers SET sync_status = 'error' WHERE id = $1`,
-      parameters: [id],
-    })
-    throw err
-  }
-}
-
-export async function getSocketMySQLConnectorTables(id: number): Promise<
-  Array<{
-    table_name: string
-    column_count: number
-    columns: Array<{
-      column_name: string
-      data_type: string
-      is_nullable: string
-    }>
-  }>
-> {
-  await ensureMetadataSchema()
-  const { data: rows } = await executeQuery<{ foreign_schema: string }>({
-    query: `SELECT foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
-    parameters: [id],
-  })
-  if (!rows || rows.length === 0) return []
-  const schema = rows[0].foreign_schema
-
-  const { data: cols } = await executeQuery<{
-    table_name: string
-    column_name: string
-    data_type: string
-    is_nullable: string
-  }>({
-    query: `
-      SELECT table_name, column_name, data_type, is_nullable
-      FROM information_schema.columns
-      WHERE table_schema = $1
-      ORDER BY table_name, ordinal_position
-    `,
-    parameters: [schema],
-  })
-
-  if (!cols) return []
-
-  const tableMap = new Map<
-    string,
-    Array<{ column_name: string; data_type: string; is_nullable: string }>
-  >()
-  for (const c of cols) {
-    if (!tableMap.has(c.table_name)) {
-      tableMap.set(c.table_name, [])
-    }
-    tableMap.get(c.table_name)!.push({
-      column_name: c.column_name,
-      data_type: c.data_type,
-      is_nullable: c.is_nullable,
-    })
-  }
-
-  return Array.from(tableMap.entries()).map(([table_name, columns]) => ({
-    table_name,
-    column_count: columns.length,
-    columns,
-  }))
-}
-
-export async function getSocketMySQLConnectorTableData(
-  id: number,
-  tableName: string
-): Promise<{ columns: string[]; rows: any[] }> {
-  await ensureMetadataSchema()
-  const { data: rows } = await executeQuery<{ foreign_schema: string }>({
-    query: `SELECT foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
-    parameters: [id],
-  })
-  if (!rows || rows.length === 0) {
-    throw new Error('Connector not found')
-  }
-  const schema = rows[0].foreign_schema
-  const safeTable = tableName.replace(/[^a-zA-Z0-9_]/g, '')
-
-  const { data, error } = await executeQuery<any>({
-    query: `SELECT * FROM "${schema}"."${safeTable}" LIMIT 50;`,
-  })
-
-  if (error) {
-    throw new Error(error.message)
-  }
-
-  const columns = data && data.length > 0 ? Object.keys(data[0]) : []
-  return {
-    columns,
-    rows: data || [],
-  }
-}
-
-export async function updateSocketMySQLConnector(
-  id: number,
-  update: { auto_sync_enabled?: boolean; sync_interval_mins?: number }
-): Promise<boolean> {
-  await ensureMetadataSchema()
-  const { error } = await executeQuery({
-    query: `
-      UPDATE _socket_metadata.remote_mysql_servers
-      SET auto_sync_enabled = COALESCE($2, auto_sync_enabled),
-          sync_interval_mins = COALESCE($3, sync_interval_mins)
-      WHERE id = $1
-    `,
-    parameters: [id, update.auto_sync_enabled ?? null, update.sync_interval_mins ?? null],
-  })
-  if (error) throw new Error(error.message)
-  return true
-}
-
-export async function createSocketMySQLConnector(
-  projectRef: string,
-  connector: {
-    name: string
-    host: string
-    port?: number
-    database_name: string
-    username: string
-    password: string
-    foreign_schema: string
-  }
-): Promise<SocketMySQLConnector> {
-  await ensureMetadataSchema()
-  const port = connector.port || 3306
-  const safeSchema = connector.foreign_schema
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]/g, '_')
-  const serverName = `mysql_srv_${safeSchema}`
-
-  // 1. Ensure mysql_fdw extension and foreign schema exist
-  await requireMySqlFdw()
-  await executeOrThrow({
-    query: `
-      CREATE SCHEMA IF NOT EXISTS "${safeSchema}";
-    `,
-  })
-
-  // 2. Create Foreign Server
-  await executeOrThrow({
-    query: `
-      DROP SERVER IF EXISTS "${serverName}" CASCADE;
-      CREATE SERVER "${serverName}"
-        FOREIGN DATA WRAPPER mysql_fdw
-        OPTIONS (host '${connector.host.trim().replace(/'/g, "''")}', port '${port}');
-    `,
-  })
-
-  // 3. Create User Mappings for both postgres and supabase_admin
-  await executeOrThrow({
-    query: `
-      CREATE USER MAPPING FOR postgres
-        SERVER "${serverName}"
-        OPTIONS (username '${connector.username.trim().replace(/'/g, "''")}', password '${connector.password.replace(/'/g, "''")}');
-      CREATE USER MAPPING FOR supabase_admin
-        SERVER "${serverName}"
-        OPTIONS (username '${connector.username.trim().replace(/'/g, "''")}', password '${connector.password.replace(/'/g, "''")}');
-    `,
-  })
-
-  // 4. Import Foreign Schema from MySQL into PostgreSQL
-  const { error: importError } = await executeQuery({
-    query: `
-      IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
-        FROM SERVER "${serverName}"
-        INTO "${safeSchema}";
-      ${foreignSchemaGrants(safeSchema)}
-    `,
-  })
-
-  if (importError) {
-    await executeQuery({
-      query: `DROP SERVER IF EXISTS "${serverName}" CASCADE;`,
-    })
-    throw new Error(`Failed to import MySQL schema: ${importError.message}`)
-  }
-
-  // Count initial tables
-  const { data: countData } = await executeQuery<{ count: string }>({
-    query: `
-      SELECT count(*)::text as count FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = $1 AND c.relkind = 'f'
-    `,
-    parameters: [safeSchema],
-  })
-  const initialCount = parseInt(countData?.[0]?.count || '0', 10)
-
-  // 5. Save to metadata table
-  const { data, error } = await executeQuery<SocketMySQLConnector>({
-    query: `
-      INSERT INTO _socket_metadata.remote_mysql_servers (
-        project_ref, name, host, port, database_name, username, password, foreign_schema, status,
-        last_synced_at, sync_status, table_count
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', NOW(), 'synced', $9)
-      RETURNING id, project_ref, name, host, port, database_name, username, foreign_schema, status,
-                auto_sync_enabled, sync_interval_mins, last_synced_at, sync_status, table_count, created_at
-    `,
-    parameters: [
-      projectRef,
-      connector.name.trim(),
-      connector.host.trim(),
-      port,
-      connector.database_name.trim(),
-      connector.username.trim(),
-      storeSecret(
-        connector.password,
-        mysqlPurpose({ project_ref: projectRef, host: connector.host.trim(), port })
-      ),
-      safeSchema,
-      initialCount,
-    ],
-  })
-
-  if (error || !data || data.length === 0) {
-    throw new Error(error?.message || 'Failed to save MySQL connector metadata')
-  }
-
-  return data[0]
-}
-
-export async function deleteSocketMySQLConnector(id: number): Promise<boolean> {
-  await ensureMetadataSchema()
-  const { data } = await executeQuery<{ foreign_schema: string }>({
-    query: `SELECT foreign_schema FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
-    parameters: [id],
-  })
-
-  if (data && data.length > 0) {
-    const safeSchema = data[0].foreign_schema
-    await executeQuery({
-      query: `DROP SCHEMA IF EXISTS "${safeSchema}" CASCADE;`,
-    })
-  }
-
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.remote_mysql_servers WHERE id = $1`,
-    parameters: [id],
-  })
-  if (error) throw new Error(error.message)
-  return true
-}
-
-export async function testSocketMySQLConnector(connector: {
-  host: string
-  port?: number
-  database_name: string
-  username: string
-  password: string
-}): Promise<{ success: boolean; message: string; tableCount?: number }> {
-  await ensureMetadataSchema()
-  const port = connector.port || 3306
-  const testServer = `test_mysql_${Date.now().toString(36)}`
-  const testSchema = `_test_${Date.now().toString(36)}`
-
-  try {
-    await requireMySqlFdw()
-    await executeOrThrow({
-      query: `
-        CREATE SCHEMA IF NOT EXISTS "${testSchema}";
-        CREATE SERVER "${testServer}"
-          FOREIGN DATA WRAPPER mysql_fdw
-          OPTIONS (host '${connector.host.trim().replace(/'/g, "''")}', port '${port}');
-        CREATE USER MAPPING FOR postgres
-          SERVER "${testServer}"
-          OPTIONS (username '${connector.username.trim().replace(/'/g, "''")}', password '${connector.password.replace(/'/g, "''")}');
-        IMPORT FOREIGN SCHEMA "${connector.database_name.trim().replace(/"/g, '""')}"
-          FROM SERVER "${testServer}"
-          INTO "${testSchema}";
-      `,
-    })
-
-    const { data: tables } = await executeQuery<{ table_name: string }>({
-      query: `
-        SELECT table_name FROM information_schema.tables WHERE table_schema = $1
-      `,
-      parameters: [testSchema],
-    })
-
-    const count = tables ? tables.length : 0
-
-    await executeQuery({
-      query: `
-        DROP SCHEMA IF EXISTS "${testSchema}" CASCADE;
-        DROP SERVER IF EXISTS "${testServer}" CASCADE;
-      `,
-    })
-
-    return {
-      success: true,
-      message: `Connection successful! Discovered ${count} table(s) in remote MySQL database '${connector.database_name}'.`,
-      tableCount: count,
-    }
-  } catch (err: any) {
-    await executeQuery({
-      query: `
-        DROP SCHEMA IF EXISTS "${testSchema}" CASCADE;
-        DROP SERVER IF EXISTS "${testServer}" CASCADE;
-      `,
-    }).catch(() => {})
-
-    return {
-      success: false,
-      message: err.message || 'Failed to connect to remote MySQL database',
-    }
-  }
-}
 
 export interface SocketComputeNode {
   id: number
@@ -3901,34 +3466,41 @@ export async function registerSocketComputeNode(
   return { ...data[0], auth_token: token }
 }
 
-export async function deleteSocketComputeNode(id: number): Promise<boolean> {
+export async function deleteSocketComputeNode(ref: string, id: number): Promise<boolean> {
   await ensureMetadataSchema()
-  const { error } = await executeQuery({
-    query: `DELETE FROM _socket_metadata.compute_nodes WHERE id = $1`,
-    parameters: [id],
+  const { data, error } = await executeQuery({
+    query: `DELETE FROM _socket_metadata.compute_nodes WHERE id = $1 AND project_ref = $2 RETURNING id`,
+    parameters: [id, ref],
   })
   if (error) throw new Error(error.message)
-  return true
+  return !!data?.length
 }
 
 /**
- * True when the token was issued by registering a compute node in Studio.
+ * The project a worker's token was made in, by registering a compute node in Studio. Null for
+ * a token that was not.
  */
-export async function isKnownComputeToken(authToken: string): Promise<boolean> {
+async function projectOfComputeToken(authToken: string): Promise<string | null> {
   await ensureMetadataSchema()
   const { data, error } = await executeQuery<{
     project_ref: string
     auth_token: string
     signature: string | null
   }>({
-    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes WHERE auth_token IN ($1, $2)`,
+    query: `SELECT project_ref, auth_token, signature FROM _socket_metadata.compute_nodes
+            WHERE auth_token IN ($1, $2) ORDER BY id`,
     parameters: [hashComputeToken(authToken), authToken],
   })
   if (error) throw new Error(error.message)
-  return !!data?.some((row) =>
+  // The first one is from the registration. A worker can have given itself more names since.
+  const genuine = data?.find((row) =>
     recordIsGenuine(row.signature, 'compute-node', [row.project_ref, row.auth_token])
   )
+  return genuine?.project_ref ?? null
 }
+
+export const isKnownComputeToken = async (authToken: string) =>
+  (await projectOfComputeToken(authToken)) !== null
 
 export async function recordSocketComputeHeartbeat(heartbeat: {
   node_id: string
@@ -3943,7 +3515,9 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
   role?: string
   ip_address?: string
 }): Promise<boolean> {
-  await ensureMetadataSchema()
+  // A worker that names itself anew stays in the project its token is from
+  const projectRef = await projectOfComputeToken(heartbeat.auth_token)
+  if (!projectRef) return false
   const { error } = await executeQuery({
     query: `
       INSERT INTO _socket_metadata.compute_nodes (
@@ -3951,7 +3525,7 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
         memory_total_mb, memory_used_mb, disk_free_gb, os_info, ip_address, status, last_heartbeat, signature
       )
       VALUES (
-        'default', $1, COALESCE($2, 'Worker Node'), $3, COALESCE($4, 'worker'),
+        $13, $1, COALESCE($2, 'Worker Node'), $3, COALESCE($4, 'worker'),
         COALESCE($5, 1), COALESCE($6::numeric, 0), COALESCE($7, 1024), COALESCE($8, 256),
         COALESCE($9::numeric, 10), $10, $11, 'online', NOW(), $12
       )
@@ -3982,9 +3556,10 @@ export async function recordSocketComputeHeartbeat(heartbeat: {
       heartbeat.os_info || 'Linux',
       heartbeat.ip_address || '',
       signComputeNode({
-        project_ref: 'default',
+        project_ref: projectRef,
         auth_token: hashComputeToken(heartbeat.auth_token),
       }),
+      projectRef,
     ],
   })
   if (error) throw new Error(error.message)
@@ -4076,20 +3651,22 @@ export async function getSocketComputeTasks(projectRef: string): Promise<SocketC
 
 /**
  * Hands a worker its pending tasks. Tasks addressed to a node go only to the holder of
- * that node's token, so one worker cannot collect another worker's commands.
+ * that node's token, so one worker cannot collect another worker's commands. A worker works
+ * for the project it was registered in and for no other.
  */
 export async function pullPendingComputeTasks(
   nodeId: string,
   authToken: string
 ): Promise<SocketComputeTask[]> {
-  await ensureMetadataSchema()
+  const projectRef = await projectOfComputeToken(authToken)
+  if (!projectRef) return []
   const { data } = await executeQuery<SocketComputeTask & { signature: string | null }>({
     query: `
       UPDATE _socket_metadata.compute_tasks
       SET status = 'running', started_at = NOW(), node_id = $1
       WHERE id IN (
         SELECT id FROM _socket_metadata.compute_tasks
-        WHERE (node_id = $1 OR node_id = 'any') AND status = 'pending'
+        WHERE project_ref = $4 AND (node_id = $1 OR node_id = 'any') AND status = 'pending'
         ORDER BY id ASC
         LIMIT 5
       )
@@ -4099,7 +3676,7 @@ export async function pullPendingComputeTasks(
       )
       RETURNING *
     `,
-    parameters: [nodeId, hashComputeToken(authToken), authToken],
+    parameters: [nodeId, hashComputeToken(authToken), authToken, projectRef],
   })
   // A worker runs what it is given, so only what this dashboard sent is given to it
   return (data ?? []).flatMap(({ signature, ...task }) =>

@@ -90,7 +90,7 @@ export const METRICS: Metric[] = [
     key: 'total_realtime_egress',
     label: 'Realtime Connection Egress',
     provider: 'daily-stats',
-    category: METRIC_CATEGORIES.API,
+    category: METRIC_CATEGORIES.API_REALTIME,
   },
   {
     key: 'total_realtime_requests',
@@ -347,6 +347,28 @@ export const METRICS: Metric[] = [
     category: METRIC_CATEGORIES.SUPAVISOR,
   },
 ]
+
+/** The metrics that Socket measures itself, see daily-stats.ts and infra-monitoring.ts. */
+export const SELF_HOSTED_METRICS = new Set([
+  'avg_cpu_usage',
+  'disk_io_consumption',
+  'ram_usage',
+  'total_requests',
+  'total_egress',
+  'total_ingress',
+  'total_rest_requests',
+  'total_rest_egress',
+  'total_rest_ingress',
+  'total_auth_requests',
+  'total_auth_egress',
+  'total_auth_ingress',
+  'total_storage_requests',
+  'total_storage_egress',
+  'total_storage_ingress',
+  'total_realtime_requests',
+  'total_realtime_egress',
+  'total_realtime_ingress',
+])
 
 export const TIME_PERIODS_BILLING = [
   {

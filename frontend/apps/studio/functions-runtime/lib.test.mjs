@@ -7,12 +7,14 @@ import {
   bearerOf,
   createLogShipper,
   isSafeFilePath,
+  keysFrom,
   RESERVED_ENV,
   routeOf,
   SLUG_PATTERN,
   slugOfServicePath,
   TokenError,
   verifyToken,
+  verifyWithAny,
   versionFolder,
   workerEnv,
 } from './main/lib.js'
@@ -178,5 +180,47 @@ describe('createLogShipper', () => {
     logs.push({ n: 2 })
     logs.push({ n: 3 })
     expect(logs.size()).toBe(2)
+  })
+})
+
+describe('the keys of a project whose signing secret was replaced', () => {
+  const own = { anonKey: 'anon-1', serviceKey: 'service-1', jwtSecret: SECRET }
+  const NEW = 'the-next-secret-of-this-project-0123'
+
+  it('are the ones the service was started with until then', () => {
+    expect(keysFrom(own, null)).toEqual({
+      anonKey: 'anon-1',
+      serviceKey: 'service-1',
+      jwtSecrets: [SECRET],
+      publicKeys: [],
+    })
+    expect(keysFrom({ ...own, otherSecrets: JSON.stringify([NEW]) }, null).jwtSecrets).toEqual([
+      SECRET,
+      NEW,
+    ])
+  })
+
+  it('come from the file when there is one', () => {
+    const file = { anonKey: 'anon-2', serviceKey: 'service-2', acceptedSecrets: [SECRET, NEW] }
+    expect(keysFrom(own, JSON.stringify(file))).toEqual({
+      anonKey: 'anon-2',
+      serviceKey: 'service-2',
+      jwtSecrets: [SECRET, NEW],
+      publicKeys: [],
+    })
+    for (const acceptedSecrets of [undefined, [], [''], 'text']) {
+      expect(() => keysFrom(own, JSON.stringify({ ...file, acceptedSecrets }))).toThrow(/damaged/)
+    }
+  })
+
+  it('check a token with each secret, and nothing else', async () => {
+    for (const secret of [SECRET, NEW]) {
+      const claims = await verifyWithAny(token({ role: 'anon' }, secret), [SECRET, NEW])
+      expect(claims.role).toBe('anon')
+    }
+    await expect(verifyWithAny(token({}, SECRET), [NEW])).rejects.toThrow(/not signed by this/)
+    await expect(verifyWithAny(token({}, 'x'), [SECRET, NEW])).rejects.toThrow(TokenError)
+    await expect(verifyWithAny(token({ exp: 1 }, NEW), [SECRET, NEW])).rejects.toThrow(/expired/)
+    await expect(verifyWithAny(token({}, SECRET), [])).rejects.toThrow(TokenError)
   })
 })

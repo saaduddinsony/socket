@@ -92,7 +92,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
   // Nothing of the caller's request is passed on to the database tools: not its key either
   const headers = {}
   const platform: SupabasePlatform = {
-    database: getDatabaseOperations({ headers }),
+    database: getDatabaseOperations({ headers, caller: access.caller }),
     development: getDevelopmentOperations({ headers }),
     debugging: getDebuggingOperations({ headers }),
   }

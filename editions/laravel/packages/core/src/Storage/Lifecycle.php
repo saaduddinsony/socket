@@ -80,6 +80,9 @@ final class Lifecycle
             $own->delete('storage.uploads', ['id' => $id]);
             @unlink($disk->folder('uploads').'/'.$id);
         }
+        foreach ($db->column($sql('select id from {storage.s3_multipart_uploads} where expires_at < ? limit 100'), [Time::now()]) as $id) {
+            S3::forget($this->project, $id);
+        }
         $disk->sweep();
     }
 }

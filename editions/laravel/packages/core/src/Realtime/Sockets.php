@@ -180,6 +180,7 @@ final class Sockets
 
             return;
         }
+        $project->host?->refresh($project);
         $request = new Request('GET', $path, $query, $headers);
         try {
             $caller = (new Access($project))->caller($request);
@@ -405,6 +406,8 @@ final class Sockets
             }
         }
         foreach ($this->rooms as $room) {
+            // Somebody may have changed a setting or replaced a key since
+            $room['project']->host?->refresh($room['project']);
             $room['project']->useCatalog(null);
             (new Feed($room['project']))->tidy();
         }

@@ -39,6 +39,7 @@ import {
 } from '@/data/third-party-auth/integrations-query'
 import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
 import { DOCS_URL, IS_PLATFORM } from '@/lib/constants'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 export const ThirdPartyAuthForm = () => {
   const { ref: projectRef } = useParams()
@@ -87,7 +88,7 @@ export const ThirdPartyAuthForm = () => {
                 </InlineLink>
               </>
             ) : (
-              'Accept the sign-in tokens of another auth provider on the data API of this project. A user signed in there counts as a signed-in user here, and your row level security policies can read the token with auth.jwt(). Storage and Realtime do not accept these tokens yet, and access tokens and connected apps cannot run read-only SQL on a project with a provider.'
+              `Accept the sign-in tokens of another auth provider on ${IS_PHP_EDITION ? 'this project' : 'the data API of this project'}. A user signed in there counts as a signed-in user here, and your row level security policies can read the token with auth.jwt().${IS_PHP_EDITION ? '' : ' Storage and Realtime do not accept these tokens yet, and access tokens and connected apps cannot run read-only SQL on a project with a provider.'}`
             )}
           </PageSectionDescription>
         </PageSectionSummary>

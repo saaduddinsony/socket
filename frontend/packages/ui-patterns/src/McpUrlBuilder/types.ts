@@ -51,7 +51,7 @@ export interface McpUrlBuilderConfig {
 
 export interface McpClientBaseConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       url: string
       headers?: McpHeaders
     }
@@ -62,7 +62,7 @@ export interface CursorMcpConfig extends McpClientBaseConfig {}
 
 export interface VSCodeMcpConfig {
   servers: {
-    powabase: {
+    socket: {
       type: 'http'
       url: string
       headers?: McpHeaders
@@ -72,7 +72,7 @@ export interface VSCodeMcpConfig {
 
 export interface WindsurfMcpConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       command: 'npx'
       args: string[]
     }
@@ -81,7 +81,7 @@ export interface WindsurfMcpConfig {
 
 export interface ClaudeCodeMcpConfig extends McpClientBaseConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       type: 'http'
       url: string
       headers?: McpHeaders
@@ -91,7 +91,7 @@ export interface ClaudeCodeMcpConfig extends McpClientBaseConfig {
 
 export interface ClaudeDesktopMcpConfig extends McpClientBaseConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       type: 'http'
       url: string
       headers?: McpHeaders
@@ -101,7 +101,7 @@ export interface ClaudeDesktopMcpConfig extends McpClientBaseConfig {
 
 export interface OtherMcpConfig extends McpClientBaseConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       type: 'http'
       url: string
       headers?: McpHeaders
@@ -111,7 +111,7 @@ export interface OtherMcpConfig extends McpClientBaseConfig {
 
 export interface GooseMcpConfig {
   extensions: {
-    powabase: {
+    socket: {
       available_tools: string[]
       bundled: null
       description: string
@@ -129,7 +129,7 @@ export interface GooseMcpConfig {
 
 export interface FactoryMcpConfig extends McpClientBaseConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       type: 'http'
       url: string
       headers?: McpHeaders
@@ -139,7 +139,7 @@ export interface FactoryMcpConfig extends McpClientBaseConfig {
 
 export interface CodexMcpConfig {
   mcp_servers: {
-    powabase: {
+    socket: {
       url: string
       bearer_token_env_var?: string
     }
@@ -152,7 +152,7 @@ export interface CodexMcpConfig {
  */
 export interface GeminiMcpConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       httpUrl: string
       headers?: McpHeaders
     }
@@ -162,7 +162,7 @@ export interface GeminiMcpConfig {
 export interface OpenCodeMcpConfig {
   $schema: string
   mcp: {
-    powabase: {
+    socket: {
       type: 'remote'
       url: string
       headers?: McpHeaders
@@ -173,7 +173,7 @@ export interface OpenCodeMcpConfig {
 
 export interface AntigravityMcpConfig {
   mcpServers: {
-    powabase: {
+    socket: {
       serverUrl: string
       headers?: McpHeaders
     }
@@ -198,65 +198,65 @@ export type McpClientConfig =
 
 // Type guards
 export function isVSCodeMcpConfig(config: McpClientConfig): config is VSCodeMcpConfig {
-  return 'servers' in config && 'powabase' in config.servers
+  return 'servers' in config && 'socket' in config.servers
 }
 
 export function isGooseMcpConfig(config: McpClientConfig): config is GooseMcpConfig {
-  return 'extensions' in config && 'powabase' in config.extensions
+  return 'extensions' in config && 'socket' in config.extensions
 }
 
 export function isCodexMcpConfig(config: McpClientConfig): config is CodexMcpConfig {
-  return 'mcp_servers' in config && 'powabase' in config.mcp_servers
+  return 'mcp_servers' in config && 'socket' in config.mcp_servers
 }
 
 export function isGeminiMcpConfig(config: McpClientConfig): config is GeminiMcpConfig {
   return (
     'mcpServers' in config &&
-    'powabase' in config.mcpServers &&
-    'httpUrl' in config.mcpServers.powabase
+    'socket' in config.mcpServers &&
+    'httpUrl' in config.mcpServers.socket
   )
 }
 
 export function isOpenCodeMcpConfig(config: McpClientConfig): config is OpenCodeMcpConfig {
-  return '$schema' in config && 'mcp' in config && 'powabase' in config.mcp
+  return '$schema' in config && 'mcp' in config && 'socket' in config.mcp
 }
 
 export function isAntigravityMcpConfig(config: McpClientConfig): config is AntigravityMcpConfig {
   return (
     'mcpServers' in config &&
-    'powabase' in config.mcpServers &&
-    'serverUrl' in config.mcpServers.powabase
+    'socket' in config.mcpServers &&
+    'serverUrl' in config.mcpServers.socket
   )
 }
 
 export function isMcpServersConfig(
   config: McpClientConfig
 ): config is McpClientBaseConfig | ClaudeCodeMcpConfig | FactoryMcpConfig {
-  return 'mcpServers' in config && 'powabase' in config.mcpServers
+  return 'mcpServers' in config && 'socket' in config.mcpServers
 }
 
 // Helper to extract MCP URL from any config type
 export function getMcpUrl(config: McpClientConfig): string {
   if (isVSCodeMcpConfig(config)) {
-    return config.servers.powabase.url
+    return config.servers.socket.url
   }
   if (isGooseMcpConfig(config)) {
-    return config.extensions.powabase.uri
+    return config.extensions.socket.uri
   }
   if (isCodexMcpConfig(config)) {
-    return config.mcp_servers.powabase.url
+    return config.mcp_servers.socket.url
   }
   if (isGeminiMcpConfig(config)) {
-    return config.mcpServers.powabase.httpUrl
+    return config.mcpServers.socket.httpUrl
   }
   if (isOpenCodeMcpConfig(config)) {
-    return config.mcp.powabase.url
+    return config.mcp.socket.url
   }
   if (isAntigravityMcpConfig(config)) {
-    return config.mcpServers.powabase.serverUrl
+    return config.mcpServers.socket.serverUrl
   }
   if (isMcpServersConfig(config)) {
-    return config.mcpServers.powabase.url
+    return config.mcpServers.socket.url
   }
   throw new Error('Invalid MCP config type')
 }

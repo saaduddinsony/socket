@@ -8,7 +8,6 @@ import { Button } from 'ui'
  * on another project they would show that project's data, so they say what they cover.
  */
 const DEFAULT_PROJECT_ONLY: [prefix: string, feature: string, service?: string][] = [
-  ['/project/[ref]/database/mysql-connectors', 'Foreign tables from MySQL'],
   ['/project/[ref]/realtime', 'Realtime', 'realtime'],
   ['/project/[ref]/agents', 'Agents', 'ai'],
   ['/project/[ref]/knowledge-bases', 'Knowledge bases', 'ai'],

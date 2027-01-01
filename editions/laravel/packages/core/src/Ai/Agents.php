@@ -92,7 +92,7 @@ final class Agents
             'stats' => $method === 'GET' && $id === null ? $this->stats($agent) : null,
             'tools' => isset($m[4]) ? null : $this->tools($method, $agent, $id, $body, $raw),
             'mcp-servers' => $this->servers($method, $agent, $id, isset($m[4]), $body, $raw),
-            'hooks' => isset($m[4]) ? null : $this->hooks($method, $agent, $id, $body, $raw),
+            'hooks' => isset($m[4]) ? null : $this->hooks($method, 'agent_id', $agent['id'], $id, $body, $raw),
             default => isset($m[4]) ? null : $this->bases($method, $agent, $id, $body, $raw),
         };
     }
@@ -242,7 +242,8 @@ final class Agents
 
     private function servers(string $method, array $agent, ?string $id, bool $tools, array $body, array $raw): ?Reply
     {
-        $shown = fn (array $row) => ['id' => $row['id'], 'agent_id' => $row['agent_id'], 'name' => $row['name'], 'transport' => $row['transport'], 'url' => $row['url'], 'headers' => Sessions::value($row['headers'], new \stdClass), 'config' => Sessions::value($row['config'], new \stdClass), 'enabled' => (bool) $row['enabled'], 'citation_mapping' => Sessions::value($row['citation_mapping'], null), 'created_at' => Time::json($row['created_at']), 'updated_at' => Time::json($row['updated_at'])];
+        $headers = new Headers($this->project);
+        $shown = fn (array $row) => ['id' => $row['id'], 'agent_id' => $row['agent_id'], 'name' => $row['name'], 'transport' => $row['transport'], 'url' => $row['url'], 'headers' => $headers->shown($row), 'config' => Sessions::value($row['config'], new \stdClass), 'enabled' => (bool) $row['enabled'], 'citation_mapping' => Sessions::value($row['citation_mapping'], null), 'created_at' => Time::json($row['created_at']), 'updated_at' => Time::json($row['updated_at'])];
         if ($id === null && $method === 'GET') {
             return Reply::json(['mcp_servers' => array_map($shown, $this->own->all('ai.agent_mcp_servers', ['agent_id' => $agent['id']], 'created_at, id'))]);
         }
@@ -253,7 +254,7 @@ final class Agents
                 return null;
             }
             try {
-                return Reply::json(['tools' => array_map(fn ($tool) => ['input_schema' => (object) $tool['input_schema']] + $tool, (new Mcp($row['url'], json_decode($row['headers'] ?? '{}', true) ?: [], 10, $this->project->url()))->tools())]);
+                return Reply::json(['tools' => array_map(fn ($tool) => ['input_schema' => (object) $tool['input_schema']] + $tool, (new Mcp($row['url'], $headers->needed($row), 10, $this->project->url()))->tools())]);
             } catch (\RuntimeException $error) {
                 throw new Fail(502, 'mcp', mb_strcut($error->getMessage(), 0, 500));
             }
@@ -287,21 +288,23 @@ final class Agents
             in_array($body['transport'], ['http', 'streamable_http', 'streamable-http', 'sse'], true) || self::bad('transport must be http');
             $set['transport'] = $body['transport'];
         }
-        foreach (['headers', 'config'] as $name) {
-            if (array_key_exists($name, $body)) {
-                $set[$name] = self::object($raw[$name], $name);
-            }
+        if (array_key_exists('config', $body)) {
+            $set['config'] = self::object($raw['config'], 'config');
         }
         if (array_key_exists('enabled', $body)) {
             is_bool($body['enabled']) || self::bad('enabled must be a boolean');
             $set['enabled'] = $body['enabled'] ? 'true' : 'false';
             $this->project->db->mysql && $set['enabled'] = (int) $body['enabled'];
         }
+        $id ??= $match['id'] = Uuid::v4();
+        if (array_key_exists('headers', $body) || ($row !== null && isset($set['url']))) {
+            $given = array_key_exists('headers', $body) ? json_decode(self::object($raw['headers'], 'headers'), true) : null;
+            $set['headers'] = $headers->change($id, $set['url'] ?? $row['url'], $row, $given);
+        }
         $same = isset($set['name']) ? $this->own->one('ai.agent_mcp_servers', ['agent_id' => $agent['id'], 'name' => $set['name']]) : null;
         $same === null || $same['id'] === $id || self::bad('MCP server with this name already exists for agent', 409);
         $now = Time::now();
         if ($row === null) {
-            $id = $match['id'] = Uuid::v4();
             $this->own->insert('ai.agent_mcp_servers', ['id' => $id, 'agent_id' => $agent['id']] + $set + ['created_at' => $now, 'updated_at' => $now]);
         } else {
             $this->own->update('ai.agent_mcp_servers', $match, $set + ['updated_at' => $now]);
@@ -344,14 +347,15 @@ final class Agents
 
     // ------------------------------------------------------------------ hooks
 
-    private function hooks(string $method, array $agent, ?string $id, array $body, array $raw): ?Reply
+    /** @param string $of agent_id, or orchestration_id for those of a team */
+    public function hooks(string $method, string $of, string $owner, ?string $id, array $body, array $raw): ?Reply
     {
-        $shown = fn (array $row) => ['id' => $row['id'], 'agent_id' => $row['agent_id'], 'event' => $row['event'], 'matcher' => $row['matcher'], 'type' => $row['type'], 'config' => Sessions::value($row['config'], new \stdClass), 'enabled' => (bool) $row['enabled'], 'position' => (int) $row['position'], 'created_at' => Time::json($row['created_at'])];
+        $shown = fn (array $row) => ['id' => $row['id'], $of => $row[$of], 'event' => $row['event'], 'matcher' => $row['matcher'], 'type' => $row['type'], 'config' => Sessions::value($row['config'], new \stdClass), 'enabled' => (bool) $row['enabled'], 'position' => (int) $row['position'], 'created_at' => Time::json($row['created_at'])];
         if ($id === null && $method === 'GET') {
-            return Reply::json(['hooks' => array_map($shown, $this->own->all('ai.hooks', ['agent_id' => $agent['id']], 'position, created_at, id'))]);
+            return Reply::json(['hooks' => array_map($shown, $this->own->all('ai.hooks', [$of => $owner], 'position, created_at, id'))]);
         }
         if ($id !== null && $method === 'DELETE') {
-            return $this->remove('ai.hooks', ['id' => $id, 'agent_id' => $agent['id']], 'Hook not found');
+            return $this->remove('ai.hooks', ['id' => $id, $of => $owner], 'Hook not found');
         }
         if ($id !== null || $method !== 'POST') {
             return null;
@@ -364,7 +368,7 @@ final class Agents
         if ($body['type'] === 'http' && ($wrong = Outside::wrong((string) $body['config']['url'], $this->project->url())) !== null) {
             self::bad("config.url: {$wrong}");
         }
-        $row = ['id' => Uuid::v4(), 'agent_id' => $agent['id'], 'event' => $body['event'], 'matcher' => self::text($body, 'matcher', 255, false), 'type' => $body['type'], 'config' => self::object($raw['config'], 'config'), 'enabled' => ($body['enabled'] ?? true) !== false, 'position' => is_int($body['position'] ?? null) ? $body['position'] : 0, 'created_at' => Time::now()];
+        $row = ['id' => Uuid::v4(), $of => $owner, 'event' => $body['event'], 'matcher' => self::text($body, 'matcher', 255, false), 'type' => $body['type'], 'config' => self::object($raw['config'], 'config'), 'enabled' => ($body['enabled'] ?? true) !== false, 'position' => is_int($body['position'] ?? null) ? $body['position'] : 0, 'created_at' => Time::now()];
         $this->own->insert('ai.hooks', ['enabled' => $this->project->db->mysql ? (int) $row['enabled'] : ($row['enabled'] ? 'true' : 'false')] + $row);
 
         return Reply::json($shown($row), 201);

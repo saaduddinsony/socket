@@ -79,12 +79,13 @@ final class CronLine
     }
 
     /** Whether a job is due, given when it last ran. A cron that comes late still runs it, once. */
-    public static function due(string $line, ?int $last, int $now): bool
+    public static function due(string $line, ?int $last, int $now, string $zone = 'UTC'): bool
     {
         $now -= $now % 60;
         $from = max($last === null ? $now : $last - $last % 60 + 60, $now - 3600);
+        $zone = new \DateTimeZone($zone);
         for ($minute = $from; $minute <= $now; $minute += 60) {
-            if (self::matches($line, new \DateTimeImmutable("@{$minute}"))) {
+            if (self::matches($line, (new \DateTimeImmutable("@{$minute}"))->setTimezone($zone))) {
                 return true;
             }
         }

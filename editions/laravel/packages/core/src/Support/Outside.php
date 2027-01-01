@@ -117,9 +117,10 @@ final class Outside
      * once, and the connection goes to the address that was checked, so a name that changes its meaning gains nothing.
      *
      * @param  string  $home  the project's own address, which it may call wherever that leads
+     * @param  ?\Closure(string):void  $into  as for Net
      * @return array{status:int,headers:array<string,string>,body:string,error:?string,url:string,refused?:true}  refused when nothing was sent, and nothing will be next time
      */
-    public static function request(string $method, string $url, array $headers = [], ?string $body = null, int $milliseconds = 30_000, int $most = 5_000_000, string $home = ''): array
+    public static function request(string $method, string $url, array $headers = [], ?string $body = null, int $milliseconds = 30_000, int $most = 5_000_000, string $home = '', ?\Closure $into = null, bool $follow = true): array
     {
         $until = microtime(true) + $milliseconds / 1000;
         for ($hops = 0; ; $hops++) {
@@ -131,9 +132,9 @@ final class Outside
             } catch (\RuntimeException $error) {
                 return ['status' => 0, 'headers' => [], 'body' => '', 'error' => $error->getMessage(), 'url' => $url] + ($error->getCode() === 404 ? [] : ['refused' => true]);
             }
-            $answer = Net::request($method, $url, $headers, $body, max(1, (int) (($until - microtime(true)) * 1000)), $most, $address === '' ? null : [$host, $address]);
+            $answer = Net::request($method, $url, $headers, $body, max(1, (int) (($until - microtime(true)) * 1000)), $most, $address === '' ? null : [$host, $address], $into);
             $next = $answer['headers']['location'] ?? '';
-            if ($answer['status'] < 300 || $answer['status'] > 399 || $next === '' || $hops === 5 || ! in_array(strtoupper($method), ['GET', 'HEAD'], true)) {
+            if ($answer['status'] < 300 || $answer['status'] > 399 || $next === '' || ! $follow || $hops === 5 || ! in_array(strtoupper($method), ['GET', 'HEAD'], true)) {
                 return $answer + ['url' => $url];
             }
             $was = parse_url($url);

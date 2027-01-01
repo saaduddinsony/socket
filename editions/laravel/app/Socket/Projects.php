@@ -78,7 +78,7 @@ final class Projects
         Outside::$allowed = $this->install->get('allowed_inside', []);
         $base = $this->install->get('url');
         $project = new Project($this->db($entry), [
-            'ref' => $ref, 'name' => $entry['name'], 'prefix' => $entry['prefix'], 'jwt_secret' => $entry['jwt_secret'], 'anon_key' => $entry['anon_key'], 'service_key' => $entry['service_key'],
+            'ref' => $ref, 'name' => $entry['name'], 'prefix' => $entry['prefix'], 'jwt_secret' => $entry['jwt_secret'], 'anon_key' => $entry['anon_key'], 'service_key' => $entry['service_key'], 'signing' => $entry['signing'] ?? [],
             'seal_key' => $this->install->get('app_key'), 'url' => $ref === 'default' ? $base : "{$base}/projects/{$ref}", 'data_dir' => $folder, 'id' => crc32($ref), 'created_at' => $entry['created_at'], 'branch_of' => $entry['branch']['of'] ?? null,
         ], Install::read("{$folder}/settings.php") ?? [], new Host($this->install));
         if (($entry['step'] ?? 0) < self::latest() || (! $project->db->mysql && ($entry['helpers'] ?? '') !== self::helpers())) {

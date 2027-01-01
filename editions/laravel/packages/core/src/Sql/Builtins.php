@@ -33,6 +33,12 @@ final class Builtins
         if ($name === 'make_interval') {
             return $this->makeInterval($node['args'], $node['named'] ?? [], $scope);
         }
+        $distance = in_array($schema, [null, 'public', 'extensions'], true) && count($args) === 2 ? Near::named($name === 'inner_product' ? 'negative_inner_product' : $name) : null;
+        if ($distance !== null) {
+            $x = Near::of($this->c, $distance, $args[0], $args[1], ['l' => $node['args'][0], 'r' => $node['args'][1]], $scope);
+
+            return $name === 'inner_product' ? new X("(-{$x->sql})", $x->type, $x->constant) : $x;
+        }
         $constant = array_reduce($args, fn ($all, $x) => $all && $x->constant, true);
         $aggregate = array_reduce($args, fn ($any, $x) => $any || $x->aggregate, false);
         $full = ($schema === null || in_array($schema, ['pg_catalog', 'extensions', 'public'], true) ? '' : $schema.'.').$name;
@@ -469,6 +475,8 @@ final class Builtins
                 return $this->format($a, $text);
             case 'concat_ws':
                 return $make('concat_ws('.implode(', ', array_map(fn ($i) => $text($i), array_keys($a))).')', 'text');
+            case 'vector_dims':
+                return $a[0]->kind() === 'vector' ? $make("json_length({$a[0]->sql})", 'integer') : null;
             case 'md5':
                 return $make("md5({$text(0)})", 'text');
             case 'regexp_replace':
@@ -776,16 +784,39 @@ final class Builtins
     {
         $pattern = $a[1]->literal ?? throw SqlError::unsupported('to_char() with a format that changes');
         $x = $this->moment($a[0]);
+        // What date_format() of MySQL has. The rest is put together from other functions.
         $codes = [
-            'YYYY' => '%Y', 'YY' => '%y', 'MM' => '%m', 'Month' => null, 'Mon' => '%b', 'DD' => '%d', 'Dy' => '%a', 'Day' => null,
-            'HH24' => '%H', 'HH12' => '%h', 'HH' => '%h', 'MI' => '%i', 'SS' => '%s', 'US' => '%f', 'AM' => '%p', 'PM' => '%p', 'FMMonth' => '%M', 'FMDay' => '%W', 'FMDD' => '%e', 'FMMM' => '%c',
+            'YYYY' => '%Y', 'IYYY' => '%x', 'YY' => '%y', 'MM' => '%m', 'Mon' => '%b', 'DDD' => '%j', 'DD' => '%d', 'Dy' => '%a', 'IW' => '%v',
+            'HH24' => '%H', 'HH12' => '%h', 'HH' => '%h', 'MI' => '%i', 'SS' => '%s', 'US' => '%f', 'AM' => '%p', 'PM' => '%p',
+            'FMMonth' => '%M', 'FMDay' => '%W', 'FMDD' => '%e', 'FMMM' => '%c', 'FMHH24' => '%k', 'FMHH12' => '%l', 'FMHH' => '%l',
         ];
+        $part = fn (string $code) => "date_format({$x->sql}, '{$code}')";
+        $others = [
+            'MS' => "left({$part('%f')}, 3)", 'Month' => "rpad({$part('%M')}, 9, ' ')", 'Day' => "rpad({$part('%W')}, 9, ' ')", 'MONTH' => "rpad(upper({$part('%M')}), 9, ' ')", 'DAY' => "rpad(upper({$part('%W')}), 9, ' ')",
+            'month' => "rpad(lower({$part('%M')}), 9, ' ')", 'day' => "rpad(lower({$part('%W')}), 9, ' ')", 'FMMONTH' => "upper({$part('%M')})", 'FMDAY' => "upper({$part('%W')})", 'MON' => "upper({$part('%b')})", 'mon' => "lower({$part('%b')})",
+            'DY' => "upper({$part('%a')})", 'dy' => "lower({$part('%a')})", 'am' => "lower({$part('%p')})", 'pm' => "lower({$part('%p')})", 'Q' => "quarter({$x->sql})", 'ID' => "(weekday({$x->sql}) + 1)", 'D' => "dayofweek({$x->sql})",
+            'TZ' => $x->kind() === 'tstz' ? "'UTC'" : "''", 'OF' => $x->kind() === 'tstz' ? "'+00'" : "''",
+        ];
+        $names = [...array_keys($codes), ...array_keys($others)];
+        usort($names, fn ($one, $other) => strlen($other) <=> strlen($one));
+        $list = [];
         $format = '';
         $rest = $pattern;
+        $flush = function () use (&$list, &$format, $x) {
+            if ($format !== '') {
+                $list[] = "date_format({$x->sql}, {$this->c->binds->add($format)})";
+                $format = '';
+            }
+        };
         while ($rest !== '') {
-            foreach (['FMMonth', 'FMDay', 'FMDD', 'FMMM', 'Month', 'YYYY', 'HH24', 'HH12', 'Mon', 'Day', 'YY', 'MM', 'DD', 'Dy', 'HH', 'MI', 'SS', 'US', 'AM', 'PM'] as $code) {
+            foreach ($names as $code) {
                 if (str_starts_with($rest, $code)) {
-                    $format .= $codes[$code] ?? throw SqlError::unsupported("to_char() with {$code}");
+                    if (isset($codes[$code])) {
+                        $format .= $codes[$code];
+                    } else {
+                        $flush();
+                        $list[] = $others[$code];
+                    }
                     $rest = substr($rest, strlen($code));
 
                     continue 2;
@@ -797,14 +828,16 @@ final class Builtins
 
                 continue;
             }
-            if (ctype_alpha($rest[0])) {
+            // Postgres reads "TH" as the end of "4th"
+            if (ctype_alpha($rest[0]) && ! preg_match('/^(?:Z|T(?!H))/', $rest)) {
                 throw SqlError::unsupported("to_char() with the format {$pattern}");
             }
             $format .= $rest[0] === '%' ? '%%' : $rest[0];
             $rest = substr($rest, 1);
         }
+        $flush();
 
-        return new X("date_format({$x->sql}, {$this->c->binds->add($format)})", 'text', $constant);
+        return new X(count($list) === 1 && str_starts_with($list[0], 'date_format') ? $list[0] : 'concat('.implode(', ', $list ?: ["''"]).')', 'text', $constant);
     }
 
     // ------------------------------------------------------------------ text search

@@ -1,14 +1,25 @@
 // The events worker of Socket's functions runtime. It receives what the functions
 // print and what happens to their workers, and sends it to Studio as log lines.
 
-import { createLogShipper, slugOfServicePath } from '../main/lib.js'
+import { createLogShipper, keysFrom, slugOfServicePath } from '../main/lib.js'
 
 const apiUrl = (Deno.env.get('SOCKET_API_URL') || '').replace(/\/+$/, '')
-const serviceKey = Deno.env.get('SOCKET_SERVICE_KEY') || ''
+const ownKeys = {
+  anonKey: Deno.env.get('SOCKET_ANON_KEY') || '',
+  serviceKey: Deno.env.get('SOCKET_SERVICE_KEY') || '',
+  jwtSecret: '',
+}
+/** The key in use now, which may be another one than this container was started with */
+async function currentServiceKey() {
+  const path = Deno.env.get('SOCKET_KEYS_FILE')
+  const file = path ? await Deno.readTextFile(path).catch(() => null) : null
+  return keysFrom(ownKeys, file).serviceKey
+}
 const ROOT = Deno.env.get('SOCKET_FUNCTIONS_DIR') || '/work'
 
 const logs = createLogShipper({
   send: async (lines) => {
+    const serviceKey = await currentServiceKey()
     const response = await fetch(`${apiUrl}/socket/v1/admin/functions/logs`, {
       method: 'POST',
       headers: {

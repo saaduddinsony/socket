@@ -51,6 +51,11 @@ final class Health
         $health = app(self::class);
         $last = @filemtime($health->file());
         if ($last === false || $last < time() - 600) {
+            try {
+                app(\App\Dashboard\Webhooks::class)->tick(10);
+            } catch (\Throwable) {
+                // The next look tries again
+            }
             $health->run(function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request'));
         }
     }

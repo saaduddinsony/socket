@@ -12,7 +12,7 @@ use Socket\Core\Support\Time;
 use Socket\Core\Support\Uuid;
 
 /** Conversations with agents, and the runs they are made of */
-final class Sessions
+final class Sessions implements Keeper
 {
     /** A run whose server says nothing for so long has lost its server */
     private const GONE = 90;
@@ -79,10 +79,11 @@ final class Sessions
         return [$row, true];
     }
 
-    public function begin(array $session, array $agent, string $model, string $message): array
+    /** @param array{workflow?:string,team?:string} $part the run of a workflow or a team that this is a part of */
+    public function begin(?array $session, array $agent, string $model, string $message, array $part = []): array
     {
         $now = Time::now();
-        $row = ['id' => Uuid::v4(), 'session_id' => $session['id'], 'run_id' => self::id('run'), 'agent_id' => $agent['id'], 'model' => $model, 'status' => 'running', 'input_messages' => self::json([['role' => 'user', 'content' => $message]]), 'alive_at' => $now, 'started_at' => $now, 'created_at' => $now];
+        $row = ['id' => Uuid::v4(), 'session_id' => $session['id'] ?? null, 'run_id' => self::id(match (key($part)) { 'workflow' => 'wfblk', 'team' => 'delegate', default => 'run' }), 'parent_workflow_execution_id' => $part['workflow'] ?? null, 'parent_orchestration_run_id' => $part['team'] ?? null, 'agent_id' => $agent['id'], 'model' => $model, 'status' => 'running', 'input_messages' => self::json([['role' => 'user', 'content' => $message]]), 'alive_at' => $now, 'started_at' => $now, 'created_at' => $now];
         $this->own->insert('ai.agent_runs', $row);
 
         return $row;
@@ -125,7 +126,17 @@ final class Sessions
             $set[$what] = $made['usage'][$what] ?? null;
         }
         $this->own->update('ai.agent_runs', ['id' => $run['id']], $set);
-        $this->own->update('ai.agent_sessions', ['id' => $run['session_id']], ['updated_at' => $now]);
+        $run['session_id'] === null || $this->own->update('ai.agent_sessions', ['id' => $run['session_id']], ['updated_at' => $now]);
+    }
+
+    public function carry(array $session, Citations $cites): void
+    {
+        $cites->carry($session['id']);
+    }
+
+    public function cited(array $run, Citations $cites, array $cited): void
+    {
+        $cites->keep($run['id'], $cited);
     }
 
     /** What was said before, the newest first to stay when there is not room for all of it @return list<array> */
@@ -306,11 +317,11 @@ final class Sessions
         $row = $this->own->one('ai.agent_runs', ['run_id' => $id]) ?? throw new Fail(404, 'not_found', 'Run not found');
         $session = $row['session_id'];
 
-        return Reply::json($this->runs([$row])[0] + ['session_id' => $session, 'retrieved_context' => self::value($row['retrieved_context'], null), 'parent_orchestration_run_id' => null, 'parent_workflow_execution_id' => null, 'citation_units' => Citations::of($this->project, [$row['id']], true)[$row['id']] ?? []]);
+        return Reply::json($this->runs([$row])[0] + ['session_id' => $session, 'retrieved_context' => self::value($row['retrieved_context'], null), 'parent_orchestration_run_id' => $row['parent_orchestration_run_id'], 'parent_workflow_execution_id' => $row['parent_workflow_execution_id'], 'citation_units' => Citations::of($this->project, [$row['id']], true)[$row['id']] ?? []]);
     }
 
     /** @param list<array> $rows of ai.agent_runs */
-    private function runs(array $rows): array
+    public function runs(array $rows): array
     {
         $calls = [];
         foreach ($rows === [] ? [] : $this->own->all('ai.tool_call_events', ['agent_run_id' => array_column($rows, 'id')], 'step, position') as $call) {
@@ -381,6 +392,17 @@ final class Sessions
         ], $rows), 'total' => $total, 'limit' => $limit, 'offset' => $offset]);
     }
 
+    /** What an app writes on a session of its own */
+    public static function metadata(mixed $given): ?\stdClass
+    {
+        $bad = fn (string $message) => throw new Fail(400, 'bad_request', $message);
+        $given === null || $given instanceof \stdClass || $bad('metadata must be a JSON object');
+        $given === null || strlen(self::json($given)) <= 16_384 || $bad('metadata is limited to 16384 bytes of JSON');
+        $given === null || ! str_contains(self::json($given), '\u0000') || $bad('metadata must be JSON without NUL characters');
+
+        return $given;
+    }
+
     /** A session that may start with a conversation from elsewhere */
     public function create(array $agent, array $body, array $raw): Reply
     {
@@ -397,10 +419,7 @@ final class Sessions
             trim($message['content']) !== '' || $bad("initial_messages[{$at}] content must not be empty");
             mb_strlen($message['content']) <= 20_000 || $bad("initial_messages[{$at}] content is limited to 20000 characters; got ".mb_strlen($message['content']));
         }
-        $metadata = $raw['metadata'] ?? null;
-        $metadata === null || $metadata instanceof \stdClass || $bad('metadata must be a JSON object');
-        $metadata === null || strlen(self::json($metadata)) <= 16_384 || $bad('metadata is limited to 16384 bytes of JSON');
-        $metadata === null || ! str_contains(self::json($metadata), '\u0000') || $bad('metadata must be JSON without NUL characters');
+        $metadata = self::metadata($raw['metadata'] ?? null);
         $user = $body['user_id'] ?? null;
         $user !== null || $given === [] || $bad('user_id is required to seed initial_messages as service role');
         $user === null || ($user = Uuid::normal(is_string($user) ? $user : '')) !== null || $bad('user_id must be a uuid');

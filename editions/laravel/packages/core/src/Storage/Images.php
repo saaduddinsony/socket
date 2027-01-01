@@ -43,8 +43,8 @@ final class Images
         return ['width' => $width, 'height' => $height, 'resize' => $resize, 'quality' => $quality, 'format' => (string) ($wanted['format'] ?? '')];
     }
 
-    /** @return array{0:string,1:string} the path of the picture and its type */
-    public function get(string $source, string $version, string $type, array $how, bool $webp): array
+    /** @param \Closure():array{0:string,1:bool} $source where to read it, and whether that is only for now @return array{0:string,1:string} the path of the picture and its type */
+    public function get(\Closure $source, string $version, string $type, array $how, bool $webp): array
     {
         if (! in_array($type, ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/bmp'], true)) {
             throw new Fail(400, 'invalid_request', 'Only pictures can be resized');
@@ -58,6 +58,19 @@ final class Images
         if (is_file($path)) {
             return [$path, $target];
         }
+        [$source, $passing] = $source();
+        try {
+            $this->make($source, $type, $how, $target, $path);
+        } finally {
+            $passing && @unlink($source);
+        }
+        $this->tidy($folder);
+
+        return [$path, $target];
+    }
+
+    private function make(string $source, string $type, array $how, string $target, string $path): void
+    {
         $size = @getimagesize($source);
         if ($size === false) {
             throw new Fail(400, 'invalid_request', 'The picture could not be read');
@@ -88,10 +101,7 @@ final class Images
             @unlink($temporary);
             throw new Fail(500, 'internal', 'The picture could not be made');
         }
-        $this->tidy($folder);
         rename($temporary, $path);
-
-        return [$path, $target];
     }
 
     private function fits(int $bytes): bool

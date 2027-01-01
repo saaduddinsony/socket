@@ -12,6 +12,7 @@ use Socket\Core\Pl\Runner;
 use Socket\Core\Project;
 use Socket\Core\Sql\Compiler;
 use Socket\Core\Sql\Lexer;
+use Socket\Core\Sql\Near;
 use Socket\Core\Sql\Parser;
 use Socket\Core\Sql\Scope;
 use Socket\Core\Sql\SqlError;
@@ -1196,7 +1197,7 @@ final class Applier
             }
         }
         foreach ($this->catalog->tables[$key]['indexes'] as $index) {
-            if (in_array($name, array_column($index['columns'], 'name'), true) || $this->mentions($index['where'], $name)) {
+            if ($this->uses($index, $name)) {
                 $this->dropIndex($this->catalog->tables[$key], $index);
             }
         }
@@ -1246,6 +1247,7 @@ final class Applier
     private function renameColumn(array $table, string $from, string $to): void
     {
         $this->columnMust($table, $from);
+        $before = $table;
         if (isset($table['columns'][$to])) {
             throw new SqlError("column \"{$to}\" of relation \"{$table['name']}\" already exists", '42701');
         }
@@ -1300,7 +1302,9 @@ final class Applier
             }
         }
         $phys = Db::quote($table['phys']);
+        $loose = $this->loosen($before, $from);
         $this->ddl("alter table {$phys} rename column ".Db::quote($from).' to '.Db::quote($to), "alter table {$phys} rename column ".Db::quote($to).' to '.Db::quote($from));
+        $this->fasten($key, $loose);
     }
 
     private function renameTable(array $table, string $to): void
@@ -1384,6 +1388,14 @@ final class Applier
     }
 
     private function setType(array $table, array $change): void
+    {
+        $this->columnMust($table, $change['name']);
+        $loose = $this->loosen($table, $change['name']);
+        $this->changeType($table, $change);
+        $this->fasten("{$table['schema']}.{$table['name']}", $loose);
+    }
+
+    private function changeType(array $table, array $change): void
     {
         $name = $change['name'];
         $old = $this->columnMust($table, $name);
@@ -1589,30 +1601,16 @@ final class Applier
             }
         }
         $plain = ! in_array(null, array_column($node['columns'], 'name'), true) && $node['where'] === null;
+        $near = $plain && self::nears($index) && Types::kind($table['columns'][$node['columns'][0]['name']]['type']) === 'vector';
         $phys = Db::quote($table['phys']);
         $quoted = Db::quote(substr($name, 0, 64));
-        if ($node['unique'] && ! $plain) {
+        if ($near || ($node['unique'] && ! $plain)) {
             // MySQL gets a hidden column that holds the expression, and is empty where the index does not apply
-            $hidden = [];
-            $compiler = $this->compiler();
-            $scope = (new Scope)->table($table['name'], array_map(fn ($column) => $column['type'], $table['columns']), '');
-            $adds = [];
-            foreach ($node['columns'] as $number => $column) {
-                $x = $compiler->settle($compiler->expr(Parser::expression($column['expr']), $scope));
-                $sql = $x->sql;
-                if ($node['where'] !== null) {
-                    $sql = "case when {$compiler->condition(Parser::expression($node['where']), $scope)} then {$sql} end";
-                }
-                $type = Values::mysqlType($x->type, true, $this->db, $this->catalog->enumOf($x->type) !== null);
-                $hidden[] = $own = '_ix_'.substr(hash('sha256', "{$key}.{$name}"), 0, 8)."_{$number}";
-                $adds[] = 'add column '.Db::quote($own)." {$type} generated always as (".$compiler->inline($sql).') stored';
-            }
-            $adds[] = "add unique key {$quoted} (".$this->list($hidden).')';
-            $index['hidden'] = $hidden;
+            $index['hidden'] = array_map(fn ($number) => '_ix_'.substr(hash('sha256', "{$key}.{$name}"), 0, 8)."_{$number}", array_keys($node['columns']));
             $index['real'] = true;
             $table['indexes'][] = $index;
             $this->put($table);
-            $this->ddl("alter table {$phys} ".implode(', ', $adds), "alter table {$phys} drop index {$quoted}, ".implode(', ', array_map(fn ($own) => 'drop column '.Db::quote($own), $hidden)));
+            $this->ddl("alter table {$phys} ".$this->hidden($table, $index), "alter table {$phys} ".$this->unhidden($index));
 
             return;
         }
@@ -1640,17 +1638,91 @@ final class Applier
         $this->ddl("alter table {$phys} add ".($node['unique'] ? 'unique ' : '')."index {$quoted} (".implode(', ', $parts).')', "alter table {$phys} drop index {$quoted}");
     }
 
+    /** Whether an index is one of pgvector's */
+    private static function nears(array $index): bool
+    {
+        return in_array($index['method'], ['hnsw', 'ivfflat'], true) && count($index['columns']) === 1;
+    }
+
+    /** What makes the hidden columns of an index, and the index on them */
+    private function hidden(array $table, array $index): string
+    {
+        $adds = [];
+        foreach ($index['columns'] as $number => $column) {
+            if (self::nears($index)) {
+                // Sql\Near finds the distance of a row by this number, and need not read the whole vector for it
+                $adds[] = 'add column '.Db::quote($index['hidden'][$number]).' bigint generated always as ('.Near::key(Db::quote($column['name'])).') stored';
+
+                continue;
+            }
+            $compiler = $this->compiler();
+            $scope = (new Scope)->table($table['name'], array_map(fn ($column) => $column['type'], $table['columns']), '');
+            $x = $compiler->settle($compiler->expr(Parser::expression($column['expr']), $scope));
+            $sql = $x->sql;
+            if ($index['where'] !== null) {
+                $sql = "case when {$compiler->condition(Parser::expression($index['where']), $scope)} then {$sql} end";
+            }
+            $type = Values::mysqlType($x->type, true, $this->db, $this->catalog->enumOf($x->type) !== null);
+            $adds[] = 'add column '.Db::quote($index['hidden'][$number])." {$type} generated always as (".$compiler->inline($sql).') stored';
+        }
+
+        return implode(', ', $adds).', add '.($index['unique'] ? 'unique ' : '').'key '.Db::quote(substr($index['name'], 0, 64)).' ('.$this->list($index['hidden']).')';
+    }
+
+    private function unhidden(array $index): string
+    {
+        return 'drop index '.Db::quote(substr($index['name'], 0, 64)).', '.implode(', ', array_map(fn ($own) => 'drop column '.Db::quote($own), $index['hidden']));
+    }
+
+    private function uses(array $index, string $column): bool
+    {
+        return $this->mentions($index['where'], $column) || array_filter($index['columns'], fn ($one) => $one['name'] === $column || $this->mentions($one['expr'], $column)) !== [];
+    }
+
+    /**
+     * MySQL does not change a column that a hidden one is made from, so those go before the change and come back after it.
+     *
+     * @return list<string> the names of the indexes
+     */
+    private function loosen(array $table, string $column): array
+    {
+        $gone = [];
+        foreach ($table['indexes'] ?? [] as $index) {
+            if (isset($index['hidden']) && $this->uses($index, $column)) {
+                $phys = Db::quote($table['phys']);
+                $this->ddl("alter table {$phys} ".$this->unhidden($index), "alter table {$phys} ".$this->hidden($table, $index));
+                $gone[] = $index['name'];
+            }
+        }
+
+        return $gone;
+    }
+
+    /** @param list<string> $names */
+    private function fasten(string $key, array $names): void
+    {
+        $table = $this->catalog->tables[$key];
+        foreach ($table['indexes'] ?? [] as $index) {
+            if (in_array($index['name'], $names, true)) {
+                $column = $table['columns'][$index['columns'][0]['name'] ?? ''] ?? null;
+                if (self::nears($index) && Types::kind($column['type'] ?? '') !== 'vector') {
+                    throw new SqlError("operator class \"{$index['columns'][0]['class']}\" does not accept data type {$column['type']}", '42804');
+                }
+                $phys = Db::quote($table['phys']);
+            $this->ddl("alter table {$phys} ".$this->hidden($table, $index), "alter table {$phys} ".$this->unhidden($index));
+            }
+        }
+    }
+
     private function dropIndex(array $table, array $index): void
     {
         $phys = Db::quote($table['phys']);
         $quoted = Db::quote(substr($index['name'], 0, 64));
-        if ($index['real']) {
+        if (isset($index['hidden'])) {
+            $this->ddl("alter table {$phys} ".$this->unhidden($index), "alter table {$phys} ".$this->hidden($table, $index));
+        } elseif ($index['real']) {
             // Made again only if the script fails later, from the same description
             $parts = array_map(fn ($column) => Db::quote($column['name'] ?? '').($index['unique'] || ! str_starts_with($this->mysqlType($table, $table['columns'][$column['name']] ?? ['type' => 'integer', 'name' => '']), 'longtext') ? '' : '(191)'), $index['columns']);
-            if (isset($index['hidden'])) {
-                $this->after("alter table {$phys} ".implode(', ', array_map(fn ($own) => 'drop column '.Db::quote($own), $index['hidden'])));
-                $parts = array_map(Db::quote(...), $index['hidden']);
-            }
             $this->ddl("alter table {$phys} drop index {$quoted}", "alter table {$phys} add ".($index['unique'] ? 'unique ' : '')."index {$quoted} (".implode(', ', $parts).')');
         }
         $table['indexes'] = array_values(array_filter($table['indexes'], fn ($other) => $other['name'] !== $index['name']));

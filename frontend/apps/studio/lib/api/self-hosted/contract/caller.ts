@@ -7,8 +7,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 
 import apiWrapper from '../../apiWrapper'
-import { safeEqual } from '../dashboard-auth'
-import { currentStack } from '../project-stack'
+import { currentStack, firstKeyRole, type ProjectStack } from '../project-stack'
 
 export type ContractCaller = 'service' | 'anon'
 
@@ -23,12 +22,9 @@ export function keyOfRequest(req: NextApiRequest): string | null {
 
 export function callerOfKeys(
   keys: (string | null | undefined)[],
-  stack: { anonKey: string; serviceKey: string }
+  stack: Pick<ProjectStack, 'anonKey' | 'serviceKey' | 'otherKeys'>
 ): ContractCaller | null {
-  const sent = keys.filter((key): key is string => typeof key === 'string' && key.length > 0)
-  if (stack.serviceKey && sent.some((key) => safeEqual(key, stack.serviceKey))) return 'service'
-  if (stack.anonKey && sent.some((key) => safeEqual(key, stack.anonKey))) return 'anon'
-  return null
+  return firstKeyRole(stack, keys)
 }
 
 export function contractCaller(req: NextApiRequest): ContractCaller | null {

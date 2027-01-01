@@ -3,6 +3,7 @@
 namespace Socket\Core\Ai\Knowledge;
 
 use Socket\Core\Ai\Keys;
+use Socket\Core\Ai\LlmError;
 use Socket\Core\Ai\Settings;
 use Socket\Core\Db\DbError;
 use Socket\Core\Fail;
@@ -16,7 +17,7 @@ final class Search
 
     private const WORDS = 300;
 
-    public const METHODS = ['vector_search', 'full_text', 'hybrid'];
+    public const METHODS = ['vector_search', 'full_text', 'hybrid', 'tree_search'];
 
     /** The most that one search may bring */
     public const MOST = 200;
@@ -24,32 +25,43 @@ final class Search
     /** @var array<string,list<float>> */
     private static array $asked = [];
 
+    /** Why the last search was not reranked, though it should have been */
+    public ?string $failed = null;
+
     public function __construct(private Project $project, private Settings $settings, private Keys $keys) {}
 
     /**
      * @param  array  $base  the row of the knowledge base, with its configs as arrays
      * @param  list<string>  $sources  only in these, when any are named
      * @param  array<string,mixed>  $filter  only what has these values in its own details, or in those of its document
+     * @param  ?Question  $asked  the question as it is best looked for, when somebody worked that out already
      * @return list<array{id:string,text:string,score:float,source_id:string,knowledge_base_id:string,meta:array}>
      */
-    public function in(array $base, string $question, int $top, ?string $method = null, float $least = 0.0, array $sources = [], array $run = [], array $filter = []): array
+    public function in(array $base, string $question, int $top, ?string $method = null, float $least = 0.0, array $sources = [], array $run = [], array $filter = [], ?Question $asked = null): array
     {
         $indexing = $base['indexing_config'];
         $how = $base['retrieval_config'];
-        $method ??= $how['method'] ?? 'hybrid';
-        if (! in_array($method, self::METHODS, true)) {
-            throw new Fail(400, 'bad_method', "Retrieval method '{$method}' is not compatible with indexing strategy '".($indexing['strategy'] ?? 'chunk_embed')."'.");
+        $strategy = Kinds::name($indexing);
+        $kind = Kinds::of($indexing);
+        $method = self::method($base, $method);
+        if (! in_array($method, Kinds::methods($indexing), true)) {
+            throw new Fail(400, 'bad_method', "Retrieval method '{$method}' is not compatible with indexing strategy '{$strategy}'.");
         }
-        $table = ($indexing['strategy'] ?? 'chunk_embed') === 'full_document' ? 'full_documents' : 'chunks';
+        $table = $kind['table'];
         $all = (int) $this->project->db->value($this->project->sql("select count(*) from {ai.{$table}} where knowledge_base_id = ?"), [$base['id']]);
         if ($all === 0) {
-            throw new Nothing('No '.($table === 'chunks' ? 'chunks' : 'documents').' indexed in this knowledge base. Add and index sources first.');
+            throw new Nothing("No {$kind['things']} indexed in this knowledge base. Add and index sources first.");
         }
         $top = max(1, min(self::MOST, $top));
         [$fewest, $most] = [max(0, (int) ($how['min_per_source'] ?? 0)), max(0, (int) ($how['max_per_source'] ?? 0))];
-        $many = $fewest + $most > 0 ? self::NEAR : ($method === 'hybrid' ? max($top * 3, 20) : $top);
-        $near = $method === 'full_text' ? [] : $this->byMeaning($base, $indexing, $question, $many, $this->only('item_id', $table, $sources, $filter), $run);
-        $words = $method === 'vector_search' ? [] : $this->byWords($base, $table, $question, $many, $this->only('id', $table, $sources, $filter), $all, (string) ($how['ts_language'] ?? 'english'));
+        $ranker = is_string($how['reranker']['model'] ?? null) && $how['reranker']['model'] !== '' ? $how['reranker']['model'] : null;
+        // With a second look, more of what was found first
+        $first = $ranker === null ? $top : max($top, min(self::MOST, (int) ($how['reranker']['candidate_count'] ?? $this->settings->get('RERANKER_CANDIDATE_COUNT'))));
+        $asked ??= Question::of($question, $how, $this->settings, $this->keys, null, $run);
+        $many = $fewest + $most > 0 ? self::NEAR : ($method === 'hybrid' ? max($first * 3, 20) : $first);
+        $tree = $method === 'tree_search' ? (new TreeSearch($this->project, $this->settings, $this->keys))->find($base, $asked->meaning, min(100, $fewest + $most > 0 ? max(20, $first * 3) : $first), $this->only(null, $table, $sources, $filter), $run) : null;
+        $near = $tree !== null || $method === 'full_text' ? [] : $this->byMeaning($base, $indexing, $asked->meaning, $many, $this->only('item_id', $table, $sources, $filter), $run);
+        $words = $tree !== null || $method === 'vector_search' ? [] : $this->byWords($base, $kind, $asked->words, $many, $this->only('id', $table, $sources, $filter), $all, (string) ($how['ts_language'] ?? 'english'));
         if ($method === 'hybrid') {
             $weight = $how['vector_weight'] ?? $this->settings->get('HYBRID_DEFAULT_VECTOR_WEIGHT');
             $weight = is_numeric($weight) ? max(0.0, min(1.0, (float) $weight)) : 0.5;
@@ -62,34 +74,87 @@ final class Search
             }
             arsort($scores);
         } else {
-            $scores = $method === 'full_text' ? $words : array_filter($near, fn ($score) => $score >= $least);
+            $scores = $tree ?? ($method === 'full_text' ? $words : array_filter($near, fn ($score) => $score >= $least));
         }
-        $scores = $fewest + $most > 0 ? $this->shared($scores, $table, $top, $fewest, $most) : array_slice($scores, 0, $top, true);
+        $scores = $fewest + $most > 0 ? $this->shared($scores, $table, $first, $fewest, $most) : array_slice($scores, 0, $first, true);
         $rows = [];
         if ($scores !== []) {
             $marks = implode(', ', array_fill(0, count($scores), '?'));
             $rows = array_column($this->project->db->all($this->project->sql("select * from {ai.{$table}} where id in ({$marks})"), array_keys($scores)), null, 'id');
         }
+        $details = (new Details($this->project, $this->settings, $this->keys))->of($base['id'], array_keys($rows));
+        $around = new Neighbours($this->project);
         $found = [];
         foreach ($scores as $id => $score) {
             if (! isset($rows[$id])) {
                 continue;
             }
             $row = $rows[$id];
-            $meta = json_decode($row['meta'] ?: '{}', true) ?: [];
+            $meta = $kind['toc'] === null ? (json_decode($row['meta'] ?: '{}', true) ?: []) : Neighbours::meta($row);
             isset($near[$id]) && $meta['vector_similarity_score'] = $near[$id];
             isset($words[$id]) && $meta['bm25_score'] = $words[$id];
             $method === 'hybrid' && $meta['hybrid_search_score'] = $score;
             $meta['retrieval_method'] = $method;
-            $text = $row['text'] ?? '';
+            isset($details[$id]) && $meta['enrichment'] = $details[$id];
+            $text = $kind['toc'] === null ? $row['text'] ?? '' : $around->text($strategy, $row);
+            $tree === null || $meta['score_type'] = 'rank_position';
             if ($table === 'full_documents') {
                 $meta += ['summary' => $row['summary'], 'full_text_path' => $row['full_text_path']];
                 $text = (new Shelf($this->project))->read($row['full_text_path']) ?? $row['summary'];
+            } elseif ($strategy === 'doc2json') {
+                $meta += ['extracted_json' => json_decode($row['extracted_json']), 'json_schema' => json_decode($row['json_schema'])];
+                $text = self::extracted($row);
             }
-            $found[] = ['id' => $id, 'text' => $text, 'score' => (float) $score, 'source_id' => $row['source_id'], 'knowledge_base_id' => $base['id'], 'meta' => $meta];
+            $found[$id] = ['id' => $id, 'text' => $text, 'score' => (float) $score, 'source_id' => $row['source_id'], 'knowledge_base_id' => $base['id'], 'meta' => $meta];
+        }
+        if ($ranker !== null && $found !== []) {
+            $found = $this->ranked($ranker, $asked->meaning, $found, ['model' => $ranker, 'candidate_count' => $first]);
+            $scores = array_map(fn ($one) => $one['score'], $found);
+            $scores = $fewest + $most > 0 ? $this->shared($scores, $table, $top, $fewest, $most) : array_slice($scores, 0, $top, true);
+            $found = array_map(fn ($id) => $found[$id], array_keys($scores));
         }
 
-        return $found;
+        return $strategy === 'graph_index' && $found !== [] ? $around->added($base, array_values($found)) : array_values($found);
+    }
+
+    /** The way to search that was asked for, or else the one that the knowledge base is set to */
+    public static function method(array $base, ?string $method = null): string
+    {
+        $method ??= $base['retrieval_config']['method'] ?? null;
+
+        return is_string($method) ? $method : Kinds::methods($base['indexing_config'])[0];
+    }
+
+    /** What was taken out of a document, as an answer reads it */
+    public static function extracted(array $row): string
+    {
+        return "{$row['summary']}\n\nExtracted data:\n".json_encode(json_decode($row['extracted_json']), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+    }
+
+    /** @param array<string,array> $found @return array<string,array> in the order of a reranker. When it fails, they stay as they are. */
+    private function ranked(string $model, string $question, array $found, array $config): array
+    {
+        $texts = array_map(function ($one) {
+            $about = [...($headers = $one['meta']['headers'] ?? []) === [] ? [] : ['Section: '.implode(' > ', $headers)], ...($details = Details::lines($one['meta'])) === [] ? [] : ['Metadata: '.implode(', ', $details)]];
+
+            return ($about === [] ? '' : implode("\n", $about)."\n\n").$one['text'];
+        }, array_values($found));
+        try {
+            $scores = Ranker::rank($this->settings, $model, $question, $texts);
+        } catch (LlmError $error) {
+            $this->failed = $error->getMessage();
+            $this->project->host?->log('ai', 'warning', "Search results were not reranked: {$this->failed}");
+
+            return $found;
+        }
+        $ids = array_keys($found);
+        $new = [];
+        foreach ($scores as $at => $score) {
+            $one = $found[$ids[$at]];
+            $new[$ids[$at]] = ['score' => $score, 'meta' => $one['meta'] + ['reranker_score' => $score, 'reranker_config' => $config]] + $one;
+        }
+
+        return $new;
     }
 
     /**
@@ -148,38 +213,38 @@ final class Search
         return array_slice($scores, 0, $many, true);
     }
 
-    /** @return array{0:string,1:list<string>} */
-    private function only(string $id, string $table, array $sources, array $filter): array
+    /** @param ?string $id what a piece is known by, or null where only documents are chosen @return array{0:string,1:list<string>} */
+    private function only(?string $id, string $table, array $sources, array $filter): array
     {
         $only = $sources === [] ? '' : ' and source_id in ('.implode(', ', array_fill(0, count($sources), '?')).')';
         $values = array_values($sources);
         if ($filter !== []) {
             $has = fn (string $column) => $this->project->db->mysql ? "json_contains({$column}, ?)" : "{$column} @> ?::jsonb";
-            $only .= " and (source_id in (select fs.id from {ai.sources} fs where {$has('fs.metadata')}) or {$id} in (select fi.id from {ai.{$table}} fi where {$has('fi.meta')}))";
+            $only .= " and (source_id in (select fs.id from {ai.sources} fs where {$has('fs.metadata')}) or ".($id === null ? '1 = 0' : "{$id} in (select fi.id from {ai.{$table}} fi where {$has('fi.meta')})").')';
             $wanted = (string) json_encode($filter, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            array_push($values, $wanted, $wanted);
+            array_push($values, ...($id === null ? [$wanted] : [$wanted, $wanted]));
         }
 
         return [$only, $values];
     }
 
     /** @return array<string,float> */
-    private function byWords(array $base, string $table, string $question, int $many, array $only, int $all, string $language): array
+    private function byWords(array $base, array $kind, string $question, int $many, array $only, int $all, string $language): array
     {
         $words = Words::asked($question, $language);
         if ($words === []) {
             return [];
         }
         $db = $this->project->db;
-        $column = $table === 'chunks' ? 'text' : 'summary';
+        [$table, $column] = [$kind['table'], $kind['words']];
         $name = $db->mysql ? "`{$column}`" : "\"{$column}\"";
         [$only, $values] = $only;
         $begin = "select id, {$name} as words from {ai.{$table}} where knowledge_base_id = ?{$only}";
         $plain = array_values(array_filter($words, fn ($word) => ! Words::dense($word) && mb_strlen($word) > 1));
         $dense = array_values(array_diff($words, $plain));
         $rows = [];
-        if ($plain !== [] && $table === 'chunks') {
-            $rows = $this->listed($begin, $name, $plain, [$base['id'], ...$values]);
+        if ($plain !== [] && in_array($table, WordList::OF, true)) {
+            $rows = $this->listed($table, $begin, $name, $plain, [$base['id'], ...$values]);
         } else {
             $dense = $words;
         }
@@ -193,7 +258,7 @@ final class Search
     }
 
     /** What the database's own list of words brings. The list is made when it is first needed. */
-    private function listed(string $begin, string $name, array $words, array $values): array
+    private function listed(string $table, string $begin, string $name, array $words, array $values): array
     {
         $db = $this->project->db;
         if ($db->mysql) {
@@ -202,7 +267,7 @@ final class Search
             try {
                 return $db->all($sql, [...$values, $asked, $asked]);
             } catch (DbError $error) {
-                if (! WordList::make($this->project)) {
+                if (! WordList::make($this->project, $table)) {
                     throw $error;
                 }
 

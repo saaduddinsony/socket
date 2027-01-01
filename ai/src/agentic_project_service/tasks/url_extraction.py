@@ -16,7 +16,8 @@ from celery.exceptions import Retry, SoftTimeLimitExceeded
 from sqlalchemy import text
 
 from ..db import AI_SCHEMA, db
-from ..services import billing_port as billing
+from ..services import billing_port as billing, outbound
+from ..services.firecrawl import FirecrawlNotConfigured, firecrawl_target
 from ..services.external_api import PERMANENT_STATUSES, parse_retry_after
 from ..services.rate_limit import external_limiter
 from ..services.settings_registry import get_setting
@@ -147,7 +148,10 @@ def extract_url_source(
 
         update_source_status(source_id, "extracting", celery_task_id=task_id)
 
-        firecrawl_key = os.environ.get("FIRECRAWL_API_KEY", "")
+        try:
+            firecrawl_base, firecrawl_key = firecrawl_target()
+        except FirecrawlNotConfigured:
+            firecrawl_key = ""
         if not firecrawl_key:
             # Mark the source `extracting` (it stays visible as a retry-able
             # state in Studio) and ask Celery to retry. A plain `return`
@@ -183,8 +187,6 @@ def extract_url_source(
             )
 
         # 1. Scrape via Firecrawl
-        firecrawl_base = get_setting("FIRECRAWL_API_BASE").rstrip("/")
-
         rate_limit = get_setting("FIRECRAWL_RATE_LIMIT_PER_MINUTE")
         wait = external_limiter.try_acquire("firecrawl", rate_limit)
         if wait is not None:
@@ -215,7 +217,7 @@ def extract_url_source(
                 kwargs=_requeue_kwargs(),
             )
 
-        with httpx.Client(timeout=60) as client:
+        with outbound.guarded(), httpx.Client(timeout=60) as client:
             resp = client.post(
                 f"{firecrawl_base}/scrape",
                 headers={"Authorization": f"Bearer {firecrawl_key}"},
@@ -304,44 +306,37 @@ def extract_url_source(
             if len(image_urls) >= max_images:
                 break
 
-        with httpx.Client(timeout=10) as img_client:
-            for i, img_url in enumerate(image_urls):
-                try:
-                    img_resp = img_client.get(img_url, follow_redirects=True)
-                    img_resp.raise_for_status()
+        for i, img_url in enumerate(image_urls):
+            try:
+                img_resp = outbound.get(
+                    img_url, timeout=10, max_seconds=60, max_bytes=max_image_bytes
+                )
+                img_resp.raise_for_status()
 
-                    if len(img_resp.content) > max_image_bytes:
-                        logger.warning(
-                            "Image too large (%d bytes), skipping: %s",
-                            len(img_resp.content),
-                            img_url,
-                        )
-                        continue
+                ct = img_resp.headers.get("content-type")
+                ext = _guess_image_ext(ct, img_url)
+                img_filename = f"image_page1_{i}.{ext}"
+                img_path = get_derivative_storage_path(source_id, "image", img_filename)
 
-                    ct = img_resp.headers.get("content-type")
-                    ext = _guess_image_ext(ct, img_url)
-                    img_filename = f"image_page1_{i}.{ext}"
-                    img_path = get_derivative_storage_path(source_id, "image", img_filename)
+                content_type = ct.split(";")[0].strip() if ct else f"image/{ext}"
+                img_full = storage.upload(
+                    bucket_id=bucket_id,
+                    path=img_path,
+                    file_data=img_resp.content,
+                    content_type=content_type,
+                )
 
-                    content_type = ct.split(";")[0].strip() if ct else f"image/{ext}"
-                    img_full = storage.upload(
-                        bucket_id=bucket_id,
-                        path=img_path,
-                        file_data=img_resp.content,
-                        content_type=content_type,
-                    )
+                derivatives.setdefault("image", []).append(
+                    {
+                        "storage_path": img_full,
+                        "format": ext,
+                        "page": 1,
+                        "metadata": {"original_url": img_url},
+                    }
+                )
 
-                    derivatives.setdefault("image", []).append(
-                        {
-                            "storage_path": img_full,
-                            "format": ext,
-                            "page": 1,
-                            "metadata": {"original_url": img_url},
-                        }
-                    )
-
-                except Exception:
-                    logger.warning("Failed to download image %s", img_url, exc_info=True)
+            except Exception:
+                logger.warning("Failed to download image %s", img_url, exc_info=True)
 
         # 6. Update source name to page title if available
         if page_title:

@@ -3,7 +3,7 @@
  * where SQL of that project reaches them, so a row that says who may sign in, who owns an
  * organization or which organization a project is in counts only with this server's signature.
  */
-import { changingRecordIsGenuine, signChangingRecord } from '../server-keys'
+import { changingRecordIsGenuine, isSignedWithUnknownKey, signChangingRecord } from '../server-keys'
 import { SERVER_LOGIN_ID } from './roles'
 
 export type AccountRecord = {
@@ -30,8 +30,24 @@ const accountFields = (row: AccountRecord) => [
 export const signAccount = (row: AccountRecord) =>
   signChangingRecord('dashboard-user', accountFields(row))
 
-export const accountIsGenuine = (row: AccountRecord) =>
-  changingRecordIsGenuine(row.signature, 'dashboard-user', accountFields(row))
+export const accountIsGenuine = (row: AccountRecord, options?: { evenIfRetired: boolean }) =>
+  changingRecordIsGenuine(row.signature, 'dashboard-user', accountFields(row), options)
+
+/**
+ * Whether a restore brought back the server's own login in a form that this server no longer
+ * believes: as it was before a change of it, or signed by the key of an install that is gone.
+ * It has to be signed again then, or nobody could sign in to the dashboard any more. With a
+ * lost key this is only for a login without a second step, because nobody can check its codes.
+ *
+ * Only for the moment after a restore. Other people stay out: their login may have been taken
+ * away since the backup, and the server's login can invite them again.
+ */
+export const isRestoredServerLogin = (row: AccountRecord) =>
+  row.id === SERVER_LOGIN_ID &&
+  !!row.signature &&
+  !accountIsGenuine(row) &&
+  (accountIsGenuine(row, { evenIfRetired: true }) ||
+    (!row.totp_enabled_at && isSignedWithUnknownKey(row.signature)))
 
 export type MemberRecord = {
   organization_id: number

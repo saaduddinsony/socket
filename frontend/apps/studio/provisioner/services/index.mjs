@@ -26,6 +26,7 @@ import functions from './functions.mjs'
 import images from './images.mjs'
 import realtime from './realtime.mjs'
 
+import { checkSigning, serviceKeys } from '../signing.mjs'
 import { assertSecret, envToMap, labels, mapToEnv, networking, projectNames, projectResource } from '../spec.mjs'
 
 export const SERVICES = [realtime, functions, images, ai]
@@ -78,6 +79,7 @@ export function missingFor(service, base) {
  * @param {Record<string, object | null>} input.base  `docker inspect` of the default containers, by role
  * @param {string} input.network
  * @param {{jwtSecret: string, anonKey: string, serviceKey: string, dbPassword: string}} input.secrets
+ * @param {object} [input.signing]  the signing keys in use, once the first secret was replaced
  * @param {Record<string, string>} [input.serviceSecrets]  secrets of the services, kept by Studio
  * @param {string} input.apiExternalUrl
  * @param {string} [input.gatewayUrl]  the gateway as other containers reach it
@@ -89,6 +91,7 @@ export function serviceContext({
   base,
   network,
   secrets,
+  signing,
   serviceSecrets = {},
   apiExternalUrl,
   gatewayUrl = 'http://kong:8000',
@@ -102,6 +105,7 @@ export function serviceContext({
     serviceKey: assertSecret('serviceKey', secrets?.serviceKey),
     dbPassword: assertSecret('dbPassword', secrets?.dbPassword),
   }
+  const checkedSigning = checkSigning(signing)
   const dbHost = database.host || names.db
   const dbPort = Number(database.port || 5432)
   const dbName = envToMap(base.db?.Config?.Env).get('POSTGRES_DB') || 'postgres'
@@ -113,6 +117,9 @@ export function serviceContext({
     network,
     keylessNetwork,
     secrets: checked,
+    signing: checkedSigning,
+    /** The keys to work with, and the others that are accepted */
+    keys: serviceKeys(checked, checkedSigning),
     serviceSecrets,
     dbHost,
     dbPort,

@@ -52,7 +52,7 @@ export function GeneratingTypes({ selectedLang }: Props) {
       content={
         <>
           <p>
-            Powabase APIs are generated from your database, which means that we can use database
+            Socket APIs are generated from your database, which means that we can use database
             introspection to generate type-safe API definitions.
           </p>
           <p>

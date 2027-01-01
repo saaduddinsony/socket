@@ -25,9 +25,6 @@ import { ResourceList } from '@/components/ui/Resource/ResourceList'
 import { HorizontalShimmerWithIcon } from '@/components/ui/Shimmers'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { getDocsLandingUrl } from '@/lib/constants/docs'
-import { isSignInOfEdition } from '@/lib/edition'
-
-const providers = PROVIDERS_SCHEMAS.filter(({ title }) => isSignInOfEdition(title))
 
 export const AuthProvidersForm = () => {
   const { ref: projectRef } = useParams()
@@ -83,7 +80,7 @@ export const AuthProvidersForm = () => {
 
             <ResourceList>
               {isLoading &&
-                providers.map((provider) => (
+                PROVIDERS_SCHEMAS.map((provider) => (
                   <div
                     key={`provider_${provider.title}`}
                     className="py-4 px-6 border-b last:border-b-none"
@@ -92,7 +89,7 @@ export const AuthProvidersForm = () => {
                   </div>
                 ))}
               {isSuccess &&
-                providers.map((provider) => {
+                PROVIDERS_SCHEMAS.map((provider) => {
                   const providerSchema =
                     provider.title === 'Phone'
                       ? {

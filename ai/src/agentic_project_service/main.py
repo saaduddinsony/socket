@@ -20,6 +20,7 @@ from ._pg_search_extension import ensure_pg_search_extension, quiet_pg_search_pl
 from .celery import init_celery
 from .db import db, engine_options, get_database_url, limit_connection_reuse
 from .migrate import migrate
+from .project_keys import service_role_key
 from .routes.sources import sources_bp
 from .routes.knowledge_bases import knowledge_bases_bp
 from .routes.agents import agents_bp
@@ -32,6 +33,7 @@ from .routes.database import database_bp
 from .routes.config import config_bp
 from .routes.copilot import copilot_bp
 from .routes.project_copilot import project_copilot_bp
+from .routes.assistant import assistant_bp
 from .routes.tools import tools_bp
 from .routes.orchestrations import orchestrations_bp
 from .routes.settings import settings_bp
@@ -90,6 +92,11 @@ def create_app(testing: bool = False):
     from .services.run_request import install_redaction
 
     install_redaction()
+
+    # Socket: what agents and people make the service ask, see services/outbound.py
+    from .services import outbound
+
+    outbound.install()
 
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
@@ -264,6 +271,7 @@ def create_app(testing: bool = False):
     app.register_blueprint(config_bp)
     app.register_blueprint(copilot_bp)
     app.register_blueprint(project_copilot_bp)
+    app.register_blueprint(assistant_bp)
     app.register_blueprint(tools_bp)
     app.register_blueprint(orchestrations_bp)
     app.register_blueprint(settings_bp)
@@ -534,7 +542,7 @@ def create_app(testing: bool = False):
     with app.app_context():
         set_up_agent_tool_logins()
 
-    if not os.getenv("SERVICE_ROLE_KEY"):
+    if not service_role_key():
         logger.warning(
             "SERVICE_ROLE_KEY is not set: no request can authenticate as the service role, "
             "so every management route is unreachable"

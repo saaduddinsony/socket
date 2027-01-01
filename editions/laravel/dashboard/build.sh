@@ -15,7 +15,7 @@ base=/__socket_base__
   cd "$copy/frontend"
   export SOCKET_STATIC=true NEXT_PUBLIC_SOCKET_EDITION=php NEXT_PUBLIC_BASE_PATH=$base NEXT_PUBLIC_API_URL=$base/api NEXT_PUBLIC_GOTRUE_URL=$base/auth/v1
   export NEXT_PUBLIC_IS_PLATFORM=false NEXT_PUBLIC_ENVIRONMENT=local NEXT_PUBLIC_HCAPTCHA_ENABLED=false
-  export NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:project_copilot,ai:assistant,storage:analytics,storage:vectors,database:replication,database:restore_to_new_project,infrastructure:read_replicas,project_settings:custom_domains,project_settings:log_drains,integrations:vercel,integrations:wrappers
+  export NEXT_PUBLIC_DISABLED_FEATURES=billing:all,billing:plan_picker,credits:enabled,ai:assistant,storage:analytics,storage:vectors,database:replication,database:restore_to_new_project,infrastructure:read_replicas,project_settings:custom_domains,project_settings:log_drains,integrations:vercel,integrations:wrappers
   export SKIP_ASSET_UPLOAD=1 SENTRY_IGNORE_API_RESOLUTION_ERROR=1 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=8192
   pnpm --filter studio exec next build
 )

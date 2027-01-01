@@ -435,7 +435,10 @@ describe('a read copy on a joined server', () => {
     expect(await ask(startup(FIRST))).toBe('nothing')
 
     expect((await main.call('DELETE', `/copies/${COPY}`)).status).toBe(200)
-    expect(await ask(startup(COPY))).toBe('nothing')
+    const before = reached.length
+    // Told nothing, or cut off when the end of the waiting stream is still on its way
+    expect(await ask(startup(COPY)) !== 'connected').toBe(true)
+    expect(reached.length).toBe(before)
     expect(reached.includes('default')).toBe(false)
   })
 })

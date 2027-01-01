@@ -12,7 +12,7 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.6
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -64,12 +64,22 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
+      # Empty until the code runner is switched on in Project Settings. It has no network, so
+      # the AI service talks to it over a socket file in here.
+      - code-runner:/run/code-runner:ro
+      # The keys in use, once the first signing secret was replaced (see keys-init)
+      - default_project-keys:/etc/socket-keys:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SOCKET_KEYS_FILE: /etc/socket-keys/keys.json
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
+      # For links to files that people open, such as a chart an agent made
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      # Whether agents may ask addresses inside the operator's own private network
+      SOCKET_AGENT_PRIVATE_ADDRESSES: ${SOCKET_AGENT_PRIVATE_ADDRESSES:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -119,7 +129,7 @@ services:
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.1
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.6
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -170,12 +180,22 @@ services:
     volumes:
       - default_sparse-indexes:/data/sparse_indexes:z
       - default_ai-gate:/gate:ro
+      # Empty until the code runner is switched on in Project Settings. It has no network, so
+      # the AI service talks to it over a socket file in here.
+      - code-runner:/run/code-runner:ro
+      # The keys in use, once the first signing secret was replaced (see keys-init)
+      - default_project-keys:/etc/socket-keys:ro
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SOCKET_KEYS_FILE: /etc/socket-keys/keys.json
       SUPABASE_URL: http://kong-internal:8002
       STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
+      # For links to files that people open, such as a chart an agent made
+      SOCKET_PUBLIC_URL: ${API_EXTERNAL_URL}
+      # Whether agents may ask addresses inside the operator's own private network
+      SOCKET_AGENT_PRIVATE_ADDRESSES: ${SOCKET_AGENT_PRIVATE_ADDRESSES:-}
       CELERY_BROKER_URL: redis://redis-internal:6379/0
       CELERY_RESULT_BACKEND: redis://redis-internal:6379/0
       SPARSE_INDEX_PATH: /data/sparse_indexes
@@ -232,7 +252,7 @@ services:
   ai-backup:
     container_name: default-ai-backup
     # For its Postgres 17 tools, which read a database of 15 and of 17
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -363,15 +383,16 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "14"
+      KONG_CONFIG_REVISION: "15"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
     # kong.yml ends with its `plugins:` section. The prometheus plugin is added to that
     # section here and not in kong.yml, because Kong does not start on a kong.yml with a
     # plugin that KONG_PLUGINS above does not list. kong.env is written by Studio and says
-    # whether the default project's first two API keys were turned off, so that this is
-    # known from the first request after a start.
+    # whether the default project's first two API keys were turned off, and which keys took
+    # their place when its signing secret was replaced, so that this is known from the first
+    # request after a start.
     entrypoint: >-
       bash -c 'if [ -r /etc/socket-config/kong.env ]; then . /etc/socket-config/kong.env; fi; eval "echo \"$$(cat ~/temp.yml)\"" > ~/kong.yml && printf "  - name: prometheus\n" >> ~/kong.yml && /docker-entrypoint.sh kong docker-start'
     networks:
@@ -388,7 +409,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -453,6 +474,8 @@ services:
       - functions-runtime:/runtime:ro
       # Unpacked functions and downloaded packages. A cache: safe to delete.
       - functions-cache:/var/lib/socket-functions
+      # The keys in use, once the first signing secret was replaced (see keys-init)
+      - default_project-keys:/etc/socket-keys:ro
     healthcheck:
       # Healthy while it waits for scripts that an older Studio image does not have
       test: ["CMD", "bash", "-c", "[ ! -f /runtime/.stamp ] || { exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /_internal/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3; }"]
@@ -467,6 +490,7 @@ services:
       SOCKET_ANON_KEY: ${ANON_KEY}
       SOCKET_SERVICE_KEY: ${SERVICE_ROLE_KEY}
       SOCKET_JWT_SECRET: ${JWT_SECRET}
+      SOCKET_KEYS_FILE: /etc/socket-keys/keys.json
       # Memory one running function may use, and how long a call may take
       SOCKET_FUNCTIONS_MEMORY_MB: ${SOCKET_FUNCTIONS_MEMORY_MB:-256}
       SOCKET_FUNCTIONS_TIMEOUT_SECONDS: ${SOCKET_FUNCTIONS_TIMEOUT_SECONDS:-150}
@@ -508,7 +532,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -588,6 +612,8 @@ services:
       # them here from the database, and the services below read them on every start,
       # so a saved setting wins over this file and over .env after any redeploy.
       SOCKET_SERVICE_CONFIG_DIR: /app/service-config
+      # Where the services read the signing keys of the default project (see keys-init)
+      SOCKET_PROJECT_KEYS_DIR: /app/project-keys
       # What the Data API and storage start with, so that Studio shows it before
       # anything is saved. Keep them equal to the values of `rest` and `storage` below.
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
@@ -608,7 +634,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
@@ -731,6 +757,7 @@ services:
       - default_db-backups:/app/backups
       - default_auth-config:/app/auth-config
       - default_service-config:/app/service-config
+      - default_project-keys:/app/project-keys
       - default_helper-secret:/run/socket-helper:ro
       # Read-only: the token that lets Studio talk to the cluster service
       - cluster-token:/app/cluster-token:ro
@@ -753,7 +780,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -796,6 +823,13 @@ services:
       SOCKET_DOMAINS_ACME_CA: ${SOCKET_DOMAINS_ACME_CA:-}
       SOCKET_DOMAINS_ACME_CA_ROOT: ${SOCKET_DOMAINS_ACME_CA_ROOT:-}
       SOCKET_DOMAINS_ACME_EMAIL: ${SOCKET_DOMAINS_ACME_EMAIL:-}
+      # What a program that an agent wrote may use, where the code runner is switched on
+      SOCKET_CODE_SECONDS: ${SOCKET_CODE_SECONDS:-30}
+      SOCKET_CODE_MEMORY_MB: ${SOCKET_CODE_MEMORY_MB:-640}
+      SOCKET_CODE_AT_ONCE: ${SOCKET_CODE_AT_ONCE:-1}
+      SOCKET_CODE_PER_HOUR: ${SOCKET_CODE_PER_HOUR:-200}
+      # Another image than the one this version names, for a server that uses a mirror
+      SOCKET_CODE_RUNNER_IMAGE: ${SOCKET_CODE_RUNNER_IMAGE:-}
     networks:
       - default
       - logs
@@ -837,7 +871,7 @@ services:
   cluster:
     container_name: default-cluster
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     command: ["node", "apps/studio/cluster/hub.mjs"]
     healthcheck:
@@ -1066,6 +1100,40 @@ services:
       GOTRUE_EXTERNAL_ZOOM_REDIRECT_URI: ${API_EXTERNAL_URL}/auth/v1/callback
       GOTRUE_EXTERNAL_X_REDIRECT_URI: ${API_EXTERNAL_URL}/auth/v1/callback
 
+  # The secret that signs the default project's tokens can be replaced in the dashboard
+  # (Settings > JWT keys). It cannot be changed in .env from there, so the keys in use are in
+  # this volume, which Studio writes and the services read. Until a secret was replaced there
+  # is one file in it, with the secret from .env, because the Data API needs it to start.
+  # No dollar signs in the script: compose would read them as variables.
+  keys-init:
+    container_name: default-keys-init
+    image: supabase/storage-api:v1.112.8
+    restart: "no"
+    network_mode: none
+    volumes:
+      - default_project-keys:/keys
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+    entrypoint: ["python3", "-c"]
+    command:
+      - |
+        import os
+        # The user Studio runs as
+        os.chown('/keys', 1001, 1001)
+        def write(name, text):
+            with open('/keys/partial', 'w') as file:
+                file.write(text)
+            os.chmod('/keys/partial', 0o644)
+            os.chown('/keys/partial', 1001, 1001)
+            os.replace('/keys/partial', '/keys/' + name)
+        if not os.path.exists('/keys/keys.json'):
+            secret = os.environ['JWT_SECRET']
+            write('data-api', secret)
+            # As PostgREST reads its settings file: a dollar sign is written twice
+            text = secret.replace(chr(92), chr(92) * 2).replace('"', chr(92) + '"')
+            text = text.replace(chr(36), chr(36) * 2)
+            write('data-api.conf', 'app.settings.jwt_secret = "' + text + '"' + chr(10))
+
   rest:
     container_name: default-rest
     image: postgrest/postgrest:v14.1
@@ -1073,6 +1141,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      keys-init:
+        condition: service_completed_successfully
+    volumes:
+      - default_project-keys:/etc/socket-keys:ro
     healthcheck:
       test: ["CMD", "postgrest", "--ready"]
       interval: 5s
@@ -1083,13 +1155,14 @@ services:
       PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
       PGRST_DB_ANON_ROLE: anon
-      PGRST_JWT_SECRET: ${JWT_SECRET}
+      # The secret from .env, or the keys that took its place: see keys-init above
+      PGRST_JWT_SECRET: "@/etc/socket-keys/data-api"
       PGRST_DB_USE_LEGACY_GUCS: "false"
-      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
       PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY}
       PGRST_ADMIN_SERVER_PORT: 3001
       PGRST_SERVER_HOST: 0.0.0.0
-    command: ["postgrest"]
+    # The file holds app.settings.jwt_secret, for SQL that signs tokens of its own
+    command: ["postgrest", "/etc/socket-keys/data-api.conf"]
 
   # Uploaded files used to live in ./volumes/storage, inside the code folder. A
   # platform that clones the repository again on every deployment (Dokploy does)
@@ -1163,7 +1236,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.26.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.30.0}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1280,7 +1353,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.26.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.30.0}
     networks:
       - default
       - internal
@@ -1349,6 +1422,9 @@ services:
     command:
       - |
         export DB_ENC_KEY=`printenv SECRET_KEY_BASE API_JWT_SECRET DB_PASSWORD | openssl dgst -sha256 -binary | base64 | head -c 16`
+        # The secret that took the place of the one from .env (see keys-init), after the key
+        # above: that one opens what is stored already, so it stays.
+        if test -r /etc/socket-keys/realtime.env; then set -a; . /etc/socket-keys/realtime.env; set +a; fi
         exec /app/run.sh /app/bin/server
     restart: unless-stopped
     networks:
@@ -1358,18 +1434,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    volumes:
+      - default_project-keys:/etc/socket-keys:ro
     healthcheck:
+      # With the first key, and with the one that took its place once it was replaced
       test:
         [
-          "CMD",
-          "curl",
-          "-sSfL",
-          "--head",
-          "-o",
-          "/dev/null",
-          "-H",
-          "Authorization: Bearer ${ANON_KEY}",
-          "http://localhost:4000/api/tenants/realtime-dev/health"
+          "CMD-SHELL",
+          "curl -sfL --head -o /dev/null -H 'Authorization: Bearer ${ANON_KEY}' http://localhost:4000/api/tenants/realtime-dev/health || curl -sSfL --head -o /dev/null -K /etc/socket-keys/realtime-check http://localhost:4000/api/tenants/realtime-dev/health"
         ]
       timeout: 5s
       interval: 5s
@@ -1397,7 +1469,7 @@ services:
       RUN_JANITOR: "true"
       # Bump this to make `docker compose up -d` start Realtime again, which puts
       # its stored settings back to the values above.
-      SOCKET_REALTIME_REVISION: "2"
+      SOCKET_REALTIME_REVISION: "3"
 
   # The database volumes are named after the compose project. When the app is
   # deleted on the deployment platform and set up again under another name, the
@@ -1825,6 +1897,9 @@ volumes:
   # Settings saved in Studio, written out for the services that only read them on start.
   # Studio writes it again from the database, so it may be lost without losing a setting.
   default_service-config:
+  # The keys that sign the default project's tokens. Studio writes them again from its own
+  # record, so this may be lost without losing a key.
+  default_project-keys:
   # Holds one program file, written again on every start. Nothing to back up.
   default_storage-catalog:
   # Holds the secret between Studio and the project helper. Nothing to back up: the
@@ -1843,6 +1918,10 @@ volumes:
   # Studio image at every start, and a cache of unpacked functions and packages.
   functions-runtime:
   functions-cache:
+  # Holds only the socket file of the code runner, a container that the project helper starts
+  # when it is switched on. The helper knows this name, so it is a fixed one.
+  code-runner:
+    name: socket-default-code-runner
   # The keys and the list of joined servers. A fixed name for the same reason: a
   # redeploy or a renamed app must find them again, or every server has to join anew.
   cluster-data:

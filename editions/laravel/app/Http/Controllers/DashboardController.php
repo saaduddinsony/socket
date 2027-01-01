@@ -8,6 +8,7 @@ use App\Dashboard\Branches;
 use App\Dashboard\Management;
 use App\Dashboard\Mcp;
 use App\Dashboard\Tokens;
+use App\Dashboard\Webhooks;
 use App\Dashboard\Rules;
 use App\Socket\Address;
 use App\Socket\Answer;
@@ -17,6 +18,7 @@ use App\Socket\Sessions;
 use Illuminate\Support\Facades\Log;
 use Socket\Core\Ai\Api;
 use Socket\Core\Dashboard\Audit;
+use Socket\Core\Dashboard\Copilot\ProjectCopilot;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Who;
 use Socket\Core\Db\DbError;
@@ -36,6 +38,8 @@ final class DashboardController
     private ?Who $who = null;
 
     private Management|Mcp|null $tool = null;
+
+    private ?ProjectCopilot $copilot = null;
 
     /** @var array<string,mixed> */
     private array $body = [];
@@ -81,7 +85,7 @@ final class DashboardController
 
                 return;
             }
-            $named = Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
+            $named = $this->copilot?->named ?? Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
             if ($named === null) {
                 return;
             }
@@ -190,6 +194,11 @@ final class DashboardController
             }
             $project = $projects->find($m[1]) ?? throw new Fail(404, 'not_found', 'Project not found');
             app()->instance('socket.ref', $m[1]);
+            if (preg_match('#^/project-copilot(/.+)$#D', $m[2], $copilot)) {
+                $this->copilot = new ProjectCopilot($project, $who, fn (string $method, string $address) => $who->atLeast(Rules::role($method, $address)));
+
+                return $this->copilot->answer($method, $copilot[1], $body);
+            }
             $reply = (new Api($project))->handle(Address::request($m[2]), true);
         } elseif ($area !== null) {
             if ($who === null) {
@@ -203,7 +212,9 @@ final class DashboardController
             if ($area === 'projects' && $rest === '' && in_array($method, ['PATCH', 'DELETE'], true)) {
                 return $account->changeProject($method, $ref, $body, $who);
             }
-            $reply = (new ProjectApi($project, $who))->handle($area, $rest, Address::request($rest));
+            $reply = $area === 'projects' && preg_match('#^/webhooks(/.*)?$#D', $rest, $m)
+                ? app(Webhooks::class)->answer($method, $m[1] ?? '', $ref, $body, $who->email ?: $who->username)
+                : (new ProjectApi($project, $who))->handle($area, $rest, Address::request($rest));
             app()->terminating(function () use ($project) {
                 Runner::after($project);
                 \App\Socket\Health::after();

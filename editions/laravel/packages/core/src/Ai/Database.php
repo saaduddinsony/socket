@@ -114,7 +114,7 @@ final class Database
             return self::error('query is required');
         }
         try {
-            self::gate($sql);
+            self::gate($sql, ['select', 'with', 'values'], true);
             $only = array_merge(...array_map(fn ($schema, $names) => array_map(fn ($name) => "{$schema}.{$name}", $names), array_keys($this->tables), $this->tables));
             $done = $this->project->engine()->look($sql, $only);
             $rows = array_map(fn ($row) => Query::show($row, $done['cols'], $this->project->db->mysql), $done['rows']);
@@ -125,19 +125,25 @@ final class Database
         return mb_strcut(self::json($rows), 0, 50_000);
     }
 
-    /** One SELECT, with the functions on the list and nothing of the server's own */
-    private static function gate(string $sql): void
+    /**
+     * One statement, with the functions on the list and nothing of the server's own
+     *
+     * @param  list<string>  $begins  the words that it may begin with
+     */
+    private static function gate(string $sql, array $begins, bool $reads): void
     {
         $tokens = Lexer::tokens($sql);
         $first = $tokens[0] ?? ['end', ''];
-        if (! ($first[0] === 'id' && in_array($first[1], ['select', 'with', 'values'], true)) && ! ($first[0] === 'op' && $first[1] === '(')) {
-            throw new SqlError('Only a single SELECT statement is allowed', '42501');
+        $only = $reads ? 'Only a single SELECT statement is allowed' : 'Only one statement at a time is allowed';
+        if (! ($first[0] === 'id' && in_array($first[1], $begins, true)) && ! ($reads && $first[0] === 'op' && $first[1] === '(')) {
+            throw new SqlError($reads ? $only : 'This statement is not available here', '42501');
         }
+        $what = $reads ? null : self::what($tokens);
         $functions = array_flip(explode(' ', self::FUNCTIONS));
         $words = array_flip(explode(' ', self::WORDS));
         foreach ($tokens as $at => [$type, $word, $start]) {
             if ($type === 'op' && $word === ';') {
-                throw new SqlError('Only a single SELECT statement is allowed', '42501');
+                throw new SqlError($only, '42501');
             }
             if ($type === 'param') {
                 throw new SqlError('Write the values into the query', '42P02');
@@ -152,11 +158,14 @@ final class Database
             if ($type === 'id' && $low === 'u' && ($sql[$start + 1] ?? '') === '&' && in_array($sql[$start + 2] ?? '', ['"', "'"], true)) {
                 throw new SqlError('Names and texts with U& are not available here', '42501');
             }
-            if ($type === 'id' && in_array($low, ['insert', 'update', 'delete', 'merge', 'into'], true) && ($at === 0 || ($tokens[$at - 1][1] ?? '') !== '.') && preg_match('/^(id|qid)$/', $tokens[$at + 1][0] ?? '') && ($tokens[$at - 1][1] ?? '') !== 'as') {
+            if ($reads && $type === 'id' && in_array($low, ['insert', 'update', 'delete', 'merge', 'into'], true) && ($at === 0 || ($tokens[$at - 1][1] ?? '') !== '.') && preg_match('/^(id|qid)$/', $tokens[$at + 1][0] ?? '') && ($tokens[$at - 1][1] ?? '') !== 'as') {
                 throw new SqlError('The query may only read', '42501');
             }
             $next = $tokens[$at + 1] ?? ['end', ''];
             if ($next[0] !== 'op' || $next[1] !== '(') {
+                continue;
+            }
+            if (! $reads && self::told($tokens, $at, $what)) {
                 continue;
             }
             $before = $tokens[$at - 1] ?? ['end', ''];
@@ -178,6 +187,80 @@ final class Database
         $rest = array_map(fn ($token) => $token[0] === 'id' || $token[0] === 'op' ? $token[1] : '', array_slice($tokens, $at + 1, 6));
 
         return ($rest[0] ?? '') === ')' && ($rest[1] ?? '') === 'as' && (($rest[2] ?? '') === '(' ? in_array($rest[3] ?? '', ['select', 'values', 'with', '('], true) : in_array($rest[2] ?? '', ['not', 'materialized'], true));
+    }
+
+    // ------------------------------------------------------------------ any statement about the public schema
+
+    /** What stands in front of the name of a table with columns behind it, by what a statement makes or fills. Elsewhere such a name is a function. */
+    private const TOLD = ['insert' => ['into'], 'table' => ['table', 'exists', 'references'], 'index' => ['on', 'only', 'using'], 'view' => ['view', 'exists']];
+
+    /** Words that a bracket follows where something is made */
+    private const MAKES = ['table' => ['key', 'unique', 'check', 'include', 'identity', 'default', 'column'], 'index' => ['include'], 'insert' => ['conflict', 'set'], 'update' => ['set']];
+
+    /** @return ?string insert, update or delete, or table, index or view */
+    private static function what(array $tokens): ?string
+    {
+        $words = array_map(fn ($token) => $token[0] === 'id' ? $token[1] : null, array_slice($tokens, 0, 8));
+        if (! in_array($words[0] ?? null, ['create', 'alter', 'drop'], true)) {
+            return $words[0] ?? null;
+        }
+        for ($at = 1; in_array($words[$at] ?? null, ['unique', 'or', 'replace', 'temp', 'temporary', 'unlogged'], true); $at++);
+
+        return in_array($words[$at] ?? null, ['table', 'index', 'view'], true) ? $words[$at] : throw new SqlError('Only tables, indexes and views can be made, changed or dropped here', '42501');
+    }
+
+    private static function told(array $tokens, int $at, ?string $what): bool
+    {
+        if ($tokens[$at][0] === 'id' && in_array($tokens[$at][1], self::MAKES[$what] ?? [], true)) {
+            return true;
+        }
+        if (($tokens[$at - 1][1] ?? '') === '.' && ($tokens[$at - 1][0] ?? '') === 'op') {
+            $at -= 2;
+        }
+        // "create table t as select" and "create view v as select" are over at the "as", and an index at its "where"
+        $over = array_filter(array_slice($tokens, 0, $at), fn ($token) => $token[0] === 'id' && in_array($token[1], ['as', 'where', 'select', 'values'], true));
+
+        return $over === [] && ($tokens[$at - 1][0] ?? '') === 'id' && in_array($tokens[$at - 1][1], self::TOLD[$what] ?? [], true);
+    }
+
+    /**
+     * SQL that a model wrote for the owner: rows and tables of the public schema. Only what the gate knows gets through, since the
+     * model may be repeating what a stranger wrote into a row or a document.
+     */
+    public function anything(string $sql): string
+    {
+        $sql = rtrim(trim($sql), "; \t\r\n");
+        if ($sql === '') {
+            return self::error('sql is required');
+        }
+        try {
+            if (preg_match('/^\s*(select|with|values|\()/i', $sql)) {
+                return $this->query(['query' => $sql]);
+            }
+            if (preg_match('/\$\w*\$/', $sql)) {
+                throw new SqlError('Texts between $$ are not available here', '42501');
+            }
+            self::gate($sql, ['insert', 'update', 'delete', 'create', 'alter', 'drop'], false);
+            $tokens = Lexer::tokens($sql);
+            $words = array_map(fn ($token) => $token[0] === 'id' ? $token[1] : null, $tokens);
+            foreach ($tokens as $at => [$type, $word]) {
+                [$before, $next] = [$words[$at - 1] ?? null, $words[$at + 1] ?? null];
+                // A table may point at the accounts, which says nothing about them
+                if (in_array($type, ['id', 'qid'], true) && ($tokens[$at + 1][0] ?? '') === 'op' && $tokens[$at + 1][1] === '.' && ($tokens[$at - 1][1] ?? '') !== '.' && $before !== 'references' && self::closed(strtolower($word))) {
+                    throw new SqlError("The schema {$word} is out of reach here", '42501');
+                }
+                if ($words[0] === 'alter' && (($words[$at] === 'owner' && $next === 'to') || ($words[$at] === 'schema' && $before === 'set') || ($words[$at] === 'level' && $before === 'row' && (! in_array($words[$at - 2] ?? null, ['enable', 'force'], true) || ($words[$at - 3] ?? null) === 'no')))) {
+                    throw new SqlError('Who owns a table, where it is and whether its policies hold is for a person to change, in the SQL Editor', '42501');
+                }
+            }
+            $done = $this->project->engine()->script($sql);
+        } catch (SqlError|DbError|Fail $error) {
+            return self::error($this->plain($error));
+        }
+        $last = $done['results'] === [] ? [] : end($done['results']);
+        $rows = array_map(fn ($row) => Query::show($row, $last['cols'], $this->project->db->mysql), array_slice($last['rows'] ?? [], 0, 1000));
+
+        return mb_strcut(self::json(['status' => 'ok'] + ($rows === [] ? [] : ['rows' => $rows]) + ($done['notes'] === [] ? [] : ['notes' => array_slice($done['notes'], 0, 5)])), 0, 50_000);
     }
 
     // ------------------------------------------------------------------ writing
