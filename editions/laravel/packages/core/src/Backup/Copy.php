@@ -113,9 +113,10 @@ final class Copy
         foreach ($catalog->publication as $key) {
             $last[] = 'alter publication supabase_realtime add table '.Dump::name(...explode('.', $key, 2)).';';
         }
-        $this->put('schema.sql.gz', gzencode(implode("\n", $first)."\n\n".(new Dump($catalog))->sql($schemas)."\n".implode("\n", $last)."\n", 6));
+        $dump = new Dump($catalog);
+        $this->put('schema.sql.gz', gzencode(implode("\n", $first)."\n\n".$dump->sql($schemas, afterRows: true)."\n".implode("\n", $last)."\n", 6));
 
-        $tables = array_filter($catalog->tables, fn ($table, $key) => $table['kind'] === 'table' && ! in_array($key, self::LEFT_OUT, true)
+        $tables = array_filter($catalog->tables, fn ($table, $key) => $table['kind'] === 'table' && ! isset($table['within']) && ! in_array($key, self::LEFT_OUT, true)
             && (in_array($table['schema'], $schemas, true) || in_array($table['schema'], ['auth', 'storage', 'cron', 'vault', 'ai', 'socket', 'supabase_migrations'], true)) && ($which === null || $which($key)), ARRAY_FILTER_USE_BOTH);
         $counts = [];
         $rows = new Rows($this->project);
@@ -147,8 +148,8 @@ final class Copy
 
         return [
             'format' => self::FORMAT, 'made_at' => gmdate('Y-m-d\TH:i:s\Z'), 'version' => Api::VERSION, 'ref' => $this->project->ref(), 'name' => $this->project->config['name'], 'engine' => $db->mysql ? 'mysql' : 'postgres', 'database' => $db->version, 'mark' => self::mark($this->project),
-            'tables' => $counts, 'sequences' => (object) $sequences,
-            'catalog' => ['stored' => $catalog->stored, 'extensions' => $catalog->extensions, 'defaults' => $catalog->defaults, 'oids' => array_map(fn ($table) => $table['oid'], $catalog->tables)],
+            'tables' => $counts, 'late' => $dump->late, 'sequences' => (object) $sequences,
+            'catalog' => ['stored' => $catalog->stored, 'extensions' => $catalog->extensions, 'defaults' => $catalog->defaults, 'usage' => $catalog->usage, 'oids' => array_map(fn ($table) => $table['oid'], $catalog->tables)],
             'objects' => ! isset($tables['storage.objects']) ? [] : $db->all($this->project->sql("select version from {storage.objects} where place = 'disk' union select version from {storage.object_versions} where place = 'disk' and not is_delete_marker")),
             'outside' => ! isset($tables['storage.objects']) ? 0 : (int) $db->value($this->project->sql("select count(*) from {storage.objects} where place = 's3'")),
         ];
@@ -218,7 +219,7 @@ final class Copy
             $engine = $this->project->engine();
             (new PostgresScript($this->project, $engine))->run($sql, system: true);
             $engine->as(Caller::service(), function () use ($fill, $db, $about) {
-                $keys = $db->all("select c.conname, n.nspname, r.relname from pg_constraint as c join pg_class as r on r.oid = c.conrelid join pg_namespace as n on n.oid = r.relnamespace where c.contype = 'f' and not c.condeferrable");
+                $keys = $db->all("select c.conname, n.nspname, r.relname from pg_constraint as c join pg_class as r on r.oid = c.conrelid join pg_namespace as n on n.oid = r.relnamespace where c.contype = 'f' and c.conparentid = 0 and not c.condeferrable");
                 $change = fn (string $how) => array_map(fn ($key) => $db->raw('alter table '.Dump::name($key['nspname'], $key['relname']).' alter constraint '.Db::quote($key['conname'])." {$how}"), $keys);
                 $triggers = fn (string $how) => array_map(fn ($key) => $db->raw('alter table '.Dump::name(...explode('.', $key, 2))." {$how} trigger user"), array_keys((array) $about['tables']));
                 $change('deferrable initially deferred');
@@ -230,6 +231,9 @@ final class Copy
                 $db->raw('set constraints all immediate');
                 $change('not deferrable');
                 $triggers('enable');
+                foreach ($about['late'] ?? [] as $statement) {
+                    $db->raw($statement);
+                }
             });
         }
         // What the statements cannot say
@@ -237,6 +241,7 @@ final class Copy
         foreach (['stored', 'extensions', 'defaults'] as $part) {
             $catalog->$part = $about['catalog'][$part];
         }
+        $catalog->usage = $about['catalog']['usage'] ?? [];
         foreach ($about['catalog']['oids'] as $key => $number) {
             if (isset($catalog->tables[$key])) {
                 $catalog->tables[$key]['oid'] = $number;

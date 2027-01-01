@@ -590,24 +590,28 @@ final class DdlParser extends Parser
         $exists = $this->takeWord('if', 'not', 'exists');
         $name = $this->parseQualified();
         $columns = $this->isOp('(') ? $this->parseNames() : null;
-        $invoker = false;
+        $options = [];
         if ($this->takeWord('with')) {
             $this->expectOp('(');
+            $said = '';
             while (! $this->takeOp(')')) {
-                if ($this->next()[1] === 'security_invoker') {
-                    $invoker = true;
-                }
+                $said .= $this->next()[1];
             }
+            // Here every view asks for the rights of its reader. What else is said is kept for the way to another install.
+            preg_match_all('/(?:^|,)(security_barrier|check_option)(?:=(\w+))?(?=,|$)/', strtolower($said), $found, PREG_SET_ORDER);
+            $options = array_map(fn ($one) => "{$one[1]}=".($one[2] ?? 'true'), $found);
         }
         $this->expectWord('as');
         $from = $this->at;
         $query = $this->parseQuery();
         $text = $this->textFrom($from);
         if ($this->takeWord('with')) {
+            $how = $this->takeWord('local') ? 'local' : ($this->takeWord('cascaded') || $this->isWord('check') ? 'cascaded' : null);
+            $how === null || $options[] = "check_option={$how}";
             $this->takeWord('no', 'data') || $this->takeWord('data') || $this->skipRest();
         }
 
-        return ['k' => 'create_view', 'name' => $name, 'columns' => $columns, 'q' => $query, 'sql' => $text, 'replace' => $replace, 'if' => $exists, 'materialized' => $materialized, 'invoker' => $invoker];
+        return ['k' => 'create_view', 'name' => $name, 'columns' => $columns, 'q' => $query, 'sql' => $text, 'replace' => $replace, 'if' => $exists, 'materialized' => $materialized, 'options' => $options];
     }
 
     private function parseCreateFunction(int $start, bool $replace): array

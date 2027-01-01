@@ -183,6 +183,26 @@ A bundle written by hand may give only the rule. The import compiles it to a rea
 policy, and grants each role exactly what a policy names for it, so a table with no policy
 stays closed to everyone but the service key.
 
+### Whose rights a view looks with
+
+On Postgres a view shows all of its rows to whoever may read it, unless it was made with
+`security_invoker`. In the edition for shared hosting a view never shows more than its reader may
+see in the tables. So a bundle from there says `security_invoker = true` for each view, and
+nothing opens on the way.
+
+The other way round, such an install shows less through a view that was made without the word. The
+answer of the import names those in `closed_views`.
+
+A materialized view has no such word on Postgres. On MySQL and MariaDB it looks with its reader's
+rights, so a bundle from there brings it without the right to read it. `closed_views` and
+`closed_materialized_views` in `socket.toml` name it, and a `grant select` opens it again.
+
+### Tables in parts
+
+`schema/postgres.sql` has a table that is split with `partition by`, and each of its parts.
+`schema/tables.json` lists the parts too, with `"part_of": "<schema>.<table>"`. The rows of a part
+are rows of the whole table, so copy the rows of the whole table and leave the parts out.
+
 ### Moving a bundle to and from a folder
 
 ```bash

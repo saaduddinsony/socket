@@ -82,7 +82,7 @@ final class Snapshot
                     $this->add('policy', $table['schema'], $table['name'], $policy['name'], ['sql' => rtrim(Dump::policy($table, $policy), ';')]);
                 }
             }
-            foreach ($catalog->triggers[$key] ?? [] as $trigger) {
+            foreach (array_filter($catalog->triggers[$key] ?? [], fn ($one) => ! isset($one['above'])) as $trigger) {
                 if ($in($key) || in_array($trigger['function'][0] ?? 'public', $own, true)) {
                     $this->add('trigger', $table['schema'], $table['name'], $trigger['name'], ['sql' => Dump::trigger(Dump::name($table['schema'], $table['name']), $trigger)]);
                 }
@@ -144,32 +144,38 @@ final class Snapshot
 
     private function view(array $table, int $order): void
     {
-        $this->add('view', $table['schema'], null, $table['name'], ['sql' => rtrim($table['sql'], "; \n"), 'materialized' => ! empty($table['materialized']), 'comment' => $table['comment'] ?? null], $order);
+        $this->add('view', $table['schema'], null, $table['name'], ['sql' => rtrim($table['sql'], "; \n"), 'materialized' => ! empty($table['materialized']), 'comment' => $table['comment'] ?? null] + (empty($table['options']) ? [] : ['options' => $table['options']]), $order);
     }
 
     private function table(array $table, int $order, string $key): void
     {
         [$schema, $name] = [$table['schema'], $table['name']];
-        $this->add('table', $schema, null, $name, ['comment' => $table['comment']], $order);
+        // A part of a table says only whose part it is. The rest comes with the table.
+        $this->add('table', $schema, null, $name, ['comment' => $table['comment']] + array_intersect_key($table, ['within' => 1, 'parted' => 1]), $order);
+        $own = fn (array $items) => array_filter($items, fn ($item) => ! isset($item['above']));
+        $unchecked = fn (array $item) => isset($item['unchecked']) ? ' not valid' : '';
         $at = 0;
-        foreach ($table['columns'] as $column) {
+        foreach (isset($table['within']) ? [] : $table['columns'] as $column) {
             $this->add('column', $schema, $name, $column['name'], [
                 'type' => $this->dump->type($column['type']), 'nullable' => $column['nullable'], 'default' => $column['identity'] === null && $column['generated'] === null ? $column['default'] : null, 'identity' => $column['identity'], 'generated' => $column['generated'], 'comment' => $column['comment'] ?? null,
             ], ++$at, ['clause' => $this->dump->column($column)]);
         }
-        if ($table['pk'] !== []) {
-            $this->add('constraint', $schema, $name, 'primary key', ['type' => 'p', 'sql' => 'primary key ('.implode(', ', array_map(Dump::id(...), $table['pk'])).')'], 0, ['name' => $key]);
+        if ($table['pk'] !== [] && ! isset($table['pk_is']['above'])) {
+            $this->add('constraint', $schema, $name, 'primary key', ['type' => 'p', 'sql' => $table['pk_is']['def'] ?? 'primary key ('.implode(', ', array_map(Dump::id(...), $table['pk'])).')'], 0, ['name' => $key]);
         }
-        foreach ($table['unique'] as $unique) {
-            $this->add('constraint', $schema, $name, $unique['name'], ['type' => 'u', 'sql' => 'unique ('.implode(', ', array_map(Dump::id(...), $unique['columns'])).')']);
+        foreach ($own($table['unique']) as $unique) {
+            $this->add('constraint', $schema, $name, $unique['name'], ['type' => 'u', 'sql' => $unique['def'] ?? 'unique ('.implode(', ', array_map(Dump::id(...), $unique['columns'])).')']);
         }
-        foreach ($table['checks'] as $check) {
-            $this->add('constraint', $schema, $name, $check['name'], ['type' => 'c', 'sql' => Dump::check($check)]);
+        foreach ($own($table['checks']) as $check) {
+            $this->add('constraint', $schema, $name, $check['name'], ['type' => 'c', 'sql' => Dump::check($check).$unchecked($check)]);
         }
-        foreach ($table['fks'] as $foreign) {
-            $this->add('constraint', $schema, $name, $foreign['name'], ['type' => 'f', 'sql' => Dump::foreign($foreign)]);
+        foreach ($own($table['excludes'] ?? []) as $item) {
+            $this->add('constraint', $schema, $name, $item['name'], ['type' => 'x', 'sql' => $item['def']]);
         }
-        foreach ($table['indexes'] as $index) {
+        foreach ($own($table['fks']) as $foreign) {
+            $this->add('constraint', $schema, $name, $foreign['name'], ['type' => 'f', 'sql' => Dump::foreign($foreign).$unchecked($foreign)]);
+        }
+        foreach ($own($table['indexes']) as $index) {
             $this->add('index', $schema, $name, $index['name'], ['sql' => Dump::index($table, $index)]);
         }
     }

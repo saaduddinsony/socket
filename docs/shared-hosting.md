@@ -455,8 +455,13 @@ extension, which the host has to offer. On MySQL and MariaDB, Socket counts the 
   not know them. On Postgres they hold for everybody who comes through Socket.
 - A change made in phpMyAdmin or phpPgAdmin does not run Socket's triggers on MySQL and is not
   announced to live updates there.
-- On Postgres a view shows a visitor only the rows that the policies of its tables let through, as
-  if it were made with `security_invoker`.
+- A view shows a visitor only the rows that the policies of its tables let through, as if it were made
+  with `security_invoker`. An import names the views that showed more where they come from, in `closed_views`.
+- A materialized view asks for its reader's policies too on MySQL and MariaDB. On Postgres it shows all
+  of its rows to whoever may read it. So when a project moves from MySQL or MariaDB, such a view arrives
+  closed until a `grant select` opens it.
+- On Postgres the rights of `grant` and `revoke` are asked when a request comes in. Inside a function,
+  only the policies of the tables hold, because a shared host has one database user for everything.
 - On Postgres each project after the first needs a database of its own.
 - Statements about roles inside a `DO` block are carried out when the block has ended.
 - There is no direct Postgres address, so tools that need one do not work with a shared host.

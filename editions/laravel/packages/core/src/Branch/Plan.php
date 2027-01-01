@@ -273,7 +273,7 @@ final class Plan
 
             case 'view':
                 $what = ($t ?? $s)['def']['materialized'] ? 'materialized view' : 'view';
-                $create = $s === null ? [] : $part(52, ($def['materialized'] ? 'create materialized view' : 'create or replace view')." {$name} as {$def['sql']}", ...(($def['comment'] ?? null) !== ($old['comment'] ?? null) ? ["comment on view {$name} is ".($def['comment'] === null ? 'null' : Dump::text($def['comment']))] : []));
+                $create = $s === null ? [] : $part(52, ($def['materialized'] ? 'create materialized view' : 'create or replace view')." {$name}".(empty($def['options']) ? '' : ' with ('.implode(', ', $def['options']).')')." as {$def['sql']}", ...(($def['comment'] ?? null) !== ($old['comment'] ?? null) ? ["comment on view {$name} is ".($def['comment'] === null ? 'null' : Dump::text($def['comment']))] : []));
                 $again = $s !== null && $t !== null && ($def['materialized'] || $old['materialized']);
                 $simple($again ? [...$create, ...$this->grant($this->source[Snapshot::key('grant', $object['schema'], $object['name'])] ?? null, $name)] : $create, [[14, -$order, "drop {$what} {$name}"]], $again);
                 break;
@@ -380,6 +380,12 @@ final class Plan
     {
         $comment = fn () => "comment on table {$name} is ".($s['def']['comment'] === null ? 'null' : Dump::text($s['def']['comment']));
         if ($s !== null && $t !== null) {
+            if (($s['def']['within'] ?? null) !== ($t['def']['within'] ?? null) || ($s['def']['parted'] ?? null) !== ($t['def']['parted'] ?? null)) {
+                $this->note($key, $object, 'The way this table is split into parts differs. Change it by hand.');
+            }
+            if ($s['def']['comment'] === $t['def']['comment']) {
+                return;
+            }
             $this->add($key, $object, 'alter', "Change table {$plain}", $part(42, $comment()));
 
             return;
@@ -392,7 +398,10 @@ final class Plan
             return;
         }
         $columns = self::of($this->source, $object, 'column');
-        $sql = ["create table {$name} (\n".implode(",\n", array_map(fn ($column) => "  {$column['aside']['clause']}", $columns))."\n)", "alter table {$name} enable row level security"];
+        $sql = ["create table {$name} (\n".implode(",\n", array_map(fn ($column) => "  {$column['aside']['clause']}", $columns))."\n)".(isset($s['def']['parted']) ? " partition by {$s['def']['parted']}" : ''), "alter table {$name} enable row level security"];
+        if (isset($s['def']['within'])) {
+            $sql[0] = "create table {$name} partition of ".Dump::name($s['def']['within'][0], $s['def']['within'][1])." {$s['def']['within'][2]}".(isset($s['def']['parted']) ? " partition by {$s['def']['parted']}" : '');
+        }
         $s['def']['comment'] === null || $sql[] = $comment();
         foreach ($columns as $column) {
             $column['def']['comment'] === null || $sql[] = "comment on column {$name}.".Dump::id($column['name']).' is '.Dump::text($column['def']['comment']);

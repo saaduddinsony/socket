@@ -710,11 +710,11 @@ final class PostgresEngine implements Engine
     {
         (new PostgresScript($this->project, $this))->run($sql, $dry, function () use ($rows) {
             $db = $this->project->db;
+            // The links of a table in parts are changed with the table: Postgres refuses to change those of its parts.
+            $links = $db->all("select n.nspname, r.relname, c.conname from pg_constraint as c join pg_class as r on r.oid = c.conrelid join pg_namespace as n on n.oid = r.relnamespace where c.contype = 'f' and c.conparentid = 0 and not c.condeferrable order by c.oid");
             $keys = [];
-            foreach ($this->project->catalog()->tables as $key => $table) {
-                foreach (Catalog::isReserved($table['schema']) ? [] : $table['fks'] as $foreign) {
-                    $keys[] = 'alter table '.$this->name($table).' alter constraint '.Db::quote($foreign['name']);
-                }
+            foreach ($links as $link) {
+                Catalog::isReserved($link['nspname']) || $keys[] = 'alter table '.Db::quote($link['nspname']).'.'.Db::quote($link['relname']).' alter constraint '.Db::quote($link['conname']);
             }
             foreach ($keys as $change) {
                 $db->raw("{$change} deferrable initially deferred");

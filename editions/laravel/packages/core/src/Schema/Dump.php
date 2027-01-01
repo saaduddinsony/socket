@@ -46,12 +46,12 @@ final class Dump
 
     public function column(array $column): string
     {
-        $sql = self::id($column['name']).' '.$this->type($column['type']);
+        $sql = self::id($column['name']).' '.$this->type($column['type']).(isset($column['collation']) ? " collate {$column['collation']}" : '');
         if ($column['generated'] !== null) {
             return $sql." generated always as ({$column['generated']}) stored";
         }
         if ($column['identity'] !== null) {
-            $sql .= " generated {$column['identity']} as identity";
+            $sql .= " generated {$column['identity']} as identity".(isset($column['counts']) ? " ({$column['counts']})" : '');
         } elseif ($column['default'] !== null) {
             $sql .= " default {$column['default']}";
         }
@@ -59,38 +59,52 @@ final class Dump
         return $sql.($column['nullable'] ? '' : ' not null');
     }
 
+    /** @param bool $identity false for the Postgres in the dashboard, which only looks at the shape */
     public function table(array $table, bool $identity = true): string
     {
         if ($table['kind'] === 'view') {
-            return 'create '.(empty($table['materialized']) ? '' : 'materialized ').'view '.self::name($table['schema'], $table['name']).' as '.rtrim($table['sql'], "; \n").';';
+            // Here a view never shows more than its reader may see in the tables. Elsewhere that has to be said, or it shows everything.
+            $options = $identity && empty($table['materialized']) ? ' with ('.implode(', ', ['security_invoker = true', ...$table['options'] ?? []]).')' : '';
+
+            return 'create '.(empty($table['materialized']) ? '' : 'materialized ').'view '.self::name($table['schema'], $table['name']).$options.' as '.rtrim($table['sql'], "; \n").';';
+        }
+        if ($identity && isset($table['within'])) {
+            [$schema, $name, $bound] = $table['within'];
+
+            return 'create table '.self::name($table['schema'], $table['name']).' partition of '.self::name($schema, $name)." {$bound}".(isset($table['parted']) ? " partition by {$table['parted']}" : '').';';
         }
         $lines = array_map(fn ($column) => '  '.$this->column($identity ? $column : ['identity' => null, 'nullable' => $column['nullable'] && $column['identity'] === null] + $column), array_values($table['columns']));
         if ($table['pk'] !== []) {
-            $lines[] = '  constraint '.self::id("{$table['name']}_pkey").' primary key ('.self::list($table['pk']).')';
+            $lines[] = '  constraint '.self::id($table['pk_is']['name'] ?? "{$table['name']}_pkey").' '.($table['pk_is']['def'] ?? 'primary key ('.self::list($table['pk']).')');
         }
         foreach ($table['unique'] as $unique) {
-            $lines[] = '  constraint '.self::id($unique['name']).' unique ('.self::list($unique['columns']).')';
+            $lines[] = '  constraint '.self::id($unique['name']).' '.($unique['def'] ?? 'unique ('.self::list($unique['columns']).')');
         }
         foreach ($table['checks'] as $check) {
-            $lines[] = '  constraint '.self::id($check['name']).' '.self::check($check);
+            if (! $identity || ! isset($check['unchecked'])) {
+                $lines[] = '  constraint '.self::id($check['name']).' '.self::check($check);
+            }
         }
 
-        return 'create table '.self::name($table['schema'], $table['name'])." (\n".implode(",\n", $lines)."\n);";
+        return 'create table '.self::name($table['schema'], $table['name'])." (\n".implode(",\n", $lines)."\n)".($identity && isset($table['parted']) ? " partition by {$table['parted']}" : '').';';
     }
 
     public static function check(array $check): string
     {
-        return "CHECK ({$check['expr']})";
+        return "CHECK ({$check['expr']})".(isset($check['alone']) ? ' no inherit' : '');
     }
 
     public static function foreign(array $foreign): string
     {
-        return 'foreign key ('.self::list($foreign['columns']).') references '.self::name(...$foreign['ref']).' ('.self::list($foreign['refcols']).')'
-            .($foreign['update'] === 'no action' ? '' : " on update {$foreign['update']}").($foreign['delete'] === 'no action' ? '' : " on delete {$foreign['delete']}");
+        return 'foreign key ('.self::list($foreign['columns']).') references '.self::name(...$foreign['ref']).' ('.self::list($foreign['refcols']).')'.(isset($foreign['full']) ? ' match full' : '')
+            .($foreign['update'] === 'no action' ? '' : " on update {$foreign['update']}").($foreign['delete'] === 'no action' ? '' : " on delete {$foreign['delete']}".(isset($foreign['only']) ? ' ('.self::list($foreign['only']).')' : '')).($foreign['late'] ?? '');
     }
 
     public static function index(array $table, array $index): string
     {
+        if (isset($index['def'])) {
+            return $index['def'];
+        }
         $columns = array_map(fn ($column) => ($column['name'] !== null ? self::id($column['name']) : "({$column['expr']})").(empty($column['class']) ? '' : " {$column['class']}").($column['desc'] ? ' desc' : ''), $index['columns']);
 
         return 'create '.($index['unique'] ? 'unique ' : '').'index '.self::id($index['name']).' on '.self::name($table['schema'], $table['name'])." using {$index['method']} (".implode(', ', $columns).')'
@@ -105,7 +119,7 @@ final class Dump
         $sql = "create trigger {$name} {$trigger['timing']} ".implode(' or ', $events)." on {$table} for each {$trigger['each']}"
             .($trigger['when'] === null ? '' : " when ({$trigger['when']})")." execute function {$function}(".implode(', ', array_map(fn ($one) => self::text($one), $trigger['args'])).');';
 
-        return $sql.($trigger['enabled'] ? '' : "\nalter table {$table} disable trigger {$name};");
+        return $sql.($trigger['enabled'] ? '' : "\nalter table {$table} disable trigger {$name};").(isset($trigger['mode']) ? "\nalter table {$table} enable ".($trigger['mode'] === 'A' ? 'always' : 'replica')." trigger {$name};" : '');
     }
 
     public static function policy(array $table, array $policy): string
@@ -226,13 +240,27 @@ final class Dump
         return "do $$ begin while pg_nextoid('pg_catalog.pg_class', 'oid', 'pg_catalog.pg_class_oid_index')::bigint < ".($table['oid'] - 1).' loop end loop; end $$;';
     }
 
+    /** How many tables a part stands below */
+    private function depth(array $table): int
+    {
+        $above = isset($table['within']) ? $this->catalog->tables["{$table['within'][0]}.{$table['within'][1]}"] ?? null : null;
+
+        return $above === null ? 0 : 1 + $this->depth($above);
+    }
+
+    /** @var list<string> materialized views that nobody may read yet, because of $closeKept */
+    public array $closed = [];
+
+    /** @var list<string> the statements that sql() leaves out with $afterRows, because the rows come first */
+    public array $late = [];
+
     /** @param list<string> $schemas @param bool $numbered with the numbers of the tables too, for a Postgres in the dashboard */
-    public function sql(array $schemas, bool $numbered = false): string
+    public function sql(array $schemas, bool $numbered = false, bool $afterRows = false, bool $closeKept = false): string
     {
         $sql = [];
         foreach ($schemas as $schema) {
             $sql[] = 'create schema if not exists '.self::id($schema).';';
-            $sql[] = 'grant usage on schema '.self::id($schema).' to anon, authenticated, service_role;';
+            $sql[] = 'grant usage on schema '.self::id($schema).' to '.implode(', ', [...$schema === 'public' ? ['anon', 'authenticated'] : $this->catalog->usage[$schema] ?? ['anon', 'authenticated'], 'service_role']).';';
             if (isset($this->catalog->comments[$schema])) {
                 $sql[] = 'comment on schema '.self::id($schema).' is '.self::text($this->catalog->comments[$schema]).';';
             }
@@ -276,6 +304,10 @@ final class Dump
         if ($numbered) {
             uasort($tables, fn ($a, $b) => $a['oid'] <=> $b['oid']);
         }
+        // A table comes before its parts
+        $numbered || uasort($tables, fn ($a, $b) => $this->depth($a) <=> $this->depth($b));
+        // What a part has from its table comes with the table
+        $own = fn (array $items) => array_filter($items, fn ($item) => ! isset($item['above']));
         foreach ($tables as $table) {
             if ($numbered) {
                 $sql[] = self::number($table);
@@ -291,13 +323,21 @@ final class Dump
         }
         array_push($sql, ...$after);
         foreach ($tables as $table) {
-            foreach ($table['indexes'] as $index) {
+            foreach ($own($table['indexes']) as $index) {
                 $sql[] = self::index($table, $index).';';
             }
         }
+        $this->late = [];
         foreach ($tables as $table) {
-            foreach ($table['fks'] as $foreign) {
-                $sql[] = 'alter table '.self::name($table['schema'], $table['name']).' add constraint '.self::id($foreign['name']).' '.self::foreign($foreign).';';
+            $add = fn (array $item, string $text) => 'alter table '.self::name($table['schema'], $table['name']).' add constraint '.self::id($item['name'])." {$text}".(isset($item['unchecked']) ? ' not valid' : '').';';
+            foreach ($numbered ? [] : $own($table['excludes'] ?? []) as $item) {
+                $sql[] = $add($item, $item['def']);
+            }
+            $links = array_map(fn ($one) => [$one, self::foreign($one)], $own($table['fks']));
+            $checks = $numbered ? [] : array_map(fn ($one) => [$one, self::check($one)], array_filter($own($table['checks']), fn ($one) => isset($one['unchecked'])));
+            // Somebody said that these don't hold for the rows that were there, so they come after the rows
+            foreach ([...$links, ...$checks] as [$item, $text]) {
+                isset($item['unchecked']) && $afterRows ? $this->late[] = $add($item, $text) : $sql[] = $add($item, $text);
             }
         }
         // Views may stand on each other, so they come in the order they were made
@@ -317,6 +357,12 @@ final class Dump
             }
             $sql[] = "revoke all on {$name} from anon, authenticated;";
             $sql[] = "grant all on {$name} to service_role;";
+            if ($closeKept && ! empty($table['materialized'])) {
+                $sql[] = '-- It shows every row to everybody who may read it, and here it did not. Say who may: grant select on ... to ...';
+                $this->closed[] = $key;
+
+                continue;
+            }
             foreach ($this->catalog->grants[$key] ?? [] as $role => $rights) {
                 if ($rights !== []) {
                     $sql[] = 'grant '.implode(', ', $rights)." on {$name} to {$role};";
@@ -342,7 +388,7 @@ final class Dump
             }
         }
         foreach ($this->sorted($this->catalog->triggers) as $key => $triggers) {
-            foreach ($this->byName($triggers) as $trigger) {
+            foreach ($this->byName($numbered ? $triggers : $own($triggers)) as $trigger) {
                 if ($in($key) || $in($trigger['function'][0] ?? 'public')) {
                     $sql[] = self::trigger(self::name(...explode('.', $key, 2)), $trigger);
                 }

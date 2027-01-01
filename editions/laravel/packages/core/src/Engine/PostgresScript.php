@@ -186,8 +186,19 @@ final class PostgresScript
             $is('alter table') && preg_match('/\brow\s+level\s+security\b/i', $sql) === 1 => $this->closedAnyway($sql),
             $is('create( unique)? index concurrently|drop index concurrently|reindex') => $this->plain(preg_replace('/\bconcurrently\b/i', '', $sql, 1)),
             $is('select|insert|update|delete|with|values|table|merge|explain|show') => $this->rows($sql),
+            $is('create view|create or replace view|create recursive view') => $this->view($sql),
             default => $this->plain($sql),
         };
+    }
+
+    /** Here a view never shows more than its reader may see, so the word for that can go where Postgres is too old to know it */
+    private function view(string $sql): void
+    {
+        $this->plain((int) $this->db->version >= 15 ? $sql : preg_replace_callback('/^([^()]*?\bwith\s*)\(([^()]*)\)(\s*as\b)/is', function (array $m) {
+            $left = array_filter(array_map(trim(...), explode(',', $m[2])), fn ($one) => ! str_starts_with(strtolower($one), 'security_invoker'));
+
+            return $left === [] ? preg_replace('/\bwith\s*$/i', '', $m[1]).ltrim($m[3]) : $m[1].'('.implode(', ', $left).')'.$m[3];
+        }, $sql, 1));
     }
 
     private function plain(string $sql): void

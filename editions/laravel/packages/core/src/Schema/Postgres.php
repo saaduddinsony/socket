@@ -39,7 +39,8 @@ final class Postgres
         $own = 'select c.oid from pg_class as c join pg_namespace as n on n.oid = c.relnamespace where '.self::NOT_OURS;
         $sum = fn (string $from) => "(select count(*) || '.' || coalesce(sum(o.xmin::text::bigint), 0) from {$from})";
 
-        return (string) $this->db->value("with own as materialized ({$own}) select concat_ws('/', ".implode(', ', [
+        // The word in front changes when more is read than before, so that an update reads a database again
+        return (string) $this->db->value("with own as materialized ({$own}) select concat_ws('/', 'parts', ".implode(', ', [
             $sum('pg_class as o join own on own.oid = o.oid'), $sum('pg_attribute as o join own on own.oid = o.attrelid where o.attnum > 0'),
             $sum('pg_attrdef as o'), $sum('pg_index as o join own on own.oid = o.indexrelid'), $sum('pg_constraint as o join own on own.oid = o.conrelid'), $sum('pg_policy as o'),
             $sum('pg_trigger as o where not o.tgisinternal'), $sum('pg_proc as o join pg_namespace as n on n.oid = o.pronamespace where '.self::NOT_OURS), $sum('pg_enum as o'),
@@ -68,6 +69,7 @@ final class Postgres
             }
         }
         $catalog->schemas = $this->db->column('select nspname from pg_namespace as n where '.self::NOT_OURS." order by nspname <> 'public', oid");
+        $catalog->usage = array_intersect_key($old->usage, array_flip($catalog->schemas));
         $catalog->comments = array_column($this->db->all("select nspname, obj_description(oid, 'pg_namespace') as said from pg_namespace as n where nspname <> 'public' and obj_description(oid, 'pg_namespace') is not null and ".self::NOT_OURS), 'said', 'nspname');
         $kept = array_diff_key($old->extensions, array_flip(array_keys(array_filter($old->extensions, fn ($item) => empty($item['stands_in'])))));
         $catalog->extensions = $kept;
@@ -113,6 +115,22 @@ final class Postgres
             else format_type({$type}, {$mod}) end from pg_type as t left join pg_type as e on e.oid = t.typelem and t.typcategory = 'A' and e.typtype = 'e' join pg_namespace as n on n.oid = coalesce(e.typnamespace, t.typnamespace) where t.oid = {$type})";
     }
 
+    /** How a column counts, where it is not the usual way: from 1, one by one, to the highest number */
+    private static function counting(?string $text): array
+    {
+        if ($text === null) {
+            return [];
+        }
+        [$start, $step, $low, $high, $cache, $again, $type] = json_decode($text, true, 8, JSON_BIGINT_AS_STRING);
+        $top = ['smallint' => 32767, 'integer' => 2147483647][$type] ?? PHP_INT_MAX;
+        $words = array_filter([
+            $step !== 1 ? "increment by {$step}" : null, $step > 0 && $low !== 1 ? "minvalue {$low}" : null, $step > 0 && $high !== $top ? "maxvalue {$high}" : null,
+            $step < 0 ? "minvalue {$low} maxvalue {$high}" : null, $start !== ($step > 0 ? $low : $high) ? "start with {$start}" : null, $cache !== 1 ? "cache {$cache}" : null, $again ? 'cycle' : null,
+        ]);
+
+        return $words === [] ? [] : ['counts' => implode(' ', $words)];
+    }
+
     private static function plainDefault(?string $text): ?string
     {
         // 'ok'::mood and '{}'::text[] are written the way a person writes them
@@ -151,7 +169,9 @@ final class Postgres
     {
         $names = [];
         $mine = (string) $this->db->value('select current_user');
-        $rows = $this->db->all("select o.oid::bigint as oid, n.nspname, o.relname, o.relkind::text as relkind, o.relrowsecurity, o.relforcerowsecurity, pg_has_role(o.relowner, 'usage') as mine, obj_description(o.oid, 'pg_class') as comment,
+        $rows = $this->db->all("select o.oid::bigint as oid, n.nspname, o.relname, o.relkind::text as relkind, case when o.relispartition then (select w.nspname || '.' || r.relname from pg_class as r join pg_namespace as w on w.oid = r.relnamespace where r.oid = pg_partition_root(o.oid)) end as whole,
+            case when o.relispartition then (select json_build_array(w.nspname, r.relname, pg_get_expr(o.relpartbound, o.oid)) from pg_inherits as i join pg_class as r on r.oid = i.inhparent join pg_namespace as w on w.oid = r.relnamespace where i.inhrelid = o.oid)::text end as within,
+            case when o.relkind = 'p' then pg_get_partkeydef(o.oid) end as parted, case when o.relkind = 'v' then (select json_agg(one) from unnest(o.reloptions) as one where one not like 'security_invoker=%')::text end as options, o.relrowsecurity, o.relforcerowsecurity, pg_has_role(o.relowner, 'usage') as mine, obj_description(o.oid, 'pg_class') as comment,
             case when o.relkind in ('v', 'm') then pg_get_viewdef(o.oid, true) end as sql from pg_class as o join pg_namespace as n on n.oid = o.relnamespace
             where o.relkind in ('r', 'p', 'v', 'm', 'f') and ".self::NOT_OURS.' and '.self::NO_EXTENSION." and (n.nspname, o.relname) not in (('socket', 'catalog'), ('vault', 'decrypted_secrets')) order by o.oid");
         foreach ($rows as $row) {
@@ -166,7 +186,7 @@ final class Postgres
             $catalog->tables[$key] = [
                 'schema' => $row['nspname'], 'name' => $row['relname'], 'phys' => '', 'kind' => $view ? 'view' : 'table', 'columns' => [], 'pk' => [], 'unique' => [], 'fks' => [], 'checks' => [], 'indexes' => [],
                 'rls' => true, 'rowid' => $view ? false : 'ctid', 'comment' => $row['comment'],
-            ] + ($view ? ['sql' => rtrim(trim((string) $row['sql']), ';'), 'materialized' => $row['relkind'] === 'm'] : [])
+            ] + ($row['whole'] !== null ? ['part' => $row['whole'], 'within' => json_decode($row['within'], true)] : []) + ($row['parted'] !== null ? ['parted' => $row['parted']] : []) + ($row['options'] !== null ? ['options' => json_decode($row['options'], true)] : []) + ($view ? ['sql' => rtrim(trim((string) $row['sql']), ';'), 'materialized' => $row['relkind'] === 'm'] : [])
                 + ['oid' => $was !== null ? $old->tables[$was]['oid'] : ($catalog->oid = max($catalog->oid, 20_000) + 400), 'real' => $real];
             $this->state[$real] = ['key' => $key, 'closed' => $row['relrowsecurity'] && $row['relforcerowsecurity'], 'table' => in_array($row['relkind'], ['r', 'p'], true), 'mine' => (bool) $row['mine'], 'policies' => [], 'triggers' => []];
             if ($was !== null) {
@@ -180,7 +200,9 @@ final class Postgres
             }
         }
         $columns = $this->db->all('select a.attrelid::bigint as oid, a.attnum, a.attname, '.self::typeSql('a.atttypid', 'a.atttypmod')." as type, a.attnotnull, a.attidentity::text as identity, a.attgenerated::text as generated, pg_get_expr(d.adbin, d.adrelid) as def, col_description(a.attrelid, a.attnum) as comment,
-            exists (select 1 from pg_depend as q join pg_class as s on s.oid = q.objid and s.relkind = 'S' where q.refobjid = a.attrelid and q.refobjsubid = a.attnum and q.deptype = 'a') as serial
+            exists (select 1 from pg_depend as q join pg_class as s on s.oid = q.objid and s.relkind = 'S' where q.refobjid = a.attrelid and q.refobjsubid = a.attnum and q.deptype = 'a') as serial,
+            (select json_build_array(s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle, s.seqtypid::regtype::text) from pg_depend as q join pg_sequence as s on s.seqrelid = q.objid where q.refobjid = a.attrelid and q.refobjsubid = a.attnum and q.classid = 'pg_class'::regclass and q.deptype in ('a', 'i') limit 1)::text as counts,
+            (select quote_ident(w.nspname) || '.' || quote_ident(k.collname) from pg_collation as k join pg_namespace as w on w.oid = k.collnamespace join pg_type as t on t.oid = a.atttypid where k.oid = a.attcollation and a.attcollation <> t.typcollation) as collation
             from pg_attribute as a join pg_class as o on o.oid = a.attrelid join pg_namespace as n on n.oid = o.relnamespace left join pg_attrdef as d on d.adrelid = a.attrelid and d.adnum = a.attnum
             where a.attnum > 0 and not a.attisdropped and o.relkind in ('r', 'p', 'v', 'm', 'f') and ".self::NOT_OURS.' order by a.attrelid, a.attnum');
         foreach ($columns as $row) {
@@ -194,7 +216,7 @@ final class Postgres
                 'default' => $row['generated'] !== '' || $serial ? null : self::plainDefault($row['def']),
                 'identity' => ['a' => 'always', 'd' => 'by default'][$row['identity']] ?? ($serial ? 'by default' : null),
                 'generated' => $row['generated'] === '' ? null : self::unwrap($row['def']), 'num' => (int) $row['attnum'],
-            ] + ($row['comment'] === null ? [] : ['comment' => $row['comment']]);
+            ] + ($row['comment'] === null ? [] : ['comment' => $row['comment']]) + ($row['collation'] === null ? [] : ['collation' => $row['collation']]) + self::counting($row['counts']);
         }
 
         // A right on a column stays with it when it gets another name
@@ -216,9 +238,14 @@ final class Postgres
     {
         $act = ['a' => 'no action', 'r' => 'restrict', 'c' => 'cascade', 'n' => 'set null', 'd' => 'set default'];
         $list = fn (string $keys, string $table) => "(select json_agg(a.attname order by k.at) from unnest({$keys}) with ordinality as k(n, at) join pg_attribute as a on a.attrelid = {$table} and a.attnum = k.n)::text";
+        // Postgres 14 doesn't know that a link may empty only some of its columns
+        $only = (int) $this->db->version >= 15 ? $list('o.confdelsetcols', 'o.conrelid') : 'null::text';
+        // A link to a table in parts is kept once more for each part. Only the one that somebody wrote is listed.
         $rows = $this->db->all("select o.conrelid::bigint as oid, o.conname, o.contype::text as contype, {$list('o.conkey', 'o.conrelid')} as columns, o.confrelid::bigint as ref, {$list('o.confkey', 'o.confrelid')} as refcols,
-            o.confdeltype::text as del, o.confupdtype::text as upd, pg_get_expr(o.conbin, o.conrelid) as expr from pg_constraint as o join pg_class as c on c.oid = o.conrelid join pg_namespace as n on n.oid = c.relnamespace
-            where o.contype in ('p', 'u', 'f', 'c') and ".self::NOT_OURS.' order by o.oid');
+            o.conparentid <> 0 or not o.conislocal as above, o.condeferrable, o.condeferred, o.convalidated, o.connoinherit, o.confmatchtype::text as match, {$only} as setcols,
+            case when o.contype in ('x', 'u', 'p') then pg_get_constraintdef(o.oid) end as def, o.confdeltype::text as del, o.confupdtype::text as upd, pg_get_expr(o.conbin, o.conrelid) as expr from pg_constraint as o join pg_class as c on c.oid = o.conrelid join pg_namespace as n on n.oid = c.relnamespace
+            where o.contype in ('p', 'u', 'f', 'c', 'x') and ".self::NOT_OURS."
+            and not (o.contype = 'f' and o.conparentid <> 0 and exists (select 1 from pg_constraint as w where w.contype = 'f' and w.conrelid = o.conrelid and w.conkey = o.conkey and w.confrelid <> o.confrelid and w.confrelid in (select relid from pg_partition_ancestors(o.confrelid)))) order by o.oid");
         foreach ($rows as $row) {
             $key = $names[$row['oid']] ?? null;
             if ($key === null) {
@@ -226,15 +253,25 @@ final class Postgres
             }
             $table = &$catalog->tables[$key];
             $columns = json_decode($row['columns'] ?? '[]', true);
-            if ($row['contype'] === 'p') {
+            $late = $row['condeferrable'] ? ' deferrable'.($row['condeferred'] ? ' initially deferred' : '') : '';
+            // What is said beside the columns. 'above' is what a part has from the table it belongs to.
+            $more = ($row['above'] ? ['above' => true] : []) + ($row['convalidated'] ? [] : ['unchecked' => true]);
+            $words = $late !== '' || preg_match('/\) INCLUDE \(|NULLS NOT DISTINCT/', (string) $row['def']) ? ['def' => $row['def']] : [];
+            if ($row['contype'] === 'x') {
+                $table['excludes'][] = ['name' => $row['conname'], 'def' => $row['def']] + $more;
+            } elseif ($row['contype'] === 'p') {
                 $table['pk'] = $columns;
                 $table['rowid'] = false;
+                if ($row['conname'] !== "{$table['name']}_pkey" || $more + $words !== []) {
+                    $table['pk_is'] = ['name' => $row['conname']] + $more + $words;
+                }
             } elseif ($row['contype'] === 'u') {
-                $table['unique'][] = ['name' => $row['conname'], 'columns' => $columns];
+                $table['unique'][] = ['name' => $row['conname'], 'columns' => $columns] + $more + $words;
             } elseif ($row['contype'] === 'c') {
-                $table['checks'][] = ['name' => $row['conname'], 'expr' => self::unwrap($row['expr'])];
+                $table['checks'][] = ['name' => $row['conname'], 'expr' => self::unwrap($row['expr'])] + $more + ($row['connoinherit'] ? ['alone' => true] : []);
             } elseif (isset($names[$row['ref']])) {
-                $table['fks'][] = ['name' => $row['conname'], 'columns' => $columns, 'ref' => explode('.', $names[$row['ref']], 2), 'refcols' => json_decode($row['refcols'], true), 'delete' => $act[$row['del']] ?? 'no action', 'update' => $act[$row['upd']] ?? 'no action'];
+                $table['fks'][] = ['name' => $row['conname'], 'columns' => $columns, 'ref' => explode('.', $names[$row['ref']], 2), 'refcols' => json_decode($row['refcols'], true), 'delete' => $act[$row['del']] ?? 'no action', 'update' => $act[$row['upd']] ?? 'no action']
+                    + $more + ($late === '' ? [] : ['late' => $late]) + ($row['match'] === 'f' ? ['full' => true] : []) + ($row['setcols'] === null ? [] : ['only' => json_decode($row['setcols'], true)]);
             }
             unset($table);
         }
@@ -243,6 +280,10 @@ final class Postgres
     private function indexes(Catalog $catalog, array $names): void
     {
         $rows = $this->db->all("select i.indrelid::bigint as oid, o.relname, i.indisunique, m.amname, i.indnkeyatts, pg_get_expr(i.indpred, i.indrelid) as pred,
+            pg_get_indexdef(i.indexrelid) as def, o.relispartition as above,
+            -- Settings of its own, another order of nulls than usual, or another collation than its column's
+            o.reloptions is not null or pg_get_indexdef(i.indexrelid) like '%NULLS NOT DISTINCT%' or exists (select 1 from generate_series(0, i.indnkeyatts - 1) as k where i.indoption[k] & 3 in (1, 2))
+                or exists (select 1 from generate_series(0, i.indnkeyatts - 1) as k join pg_attribute as a on a.attrelid = i.indrelid and a.attnum = i.indkey[k] where i.indcollation[k] <> a.attcollation) as special,
             (select json_agg(json_build_array(case when i.indkey[k - 1] <> 0 then (select a.attname from pg_attribute as a where a.attrelid = i.indrelid and a.attnum = i.indkey[k - 1]) end, pg_get_indexdef(i.indexrelid, k, true),
                 case when k <= i.indnkeyatts then (i.indoption[k - 1] & 1) = 1 end, case when k <= i.indnkeyatts then (select c.opcname from pg_opclass as c where c.oid = i.indclass[k - 1] and not c.opcdefault) end) order by k) from generate_series(1, i.indnatts) as k)::text as columns
             from pg_index as i join pg_class as o on o.oid = i.indexrelid join pg_am as m on m.oid = o.relam join pg_namespace as n on n.oid = o.relnamespace
@@ -260,7 +301,7 @@ final class Postgres
                     $columns[] = ['name' => $name, 'expr' => $name ?? self::unwrap($text), 'desc' => (bool) $desc, 'class' => $class];
                 }
             }
-            $catalog->tables[$key]['indexes'][] = ['name' => $row['relname'], 'unique' => (bool) $row['indisunique'], 'method' => $row['amname'], 'columns' => $columns, 'where' => self::unwrap($row['pred']), 'include' => $include, 'real' => true];
+            $catalog->tables[$key]['indexes'][] = ['name' => $row['relname'], 'unique' => (bool) $row['indisunique'], 'method' => $row['amname'], 'columns' => $columns, 'where' => self::unwrap($row['pred']), 'include' => $include, 'real' => true] + ($row['above'] ? ['above' => true] : []) + ($row['special'] ? ['def' => $row['def']] : []);
         }
     }
 
@@ -311,7 +352,7 @@ final class Postgres
 
     private function triggers(Catalog $catalog, array $names): void
     {
-        $rows = $this->db->all("select o.tgrelid::bigint as oid, o.tgname, o.tgtype, o.tgenabled::text as enabled, encode(o.tgargs, 'hex') as args, pg_get_triggerdef(o.oid, true) as def, n.nspname, p.proname,
+        $rows = $this->db->all("select o.tgrelid::bigint as oid, o.tgname, o.tgtype, o.tgenabled::text as enabled, o.tgparentid <> 0 as above, encode(o.tgargs, 'hex') as args, pg_get_triggerdef(o.oid, true) as def, n.nspname, p.proname,
             (select json_agg(a.attname order by k.at) from unnest(o.tgattr) with ordinality as k(n, at) join pg_attribute as a on a.attrelid = o.tgrelid and a.attnum = k.n)::text as columns
             from pg_trigger as o join pg_proc as p on p.oid = o.tgfoid join pg_namespace as n on n.oid = p.pronamespace where not o.tgisinternal order by o.oid");
         foreach ($rows as $row) {
@@ -330,7 +371,7 @@ final class Postgres
                 'name' => $row['tgname'], 'events' => array_values(array_filter([$type & 4 ? 'insert' : null, $type & 8 ? 'delete' : null, $type & 16 ? 'update' : null, $type & 32 ? 'truncate' : null])),
                 'columns' => json_decode($row['columns'] ?? '[]', true), 'each' => $type & 1 ? 'row' : 'statement', 'when' => preg_match('/ WHEN \((.*)\) EXECUTE (?:FUNCTION|PROCEDURE) /s', $row['def'], $m) ? self::unwrap($m[1]) : null,
                 'args' => $args, 'timing' => $type & 2 ? 'before' : ($type & 64 ? 'instead of' : 'after'), 'function' => [$row['nspname'], $row['proname']], 'enabled' => $row['enabled'] !== 'D',
-            ];
+            ] + ($row['above'] ? ['above' => true] : []) + (in_array($row['enabled'], ['A', 'R'], true) ? ['mode' => $row['enabled']] : []);
         }
     }
 

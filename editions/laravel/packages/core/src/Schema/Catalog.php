@@ -76,10 +76,13 @@ final class Catalog
     /** @var list<array{kind:string,name:string,sql:string,reason:string}> kept, exported again, and not running */
     public array $stored = [];
 
+    /** @var array<string,list<string>> who of anon and authenticated may look into a schema, where a script said so */
+    public array $usage = [];
+
     /** What Postgres::print() said when the catalog was read, to see whether it still holds */
     public string $print = '';
 
-    private const PARTS = ['schemas', 'comments', 'tables', 'enums', 'types', 'composites', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'step', 'oid', 'print'];
+    private const PARTS = ['schemas', 'comments', 'tables', 'enums', 'types', 'composites', 'functions', 'policies', 'grants', 'columnGrants', 'defaults', 'triggers', 'publication', 'extensions', 'sequences', 'stored', 'usage', 'step', 'oid', 'print'];
 
     public static function fromArray(array $data, int $version = 0): self
     {

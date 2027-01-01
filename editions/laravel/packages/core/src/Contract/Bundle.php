@@ -47,7 +47,8 @@ final class Bundle
             'checks' => array_map(fn ($check) => ['name' => $check['name'], 'expression' => Dump::check($check)], $this->byName($table['checks'])),
             'indexes' => array_map(fn ($index) => ['name' => $index['name'], 'definition' => Dump::index($table, $index)], $this->byName($table['indexes'])),
             'row_security' => true,
-        ];
+            // Its rows are those of the whole table too, so whoever copies rows leaves it out
+        ] + (isset($table['part']) ? ['part_of' => $table['part']] : []);
     }
 
     private function byName(array $items): array
@@ -194,7 +195,7 @@ final class Bundle
         $extensions = array_map(fn ($name, $item) => ['name' => $name, 'schema' => $item['schema'] ?? 'extensions'], array_keys($this->catalog->extensions), $this->catalog->extensions);
         $files = [
             'schema/tables.json' => $json(['schemas' => $schemas, 'enums' => $enums, 'tables' => $described]),
-            'schema/postgres.sql' => $dump->sql($schemas),
+            'schema/postgres.sql' => $dump->sql($schemas, closeKept: $this->project->db->mysql),
             'schema/postgres-only.json' => $json(['extensions' => $extensions, 'functions' => $functions, 'triggers' => $triggers, 'views' => $views, 'columns' => $odd,
                 'policies' => array_map(fn ($policy) => array_intersect_key($policy, array_flip(['schema', 'table', 'name'])), array_values(array_filter($policies, fn ($policy) => $policy['postgres_only'])))]),
             'policies/policies.json' => $json($policies), 'storage/buckets.json' => $json($buckets),
@@ -205,7 +206,7 @@ final class Bundle
         if ($seed) {
             $size = 0;
             $rows = new Rows($this->project);
-            foreach ($tables as $table) {
+            foreach (array_filter($tables, fn ($table) => ! isset($table['part'])) as $table) {
                 $found = $rows->some($table, self::SEED_ROWS + 1);
                 if ($found === []) {
                     continue;
@@ -227,6 +228,8 @@ final class Bundle
             // Whatever the database is, a bundle's SQL is Postgres's, so a Postgres install can run all of it
             '[source]', 'edition = "php"', "version = {$value(Api::VERSION)}", 'engine = "postgres"', "engine_version = {$value($this->project->db->mysql ? '15' : $this->project->db->version)}", "database = {$value(self::database($this->project->db))}", 'exported_at = '.$value(gmdate('Y-m-d\TH:i:s.000\Z')), '',
             '[contents]', "schemas = {$value($schemas)}", 'tables = '.count($tables), 'policies = '.count($policies), 'functions = '.count($functions), 'buckets = '.count($buckets),
+            // On MySQL and MariaDB such a view asks for the rights of its reader. On Postgres it shows all of it.
+            "closed_materialized_views = {$value($dump->closed)}",
             'seed = '.($seed ? 'true' : 'false'), "seed_skipped = {$value($skipped)}", '',
         ]);
 
@@ -336,7 +339,12 @@ final class Bundle
         }
         $fromPostgres = ($manifest['source']['engine'] ?? 'postgres') === 'postgres';
         $whole = $fromPostgres && isset($files['schema/postgres.sql']);
+        if (! $whole) {
+            // Rows in parts stand in the whole table, and how it was split can't be said here
+            $schema['tables'] = array_values(array_filter($schema['tables'], fn ($table) => ! isset($table['part_of'])));
+        }
         $sql[] = $whole ? $files['schema/postgres.sql'] : $this->tablesSql($schema, $fromPostgres)."\n".$this->grantsSql($schema, $policies);
+        $whole && array_push($sql, ...$this->shut($files['schema/postgres.sql'], $mode === 'replace' ? $schemas : array_diff($schemas, $this->catalog->schemas)));
         foreach ($policies as $policy) {
             $inside = in_array($policy['schema'] ?? '', $schemas, true);
             if ($inside && $whole) {
@@ -363,7 +371,55 @@ final class Bundle
         return [
             'imported' => ! $dry, 'dry_run' => $dry, 'mode' => $mode,
             'summary' => ['schemas' => $schemas, 'tables' => count($schema['tables']), 'policies' => count($policies), 'buckets' => count($buckets), 'seeded_tables' => array_keys($seeds)],
+            // A view shows no more than its reader may see in the tables, also one that showed everything where it comes from
+            'closed_views' => $whole ? $this->closedViews($files['schema/postgres.sql'], $manifest['contents']['closed_materialized_views'] ?? []) : [],
         ];
+    }
+
+    /**
+     * Who may not look into a new schema: whoever the file doesn't name. Here only policies and rights on tables
+     * count, but the next install that the project goes to asks for this too.
+     *
+     * @return list<string>
+     */
+    private function shut(string $sql, array $schemas): array
+    {
+        $open = [];
+        foreach (\Socket\Core\Sql\Lexer::statements($sql) as $statement) {
+            if (preg_match('/^grant\s+(?:usage|all|create\s*,\s*usage|usage\s*,\s*create)(?:\s+privileges)?\s+on\s+schema\s+(.+?)\s+to\s+(.+)$/is', $statement, $m) === 1) {
+                $named = fn (string $list) => array_map(fn ($one) => trim($one, " \"\n\r\t;"), explode(',', $list));
+                foreach ($named($m[1]) as $schema) {
+                    $open[$schema] = [...$open[$schema] ?? [], ...$named(strtolower($m[2]))];
+                }
+            }
+        }
+        $sql = [];
+        foreach ($schemas as $schema) {
+            $left = in_array('public', $open[$schema] ?? [], true) ? [] : array_diff(['anon', 'authenticated'], $open[$schema] ?? []);
+            $schema === 'public' || $left === [] || $sql[] = 'revoke usage on schema '.Db::quote($schema).' from '.implode(', ', $left).';';
+        }
+
+        return $sql;
+    }
+
+    /** Views that show their reader less here than where they come from. @return list<string> */
+    private function closedViews(string $sql, mixed $closed): array
+    {
+        $found = is_array($closed) ? array_values(array_filter($closed, fn ($name) => is_string($name))) : [];
+        foreach (\Socket\Core\Sql\Lexer::statements($sql) as $statement) {
+            if (preg_match('/^create\s+(?:or\s+replace\s+)?(materialized\s+)?view\s+((?:"(?:[^"]|"")+"|[\w$]+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|[\w$]+))?)\s*(?:with\s*\(([^)]*)\))?/i', $statement, $m) !== 1) {
+                continue;
+            }
+            $asks = preg_match("/\\bsecurity_invoker\\b(?:\\s*=\\s*'?(\\w+)'?)?/i", $m[3] ?? '', $said) === 1 && ! in_array(strtolower($said[1] ?? 'true'), ['false', 'off', 'no', '0', 'f', 'n'], true);
+            if ($m[1] !== '' ? $this->project->db->mysql : ! $asks) {
+                $found[] = str_replace('"', '', $m[2]);
+            } elseif (array_filter($found, fn ($name) => preg_match('/(?<![\w$])'.preg_quote(substr($name, (int) strpos(".{$name}", '.')), '/').'(?![\w$])/', substr($statement, strlen($m[0]))) === 1) !== []) {
+                // It stands on one of them
+                $found[] = str_replace('"', '', $m[2]);
+            }
+        }
+
+        return array_values(array_unique($found));
     }
 
     private function saveBuckets(array $buckets): void

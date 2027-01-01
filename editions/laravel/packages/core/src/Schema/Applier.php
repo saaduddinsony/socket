@@ -2181,7 +2181,7 @@ final class Applier
         $this->put([
             'schema' => $schema, 'name' => $node['name'][1], 'phys' => '', 'kind' => 'view', 'columns' => $columns, 'pk' => [], 'unique' => [], 'fks' => [],
             'checks' => [], 'indexes' => [], 'rls' => false, 'rowid' => false, 'comment' => null, 'sql' => $sql, 'materialized' => $node['materialized'],
-        ]);
+        ] + ($node['options'] === [] || $node['materialized'] ? [] : ['options' => $node['options']]));
         $this->catalog->grants[$key] ??= array_map(fn ($rights) => array_values(array_intersect($rights, ['select'])), $this->catalog->defaultRights($schema));
     }
 
@@ -2417,7 +2417,7 @@ final class Applier
             throw new SqlError("schema \"{$name}\" does not exist", '3F000');
         }
         $this->ownSchema($name);
-        unset($this->catalog->comments[$name]);
+        unset($this->catalog->comments[$name], $this->catalog->defaults[$name]);
         $tables = $this->catalog->of($name);
         $functions = array_filter(array_keys($this->catalog->functions), fn ($key) => str_starts_with($key, "{$name}."));
         if (! $node['cascade'] && ($tables !== [] || $functions !== [])) {
@@ -2436,6 +2436,7 @@ final class Applier
         }
         if ($name !== 'public') {
             $this->catalog->schemas = array_values(array_diff($this->catalog->schemas, [$name]));
+            unset($this->catalog->usage[$name]);
         }
     }
 

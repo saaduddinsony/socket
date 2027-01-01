@@ -26,6 +26,14 @@ trait Rights
 
             return;
         }
+        if ($node['on'] === 'schema' && array_intersect(array_column($node['privileges'], 'name'), ['usage', 'all']) !== []) {
+            // Nothing here asks for it, because only the schemas of the API answer. An install that this one moves to does.
+            $roles = array_values(array_intersect(['anon', 'authenticated'], $roles));
+            foreach ($node['names'] as $name) {
+                $has = $this->catalog->usage[$name[1]] ?? ['anon', 'authenticated'];
+                $this->catalog->usage[$name[1]] = array_values($node['grant'] ? array_unique([...$has, ...$roles]) : array_diff($has, $roles));
+            }
+        }
         if ($roles === [] || in_array($node['on'], ['schema', 'sequence', 'type', 'database', 'language', 'foreign'], true)) {
             return;
         }
