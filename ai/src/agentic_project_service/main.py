@@ -18,7 +18,7 @@ from sqlalchemy import inspect
 
 from ._pg_search_extension import ensure_pg_search_extension, quiet_pg_search_planner_warnings
 from .celery import init_celery
-from .db import db, engine_options, get_database_url, limit_connection_reuse
+from .db import AI_SCHEMA, db, engine_options, get_database_url, limit_connection_reuse
 from .migrate import migrate
 from .project_keys import service_role_key
 from .routes.sources import sources_bp
@@ -94,6 +94,28 @@ def _model_price_problem(litellm_mod, model_id: str) -> str | None:
     if not (info and info.get("input_cost_per_token")):
         return "missing_cost"
     return None
+
+
+def _log_saved_models_without_price(app, litellm_mod) -> None:
+    """Write to the log which saved model settings name a model that litellm has no price for.
+
+    The settings take any name, so a name typed by hand can be one. Runs once the database is ready,
+    on a connection of its own, and never stops the service from starting.
+    """
+    from .services.settings_registry import model_valued_setting_keys
+
+    try:
+        with app.app_context(), db.engine.connect() as connection:
+            saved = connection.execute(
+                text(f'SELECT key, value FROM "{AI_SCHEMA}".project_settings WHERE key = ANY(:keys)'),
+                {"keys": model_valued_setting_keys()},
+            ).fetchall()
+        for key, value in saved:
+            problem = _model_price_problem(litellm_mod, value) if value else None
+            if problem:
+                logger.error("boot_saved_model_%s setting=%s model=%s", problem, key, value)
+    except Exception:  # noqa: BLE001
+        logger.exception("boot_saved_model_check_failed")
 
 
 def create_app(testing: bool = False):
@@ -223,42 +245,6 @@ def create_app(testing: bool = False):
                     "billing will silently drop charges for this model",
                     model_id,
                 )
-
-        # Stored model settings, free text included: a saved model litellm cannot price has no known
-        # price, so surface each one the same way as the picker models. Read the stored overrides
-        # directly (no request context at boot); unset keys fall back to a curated, priced default,
-        # so only a hand-set value can land here.
-        from .services.settings_registry import model_valued_setting_keys
-
-        model_keys = model_valued_setting_keys()
-        if model_keys:
-            # A connection of its own, closed at once: the migrations below need the tables free
-            with app.app_context(), db.engine.connect() as connection:
-                stored = connection.execute(
-                    text(
-                        f'SELECT key, value FROM "{AI_SCHEMA}".project_settings '
-                        "WHERE key = ANY(:keys)"
-                    ),
-                    {"keys": model_keys},
-                ).fetchall()
-            for key, value in stored:
-                if not value:
-                    continue
-                problem = _model_price_problem(litellm, value)
-                if problem == "unknown":
-                    logger.error(
-                        "boot_saved_model_unknown_to_litellm setting=%s model=%s — litellm has no "
-                        "known price for it",
-                        key,
-                        value,
-                    )
-                elif problem == "missing_cost":
-                    logger.error(
-                        "boot_saved_model_missing_cost setting=%s model=%s — litellm has no known "
-                        "price for it",
-                        key,
-                        value,
-                    )
     except Exception:  # noqa: BLE001 — guard MUST NOT crash startup
         logger.exception("boot_picker_cost_check_failed")
 
@@ -600,6 +586,10 @@ def create_app(testing: bool = False):
             "SERVICE_ROLE_KEY is not set: no request can authenticate as the service role, "
             "so every management route is unreachable"
         )
+
+    import litellm
+
+    _log_saved_models_without_price(app, litellm)
 
     return app
 

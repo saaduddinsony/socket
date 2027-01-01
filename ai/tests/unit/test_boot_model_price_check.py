@@ -1,7 +1,6 @@
 """The start-up scan that flags any model litellm has no known price for — picker models and every
-saved model-setting value. See ``agentic_project_service.main._model_price_problem`` and the loop in
-``create_app``. Here we pin the pure verdict the loop logs from; the loop itself is a guarded,
-log-only diagnostic.
+saved model-setting value. See ``_model_price_problem`` and ``_log_saved_models_without_price`` in
+``agentic_project_service.main``.
 """
 
 from __future__ import annotations
