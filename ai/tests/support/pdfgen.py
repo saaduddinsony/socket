@@ -61,6 +61,35 @@ def make_pdf(n: int) -> bytes:
     return make_text_pdf([f"page {i + 1}" for i in range(n)])
 
 
+def make_sized_pdf(width_pt: float, height_pt: float) -> bytes:
+    """A one-page PDF with a MediaBox of the given point size (for render-size tests)."""
+    stream = b"BT /F0 12 Tf 20 20 Td (x) Tj ET"
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+        b"/Resources << /Font << /F0 5 0 R >> >> /Contents 4 0 R >>"
+        % (int(width_pt), int(height_pt)),
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.7\n%\xc2\xb5\xc2\xb6\n")
+    offsets = [0]
+    for i, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    xref_pos = len(out)
+    out += b"xref\n0 %d\n" % (len(objs) + 1)
+    out += b"0000000000 65535 f \n"
+    for off in offsets[1:]:
+        out += b"%010d 00000 n \n" % off
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objs) + 1,
+        xref_pos,
+    )
+    return bytes(out)
+
+
 def make_lines_page_pdf(lines: list[str]) -> bytes:
     """A one-page PDF whose text is *lines*, each a separate text run (like real software emits),
     stacked down the page. Used to exercise a dense page whose character count exceeds a single

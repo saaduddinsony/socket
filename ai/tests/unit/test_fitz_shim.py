@@ -78,6 +78,38 @@ def test_get_pixmap_is_png():
         doc.close()
 
 
+def test_an_a0_page_renders_in_full_at_150_dpi():
+    # A0 (2384 x 3370 pt) at 150 dpi is ~35 MP — under the cap, so it renders at full resolution.
+    from tests.support.pdfgen import make_sized_pdf
+
+    doc = fz.open(stream=make_sized_pdf(2384, 3370))
+    try:
+        pix = list(doc)[0].get_pixmap(matrix=fz.Matrix(150 / 72, 150 / 72), alpha=False)
+        assert pix.width * pix.height > 30_000_000  # rendered in full, not clamped
+        assert pix.width * pix.height <= fz.MAX_RENDER_PIXELS
+    finally:
+        doc.close()
+
+
+def test_a_huge_page_is_clamped_not_rendered_whole(caplog):
+    # A 200-inch (14,400 pt) page would be ~900 MP (gigabytes) at 150 dpi; it must be scaled down to
+    # stay under the cap instead of taking the worker down.
+    import logging
+
+    from tests.support.pdfgen import make_sized_pdf
+
+    doc = fz.open(stream=make_sized_pdf(14400, 14400))
+    try:
+        with caplog.at_level(logging.WARNING, logger="agentic_project_service.services.fitz_shim"):
+            pix = list(doc)[0].get_pixmap(matrix=fz.Matrix(150 / 72, 150 / 72), alpha=False)
+        # Well under the 900 MP it would have been, and under the cap (a pixel of rounding slack).
+        assert pix.width < 7000 and pix.height < 7000
+        assert pix.width * pix.height <= fz.MAX_RENDER_PIXELS * 1.01
+        assert any("clamping render zoom" in r.message for r in caplog.records)
+    finally:
+        doc.close()
+
+
 def test_insert_pdf_builds_subrange():
     src = fz.open(stream=PDF)
     builder = fz.open()

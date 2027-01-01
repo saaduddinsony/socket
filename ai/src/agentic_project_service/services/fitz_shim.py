@@ -24,6 +24,7 @@ from __future__ import annotations
 import builtins
 import io
 import logging
+import math
 import sys
 
 import pypdfium2 as pdfium
@@ -35,6 +36,35 @@ logger = logging.getLogger(__name__)
 # A page's text is read in slices of this many characters and joined, so a single
 # get_text_range call never silently caps a very dense page.
 _TEXT_CHUNK = 8000
+
+
+# A rendered page is width*height*4 bytes in memory. At a fixed 150 dpi a normal page is small
+# (A0, the largest ISO sheet, is ~35 MP), but a PDF may declare a page of any size: a 200-inch
+# (14,400 pt) page would render to ~900 MP, billions of bytes, and take the worker down. (PyMuPDF
+# had no cap here either.) So cap the rendered area well above any real page and scale the zoom down
+# past it — A0 at 150 dpi still renders in full.
+MAX_RENDER_PIXELS = 40_000_000
+
+
+def _clamp_zoom(zoom: float, width_pt: float, height_pt: float, page_no: int) -> float:
+    """Reduce zoom so width*height in pixels stays under MAX_RENDER_PIXELS; log when it bites."""
+    if width_pt <= 0 or height_pt <= 0 or zoom <= 0:
+        return zoom
+    want = (width_pt * zoom) * (height_pt * zoom)
+    if want <= MAX_RENDER_PIXELS:
+        return zoom
+    scaled = zoom * math.sqrt(MAX_RENDER_PIXELS / want)
+    logger.warning(
+        "fitz shim: page %d is %.0fx%.0f pt; clamping render zoom %.4f -> %.4f to stay under "
+        "%d pixels",
+        page_no,
+        width_pt,
+        height_pt,
+        zoom,
+        scaled,
+        MAX_RENDER_PIXELS,
+    )
+    return scaled
 
 
 class Matrix:
@@ -67,6 +97,8 @@ class _Page:
         with PDFIUM_LOCK:  # open, render and close the page while holding the lock (pypdfium2 is
             page = self._doc._pdf[self.number]  # not thread-safe; a finalizer must not close off-lock)
             try:
+                width_pt, height_pt = page.get_size()
+                zoom = _clamp_zoom(zoom, width_pt, height_pt, self.number)
                 bitmap = page.render(scale=zoom)
                 try:
                     pil = bitmap.to_pil()
