@@ -107,6 +107,7 @@ EXTRACTION_METHOD_CHOICES = [
     "opendataloader",
     "paddleocr",
     "lighton",
+    "olmocr",
     "llamaparse",
     "fitz",
     "pdfplumber",
@@ -382,6 +383,41 @@ def _build_registry() -> dict[str, SettingDef]:
         # secrets injected via the environment. They are NOT tenant-managed —
         # web_search_handler / web_scrape_handler read them directly from
         # os.environ.
+        SettingDef(
+            key="OLMOCR_BASE_URL",
+            category=cat,
+            label="OlmOCR Endpoint URL",
+            type="str",
+            # The operator sets their own endpoint in the service environment (OLMOCR_BASE_URL).
+            # A project override here points at a different endpoint and needs OLMOCR_API_KEY_SELF.
+            default=os.environ.get("OLMOCR_BASE_URL") or "",
+            advanced=True,
+            description="Base URL of an OlmOCR endpoint for document text extraction. Off until set. "
+            "The operator sets their own in the service environment; a project override here needs "
+            "its own key in OLMOCR_API_KEY_SELF.",
+        ),
+        SettingDef(
+            key="OLMOCR_MODEL",
+            category=cat,
+            label="OlmOCR Model Name",
+            type="str",
+            # Free-text so a new OlmOCR release, or a provider's own model id, needs no code change.
+            default=os.environ.get("OLMOCR_MODEL") or "",
+            advanced=True,
+            description="The model name the OlmOCR endpoint serves (what `vllm serve` was given). "
+            "Leave blank for the published default (allenai/olmOCR-2-7B-1025-FP8).",
+        ),
+        SettingDef(
+            key="OLMOCR_API_KEY_SELF",
+            category=cat,
+            label="OlmOCR API Key (for a custom endpoint)",
+            type="str",
+            default="",
+            advanced=True,
+            secret=True,
+            description="Only used when OLMOCR_BASE_URL points at an endpoint other than the "
+            "operator's. The operator's key is never sent to another endpoint.",
+        ),
         SettingDef(
             key="FIRECRAWL_API_KEY_SELF",
             category=cat,

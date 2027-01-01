@@ -112,6 +112,11 @@ def kb_defaults():
                         "description": "LightOn OCR API. Requires LIGHTON_API_KEY.",
                     },
                     {
+                        "value": "olmocr",
+                        "label": "olmOCR",
+                        "description": "Allen AI's olmOCR vision model, served OpenAI-compatibly (e.g. vLLM). Requires OLMOCR_BASE_URL. Billed per page. Built and checked against olmOCR's published serving contract, not a live server (none was available); the first operator to point it at a real olmOCR endpoint confirms it end to end.",
+                    },
+                    {
                         "value": "llamaparse",
                         "label": "LlamaParse (Advanced OCR)",
                         "description": "Advanced OCR for complex PDFs. Requires LLAMAPARSE_API_KEY. Billed per page at the advanced-OCR rate.",

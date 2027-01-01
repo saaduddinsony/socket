@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from ..db import db, AI_SCHEMA
 from ..services import billing_port as billing
+from ..services import olmocr, olmocr_extract
 from ..services.extraction_gate import (
     WAITING_STALE_SECONDS,
     ExtractionAttempts,
@@ -40,7 +41,9 @@ logger = logging.getLogger(__name__)
 # Non-OCR methods (fitz, pdfplumber, opendataloader, txt-native, etc.) are
 # not billed at the extraction layer — they are CPU-only and bundled into
 # the indexing charge that follows.
-_OCR_EXTRACTION_METHODS: frozenset[str] = frozenset({"mistral_ocr", "paddleocr_vl", "lighton_ocr"})
+_OCR_EXTRACTION_METHODS: frozenset[str] = frozenset(
+    {"mistral_ocr", "paddleocr_vl", "lighton_ocr", "olmocr_ocr"}
+)
 # Cloud OCR methods billed at the advanced-OCR rate (separate catalog action).
 _ADVANCED_OCR_EXTRACTION_METHODS: frozenset[str] = frozenset({"llamaparse_ocr"})
 
@@ -464,16 +467,29 @@ async def run_extraction(
     raw_content.metadata["page_image_sink"] = page_image_sink
     _warn_if_engine_ignores_sink(source_id, len(raw_bytes))
 
-    registry = ExtractorRegistry.default(provider_keys=provider_keys)
+    # OlmOCR is Socket's own OCR method: the vendored registry has no extractor for it, so route to
+    # the Socket extractor (render each page, OCR through the OlmOCR serving contract). Other methods
+    # (Mistral/PaddleOCR/LightOn) stay with the vendored PDF extractor, which reads the chosen method
+    # from raw_content.metadata["extraction_model"].
+    # Only when an endpoint+key are actually set; an unconfigured OlmOCR falls through to the
+    # ordinary chain, exactly as an unconfigured LightOn/Mistral key does (never a hard error).
+    if (
+        (extraction_model or "").strip().lower() == "olmocr"
+        and olmocr_extract.supports(file_type)
+        and olmocr.is_configured()
+    ):
+        extractor = olmocr_extract.OlmOCRExtractor()
+        logger.info(f"Using Socket OlmOCR extractor for {file_type}")
+    else:
+        registry = ExtractorRegistry.default(provider_keys=provider_keys)
+        try:
+            extractor = registry.get_extractor(file_type)
+            logger.info(f"Using extractor: {extractor.name} for {file_type}")
+        except KeyError:
+            logger.warning(f"No extractor for {file_type}, using fallback text extractor")
+            from agentic.ingest import TextExtractor
 
-    try:
-        extractor = registry.get_extractor(file_type)
-        logger.info(f"Using extractor: {extractor.name} for {file_type}")
-    except KeyError:
-        logger.warning(f"No extractor for {file_type}, using fallback text extractor")
-        from agentic.ingest import TextExtractor
-
-        extractor = TextExtractor()
+            extractor = TextExtractor()
 
     logger.info(f"Starting extraction for source {source_id}")
     try:
@@ -855,6 +871,24 @@ def extract_source(
             )
             status = "attention_required"
             warning_msg = f"{warning_msg} {incomplete_msg}" if warning_msg else incomplete_msg
+
+        # A partly-read OCR document (some pages failed or were skipped) is not a clean
+        # "extracted": flag it and name the pages, so the gap is not silent.
+        missing = [
+            m
+            for m in (auto_metadata.get("failed_pages") or []) + (auto_metadata.get("skipped_pages") or [])
+            if isinstance(m, dict) and isinstance(m.get("page"), int)
+        ]
+        if missing:
+            nums = sorted({m["page"] for m in missing})
+            shown = ", ".join(str(n) for n in nums[:5])
+            more = f" and {len(nums) - 5} more" if len(nums) > 5 else ""
+            ocr_gap_msg = (
+                f"OCR did not read {len(nums)} page(s) of this document (pages {shown}{more}). "
+                f"Check the OCR endpoint and key, then re-extract to fill the gaps."
+            )
+            status = "attention_required"
+            warning_msg = f"{warning_msg} {ocr_gap_msg}" if warning_msg else ocr_gap_msg
 
         if not update_source_extraction_result(
             source_id, derivatives, auto_metadata, status, warning_msg, task_id=task_id

@@ -30,6 +30,16 @@ Supabase
   Auth (GoTrue), Storage, Realtime, postgres-meta and the Supabase Postgres
   image, each under its own licence.
 
+olmOCR
+  Copyright (c) The Allen Institute for Artificial Intelligence (Ai2)
+  https://github.com/allenai/olmocr
+  Licensed under the Apache License, Version 2.0.
+  The AI service's OlmOCR extraction client (ai/src/agentic_project_service/services/olmocr.py)
+  sends the instruction prompt that olmocr's build_no_anchoring_v4_yaml_prompt produces, copied
+  verbatim so the allenai/olmOCR model behaves as documented. Only that prompt string is taken;
+  no olmocr code is included, and the model, its weights and any hosted endpoint are the
+  operator's to provide under their own terms.
+
 Socket also runs PostgreSQL, PostgREST, Kong, Redis and imgproxy as unmodified
 container images. Each belongs to its own authors and carries its own licence.
 
