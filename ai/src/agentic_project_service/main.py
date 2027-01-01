@@ -132,6 +132,12 @@ def create_app(testing: bool = False):
 
     install_redaction()
 
+    # Socket: an auth header never follows a cross-origin redirect — covers the plain requests.Session
+    # the MCP client, custom HTTP tools and http hooks use.
+    from .services.redirect_guard import install_redirect_header_guard
+
+    install_redirect_header_guard()
+
     # Socket: what agents and people make the service ask, see services/outbound.py
     from .services import outbound
 
@@ -518,6 +524,24 @@ def create_app(testing: bool = False):
                     except Exception:
                         logger.warning(
                             "Start-up sweep for per-knowledge-base vector indexes failed",
+                            exc_info=True,
+                        )
+                    # Encrypt any header value left in a plaintext column by an older release or a
+                    # restored backup, every start. Idempotent, crash-safe, fails closed on a missing
+                    # key. Never raises.
+                    try:
+                        from .services.mcp_header_migration import (
+                            encrypt_existing_hook_headers,
+                            encrypt_existing_mcp_headers,
+                            encrypt_existing_tool_headers,
+                        )
+
+                        encrypt_existing_mcp_headers(db.engine)
+                        encrypt_existing_tool_headers(db.engine)
+                        encrypt_existing_hook_headers(db.engine)
+                    except Exception:
+                        logger.warning(
+                            "Start-up sweep for plaintext headers failed",
                             exc_info=True,
                         )
                 finally:

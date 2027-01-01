@@ -12,7 +12,7 @@ services:
 
   project-api:
     container_name: default-project-api
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.10
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.11
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -107,7 +107,7 @@ services:
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
       # The newest table version this image brings. Keep equal to ai-backup's.
-      AI_SCHEMA_HEAD: "0035"
+      AI_SCHEMA_HEAD: "0037"
       SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
@@ -130,7 +130,7 @@ services:
 
   project-worker:
     container_name: default-project-worker
-    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.10
+    image: ghcr.io/saaduddinsony/socket-ai:0.15.0-socket.11
     restart: unless-stopped
     # Waits until ai-backup has saved the AI tables, when this version is about to change
     # them. It asks the database itself, so it holds on hosts that ignore depends_on too.
@@ -225,7 +225,7 @@ services:
       # Fixed identity for this single-project stack.
       PROJECT_ID: default
       # The newest table version this image brings. Keep equal to ai-backup's.
-      AI_SCHEMA_HEAD: "0035"
+      AI_SCHEMA_HEAD: "0037"
       SOCKET_AI_SKIP_BACKUP: ${SOCKET_AI_SKIP_BACKUP:-}
       # Inert in the OSS edition (no billing); kept as empty passthroughs.
       BILLING_ORG_ID: ${BILLING_ORG_ID:-}
@@ -270,7 +270,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: ${POSTGRES_DB}
       PGCONNECT_TIMEOUT: "10"
-      AI_SCHEMA_HEAD: "0035"
+      AI_SCHEMA_HEAD: "0037"
     volumes:
       - default_db-backups:/backups
       - default_ai-gate:/gate

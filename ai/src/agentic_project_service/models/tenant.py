@@ -573,13 +573,81 @@ class Tool(db.Model):
     description: Mapped[str] = mapped_column(db.Text, nullable=False)
     type: Mapped[str] = mapped_column(db.String(50), nullable=False)
     input_schema: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # A custom HTTP tool keeps its request headers under ``config["headers"]``; those commonly carry
+    # an auth token. They are stored encrypted in ``headers_encrypted`` and stripped out of
+    # ``config``, shown back only as set and decrypted only on the call path. Read and write config
+    # only through ``get_config`` / ``set_config`` so no header value lands in the plaintext column.
     config: Mapped[dict | None] = mapped_column(JSONB, server_default=sa_text("'{}'::jsonb"))
+    headers_encrypted: Mapped[str | None] = mapped_column(db.Text, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(
         db.DateTime(timezone=True), server_default=sa_text("now()")
     )
     updated_at: Mapped[datetime | None] = mapped_column(
         db.DateTime(timezone=True), server_default=sa_text("now()")
     )
+
+    def get_config(self) -> dict:
+        """The full config, with ``headers`` decrypted back in, for the call path. Fails closed: raises
+        when the key is missing or the ciphertext does not decrypt (a foreign key after a copy/move),
+        so a custom-tool call never runs without the header it should carry. A legacy plaintext
+        ``config['headers']`` is read only for a not-yet-swept row and only while the key IS
+        configured; with no key this refuses rather than serve plaintext."""
+        from ..services.encryption import decrypt_headers, encryption_available
+
+        cfg = dict(self.config or {})
+        if self.headers_encrypted:
+            # Bound to this row + endpoint origin: a direct-SQL endpoint change makes this raise.
+            cfg["headers"] = decrypt_headers(self.headers_encrypted, context=self._config_context(cfg))
+        elif cfg.get("headers") and not encryption_available():
+            raise RuntimeError(
+                "API_KEY_ENCRYPTION_KEY is not set; refusing to read plaintext tool headers"
+            )
+        return cfg
+
+    def _config_context(self, cfg: dict) -> str:
+        """Binds the header ciphertext to this row id and the endpoint origin in ``cfg``."""
+        from ..services.encryption import origin_of
+
+        return f"tool:{self.id}:{origin_of((cfg or {}).get('endpoint'))}"
+
+    def set_config(self, config: dict | None) -> None:
+        """Store config with its ``headers`` pulled out and encrypted, so no header value lands in
+        the plaintext ``config`` column. The one writer of both columns."""
+        from ..services.encryption import encrypt_headers
+
+        cfg = dict(config or {})
+        headers = cfg.pop("headers", None)
+        self.headers_encrypted = encrypt_headers(
+            headers if isinstance(headers, dict) else None, context=self._config_context(cfg)
+        )
+        self.config = cfg
+
+    def masked_config(self) -> dict:
+        """Config for the API/dashboard: the non-secret config always, with ``headers`` shown as set,
+        never their values. Never raises — on an unreadable header (no/changed key) it returns the
+        non-secret config without a ``headers`` key; pair with ``headers_unreadable()`` so a bad tool
+        shows as "needs its headers again" instead of failing the whole list."""
+        from ..services.encryption import masked_header_names
+
+        cfg = dict(self.config or {})
+        cfg.pop("headers", None)  # headers live encrypted; never surface a legacy plaintext value
+        try:
+            full = self.get_config()
+        except Exception:
+            return cfg  # non-secret config preserved; headers omitted (unreadable)
+        if full.get("headers"):
+            cfg["headers"] = masked_header_names(full["headers"])
+        return cfg
+
+    def headers_unreadable(self) -> bool:
+        """True when a tool has stored headers that can't be decrypted now (no/changed key)."""
+        if not self.headers_encrypted and not (self.config or {}).get("headers"):
+            return False
+        try:
+            self.get_config()
+            return False
+        except Exception:
+            return True
 
 
 class AgentTool(db.Model):
@@ -670,7 +738,12 @@ class AgentMcpServer(db.Model):
         db.String(50), nullable=False, server_default=sa_text("'http'")
     )
     url: Mapped[str] = mapped_column(db.Text, nullable=False)
+    # Legacy plaintext column, kept empty going forward. MCP auth headers are stored encrypted in
+    # ``headers_encrypted`` and decrypted only on the call path; a start-up self-heal moves any value
+    # left in this column by an older release or a restored backup into the encrypted column. Read
+    # and write headers only through ``get_headers`` / ``set_headers`` so the invariant holds.
     headers: Mapped[dict | None] = mapped_column(JSONB, server_default=sa_text("'{}'::jsonb"))
+    headers_encrypted: Mapped[str | None] = mapped_column(db.Text, nullable=True)
     config: Mapped[dict | None] = mapped_column(JSONB, server_default=sa_text("'{}'::jsonb"))
     enabled: Mapped[bool | None] = mapped_column(db.Boolean, server_default=sa_text("true"))
     # NULL: this server's results are never keyed for citations. {}: every
@@ -683,6 +756,63 @@ class AgentMcpServer(db.Model):
     updated_at: Mapped[datetime | None] = mapped_column(
         db.DateTime(timezone=True), server_default=sa_text("now()")
     )
+
+    def get_headers(self) -> dict:
+        """The real headers (name -> value), decrypted, for the call path. Fails closed: raises when
+        the key is missing or the ciphertext does not decrypt (a foreign key after a copy/move), so a
+        call never runs without the auth header it is supposed to carry. The plaintext column is read
+        only for a row the self-heal has not reached yet, and only while the key IS configured (the
+        sweep will encrypt it at the next start); with no key this refuses rather than serve
+        plaintext, matching the fail-closed claim."""
+        from ..services.encryption import decrypt_headers, encryption_available
+
+        if self.headers_encrypted:
+            # Bound to this row + url origin: a direct-SQL url change or a row copy makes this raise.
+            return decrypt_headers(self.headers_encrypted, context=self._header_context())
+        if self.headers:
+            if not encryption_available():
+                raise RuntimeError(
+                    "API_KEY_ENCRYPTION_KEY is not set; refusing to read plaintext MCP headers"
+                )
+            return dict(self.headers)
+        return {}
+
+    def _header_context(self) -> str:
+        """Binds the header ciphertext to this row id and url origin (scheme/host/port). Changing the
+        url by direct SQL, or copying the ciphertext to another row, makes decrypt refuse."""
+        from ..services.encryption import origin_of
+
+        return f"mcp:{self.id}:{origin_of(self.url)}"
+
+    def masked_headers(self) -> dict:
+        """Safe view for the API/dashboard: ``{name: HEADER_SET_MASK}`` per header. Never raises —
+        returns ``{}`` when the headers can't be read (no/changed key); pair with
+        ``headers_unreadable()`` so one bad row shows as "needs its headers again" instead of failing
+        the whole list."""
+        from ..services.encryption import masked_header_names
+
+        try:
+            return masked_header_names(self.get_headers())
+        except Exception:
+            return {}
+
+    def headers_unreadable(self) -> bool:
+        """True when headers are stored but can't be decrypted now (no/changed key)."""
+        if not self.headers_encrypted and not self.headers:
+            return False
+        try:
+            self.get_headers()
+            return False
+        except Exception:
+            return True
+
+    def set_headers(self, headers: dict | None) -> None:
+        """Store headers encrypted and keep the plaintext column empty. The one writer of both
+        columns, so no header value lands in the plaintext column."""
+        from ..services.encryption import encrypt_headers
+
+        self.headers_encrypted = encrypt_headers(headers, context=self._header_context())
+        self.headers = {}
 
 
 class AgentSession(db.Model):
@@ -1112,12 +1242,79 @@ class Hook(db.Model):
     event: Mapped[str] = mapped_column(db.String(50), nullable=False)
     matcher: Mapped[str | None] = mapped_column(db.String(255), nullable=True)
     type: Mapped[str] = mapped_column(db.String(50), nullable=False)
+    # An ``http`` hook calls an external address and keeps its request headers under
+    # ``config["headers"]`` — commonly an auth token. Those are stored encrypted in
+    # ``headers_encrypted`` and stripped out of ``config``, decrypted only on the call path. Read and
+    # write config only through ``get_config`` / ``set_config``. rule/approval hooks call no address
+    # and carry no header.
     config: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    headers_encrypted: Mapped[str | None] = mapped_column(db.Text, nullable=True)
     enabled: Mapped[bool | None] = mapped_column(db.Boolean, server_default=sa_text("true"))
     position: Mapped[int | None] = mapped_column(db.Integer, server_default=sa_text("0"))
     created_at: Mapped[datetime | None] = mapped_column(
         db.DateTime(timezone=True), server_default=sa_text("now()")
     )
+
+    def get_config(self) -> dict:
+        """The full config, with ``headers`` decrypted back in, for the hook executor. Fails closed:
+        raises when the key is missing or the ciphertext does not decrypt, so an http hook never
+        fires without the header it should carry. A legacy plaintext ``config['headers']`` is read
+        only for a not-yet-swept row and only while the key IS configured."""
+        from ..services.encryption import decrypt_headers, encryption_available
+
+        cfg = dict(self.config or {})
+        if self.headers_encrypted:
+            # Bound to this row + url origin: a direct-SQL url change makes this raise.
+            cfg["headers"] = decrypt_headers(self.headers_encrypted, context=self._config_context(cfg))
+        elif cfg.get("headers") and not encryption_available():
+            raise RuntimeError(
+                "API_KEY_ENCRYPTION_KEY is not set; refusing to read plaintext hook headers"
+            )
+        return cfg
+
+    def _config_context(self, cfg: dict) -> str:
+        """Binds the header ciphertext to this row id and the http hook's url origin in ``cfg``."""
+        from ..services.encryption import origin_of
+
+        return f"hook:{self.id}:{origin_of((cfg or {}).get('url'))}"
+
+    def set_config(self, config: dict | None) -> None:
+        """Store config with its ``headers`` pulled out and encrypted, so no header value lands in
+        the plaintext ``config`` column. The one writer of both columns."""
+        from ..services.encryption import encrypt_headers
+
+        cfg = dict(config or {})
+        headers = cfg.pop("headers", None)
+        self.headers_encrypted = encrypt_headers(
+            headers if isinstance(headers, dict) else None, context=self._config_context(cfg)
+        )
+        self.config = cfg
+
+    def masked_config(self) -> dict:
+        """Config for the API/dashboard: the non-secret config always, with ``headers`` shown as set,
+        never their values. Never raises — on an unreadable header it returns the non-secret config
+        without a ``headers`` key; pair with ``headers_unreadable()``."""
+        from ..services.encryption import masked_header_names
+
+        cfg = dict(self.config or {})
+        cfg.pop("headers", None)
+        try:
+            full = self.get_config()
+        except Exception:
+            return cfg
+        if full.get("headers"):
+            cfg["headers"] = masked_header_names(full["headers"])
+        return cfg
+
+    def headers_unreadable(self) -> bool:
+        """True when a hook has stored headers that can't be decrypted now (no/changed key)."""
+        if not self.headers_encrypted and not (self.config or {}).get("headers"):
+            return False
+        try:
+            self.get_config()
+            return False
+        except Exception:
+            return True
 
 
 class OrchestrationModel(db.Model):

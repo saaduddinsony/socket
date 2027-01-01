@@ -38,6 +38,8 @@ jobs:
       POSTGRES_PASSWORD: postgres
       DATABASE_URL: postgresql+psycopg://supabase_admin:postgres@localhost:5432/postgres_test
       JWT_SECRET: test-secret
+      # 32 zeros: the tests store headers encrypted
+      API_KEY_ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
       CELERY_BROKER_URL: memory://
       CELERY_RESULT_BACKEND: cache+memory://
     steps:
@@ -55,6 +57,7 @@ jobs:
           DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
           DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
           DO $$ BEGIN CREATE ROLE service_role NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE supabase_read_only_user NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
           SQL
 
       - name: Set up uv
@@ -72,4 +75,9 @@ jobs:
           tests/test_workflows.py
           tests/test_saved_model_price_log.py
           tests/test_legacy_code_block_migration.py
+          tests/test_mcp_header_encryption.py
+          tests/test_hook_unreadable_failclosed.py
+          tests/test_dashboard_tool_settings.py
+          tests/test_agent_sql_store.py
+          tests/test_agent_tool_logins_boot_store.py
           -p no:cacheprovider

@@ -18,19 +18,60 @@ def load_hooks_for_agent(agent_id: str) -> list[HookConfig]:
         .order_by(Hook.position, Hook.created_at)
         .all()
     )
-    hooks = [
-        HookConfig(
-            event=row.event,
-            type=row.type,
-            config=row.config or {},
-            matcher=row.matcher,
-            enabled=row.enabled,
-            id=str(row.id),
-            position=row.position,
-        )
-        for row in rows
-    ]
+    hooks = [_hook_config_for_row(row) for row in rows]
     return hooks + _ask_before_programs(agent_id, hooks)
+
+
+def _hook_config_for_row(row) -> HookConfig:
+    """The runnable HookConfig for a hook row, with its headers decrypted back in.
+
+    A hook whose stored header can't be read (no key, another key, or the row moved to another
+    url) is replaced by one that DENIES: on a blocking event (PreToolUse, OnRunStart,
+    OnDelegation, PreResponse) it stops the gated call with a message that names the hook and asks
+    for its header again; on a non-blocking event the engine treats a block as inert, so it only
+    records the line in the run. A hook with no stored header is returned unchanged."""
+    try:
+        cfg = row.get_config()
+    except Exception:
+        logger.warning(
+            "Hook %s (event=%s, type=%s): its stored header can't be read; denying the gated "
+            "call until the header is re-entered",
+            row.id,
+            row.event,
+            row.type,
+        )
+        return _unreadable_hook_denier(row)
+    return HookConfig(
+        event=row.event,
+        type=row.type,
+        config=cfg,
+        matcher=row.matcher,
+        enabled=row.enabled,
+        id=str(row.id),
+        position=row.position,
+    )
+
+
+def _unreadable_hook_denier(row) -> HookConfig:
+    """Stand-in for a hook whose stored header can't be decrypted: a rule hook that always
+    denies. The ``_ MATCHES .*`` condition matches every tool call (a non-existent field reads as
+    ``""`` and ``.*`` matches it). It fires on the hook's own event and only for its matcher, so
+    unrelated tools still run; on a non-blocking event the engine records the line but drops the
+    block."""
+    hook_id = str(row.id)
+    message = (
+        f"Hook {hook_id} could not run: its stored header can't be read "
+        "(the key is missing, has changed, or the hook was moved). "
+        "Re-enter the hook's header. The gated call was blocked."
+    )
+    return HookConfig(
+        event=row.event,
+        type="rule",
+        config={"condition": "_ MATCHES .*", "action": "deny", "message": message},
+        matcher=row.matcher,
+        id=hook_id,
+        position=row.position,
+    )
 
 
 def _ask_before_programs(agent_id: str, hooks: list[HookConfig]) -> list[HookConfig]:
@@ -79,18 +120,7 @@ def load_hooks_for_orchestration(orchestration_id: str) -> list[HookConfig]:
         .order_by(Hook.position, Hook.created_at)
         .all()
     )
-    return [
-        HookConfig(
-            event=row.event,
-            type=row.type,
-            config=row.config or {},
-            matcher=row.matcher,
-            enabled=row.enabled,
-            id=str(row.id),
-            position=row.position,
-        )
-        for row in rows
-    ]
+    return [_hook_config_for_row(row) for row in rows]
 
 
 def load_tool_rules_for_agent(agent_id: str) -> dict[str, list[dict]]:

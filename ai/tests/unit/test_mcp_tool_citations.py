@@ -32,7 +32,11 @@ class _Query:
 
 def _build(monkeypatch, citation_mapping):
     server = SimpleNamespace(
-        name="docs", url="https://mcp.example.com", headers={}, citation_mapping=citation_mapping
+        name="docs",
+        url="https://mcp.example.com",
+        headers={},
+        get_headers=dict,  # the real AgentMcpServer decrypts headers here; this stub has none
+        citation_mapping=citation_mapping,
     )
     monkeypatch.setattr(tool_registry, "AgentMcpServer", SimpleNamespace(query=_Query([server])))
     schema = {"type": "object", "properties": {}}

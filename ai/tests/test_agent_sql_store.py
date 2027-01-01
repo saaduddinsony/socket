@@ -17,9 +17,10 @@ import json
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from agentic_project_service.db import db
 from agentic_project_service.services import agent_sql
@@ -55,15 +56,11 @@ def project_db(app):
                   END IF;
                 END $$;
                 CREATE SCHEMA IF NOT EXISTS auth;
-                DO $$ BEGIN
-                  IF to_regprocedure('auth.uid()') IS NULL THEN
-                    -- The older form, which reads only the per-claim setting:
-                    -- what supabase/postgres ships before GoTrue replaces it.
-                    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$
-                      SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
-                    $f$;
-                  END IF;
-                END $$;
+                -- The older form, which reads only the per-claim setting: what supabase/postgres
+                -- ships before GoTrue replaces it. It takes the place of the stub in conftest.py.
+                CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$
+                  SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+                $f$;
                 GRANT USAGE ON SCHEMA auth TO authenticated;
                 GRANT USAGE ON SCHEMA public TO authenticated;
 
@@ -242,6 +239,35 @@ def _memberships(role):
     )
 
 
+@contextmanager
+def _senders_group():
+    """The group as Socket makes it, with the right to use a schema as its only privilege."""
+    group = agent_sql._SENDERS_GROUP
+    db.session.execute(text(f"CREATE ROLE {group} NOLOGIN"))
+    db.session.execute(text("CREATE SCHEMA agent_sql_net"))
+    db.session.execute(text(f"GRANT USAGE ON SCHEMA agent_sql_net TO {group}"))
+    db.session.commit()
+    try:
+        yield group
+    finally:
+        db.session.rollback()
+        db.session.execute(text("DROP SCHEMA agent_sql_net"))
+        db.session.execute(text(f"DROP ROLE {group}"))
+        db.session.commit()
+
+
+@pytest.fixture
+def senders(project_db):
+    with _senders_group() as group:
+        yield group
+
+
+def _may_send(role):
+    return db.session.execute(
+        text("SELECT has_schema_privilege(CAST(:r AS name), 'agent_sql_net', 'USAGE')"), {"r": role}
+    ).scalar_one()
+
+
 # ---------------------------------------------------------------------------
 # The logins
 # ---------------------------------------------------------------------------
@@ -257,8 +283,76 @@ class TestLogins:
     def test_an_agent_login_bypasses_rls_but_is_no_superuser_and_no_member(self, agent_id):
         _sync(agent_id, read=["agent_sql_orders"])
         role = agent_sql.agent_role_name(agent_id)
-        assert _attributes(role) == (False, True, False, True)
+        assert _attributes(role) == (False, True, True, True)
         assert _memberships(role) == []
+
+    def test_only_an_agent_that_writes_may_send_requests(self, agent_id, senders):
+        """Its login inherits, so the group is all it may ever be a member of."""
+        role = agent_sql.agent_role_name(agent_id)
+        _sync(agent_id, read=["agent_sql_orders"])
+        assert _memberships(role) == []
+        _sync(agent_id, read=["agent_sql_orders"], write=["agent_sql_orders"])
+        assert _memberships(role) == [senders]
+        assert _may_send(role)
+        _sync(agent_id, read=["agent_sql_orders"])
+        assert _memberships(role) == []
+        assert not _may_send(role)
+
+    def test_a_membership_that_someone_else_granted_goes_too(self, agent_id, senders):
+        role = agent_sql.agent_role_name(agent_id)
+        _sync(agent_id, write=["agent_sql_orders"])
+        db.session.execute(text("CREATE ROLE agent_sql_owner"))
+        db.session.execute(text(f"GRANT {senders} TO agent_sql_owner WITH ADMIN OPTION"))
+        db.session.execute(text("SET ROLE agent_sql_owner"))
+        db.session.execute(text(f'GRANT {senders} TO "{role}"'))
+        db.session.execute(text("RESET ROLE"))
+        db.session.commit()
+        try:
+            # Its tables come back in the same transaction: a run in between finds them
+            commits = []
+            event.listen(db.engine, "commit", lambda conn: commits.append(1))
+            sent = _statements_during(lambda: _sync(agent_id, read=["agent_sql_orders"]))
+            assert [s for s in sent if s.startswith("GRANT SELECT")] and len(commits) == 1
+            assert _memberships(role) == []
+            assert _query(SERVICE, agent_id, "SELECT 1 AS one", ["agent_sql_orders"]) == [
+                {"one": 1}
+            ]
+            changes = _statements_during(lambda: _sync(agent_id, read=["agent_sql_orders"]))
+            assert not [s for s in changes if "ROLE" in s]
+        finally:
+            db.session.execute(text("DROP ROLE agent_sql_owner"))
+            db.session.commit()
+
+    def test_a_group_made_after_the_agent_is_found(self, agent_id):
+        role = agent_sql.agent_role_name(agent_id)
+        _sync(agent_id, write=["agent_sql_orders"])
+        assert _memberships(role) == []
+        with _senders_group() as group:
+            _sync(agent_id, write=["agent_sql_orders"])
+            assert _memberships(role) == [group]
+            # Nothing is left to do, so nothing is written
+            assert not [
+                s
+                for s in _statements_during(lambda: _sync(agent_id, write=["agent_sql_orders"]))
+                if "GRANT" in s
+            ]
+
+    def test_a_login_of_an_earlier_release_inherits_after_a_sync(self, agent_id, senders):
+        role = agent_sql.agent_role_name(agent_id)
+        _sync(agent_id, write=["agent_sql_orders"])
+        db.session.execute(text(f'ALTER ROLE "{role}" NOINHERIT'))
+        db.session.commit()
+        sent = _statements_during(lambda: _sync(agent_id, write=["agent_sql_orders"]))
+        # The service is no superuser, and may not name the other attributes
+        (altered,) = [s for s in sent if "ALTER ROLE" in s]
+        assert altered.startswith(f'ALTER ROLE "{role}" INHERIT immutabledict')
+        assert _attributes(role) == (False, True, True, True)
+        assert _may_send(role)
+
+    def test_an_agent_that_may_send_requests_is_deleted_with_its_login(self, agent_id, senders):
+        _sync(agent_id, write=["agent_sql_orders"])
+        agent_sql.drop_agent_role(agent_id)
+        assert not _role_exists(agent_sql.agent_role_name(agent_id))
 
     def test_ensuring_twice_is_harmless(self, project_db):
         agent_sql.ensure_login_roles()

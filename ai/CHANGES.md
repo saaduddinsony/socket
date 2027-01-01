@@ -10,6 +10,21 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.11
+
+Changed:
+
+- The headers of an agent's MCP servers, HTTP tools and HTTP hooks are stored encrypted, in a
+  column of their own (`headers_encrypted`, migration 0036), with the key that provider keys use.
+  `services/mcp_header_migration.py` moves the ones that exist at every start, so those of a restored
+  backup too. Reading them back shows the names and that they are set.
+- A header belongs to the address it was saved for. Saving another address asks for it again, and a
+  redirect to another address goes without it (`services/redirect_guard.py`).
+- A hook whose saved header can't be read denies the call it stands before, with a message that asks
+  for the header (`services/hook_loader.py`).
+- Migration 0037 gives the HTTP tools that were made in the dashboard the names of settings that the
+  service reads (`endpoint`, `method`, `timeout_seconds`), so they can be called.
+
 ## 0.15.0-socket.10
 
 Changed:

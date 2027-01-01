@@ -77,10 +77,10 @@ def test_drifted_login_attributes_are_put_back(project_db):
 def test_a_drifted_agent_login_is_put_back_on_the_next_sync(agent_id):
     _sync(agent_id, read=["agent_sql_orders"])
     role = agent_sql.agent_role_name(agent_id)
-    db.session.execute(text(f'ALTER ROLE "{role}" INHERIT'))
+    db.session.execute(text(f'ALTER ROLE "{role}" NOINHERIT CREATEDB'))
     db.session.commit()
     _sync(agent_id, read=["agent_sql_orders"])
-    assert _attributes(role) == (False, True, False, True)
+    assert _attributes(role) == (False, True, True, True)
 
 
 def test_the_password_statement_is_untracked_where_pg_stat_statements_is(project_db):

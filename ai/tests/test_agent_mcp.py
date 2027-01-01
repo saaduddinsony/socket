@@ -5,6 +5,8 @@ import uuid
 from agentic.mcp import McpError
 from agentic.mcp.types import McpToolInfo
 
+from agentic_project_service.services.encryption import HEADER_SET_MASK
+
 
 class TestMcpServerCRUD:
     def test_add_mcp_server(self, client, mock_auth, auth_headers, test_agent):
@@ -23,7 +25,8 @@ class TestMcpServerCRUD:
         assert data["name"] == "github"
         assert data["transport"] == "http"
         assert data["url"] == "https://mcp-github.example.com"
-        assert data["headers"] == {"Authorization": "Bearer token"}
+        # The response shows that a header is set, never its value (the token is encrypted at rest).
+        assert data["headers"] == {"Authorization": HEADER_SET_MASK}
         assert data["enabled"] is True
         assert "id" in data
 

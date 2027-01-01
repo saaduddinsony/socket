@@ -225,9 +225,11 @@ own database login:
   It calls Storage with the user's own token.
 - **A service-role run** logs in as the agent's own database login, which holds
   grants on exactly the tables configured on the agent's database tools and
-  bypasses RLS on those tables only. It is a member of no other role, so one
-  agent cannot take on another's grants. Its storage tools use the service role
-  key (see the note above).
+  bypasses RLS on those tables only. It is a member of no other agent's role,
+  so one agent cannot take on another's grants. The login of an agent that
+  writes is in the group `socket_net_cron`, so that a trigger of a table it
+  writes to can send a request. Its storage tools use the service role key (see
+  the note above).
 
 Only plain tables, partitioned tables and views created `WITH
 (security_invoker = true)` may be configured; assigning or updating a database

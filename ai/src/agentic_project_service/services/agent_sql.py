@@ -10,7 +10,9 @@ none of them a superuser:
 * ``powabase_agent_<agent id>`` — one login per agent, for runs started with
   the service role key. It holds grants on exactly the tables configured on
   the agent's database tools and bypasses RLS on those alone. It is a member
-  of no other role, so it cannot take on another agent's grants.
+  of no agent's role, so it cannot take on another agent's grants. An agent
+  that writes is a member of ``socket_net_cron``, for triggers that send
+  requests.
 
 The caller's identity lives in session settings that SQL could overwrite
 (``set_config('request.jwt.claims', ...)``), so free-form SQL from
@@ -343,7 +345,12 @@ def _walk(node, visible_ctes: tuple[frozenset[str], ...], parsed: ParsedSelect) 
 # ---------------------------------------------------------------------------
 
 _LOGIN_ATTRIBUTES = "LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION"
-_AGENT_ATTRIBUTES = "LOGIN NOSUPERUSER BYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION"
+# An agent's login inherits, because its only membership is that of the group below.
+_AGENT_ATTRIBUTES = "LOGIN NOSUPERUSER BYPASSRLS INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION"
+
+# Members may send requests and schedule jobs (pg_net, pg_cron). A trigger of a table does that
+# with the rights of whoever writes to the table, so the agents that write are members.
+_SENDERS_GROUP = "socket_net_cron"
 
 # Every change to the tool logins and their grants takes this one lock.
 # GRANT and REVOKE rewrite shared catalog rows (the schema's, the table's), so
@@ -414,31 +421,51 @@ def _set_password(conn: Connection, role: str) -> None:
     _ddl(conn, statement)
 
 
-def _role_attributes_match(conn: Connection, role: str, bypass_rls: bool) -> bool | None:
-    """None when the role is missing; else whether its attributes are as set here."""
-    row = conn.execute(
-        text(
-            "SELECT rolcanlogin, rolsuper, rolbypassrls, rolinherit, rolcreatedb, "
-            "rolcreaterole, rolreplication FROM pg_roles WHERE rolname = :r"
-        ),
-        {"r": role},
-    ).first()
+# The column of pg_roles that tells whether a login has each attribute
+_ATTRIBUTE_COLUMNS = {
+    "LOGIN": "rolcanlogin",
+    "SUPERUSER": "rolsuper",
+    "BYPASSRLS": "rolbypassrls",
+    "INHERIT": "rolinherit",
+    "CREATEDB": "rolcreatedb",
+    "CREATEROLE": "rolcreaterole",
+    "REPLICATION": "rolreplication",
+}
+
+
+def _wrong_attributes(conn: Connection, role: str, attributes: str) -> list[str] | None:
+    """None when the role is missing; else those of ``attributes`` that it does not have."""
+    row = (
+        conn.execute(
+            text(
+                f"SELECT {', '.join(_ATTRIBUTE_COLUMNS.values())} FROM pg_roles WHERE rolname = :r"
+            ),
+            {"r": role},
+        )
+        .mappings()
+        .first()
+    )
     if row is None:
         return None
-    return tuple(row) == (True, False, bypass_rls, False, False, False, False)
+    return [
+        attribute
+        for attribute in attributes.split()
+        if row[_ATTRIBUTE_COLUMNS[attribute.removeprefix("NO")]] == attribute.startswith("NO")
+    ]
 
 
-def _ensure_login(conn: Connection, role: str, attributes: str, bypass_rls: bool) -> bool:
+def _ensure_login(conn: Connection, role: str, attributes: str) -> bool:
     """Create the login, or correct its attributes only when they differ.
 
-    Returns whether it was created; the caller sets its password then.
+    Returns whether it was created; the caller sets its password then. Only a superuser may
+    so much as name some attributes of a role that exists, so no other than the wrong ones are.
     """
-    matches = _role_attributes_match(conn, role, bypass_rls)
-    if matches is None:
+    wrong = _wrong_attributes(conn, role, attributes)
+    if wrong is None:
         _ddl(conn, f"CREATE ROLE {_ident(role)} {attributes}")
         return True
-    if not matches:
-        _ddl(conn, f"ALTER ROLE {_ident(role)} {attributes}")
+    if wrong:
+        _ddl(conn, f"ALTER ROLE {_ident(role)} {' '.join(wrong)}")
     return False
 
 
@@ -453,7 +480,7 @@ def ensure_login_roles() -> None:
     _user_login_attempted_at = time.monotonic()
     with db.engine.begin() as conn:
         _lock_roles(conn)
-        _ensure_login(conn, USER_LOGIN, _LOGIN_ATTRIBUTES, bypass_rls=False)
+        _ensure_login(conn, USER_LOGIN, _LOGIN_ATTRIBUTES)
         _set_password(conn, USER_LOGIN)
         if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'")).first():
             logger.warning(
@@ -694,12 +721,11 @@ def sync_agent_role(
     """
     role = agent_role_name(agent_id)
     desired = _desired_grants(read_tables, write_tables)
-    configured = any(names for names in (read_tables or {}).values()) or any(
-        names for names in (write_tables or {}).values()
-    )
+    writes = any(names for names in (write_tables or {}).values())
+    configured = writes or any(names for names in (read_tables or {}).values())
     for attempt in range(3):
         try:
-            _sync_once(agent_id, role, desired, configured)
+            _sync_once(agent_id, role, desired, configured, writes)
             return
         except DBAPIError as e:
             sqlstate = getattr(getattr(e, "orig", None), "sqlstate", None)
@@ -708,14 +734,27 @@ def sync_agent_role(
             time.sleep(0.05 * (attempt + 1))
 
 
-def _sync_once(agent_id: str, role: str, desired, configured: bool) -> None:
+def _sync_once(agent_id: str, role: str, desired, configured: bool, writes: bool) -> None:
     with db.engine.begin() as conn:
         _lock_roles(conn)
         if not configured or not _agent_exists(conn, agent_id):
             _drop_role(conn, role)
             return
-        if _ensure_login(conn, role, _AGENT_ATTRIBUTES, bypass_rls=True):
+        made = _ensure_login(conn, role, _AGENT_ATTRIBUTES)
+        anew = False
+        if not made and not writes and _may_send(conn, role, "MEMBER"):
+            # An agent that only reads may not send requests. Others may have granted that too, and
+            # since Postgres 16 only they can take it back, so the login is made anew without it.
+            _drop_role(conn, role)
+            made = anew = _ensure_login(conn, role, _AGENT_ATTRIBUTES)
+        if made:
             _set_password(conn, role)
+        if writes:
+            _join_senders(conn, role)
+        if anew:
+            # So that a run of this agent in between finds its tables
+            _grant_missing(conn, role, desired)
+            return
         held_tables, held_sequences, held_schemas = _current_grants(conn, role)
         want_tables, want_sequences, want_schemas = _target_grants(conn, desired)
         for (schema, name), privileges in held_tables.items():
@@ -738,20 +777,47 @@ def _sync_once(agent_id: str, role: str, desired, configured: bool) -> None:
         if not _agent_exists(conn, agent_id):
             _drop_role(conn, role)
             return
-        held_tables, held_sequences, held_schemas = _current_grants(conn, role)
-        want_tables, want_sequences, want_schemas = _target_grants(conn, desired)
-        for schema in want_schemas - held_schemas:
-            _ddl(conn, f"GRANT USAGE ON SCHEMA {_ident(schema)} TO {_ident(role)}")
-        for (schema, name), privileges in want_tables.items():
-            missing = privileges - held_tables.get((schema, name), set())
-            if missing:
-                _ddl(
-                    conn,
-                    f"GRANT {', '.join(sorted(missing))} ON TABLE "
-                    f"{_ident(schema)}.{_ident(name)} TO {_ident(role)}",
-                )
-        for schema, name in want_sequences - held_sequences:
-            _ddl(conn, f"GRANT USAGE ON SEQUENCE {_ident(schema)}.{_ident(name)} TO {_ident(role)}")
+        _grant_missing(conn, role, desired)
+
+
+def _grant_missing(conn: Connection, role: str, desired) -> None:
+    held_tables, held_sequences, held_schemas = _current_grants(conn, role)
+    want_tables, want_sequences, want_schemas = _target_grants(conn, desired)
+    for schema in want_schemas - held_schemas:
+        _ddl(conn, f"GRANT USAGE ON SCHEMA {_ident(schema)} TO {_ident(role)}")
+    for (schema, name), privileges in want_tables.items():
+        missing = privileges - held_tables.get((schema, name), set())
+        if missing:
+            _ddl(
+                conn,
+                f"GRANT {', '.join(sorted(missing))} ON TABLE "
+                f"{_ident(schema)}.{_ident(name)} TO {_ident(role)}",
+            )
+    for schema, name in want_sequences - held_sequences:
+        _ddl(conn, f"GRANT USAGE ON SEQUENCE {_ident(schema)}.{_ident(name)} TO {_ident(role)}")
+
+
+def _may_send(conn: Connection, role: str, kind: str) -> bool | None:
+    """Whether the login is in the group that may send requests. None without such a group."""
+    return conn.execute(
+        text("SELECT pg_has_role(CAST(:r AS regrole), oid, :k) FROM pg_roles WHERE rolname = :g"),
+        {"g": _SENDERS_GROUP, "r": _ident(role), "k": kind},
+    ).scalar()
+
+
+def _join_senders(conn: Connection, role: str) -> None:
+    """Let the login of an agent that writes send requests.
+
+    The group may be made after the agent, so every sync looks for it.
+    """
+    if _may_send(conn, role, "USAGE") is not False:
+        return
+    try:
+        with conn.begin_nested():
+            _ddl(conn, f"GRANT {_ident(_SENDERS_GROUP)} TO {_ident(role)}")
+    except DBAPIError as e:
+        # The agent's tables work all the same. Only a trigger that sends a request would not.
+        logger.warning("Could not let %s send requests: %s", role, e.orig)
 
 
 def _drop_role(conn: Connection, role: str) -> None:

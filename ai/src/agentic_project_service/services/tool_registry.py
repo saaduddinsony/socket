@@ -941,7 +941,15 @@ def load_all_tools_for_agent(
         elif assignment.tool_type == "custom" and assignment.tool_id:
             tool_row = db_session.get(Tool, assignment.tool_id)
             if tool_row:
-                config = tool_row.config or {}
+                try:
+                    config = tool_row.get_config()
+                except Exception:
+                    # Headers can't be decrypted now (no/changed key). Skip this one tool so the
+                    # agent's other tools still load; the owner re-enters its headers.
+                    logger.warning(
+                        "Skipping custom tool %s: its stored headers can't be read", tool_row.name
+                    )
+                    continue
                 custom_tool = CustomTool(
                     name=tool_row.name,
                     description=tool_row.description,
@@ -1055,7 +1063,10 @@ def build_mcp_tools_for_agent(
             )
             mapping = None
         try:
-            mcp_tools = discover_mcp_tools(server.url, server.headers or {})
+            # Resolve the headers once (decrypts): if that fails (no/changed key) this whole server
+            # is skipped below and the agent's other servers/tools still load.
+            server_headers = server.get_headers()
+            mcp_tools = discover_mcp_tools(server.url, server_headers)
         except Exception as e:
             # Server names are only unique per agent — without the agent id
             # this log cannot answer "whose server failed". exc_info because
@@ -1079,7 +1090,7 @@ def build_mcp_tools_for_agent(
                 input_schema=mcp_tool.input_schema,
                 server_name=server.name,
                 server_url=server.url,
-                server_headers=server.headers or {},
+                server_headers=server_headers,
                 mcp_tool_name=mcp_tool.name,
                 is_concurrency_safe=mcp_tool.read_only_hint,
                 is_read_only=mcp_tool.read_only_hint,

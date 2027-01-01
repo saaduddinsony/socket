@@ -18,6 +18,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from agentic import Agent
 from agentic.agent.rules import validate_condition
@@ -43,6 +44,7 @@ from ..auth import (
 )
 from ..db import db, AI_SCHEMA
 from ..services import billing_port as billing
+from ..services.encryption import HEADER_SET_MASK, drop_masked_headers
 from ..services.llm_availability import check_model_available
 from ..services.run_gate import admit_run, current_slot
 from ..services.run_lifetime import RunLifetime, start_carried_on
@@ -851,6 +853,17 @@ def remove_agent_knowledge_base(agent_id: str, assignment_id: str):
 # =============================================================================
 
 
+def _same_origin(url_a: str | None, url_b: str | None) -> bool:
+    """True when two URLs share scheme + host + port. A header kept under a mask is bound to the
+    origin it was entered for; when the origin changes, the stored value is dropped so a secret is
+    never silently re-sent to a different host."""
+    try:
+        a, b = urlsplit(url_a or ""), urlsplit(url_b or "")
+    except ValueError:
+        return False
+    return (a.scheme, a.hostname, a.port) == (b.scheme, b.hostname, b.port)
+
+
 @agents_bp.route("/<agent_id>/mcp-servers", methods=["POST"])
 @require_service_role
 def add_mcp_server(agent_id: str):
@@ -871,13 +884,18 @@ def add_mcp_server(agent_id: str):
         name=name,
         transport=data.get("transport", "http"),
         url=url,
-        headers=data.get("headers", {}),
         config=data.get("config", {}),
         enabled=data.get("enabled", True),
         citation_mapping=citation_mapping,
     )
+    # On a fresh add there is no stored value to keep, so drop any masked placeholder a client echoed.
+    incoming_headers = {
+        k: v for k, v in (data.get("headers") or {}).items() if v != HEADER_SET_MASK
+    }
     try:
         db.session.add(server)
+        db.session.flush()  # assign the row id so the headers seal to (this row, url origin)
+        server.set_headers(incoming_headers)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -890,7 +908,8 @@ def add_mcp_server(agent_id: str):
             "name": server.name,
             "transport": server.transport,
             "url": server.url,
-            "headers": server.headers,
+            "headers": server.masked_headers(),
+            "headers_unreadable": server.headers_unreadable(),
             "config": server.config,
             "enabled": server.enabled,
             "citation_mapping": server.citation_mapping,
@@ -913,7 +932,8 @@ def list_mcp_servers(agent_id: str):
                     "name": s.name,
                     "transport": s.transport,
                     "url": s.url,
-                    "headers": s.headers,
+                    "headers": s.masked_headers(),
+                    "headers_unreadable": s.headers_unreadable(),
                     "config": s.config,
                     "enabled": s.enabled,
                     "citation_mapping": s.citation_mapping,
@@ -947,10 +967,35 @@ def update_mcp_server(agent_id: str, server_id: str):
         server.name = data["name"]
     if "transport" in data:
         server.transport = data["transport"]
+    # A header kept under a mask is bound to the origin it was entered for. If the url moves to a
+    # different origin (scheme/host/port), the stored headers are not carried over — they must be
+    # re-entered — so a secret is never silently re-sent to a new host.
+    origin_changed = "url" in data and not _same_origin(server.url, data["url"])
     if "url" in data:
         server.url = data["url"]
     if "headers" in data:
-        server.headers = data["headers"]
+        # Full replace. A value left at the mask means "keep the stored value for that header", so
+        # saving the form without retyping a secret does not wipe it — unless the origin changed (a
+        # masked value is then dropped, forcing re-entry) or the stored value can't be read (no/
+        # changed key). Names not submitted are dropped, as before.
+        try:
+            stored = server.get_headers()
+        except Exception:
+            stored = None  # unreadable: masks can't be resolved, so they require re-entry
+        submitted = data["headers"] or {}
+        merged = {}
+        for name, value in submitted.items():
+            if value == HEADER_SET_MASK:
+                if not origin_changed and stored is not None and name in stored:
+                    merged[name] = stored[name]
+                # origin changed or unreadable → drop, require re-entry
+            else:
+                merged[name] = value
+        server.set_headers(merged)
+    elif origin_changed:
+        # url moved to a new origin without resubmitting headers: drop the stored secrets so they
+        # aren't sent to the new host; the owner re-enters them.
+        server.set_headers({})
     if "config" in data:
         server.config = data["config"]
     if "enabled" in data:
@@ -973,7 +1018,8 @@ def update_mcp_server(agent_id: str, server_id: str):
             "name": server.name,
             "transport": server.transport,
             "url": server.url,
-            "headers": server.headers,
+            "headers": server.masked_headers(),
+            "headers_unreadable": server.headers_unreadable(),
             "config": server.config,
             "enabled": server.enabled,
             "citation_mapping": server.citation_mapping,
@@ -1008,7 +1054,7 @@ def discover_mcp_server_tools(agent_id: str, server_id: str):
         return jsonify({"error": "MCP server not found"}), 404
 
     try:
-        tools = discover_mcp_tools(server.url, server.headers or {}, timeout=10)
+        tools = discover_mcp_tools(server.url, server.get_headers(), timeout=10)
     except McpError as e:
         # Cap the reflection here rather than trusting the client library to
         # truncate: a server answering 200 with a huge JSON-RPC error.message
@@ -1117,14 +1163,19 @@ def add_agent_hook(agent_id: str):
                 return jsonify({"error": f"rule at index {i}: {err}"}), 400
 
     hook = Hook(
+        id=uuid.uuid4(),  # assign up front so the headers seal to (this row, url origin)
         agent_id=agent_id,
         event=event,
         type=hook_type,
         matcher=data.get("matcher"),
-        config=config,
         enabled=data.get("enabled", True),
         position=data.get("position", 0),
     )
+    # An http hook's headers are encrypted at rest (set_config), never written to the plaintext
+    # config column. rule/approval configs have no headers and pass through unchanged. Drop any
+    # masked placeholder a client echoed back (a duplicate/re-save): a fresh hook has no stored
+    # value to keep, so the header must be re-entered rather than stored as the mask.
+    hook.set_config(drop_masked_headers(config))
     db.session.add(hook)
     db.session.commit()
 
@@ -1135,7 +1186,8 @@ def add_agent_hook(agent_id: str):
             "event": hook.event,
             "matcher": hook.matcher,
             "type": hook.type,
-            "config": hook.config,
+            "config": hook.masked_config(),
+            "config_headers_unreadable": hook.headers_unreadable(),
             "enabled": hook.enabled,
             "position": hook.position,
             "created_at": hook.created_at.isoformat() if hook.created_at else None,
@@ -1156,7 +1208,8 @@ def list_agent_hooks(agent_id: str):
                     "event": h.event,
                     "matcher": h.matcher,
                     "type": h.type,
-                    "config": h.config,
+                    "config": h.masked_config(),
+                    "config_headers_unreadable": h.headers_unreadable(),
                     "enabled": h.enabled,
                     "position": h.position,
                     "created_at": h.created_at.isoformat() if h.created_at else None,

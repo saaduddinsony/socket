@@ -45,6 +45,7 @@ from ..models.tenant import (
 )
 from ..services import billing_port as billing
 from ..services.ai_provider_keys_resolver import ProviderKeyDecryptDropped
+from ..services.encryption import drop_masked_headers
 from ..services.citation_registry import (
     CitationRegistry,
     citation_registry_var,
@@ -670,14 +671,17 @@ def add_orchestration_hook(orch_id):
                 return jsonify({"error": f"rule at index {i}: {err}"}), 400
 
     hook = Hook(
+        id=_uuid.uuid4(),  # assign up front so the headers seal to (this row, url origin)
         orchestration_id=orch_id,
         event=event,
         type=hook_type,
         matcher=data.get("matcher"),
-        config=config,
         enabled=data.get("enabled", True),
         position=data.get("position", 0),
     )
+    # An http hook's headers are encrypted at rest (set_config); rule/approval have none. Drop any
+    # masked placeholder a client echoed back (a duplicate/re-save) so it is never stored as the value.
+    hook.set_config(drop_masked_headers(config))
     db.session.add(hook)
     db.session.commit()
 
@@ -688,7 +692,8 @@ def add_orchestration_hook(orch_id):
             "event": hook.event,
             "matcher": hook.matcher,
             "type": hook.type,
-            "config": hook.config,
+            "config": hook.masked_config(),
+            "config_headers_unreadable": hook.headers_unreadable(),
             "enabled": hook.enabled,
             "position": hook.position,
             "created_at": hook.created_at.isoformat() if hook.created_at else None,
@@ -717,7 +722,8 @@ def list_orchestration_hooks(orch_id):
                     "event": h.event,
                     "matcher": h.matcher,
                     "type": h.type,
-                    "config": h.config,
+                    "config": h.masked_config(),
+                    "config_headers_unreadable": h.headers_unreadable(),
                     "enabled": h.enabled,
                     "position": h.position,
                     "created_at": h.created_at.isoformat() if h.created_at else None,
