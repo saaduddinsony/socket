@@ -4,11 +4,13 @@ import { sinceAfter } from './log-collector.mjs'
 import {
   buildRecord,
   containerIdentity,
+  DbStatementAssembler,
   knownSecretsPattern,
   LogStreamReader,
   normalizeLevel,
   projectFromPath,
   redact,
+  redactSqlStatement,
   REMOVED,
   secretValuesFromEnv,
 } from './log-lines.mjs'
@@ -271,5 +273,208 @@ describe('sinceAfter', () => {
     expect(sinceAfter('2026-12-27T00:00:00.999999999Z')).toBe('1798329601.000000000')
     expect(sinceAfter('2026-12-27T00:00:00.5Z')).toBe('1798329600.500000001')
     expect(sinceAfter('2026-12-27T00:00:00Z')).toBe('1798329600.000000001')
+  })
+})
+
+describe('redactSqlStatement', () => {
+  const S = 'topsecretvalue'
+  it.each([
+    ["a single-quoted password", `ALTER ROLE app PASSWORD '${S}'`],
+    ["a double-quoted value", `ALTER ROLE app PASSWORD "${S}"`],
+    ["a dollar-quoted password", `ALTER ROLE app PASSWORD $$${S}$$`],
+    ["a tagged dollar-quoted password", `ALTER ROLE app PASSWORD $pw$${S}$pw$`],
+    ["a dollar body that holds $$", `ALTER ROLE app PASSWORD $a$xx$$${S}$a$`],
+    ["an escape-string password", `ALTER ROLE app PASSWORD E'x\\'${S}'`],
+    ["a comment between keyword and value", `ALTER ROLE app PASSWORD /* set it */ '${S}'`],
+    ["a connection string with doubled quotes", `CREATE SUBSCRIPTION s CONNECTION 'password=''${S}''' PUBLICATION p`],
+    ["a connection string with a backslash quote", `CREATE SUBSCRIPTION s CONNECTION 'password=\\'${S}\\'' PUBLICATION p`],
+    ["a connection string with spaces around =", `CREATE SUBSCRIPTION s CONNECTION 'host=h password = ${S} db=d'`],
+    ["create_secret by named argument", `SELECT vault.create_secret(new_secret := '${S}')`],
+    ["create_secret by => argument", `SELECT vault.create_secret(secret => '${S}')`],
+    ["update_secret by position", `SELECT vault.update_secret('id', '${S}')`],
+    ["crypt of a value", `SELECT crypt('${S}', gen_salt('bf'))`],
+    ["an insert into vault.secrets", `INSERT INTO vault.secrets (secret) VALUES ('${S}')`],
+    ["a set of a jwt secret", `SET app.settings.jwt_secret = '${S}'`],
+    ["set_config of a secret name", `SELECT set_config('app.settings.jwt_secret', '${S}', false)`],
+    ["a user mapping option", `CREATE USER MAPPING FOR u SERVER s OPTIONS (password '${S}')`],
+    ["a server option", `ALTER SERVER s OPTIONS (SET password '${S}')`],
+    ["a value cut off before it closed", `ALTER ROLE app PASSWORD '${S}`],
+    ["a quoted column name", `INSERT INTO t ("password") VALUES ('${S}')`],
+    ["a quoted setting name on update", `UPDATE auth.cfg SET "client_secret" = '${S}'`],
+    ["a header name inside a literal", `SELECT jsonb_build_object('Authorization', '${S}')`],
+    ["a crypt call trailed by a comment", `SELECT crypt('${S}', gen_salt('bf')) -- don't`],
+    ["a value trailed by a prose apostrophe comment", `ALTER ROLE app PASSWORD '${S}' -- the user's role`],
+  ])('takes the secret out of %s', (_label, sql) => {
+    const out = redactSqlStatement(sql)
+    expect(out).not.toContain(S)
+    expect(out).toContain(REMOVED)
+  })
+
+  it.each([
+    ["a plain select", `SELECT id, name FROM notes WHERE status = 'open'`],
+    ["an ordinary insert", `INSERT INTO orders (sku, qty) VALUES ('widget', 5)`],
+    ["a note that merely says the word secret", `UPDATE t SET note = 'my secret diary'`],
+  ])('leaves %s as it was', (_label, sql) => {
+    expect(redactSqlStatement(sql)).toBe(sql)
+  })
+})
+
+describe('DbStatementAssembler', () => {
+  const S = 'topsecretvalue'
+  const PREFIX = '2026-12-27 00:00:00.123 UTC [123] '
+  const run = (lines) => {
+    const assembler = new DbStatementAssembler()
+    const out = []
+    for (const line of lines) for (const e of assembler.push({ line, time: 't', stream: 'stdout' })) out.push(e.line)
+    for (const e of assembler.flush()) out.push(e.line)
+    return out.join('\n')
+  }
+
+  it.each([
+    [
+      'a statement whose keyword and value are on later lines',
+      [`${PREFIX}LOG:  statement: ALTER ROLE app`, '\tPASSWORD', `\t'${S}'`, `${PREFIX}LOG:  duration: 2 ms`],
+    ],
+    [
+      'a companion STATEMENT line that carries the keyword',
+      [`${PREFIX}ERROR:  role exists`, `${PREFIX}STATEMENT:  ALTER ROLE app PASSWORD '${S}'`, `${PREFIX}LOG:  statement: SELECT 1`],
+    ],
+    [
+      'a bound value on a companion DETAIL line',
+      [`${PREFIX}LOG:  execute s: ALTER ROLE app PASSWORD $1`, `${PREFIX}DETAIL:  parameters: $1 = '${S}'`],
+    ],
+    [
+      'a value with a newline inside it (Postgres tab-indents the continuation)',
+      [`${PREFIX}LOG:  statement: ALTER ROLE app PASSWORD 'aa`, `\tbb${S}`, "\tcc'", `${PREFIX}LOG:  x`],
+    ],
+  ])('takes the secret out of %s', (_label, lines) => {
+    expect(run(lines)).not.toContain(S)
+  })
+
+  it('leaves an ordinary multi-line statement as it was', () => {
+    const out = run([`${PREFIX}LOG:  statement: SELECT id`, '\tFROM notes', "\tWHERE status = 'open'", `${PREFIX}LOG:  dur`])
+    expect(out).toContain("WHERE status = 'open'")
+  })
+
+  it('cleans two secret statements that follow each other', () => {
+    const out = run([`${PREFIX}LOG:  statement: ALTER ROLE a PASSWORD '${S}1'`, `${PREFIX}LOG:  statement: ALTER ROLE b PASSWORD '${S}2'`])
+    expect(out).not.toContain(S)
+  })
+
+  it('is not fooled by a prose apostrophe in the message above a secret statement', () => {
+    const out = run([
+      `${PREFIX}ERROR:  the user's role is locked`,
+      `${PREFIX}STATEMENT:  ALTER ROLE x PASSWORD '${S}' -- don't`,
+      `${PREFIX}LOG:  statement: SELECT 1`,
+    ])
+    expect(out).not.toContain(S)
+    expect(out).toContain("the user's role is locked")
+  })
+
+  it('takes out the rest of a secret statement cut off at the line limit', () => {
+    const assembler = new DbStatementAssembler({ maxLines: 4 })
+    const lines = [`${PREFIX}LOG:  statement: DO $z$ BEGIN PERFORM set_config('x.password', 'a', false);`]
+    for (let i = 0; i < 12; i++) lines.push(`\tPERFORM foo('${S}${i}');`)
+    lines.push('\tEND $z$;')
+    lines.push(`${PREFIX}LOG:  statement: SELECT 1`)
+    const out = []
+    for (const line of lines) for (const e of assembler.push({ line, time: 't', stream: 'stdout' })) out.push(e.line)
+    for (const e of assembler.flush()) out.push(e.line)
+    expect(out.join('\n')).not.toContain(S)
+  })
+
+  it.each([
+    [
+      'bound parameters on a DETAIL line (Postgres 16+ capitalises Parameters)',
+      [`${PREFIX}LOG:  execute s: update t set password=$1`, `${PREFIX}DETAIL:  Parameters: $1 = '${S}'`],
+    ],
+    [
+      'a slow-query bind line and its parameters',
+      [`${PREFIX}LOG:  duration: 3.2 ms  bind <unnamed>: update t set password=$1`, `${PREFIX}DETAIL:  Parameters: $1 = '${S}'`],
+    ],
+    [
+      'an auto_explain plan that prints the query text and filters',
+      [`${PREFIX}LOG:  duration: 3.2 ms  plan:`, `\tQuery Text: update t set password = '${S}'`, `\tFilter: (password = '${S}'::text)`, `${PREFIX}LOG:  x`],
+    ],
+    [
+      'a syntax error where the value stands unquoted in the statement',
+      [`${PREFIX}ERROR:  syntax error at or near "${S}"`, `${PREFIX}STATEMENT:  ALTER ROLE x PASSWORD ${S}`],
+    ],
+    [
+      'a bad value quoted in an error message',
+      [`${PREFIX}ERROR:  invalid input syntax for type json: "${S}"`, `${PREFIX}STATEMENT:  SELECT set_config('app.jwt_secret', '${S}', false)`],
+    ],
+    [
+      'a unique-violation detail that names a secret column',
+      [`${PREFIX}ERROR:  duplicate key value violates unique constraint`, `${PREFIX}DETAIL:  Key (api_key)=(${S}) already exists.`, `${PREFIX}STATEMENT:  INSERT INTO t (api_key) VALUES ('${S}')`],
+    ],
+    [
+      'a failing row for a statement that names a secret',
+      [`${PREFIX}ERROR:  duplicate key`, `${PREFIX}DETAIL:  Failing row contains (1, ${S}).`, `${PREFIX}STATEMENT:  INSERT INTO t (password) VALUES ('${S}')`],
+    ],
+    [
+      'a prepared statement whose SQL is restated on a DETAIL prepare line',
+      [`${PREFIX}LOG:  statement: EXECUTE p('${S}')`, `${PREFIX}DETAIL:  prepare: PREPARE p AS update t set password=$1`],
+    ],
+    [
+      'an expression index in a Key detail',
+      [`${PREFIX}ERROR:  duplicate key`, `${PREFIX}DETAIL:  Key (lower(token), org)=(${S}, 1) already exists.`, `${PREFIX}STATEMENT:  INSERT INTO t (token, org) VALUES ('${S}', 1)`],
+    ],
+    [
+      'a function named in a CONTEXT line',
+      [`${PREFIX}ERROR:  boom`, `${PREFIX}CONTEXT:  PL/pgSQL function set_password(text) line 3 at SQL statement "select foo('${S}')"`],
+    ],
+  ])('takes the secret out of %s', (_label, lines) => {
+    expect(run(lines)).not.toContain(S)
+  })
+
+  it('leaves a failing row as it is when the statement names no secret', () => {
+    const out = run([
+      `${PREFIX}ERROR:  null value violates not-null constraint`,
+      `${PREFIX}DETAIL:  Failing row contains (1, diary KEEPME).`,
+      `${PREFIX}STATEMENT:  INSERT INTO notes (id, body) VALUES (1, 'diary KEEPME')`,
+    ])
+    expect(out).toContain('KEEPME')
+  })
+
+  it.each([
+    [
+      'a secret-qualified key column',
+      [`${PREFIX}LOG:  statement: UPDATE t SET encryption_key = '${S}'`],
+    ],
+  ])('takes the secret out of %s', (_label, lines) => {
+    expect(run(lines)).not.toContain(S)
+  })
+
+  // Ordinary errors must read the same word for word: the bare word "key", a
+  // constraint or index name ending in _key, and a user name in a message are not
+  // secrets, and a group with no SQL part and no secret key-column is left alone.
+  it.each([
+    [
+      'a foreign-key violation with its constraint name and detail',
+      [
+        `${PREFIX}ERROR:  insert or update on table "orders" violates foreign key constraint "o_fk"`,
+        `${PREFIX}DETAIL:  Key (owner_id)=(7) is not present in table "users".`,
+        `${PREFIX}STATEMENT:  INSERT INTO orders (owner_id) VALUES (7)`,
+      ],
+    ],
+    [
+      'a unique violation whose index name ends in _key',
+      [
+        `${PREFIX}ERROR:  duplicate key value violates unique constraint "users_email_key"`,
+        `${PREFIX}DETAIL:  Key (email)=(a@b.com) already exists.`,
+        `${PREFIX}STATEMENT:  INSERT INTO users (email) VALUES ('a@b.com')`,
+      ],
+    ],
+    ['a create table with a primary key and a default', [`${PREFIX}LOG:  statement: CREATE TABLE t (id serial PRIMARY KEY, status text DEFAULT 'active')`]],
+    ['a failed login naming the user', [`${PREFIX}FATAL:  password authentication failed for user "bob"`]],
+    ['a missing table', [`${PREFIX}ERROR:  relation "foo" does not exist`, `${PREFIX}STATEMENT:  SELECT * FROM foo`]],
+    ['a missing column', [`${PREFIX}ERROR:  column "bar" does not exist`, `${PREFIX}STATEMENT:  SELECT bar FROM t`]],
+    ['a not-null violation', [`${PREFIX}ERROR:  null value in column "x" violates not-null constraint`, `${PREFIX}DETAIL:  Failing row contains (1, null).`, `${PREFIX}STATEMENT:  INSERT INTO t (id) VALUES (1)`]],
+    ['a deadlock', [`${PREFIX}ERROR:  deadlock detected`, `${PREFIX}DETAIL:  Process 123 waits for ShareLock on transaction 456.`]],
+    ['a statement timeout', [`${PREFIX}ERROR:  canceling statement due to statement timeout`, `${PREFIX}STATEMENT:  SELECT pg_sleep(10)`]],
+    ['a context naming an ordinary function', [`${PREFIX}ERROR:  division by zero`, `${PREFIX}CONTEXT:  PL/pgSQL function calc(int) line 2 during statement block`]],
+  ])('leaves %s word for word', (_label, lines) => {
+    expect(run(lines)).toBe(lines.join('\n'))
   })
 })

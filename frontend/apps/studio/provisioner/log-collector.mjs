@@ -10,6 +10,7 @@ import { docker, inspectContainer } from './docker.mjs'
 import {
   buildRecord,
   containerIdentity,
+  DbStatementAssembler,
   knownSecretsPattern,
   LogStreamReader,
   secretValuesFromEnv,
@@ -153,8 +154,10 @@ function follow(id, name, identity) {
     ? sinceAfter(lastSeen.get(name))
     : String(Math.floor(Date.now() / 1000) - FIRST_LOOK_BACK)
   let previousLevel
-  const reader = new LogStreamReader(({ stream, time, line }) => {
-    lastSeen.set(name, time)
+  // The database service is read a statement at a time, so a secret split over
+  // several lines or named on a different line from its value is still removed.
+  const assembler = identity.service === 'db' ? new DbStatementAssembler() : null
+  const emit = ({ stream, time, line }) => {
     const record = buildRecord({
       line,
       time,
@@ -167,7 +170,31 @@ function follow(id, name, identity) {
     if (!record) return
     previousLevel = record.level
     record.container = name
+    // Marked seen only once a line is kept, so a line still held back in the
+    // assembler is read again after a restart rather than skipped.
+    lastSeen.set(name, record._time)
     keep(record)
+  }
+  let idleTimer
+  const flushAssembler = () => {
+    clearTimeout(idleTimer)
+    if (assembler) for (const ready of assembler.flush()) emit(ready)
+  }
+  // On a quiet database the last statement would otherwise wait for the next line.
+  const IDLE_FLUSH_MS = 1500
+  const scheduleIdleFlush = () => {
+    if (!assembler) return
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(flushAssembler, IDLE_FLUSH_MS)
+    idleTimer.unref?.()
+  }
+  const reader = new LogStreamReader((entry) => {
+    if (assembler) {
+      for (const ready of assembler.push(entry)) emit(ready)
+      scheduleIdleFlush()
+    } else {
+      emit(entry)
+    }
   })
   const request = http.request(
     {
@@ -189,8 +216,14 @@ function follow(id, name, identity) {
           console.error(`Log collector: could not read a line of ${name}: ${error.message}`)
         }
       })
-      response.on('end', () => following.delete(id))
-      response.on('error', () => following.delete(id))
+      response.on('end', () => {
+        flushAssembler()
+        following.delete(id)
+      })
+      response.on('error', () => {
+        flushAssembler()
+        following.delete(id)
+      })
     }
   )
   request.on('error', () => following.delete(id))
