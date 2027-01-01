@@ -29,6 +29,16 @@ export function projectNames(ref) {
 }
 
 export const PROJECT_ROLES = ['db', 'auth', 'rest', 'storage']
+
+/**
+ * Statements storage needs run by the database owner before it starts, because its own
+ * role may not run them. Each is safe to repeat. The default stack runs the same list in
+ * the `storage-prepare` service of docker-compose.yml: keep the two the same.
+ */
+export const STORAGE_PREPARE_SQL = [
+  // Vector buckets keep one table per index here
+  'CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin',
+]
 const VOLUME_KEYS = ['dbData', 'dbConfig', 'storageData']
 
 export function projectVolumes(ref) {
@@ -169,6 +179,16 @@ export function buildProjectContainers({
   storageEnv.set('DATABASE_URL', dbUrl('supabase_storage_admin'))
   // The image resizer reads the default project's files only
   storageEnv.set('ENABLE_IMAGE_TRANSFORMATION', 'false')
+  // Vector buckets live in the project's own database. Without this line the copied
+  // setting would point at the default project's database.
+  if (storageEnv.has('VECTOR_DATABASE_URL')) {
+    storageEnv.set(
+      'VECTOR_DATABASE_URL',
+      `${dbUrl('supabase_storage_admin')}?options=-c%20search_path%3Dstorage,public,extensions`
+    )
+  }
+  // The Iceberg catalog holds the default project's tables only
+  if (storageEnv.has('ICEBERG_ENABLED')) storageEnv.set('ICEBERG_ENABLED', 'false')
   const storagePath = storageEnv.get('FILE_STORAGE_BACKEND_PATH') || '/var/lib/storage'
   const storage = common('storage', base.storage, storageEnv, {
     Binds: [`${names.storageData}:${storagePath}`],

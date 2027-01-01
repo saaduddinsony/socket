@@ -671,12 +671,41 @@ services:
                 copied += 1
         print('storage-migrate: copied', copied, 'files into the storage-data volume,', kept, 'were already there')
 
+  # Database steps that storage needs done by the database owner before it
+  # starts, because its own role may not do them. Runs once per `up`. Every
+  # statement is safe to repeat, and the service always ends with success so
+  # that a failed statement can never keep storage from starting.
+  # No dollar signs in the script: compose would read them as variables.
+  storage-prepare:
+    container_name: default-storage-prepare
+    image: supabase/postgres:15.8.1.085
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: supabase_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        psql -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS storage_vectors AUTHORIZATION supabase_storage_admin" || echo "storage-prepare: FAILED: vector buckets will not work until schema storage_vectors exists"
+        exit 0
+
   storage:
     container_name: default-storage
     image: supabase/storage-api:v1.112.8
     restart: unless-stopped
     volumes:
       - storage-data:/var/lib/storage
+      # Analytics buckets: Iceberg table files, see analytics-catalog below
+      - analytics-data:/var/lib/storage/warehouse--table-s3
+    networks:
+      - default
+      - analytics
     healthcheck:
       test:
         [
@@ -700,6 +729,8 @@ services:
         condition: service_started
       storage-migrate:
         condition: service_completed_successfully
+      storage-prepare:
+        condition: service_completed_successfully
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -717,6 +748,83 @@ services:
       GLOBAL_S3_BUCKET: stub
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
+      # Vector buckets, kept in this project's own database (schema
+      # storage_vectors, made by storage-prepare). Storage's own vector
+      # migrations stay off: its role may not create a schema, and a failed
+      # migration would stop storage from starting. The search path lets its
+      # connection find the pgvector types.
+      VECTOR_ENABLED: "true"
+      VECTOR_BUCKET_PROVIDER: pgvector
+      VECTOR_DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?options=-c%20search_path%3Dstorage,public,extensions
+      VECTOR_DATABASE_CREATE: "false"
+      VECTOR_STORE_MIGRATIONS_ENABLED: "false"
+      VECTOR_MAX_BUCKETS: 100
+      VECTOR_MAX_INDEXES: 1000
+      # Analytics buckets (Iceberg tables). Off unless SOCKET_ANALYTICS_BUCKETS=true
+      # and COMPOSE_PROFILES=analytics are both set in .env.
+      ICEBERG_ENABLED: ${SOCKET_ANALYTICS_BUCKETS:-false}
+      ICEBERG_BUCKET_DETECTION_MODE: FULL_PATH
+      ICEBERG_WAREHOUSE: "."
+      ICEBERG_CATALOG_URL: http://analytics-catalog:8181/v1
+      ICEBERG_CATALOG_AUTH_TYPE: token
+      ICEBERG_CATALOG_AUTH_TOKEN: socket
+      ICEBERG_S3_DELETE_ENABLED: "true"
+      ICEBERG_MAX_CATALOGS: 50
+      ICEBERG_MAX_NAMESPACES: 500
+      ICEBERG_MAX_TABLES: 5000
+
+  # Analytics buckets keep Apache Iceberg tables. Storage answers the Iceberg
+  # catalog and S3 addresses that clients use, and writes table data as plain
+  # files into the analytics-data volume. The catalog keeps the list of tables
+  # (a SQLite file in the same volume) and reads and writes the table files
+  # through a small S3 gateway over that volume.
+  # Both services start only with COMPOSE_PROFILES=analytics. They ask for no
+  # login of their own, so they sit on a network that only storage shares:
+  # nothing else on the server, and no project's database, can reach them.
+  analytics-s3:
+    container_name: default-analytics-s3
+    image: versity/versitygw:v1.12.0
+    profiles: ["analytics"]
+    restart: unless-stopped
+    mem_limit: 256m
+    networks:
+      - analytics
+    volumes:
+      - analytics-data:/data/warehouse--table-s3
+    environment:
+      ROOT_ACCESS_KEY: ${SOCKET_ANALYTICS_S3_KEY:-socket-analytics}
+      ROOT_SECRET_KEY: ${SOCKET_ANALYTICS_S3_SECRET:-socket-analytics-internal}
+      VGW_BACKEND: posix
+      VGW_BACKEND_ARG: /data
+      VGW_EXCLUDE_DIRS: .catalog
+
+  analytics-catalog:
+    container_name: default-analytics-catalog
+    image: apache/iceberg-rest-fixture:1.10.1
+    profiles: ["analytics"]
+    restart: unless-stopped
+    mem_limit: 512m
+    # The volume belongs to root, as in storage
+    user: "0:0"
+    networks:
+      - analytics
+    depends_on:
+      analytics-s3:
+        condition: service_started
+    volumes:
+      - analytics-data:/state
+    entrypoint: ["sh", "-c", "mkdir -p /state/.catalog && exec java -jar iceberg-rest-adapter.jar"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${SOCKET_ANALYTICS_S3_KEY:-socket-analytics}
+      AWS_SECRET_ACCESS_KEY: ${SOCKET_ANALYTICS_S3_SECRET:-socket-analytics-internal}
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://warehouse--table-s3/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://analytics-s3:7070
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      # Without a file in the volume the list of tables is lost with the container
+      CATALOG_URI: jdbc:sqlite:/state/.catalog/catalog.db
+      JAVA_TOOL_OPTIONS: -Xmx192m -XX:+UseSerialGC
 
   imgproxy:
     container_name: default-imgproxy
@@ -1089,10 +1197,17 @@ volumes:
   # on one server need different names: set SOCKET_STORAGE_VOLUME in .env.
   storage-data:
     name: ${SOCKET_STORAGE_VOLUME:-socket-storage}
+  # Analytics bucket tables. A fixed name for the same reason.
+  analytics-data:
+    name: ${SOCKET_ANALYTICS_VOLUME:-socket-analytics}
 
 networks:
   default:
     name: default-network
+  # Storage, the Iceberg catalog and its S3 gateway only. No way out, no way in.
+  analytics:
+    name: ${SOCKET_ANALYTICS_NETWORK:-socket-analytics-network}
+    internal: true
   # The network of the reverse proxy in front of Studio. It defaults to Dokploy's,
   # which already exists there. A server without Dokploy sets these two in .env,
   # and Compose creates the network.

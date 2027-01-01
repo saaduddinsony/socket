@@ -178,6 +178,39 @@ describe('buildProjectContainers', () => {
     expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
   })
 
+  it('keeps vector buckets in the project database and leaves analytics buckets to the default project', () => {
+    const withBuckets = structuredClone(base)
+    withBuckets.storage.Config.Env.push(
+      'VECTOR_ENABLED=true',
+      'VECTOR_DATABASE_URL=postgres://supabase_storage_admin:default-password@db:5432/postgres?options=-c%20search_path%3Dstorage,public,extensions',
+      'ICEBERG_ENABLED=true',
+      'ICEBERG_CATALOG_URL=http://analytics-catalog:8181/v1'
+    )
+    const storage = buildProjectContainers({
+      ref: 'acmeshop',
+      base: withBuckets,
+      network: 'default-network',
+      secrets,
+      apiExternalUrl: 'https://api.example.com',
+    }).find((item) => item.role === 'storage')
+    const storageEnv = env(storage)
+    expect(storageEnv.VECTOR_ENABLED).toBe('true')
+    expect(storageEnv.VECTOR_DATABASE_URL).toBe(
+      `postgres://supabase_storage_admin:${secrets.dbPassword}@socket-acmeshop-db:5432/postgres?options=-c%20search_path%3Dstorage,public,extensions`
+    )
+    expect(storageEnv.VECTOR_DATABASE_URL).not.toContain('default-password')
+    expect(storageEnv.ICEBERG_ENABLED).toBe('false')
+    // only its own files volume: never the default project's Iceberg tables
+    expect(storage.body.HostConfig.Binds).toEqual(['socket-acmeshop-storage-data:/var/lib/storage'])
+    expect(Object.keys(storage.body.NetworkingConfig.EndpointsConfig)).toEqual(['default-network'])
+  })
+
+  it('does not invent vector settings for a server that has none', () => {
+    const [, , , storage] = build()
+    expect(env(storage).VECTOR_DATABASE_URL).toBeUndefined()
+    expect(env(storage).ICEBERG_ENABLED).toBeUndefined()
+  })
+
   it('refuses weak secrets and a database too small to start', () => {
     expect(() => build({ secrets: { ...secrets, dbPassword: 'short' } })).toThrow(/dbPassword/)
     expect(() =>
