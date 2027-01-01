@@ -36,6 +36,16 @@ container images. Each belongs to its own authors and carries its own licence.
 Socket's own image also carries unmodified copies of WAL-G (Apache License 2.0) and
 of the libraries it needs: GNU C Library (LGPL 2.1), Brotli (MIT) and libsodium (ISC).
 
+The AI service image (ghcr.io/saaduddinsony/socket-ai) also carries, unmodified, Python
+libraries that came with powabase-ai and that it still uses, each under its own licence:
+  PyMuPDF, dual licensed under the GNU Affero General Public License 3.0 or an Artifex
+    commercial licence. https://github.com/pymupdf/pymupdf
+  pglast, under the GNU General Public License, version 3.0 or later.
+    https://github.com/lelit/pglast
+  psycopg and psycopg-binary, under the GNU Lesser General Public License, version 3.0 only.
+    https://github.com/psycopg/psycopg
+Each belongs to its own authors and keeps its own licence.
+
 The image of the code runner (code-runner/) carries unmodified copies of Deno (MIT),
 Pyodide (MPL 2.0) with Python (PSF) and Python packages under BSD, MIT and similar
 licences. code-runner/LICENSES.md lists them and where their sources are.
