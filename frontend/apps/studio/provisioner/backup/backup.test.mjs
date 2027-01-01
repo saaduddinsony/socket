@@ -21,10 +21,11 @@ import {
   expiredBackups,
   filterToc,
   fullCopyIsDue,
-  graphqlTail,
   ident,
   jobIsAlive,
   literal,
+  missingRolesSql,
+  namedRoles,
   offsiteFileKey,
   offsiteScope,
   parseBackupName,
@@ -41,6 +42,7 @@ import {
   UNKNOWN_TO_OLDER_SERVERS,
   withOwners,
   walSettings,
+  tailSql,
 } from './lib.mjs'
 import { assertS3Settings, createS3, encodePath, signRequest } from './s3.mjs'
 import { backupJobName, buildBackupJob, checkBackupJobRequest } from './spec.mjs'
@@ -436,12 +438,16 @@ describe('reading a backup for a restore', () => {
     expect(sql).not.toMatch(/superuser/i)
   })
 
-  it('gives apps the right to use GraphQL again, unless a person changed that right', () => {
+  it('gives apps the right to use GraphQL again, and then repeats what was changed of it', async () => {
     const grant = 'grant usage on schema graphql_public to anon, authenticated, service_role'
-    expect(graphqlTail(toc)).toContain(grant)
-    const changed = `${toc}\n4500; 0 0 ACL - SCHEMA graphql_public supabase_admin`
-    expect(graphqlTail(changed)).not.toContain('grant')
-    expect(graphqlTail(changed)).toContain('create extension pg_graphql')
+    const tail = (toc) =>
+      tailSql(filterToc(toc), { script: '', entries: async (lines) => `-- rights of ${lines}` })
+    expect(await tail(toc)).toContain(grant)
+    expect(await tail(toc)).not.toContain('-- rights of')
+    const entry = '4500; 0 0 ACL - SCHEMA graphql_public supabase_admin'
+    const sql = await tail(`${toc}\n${entry}`)
+    expect(sql.indexOf(grant)).toBeGreaterThan(sql.indexOf('create extension pg_graphql'))
+    expect(sql.indexOf(`-- rights of ${entry}`)).toBeGreaterThan(sql.indexOf(grant))
   })
 
   it('drops statements that PostgreSQL 15 does not know', () => {
@@ -902,5 +908,47 @@ describe('what a copy brings beside the data', () => {
     ])
     const sneaky = [{ name: 'x', options: "LOGIN PASSWORD 'y'" }]
     expect(() => rolesSql({ database: 'd', known: [], members: [], roles: sneaky })).toThrow()
+  })
+})
+
+describe('roles that a backup names', () => {
+  const sql = `
+ALTER TABLE public.orders OWNER TO shop;
+GRANT SELECT,INSERT ON TABLE public.orders TO powabase_agent_0123456789abcdef0123456789abcdef;
+GRANT ALL ON TABLE public.orders TO anon WITH GRANT OPTION;
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+REVOKE ALL ON FUNCTION public.f(a text) FROM old_tool;
+SET SESSION AUTHORIZATION "My ""own"" role";
+ALTER DEFAULT PRIVILEGES FOR ROLE maker IN SCHEMA public GRANT SELECT ON TABLES TO reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE maker IN SCHEMA public GRANT SELECT ON TABLES TO pg_monitor;
+CREATE POLICY "TO all" ON public.orders FOR SELECT TO authenticated, "Staff" USING ((id > 0));
+CREATE POLICY own ON public.orders TO writer;
+COMMENT ON TABLE public.orders IS 'GRANT x TO nobody;';
+CREATE FUNCTION public.say() RETURNS text LANGUAGE plpgsql AS $_$
+begin
+GRANT ALL ON TABLE public.orders TO nobody;
+  return $q$it's$q$;
+end $_$;
+COMMENT ON FUNCTION public.say() IS 'don''t
+ALTER TABLE public.orders OWNER TO nobody;
+';
+-- It's a comment
+ALTER TABLE public."it's" OWNER TO shop;
+`
+
+  it('are all found once, without those of PostgreSQL', () => {
+    expect(namedRoles(sql)).toEqual(
+      [
+        'My "own" role', 'Staff', 'anon', 'authenticated', 'maker', 'old_tool',
+        'powabase_agent_0123456789abcdef0123456789abcdef', 'reader', 'shop', 'writer',
+      ].sort()
+    )
+  })
+
+  it('are made where they are missing, and cannot sign in', () => {
+    const made = missingRolesSql(['shop', "it's"])
+    expect(made).toContain("array['shop', 'it''s']")
+    expect(made).toContain("format('create role %I nologin', missing)")
+    expect(missingRolesSql([])).toBe('')
   })
 })

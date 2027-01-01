@@ -12,7 +12,14 @@ import process from 'node:process'
 import { text } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 
-import { filterToc, tailSql, UNKNOWN_TO_OLDER_SERVERS, whyNotHere } from './lib.mjs'
+import {
+  filterToc,
+  missingRolesSql,
+  namedRoles,
+  tailSql,
+  UNKNOWN_TO_OLDER_SERVERS,
+  whyNotHere,
+} from './lib.mjs'
 import { dropLines } from './lines.mjs'
 
 const [dump, here] = process.argv.slice(2)
@@ -44,9 +51,9 @@ async function read(args, target) {
 }
 
 /** Some entries of the backup, as SQL. */
-async function entries(toc, target) {
+async function entries(toc, target, options = []) {
   await writeFile(list, toc, { mode: 0o600 })
-  return read([`--use-list=${list}`, '--file=-'], target)
+  return read([...options, `--use-list=${list}`, '--file=-'], target)
 }
 
 try {
@@ -54,10 +61,17 @@ try {
   const parts = filterToc(await read(['--list']))
   const refused = whyNotHere({ ...parts, here: Number(here), available })
   if (refused) throw new Error(refused)
+  // A backup names roles and does not hold them, so those that are missing here are made first
+  const script = await readFile(new URL('./after-restore.sql', import.meta.url), 'utf8')
+  const tail = await tailSql(parts, { script, entries })
+  const schema = [tail]
+  for (const toc of [parts.toc, parts.late].filter(Boolean)) {
+    schema.push(await entries(toc, undefined, ['--schema-only']))
+  }
+  process.stdout.write(missingRolesSql(namedRoles(schema.join('\n'))))
   await entries(parts.toc, process.stdout)
   if (parts.late) await entries(parts.late, process.stdout)
-  const script = await readFile(new URL('./after-restore.sql', import.meta.url), 'utf8')
-  process.stdout.write(`\n${await tailSql(parts, { script, entries })}\n`)
+  process.stdout.write(`\n${tail}\n`)
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

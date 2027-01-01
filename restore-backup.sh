@@ -205,6 +205,27 @@ restore_database() {
   owner=$(db_psql template1 -c "select datdba::regrole from pg_database where datname = '$old_database'") || return 1
   db_psql template1 -c "create database \"$database\" template template0 owner $owner" || return 1
 
+  # The read-scope group and the net/cron group are cluster-global, and a 0.31.0 backup's grants name
+  # them. The restore runs in one transaction that stops on the first error, so a grant to a role the
+  # cluster lacks would abort the whole restore. Create either that is missing, with the attributes the
+  # base image gives it. Memberships the image gives the read group are taken off: it reads by the
+  # rights it is granted. This lets a
+  # 0.31.0 backup restore on a cluster that does not yet have the net/cron group.
+  # Kept in step with ENSURE_READ_GROUP in lib/api/self-hosted/read-scope-shared.ts.
+  db_psql template1 <<SQL || return 1
+DO \$socket_group\$ DECLARE broad name; BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_read_only_user')
+    THEN CREATE ROLE supabase_read_only_user WITH LOGIN BYPASSRLS; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'socket_net_cron')
+    THEN CREATE ROLE socket_net_cron WITH NOLOGIN; END IF;
+  BEGIN EXECUTE 'GRANT socket_net_cron TO postgres WITH ADMIN OPTION';
+  EXCEPTION WHEN OTHERS THEN NULL; END;
+  FOR broad IN SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+    WHERE m.member = 'supabase_read_only_user'::regrole
+  LOOP EXECUTE format('REVOKE %I FROM supabase_read_only_user', broad); END LOOP;
+END \$socket_group\$;
+SQL
+
   # Settings and permissions that belong to the database itself are not in the
   # dump. app.settings.jwt_secret is one of them, so take today's values.
   db_psql template1 <<SQL | db_psql template1 || return 1
@@ -250,6 +271,11 @@ for statement in \
     -c "set client_min_messages = warning; $statement" </dev/null ||
     echo "Storage may miss a kind of bucket: $statement failed." >&2
 done
+# The AI service changes tables of an older version only after this service has saved them, which
+# Compose starts with an update alone. With tables of this version it ends at once.
+if [ -z "$project" ] && docker inspect default-ai-backup >/dev/null 2>&1; then
+  docker start -a default-ai-backup || echo "The AI tables were not saved. Run: docker compose up -d" >&2
+fi
 start_services
 
 # Every backup keeps second names for the files it lists, in the storage volume. One that is

@@ -85,7 +85,21 @@ postgres_before=$(postgres_version)
 sql "$project_db" "create table public.kept (id int primary key); insert into public.kept select generate_series(1, 300)"
 project_key=$(studio GET "/api/platform/projects/$ref/connection" | json "d['service_role_key']")
 project_anon=$(studio GET "/api/platform/projects/$ref/connection" | json "d['anon_key']")
-echo "agent $agent, AI tables at $ai_before, project $ref"
+# Its own AI service, so a restore is tried with that too
+own_ai() { curl -sS -H "apikey: $project_key" -H "Authorization: Bearer $project_key" -H 'Content-Type: application/json' "$@"; }
+own_ai_answers() { # when, path
+  local attempt code
+  for attempt in $(seq 60); do
+    code=$(own_ai -o /dev/null -w '%{http_code}' "$base/projects/$ref/api/$2")
+    [ "$code" = 200 ] && return 0
+    sleep 5
+  done
+  fail "the AI service of the project answered $code $1"
+}
+studio PATCH "/api/platform/projects/$ref/services" '{"services":{"ai":true}}' >/dev/null
+own_ai_answers "when it was switched on" agents
+own_agent=$(own_ai -f -X POST -d '{"name":"kept too"}' "$base/projects/$ref/api/agents" | json "d['id']")
+echo "agent $agent, AI tables at $ai_before, project $ref with agent $own_agent"
 
 step "A person stays signed in, the dashboard stays open, and a backup is made of all of it"
 curl -sSf -X POST -H "apikey: $anon" -H 'Content-Type: application/json' \
@@ -95,19 +109,38 @@ refresh=$(json "d['refresh_token']" <"$old/session")
 link=$(curl -sSf "${as_service[@]}" -H 'Content-Type: application/json' -d '{"expiresIn":36000}' "$base/storage/v1/object/sign/kept/a/kept.bin" | json "d['signedURL']")
 cp "$SOCKET_JAR" "$old/jar"
 sql default-db "create table public.moment (body text); insert into public.moment values ('at the backup'); notify pgrst, 'reload schema'"
-last_job() { # prints what the last backup or restore of the first project came to
-  studio GET /api/platform/database/default/backups 2>/dev/null |
+last_job() { # project: prints what its last backup or restore came to
+  studio GET "/api/platform/database/$1/backups" 2>/dev/null |
     json "'running' if d['socket']['running'] else (d['socket']['job']['type'] + ' ' + d['socket']['job']['state'])" 2>/dev/null || true
 }
-known=$(studio GET /api/platform/database/default/backups | json "' '.join(b['name'] for b in d['socket']['backups'])")
-studio POST /api/platform/database/default/backups >/dev/null
-for attempt in $(seq 90); do
-  backup=$(studio GET /api/platform/database/default/backups |
-    KNOWN="$known" json "'' if d['socket']['running'] else next((b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split()), '')")
-  [ -n "$backup" ] && break
-  [ "$attempt" -lt 90 ] || fail "no backup after three minutes"
-  sleep 2
-done
+make_backup() { # project: prints the name of a new backup
+  local known attempt name
+  known=$(studio GET "/api/platform/database/$1/backups" | json "' '.join(b['name'] for b in d['socket']['backups'])")
+  studio POST "/api/platform/database/$1/backups" >/dev/null
+  for attempt in $(seq 90); do
+    name=$(studio GET "/api/platform/database/$1/backups" |
+      KNOWN="$known" json "'' if d['socket']['running'] else next((b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split()), '')")
+    [ -n "$name" ] && echo "$name" && return 0
+    sleep 2
+  done
+  return 1
+}
+restore_backup() { # project, backup
+  local attempt state
+  studio POST "/api/platform/database/$1/backups/restore" "{\"name\":\"$2\",\"confirm\":\"$1\"}" >/dev/null
+  for attempt in $(seq 100); do
+    sign_in || true
+    state=$(last_job "$1")
+    case "$state" in
+      "restore done") return 0 ;;
+      "restore failed") fail "the restore failed: $(studio GET "/api/platform/database/$1/backups" | json "d['socket']['job'].get('error')")" ;;
+    esac
+    sleep 3
+  done
+  fail "the restore ended with: $state"
+}
+backup=$(make_backup default) || fail "no backup after three minutes"
+own_backup=$(make_backup "$ref") || fail "no backup of the project after three minutes"
 sql default-db "update public.moment set body = 'after the backup'"
 
 # What a request answers: services can still be starting, so it gets two minutes
@@ -217,20 +250,35 @@ answers 200 "the session of the dashboard from before" -b "$old/jar" "$base/api/
 
 step "And after a restore of the backup from before the update"
 [ "$(sql default-db 'select body from public.moment')" = "after the backup" ] || fail "a row changed by itself"
-studio POST /api/platform/database/default/backups/restore "{\"name\":\"$backup\",\"confirm\":\"default\"}" >/dev/null
-for attempt in $(seq 100); do
-  sign_in || true
-  state=$(last_job)
-  case "$state" in "restore done") break ;; "restore failed") fail "the restore failed" ;; esac
-  [ "$attempt" -lt 100 ] || fail "the restore ended with: $state"
-  sleep 3
-done
+# The update let the AI service change its tables for 15 minutes. A person restores later than that.
+docker run --rm --volumes-from default-ai-backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' default-db)" \
+  -c 'for file in /gate/from-*; do [ ! -e "$file" ] || touch -d "1 hour ago" "$file"; done'
+restore_backup default "$backup"
 [ "$(sql default-db 'select body from public.moment')" = "at the backup" ] || fail "the restore did not bring the row back"
 [ "$(sql default-db 'select public.kept_count()')" = 500 ] || fail "rows are missing after the restore"
 still_works "after the restore"
 curl -sSf "${as_service[@]}" "$base/storage/v1/object/kept/a/kept.bin" | cmp - "$old/kept.bin" || fail "the file is not the same after the restore"
 answers 200 "the person renews the session" -X POST -H "apikey: $anon" -H 'Content-Type: application/json' \
   -d "{\"refresh_token\":\"$refresh\"}" "$base/auth/v1/token?grant_type=refresh_token"
+ai_restored=$(sql default-db "select version_num from ai.alembic_version")
+[ "$ai_restored" = "$ai_after" ] || fail "the restored AI tables are at $ai_restored, this version has $ai_after"
+answers 200 "the agent from before" "${as_service[@]}" "$base/api/agents/$agent"
+
+step "The same for the project, with its AI service updated first"
+studio POST "/api/platform/projects/$ref/services" '{"action":"update"}' >/dev/null
+for attempt in $(seq 60); do
+  [ "$(sql "$project_db" "select version_num from ai.alembic_version")" = "$ai_after" ] && break
+  [ "$attempt" -lt 60 ] || fail "the AI tables of the project did not reach $ai_after"
+  sleep 5
+done
+own_ai_answers "after its update" "agents/$own_agent"
+sql "$project_db" "delete from public.kept where id > 100"
+restore_backup "$ref" "$own_backup"
+[ "$(sql "$project_db" 'select count(*) from public.kept')" = 300 ] || fail "the restore did not bring the project's rows back"
+own_ai_answers "after the restore" "agents/$own_agent"
+ai_restored=$(sql "$project_db" "select version_num from ai.alembic_version")
+[ "$ai_restored" = "$ai_after" ] || fail "the restored AI tables of the project are at $ai_restored, this version has $ai_after"
+
 docker compose up -d --force-recreate 2>&1 | tail -n 3
 wait_healthy
 still_works "after the restore and another redeploy"

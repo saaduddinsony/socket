@@ -52,7 +52,7 @@ import {
   MOVING_SETTINGS,
   stackNetwork,
 } from '../postgres.mjs'
-import { filterToc, ident, literal, setClause, walSettings } from './lib.mjs'
+import { filterToc, ident, literal, membersOfOwner, setClause, walSettings } from './lib.mjs'
 
 export const MOVE_JOBS = ['postgres-check', 'postgres-move', 'postgres-undo', 'postgres-cleanup']
 /** Jobs that must not stay half done when their container is stopped from outside. */
@@ -111,7 +111,8 @@ export function sameRolesSql({ roles, members, settings, known, knownMembers }) 
   }
   // Since Postgres 16 a role with CREATEROLE manages only roles it was given the right to.
   // Before, `postgres` could change every ordinary role, so it gets that right for these.
-  for (const role of made.filter((name) => !IMAGE_ROLES.test(name))) {
+  const ofOwner = membersOfOwner([...members, ...knownMembers])
+  for (const role of made.filter((name) => !IMAGE_ROLES.test(name) && !ofOwner.has(name))) {
     lines.push(
       memberOf.has(`${role}\0postgres`)
         ? `grant ${ident(role)} to postgres with admin option;`

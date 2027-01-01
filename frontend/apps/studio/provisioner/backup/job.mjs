@@ -64,6 +64,8 @@ import {
   fullCopyIsDue,
   ident,
   literal,
+  missingRolesSql,
+  namedRoles,
   membersScript,
   numberSetting,
   offsiteFileKey,
@@ -105,6 +107,24 @@ const KEPT = '.socket-backups'
 const GB = 1024 ** 3
 const MIN_FREE_BYTES = GB
 const VAULT_KEY = 'pgsodium_root.key'
+
+// A backup's grants name the read-scope group and the net/cron group, both cluster-global, so they
+// must exist in the target cluster before the restore runs. A restore runs in one transaction that
+// stops on the first error, so a grant to a role the cluster lacks would abort the whole restore. The
+// read group is the base image's read role, present in every target; the net/cron group is Socket's,
+// so on an older target it may be missing and is created here. Neither is given any membership, and
+// the ones the database image gives the read group are taken off: it reads by the rights it is granted.
+// Kept in step with ENSURE_READ_GROUP in lib/api/self-hosted/read-scope-shared.ts.
+const ENSURE_READ_GROUP_SQL =
+  "DO $socket_group$ DECLARE broad name; BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_read_only_user') " +
+  'THEN CREATE ROLE supabase_read_only_user WITH LOGIN BYPASSRLS; END IF; ' +
+  "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'socket_net_cron') " +
+  'THEN CREATE ROLE socket_net_cron WITH NOLOGIN; END IF; ' +
+  "BEGIN EXECUTE 'GRANT socket_net_cron TO postgres WITH ADMIN OPTION'; " +
+  'EXCEPTION WHEN OTHERS THEN NULL; END; ' +
+  'FOR broad IN SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid ' +
+  "WHERE m.member = 'supabase_read_only_user'::regrole " +
+  "LOOP EXECUTE format('REVOKE %I FROM supabase_read_only_user', broad); END LOOP; END $socket_group$;"
 const DAY_MS = 24 * 60 * 60 * 1000
 const pitrDays = () => Math.max(1, numberSetting(env.SOCKET_PITR_DAYS, 7))
 const pitrMaxBytes = () => Math.floor(Math.max(0.1, numberSetting(env.SOCKET_PITR_MAX_GB, 10)) * GB)
@@ -309,11 +329,11 @@ async function beforeDump(options) {
 }
 
 /** Some entries of a backup, as text. */
-async function entriesAsSql(dumpPath, toc) {
+async function entriesAsSql(dumpPath, toc, options = []) {
   const file = `/tmp/socket-entries-${crypto.randomBytes(4).toString('hex')}.toc`
   await writeFile(file, toc)
   try {
-    const reader = pgTool('pg_restore', [`--use-list=${file}`, '--file=-', dumpPath])
+    const reader = pgTool('pg_restore', [...options, `--use-list=${file}`, '--file=-', dumpPath])
     reader.child.stdin.end()
     let text = ''
     reader.child.stdout.on('data', (chunk) => (text += chunk))
@@ -1031,7 +1051,7 @@ const dependants = (ref) =>
     ? ['auth', 'rest', 'storage', 'meta', 'realtime', 'project-api', 'project-worker'].map(
         (role) => `${prefix}${role}`
       )
-    : ['auth', 'rest', 'storage'].map((role) => `socket-${ref}-${role}`)
+    : ['auth', 'rest', 'storage', 'ai-api', 'ai-worker'].map((role) => `socket-${ref}-${role}`)
 
 async function waitReady(name, seconds = 240) {
   const deadline = Date.now() + seconds * 1000
@@ -1057,13 +1077,41 @@ async function waitDatabase(seconds = 240) {
   }
 }
 
-/** Restarts the database and what depends on it, and waits until all of it answers. */
-async function restartServices(ref) {
+/**
+ * The AI service of the default project changes tables of an older version only after the
+ * `ai-backup` service has saved them, which Compose starts with an update alone. A backup from
+ * before such a change needs it here. With tables of this version it ends at once.
+ */
+async function saveAiTables(ref) {
+  const name = `${prefix}ai-backup`
+  if (ref !== 'default' || !(await inspectContainer(name))) return
+  await docker('POST', `/containers/${name}/start`)
+  const deadline = Date.now() + 600 * 1000
+  let state
+  while ((state = (await inspectContainer(name))?.State)?.Running) {
+    if (Date.now() > deadline) break
+    await sleep(1000)
+  }
+  if (state?.Running || state?.ExitCode !== 0) {
+    const why = state?.Running ? 'It was not done after 600 seconds.' : `It ended with code ${state?.ExitCode}.`
+    throw new Error(
+      `The AI tables of this backup could not be saved before their update. ${why} ` +
+        `"docker logs ${name}" says more, for example that the disk is full.`
+    )
+  }
+}
+
+/**
+ * Restarts the database and what depends on it, and waits until all of it answers.
+ * `aiTables: false` is for data that ran a moment ago: its AI tables are of this version.
+ */
+async function restartServices(ref, { aiTables = true } = {}) {
   const db = databaseOf(ref)
   // The background workers of pg_net and pg_cron still look at the database they started with
   await docker('POST', `/containers/${db}/restart?t=60`)
   await waitReady(db)
   await waitDatabase()
+  if (aiTables) await saveAiTables(ref)
   const running = []
   for (const name of dependants(ref)) {
     const info = await inspectContainer(name)
@@ -1311,6 +1359,13 @@ async function restoreEntries({
   first = '',
   tail = '',
 }) {
+  // The read-scope group has to exist before the restore's grants reach it (see the note on
+  // ENSURE_READ_GROUP_SQL). Runs on template1 of the same cluster, so the role is in place cluster-wide.
+  await sqlScript(ENSURE_READ_GROUP_SQL, { database: 'template1', server })
+  // A backup names roles and does not hold them, so those that are missing here are made first
+  const toc = await readFile(tocPath, 'utf8')
+  const schema = await entriesAsSql(dumpPath, toc, ['--schema-only'])
+  const roles = missingRolesSql(namedRoles(`${schema}\n${tail}`))
   const reader = pgTool(
     'pg_restore',
     ['--verbose', `--use-list=${tocPath}`, '--file=-', dumpPath],
@@ -1339,6 +1394,7 @@ async function restoreEntries({
   )
   writer.child.stdout.resume()
   const feed = (async () => {
+    writer.child.stdin.write(roles)
     await pipeline(reader.child.stdout, dropLines(UNKNOWN_TO_OLDER_SERVERS), writer.child.stdin, {
       end: false,
     })
@@ -1694,7 +1750,7 @@ async function runRestore({
           await copyFile(path.join(DB_CONFIG, vaultKeyBefore), path.join(DB_CONFIG, VAULT_KEY))
         }
         await rm(path.join(dir, 'restore.json'), { force: true })
-        await restartServices(ref).catch(() => {})
+        await restartServices(ref, { aiTables: false }).catch(() => {})
       }
       await dropDatabase(restoring)
     } catch (undoError) {
@@ -2026,7 +2082,7 @@ async function runPitrOn({ ref }) {
       await sql('select pg_reload_conf()')
       await status.skip('restart', 'The database already saves changes')
     } else {
-      await restartServices(ref)
+      await restartServices(ref, { aiTables: false })
       const [[now]] = await sql('show archive_mode')
       if (now !== 'on') throw new Error('The database did not take the new setting.')
       await status.done('restart')

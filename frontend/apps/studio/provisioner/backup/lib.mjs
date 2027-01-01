@@ -225,7 +225,9 @@ export function filterToc(toc) {
     late: hasCron ? lines.filter(isLate).join('\n') + '\n' : null,
     hasGraphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)),
     /** What a restore ends with for GraphQL, or nothing without it */
-    graphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)) ? graphqlTail(toc) : '',
+    graphql: lines.some((line) => / EXTENSION - pg_graphql /.test(line)) ? GRAPHQL_TAIL : '',
+    /** What was changed of the right to use its public schema */
+    graphqlRights: lines.find((line) => / ACL - SCHEMA graphql_public /.test(line)) ?? null,
     entries: lines.filter((line) => line && !line.startsWith(';') && !isLate(line)).length,
     /** The Postgres version the backup is from, or null when it does not say */
     major: Number(/^;\s+Dumped from database version: (\d+)/m.exec(toc)?.[1]) || null,
@@ -257,6 +259,7 @@ export async function tailSql(parts, { script, entries }) {
   const lines = []
   if (parts.ofExtension) lines.push(eachPermission(await entries(parts.ofExtension)))
   lines.push(script, parts.graphql)
+  if (parts.graphql && parts.graphqlRights) lines.push(await entries(`${parts.graphqlRights}\n`))
   // Backups from before Socket kept queues name them and do not hold their messages
   for (const queue of parts.emptyQueues) {
     lines.push(`set role postgres; select pgmq.create(${literal(queue)}); reset role;`)
@@ -312,6 +315,18 @@ export function setClause(setting) {
 /** Settings that hold a key, or that Socket gives each project itself. */
 const OWN_SETTINGS = /jwt|secret|^app\.settings\.|^pgrst\./i
 
+/** The roles that are members of `postgres`, also through others. They can't be given to it. */
+export function membersOfOwner(members) {
+  const found = new Set(['postgres'])
+  let size = 0
+  while (size !== found.size) {
+    size = found.size
+    for (const { role, member } of members) if (found.has(role)) found.add(member)
+  }
+  found.delete('postgres')
+  return found
+}
+
 /**
  * SQL that gives one database server the roles of another that it does not have, and the
  * settings of its roles. Passwords do not come along.
@@ -338,7 +353,9 @@ export function rolesSql({ roles, known, members, settings = [], database }) {
     lines.push(`grant ${ident(role)} to ${ident(member)}${admin ? ' with admin option' : ''};`)
   }
   // Since Postgres 16 `postgres` may change only the roles it was given the right to
+  const ofOwner = membersOfOwner(members)
   for (const name of made) {
+    if (ofOwner.has(name)) continue
     const grant = `grant ${ident(name)} to postgres with admin true, inherit false, set false`
     lines.push(
       `do $socket$ begin if current_setting('server_version_num')::int >= 160000 then execute ${literal(grant)}; end if; end $socket$;`
@@ -357,22 +374,62 @@ export function rolesSql({ roles, known, members, settings = [], database }) {
   return lines.join('\n')
 }
 
+// Names in quotes, and what can hold anything: bodies of functions, texts and comments
+const TEXTS = /"(?:[^"]|"")*"|(\$\w*\$)[\s\S]*?\1|'(?:[^']|'')*'|--.*$/gm
+const ROLE = '(?:"(?:[^"]|"")+"|[a-z_][\\w$]*)'
+const NAMED_ROLES = [
+  `^ALTER [A-Z ]+ .* OWNER TO (${ROLE});$`,
+  `^GRANT .* TO (${ROLE})(?: WITH GRANT OPTION)?;$`,
+  `^REVOKE .* FROM (${ROLE});$`,
+  `^ALTER DEFAULT PRIVILEGES FOR ROLE (${ROLE}) `,
+  `^ALTER DEFAULT PRIVILEGES .* (?:TO|FROM) (${ROLE})(?: WITH GRANT OPTION)?;$`,
+  `^SET SESSION AUTHORIZATION (${ROLE});$`,
+  `^CREATE POLICY .*? ON .*? TO (${ROLE}(?:, ${ROLE})*)(?: USING | WITH CHECK |;$)`,
+].map((pattern) => new RegExp(pattern, 'gm'))
+
+/**
+ * The roles that the statements of a backup name: owners, and who may use what. A backup does
+ * not hold the roles themselves. `sql` is the backup as pg_restore writes it, without the data.
+ */
+export function namedRoles(sql) {
+  const statements = sql.replace(TEXTS, (found) => (found.startsWith('"') ? found : ''))
+  const names = NAMED_ROLES.flatMap((pattern) =>
+    [...statements.matchAll(pattern)].flatMap(([, list]) => list.match(new RegExp(ROLE, 'g')))
+  ).map((name) => (name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name))
+  return [...new Set(names)].filter((name) => !/^pg_/.test(name)).sort()
+}
+
+/**
+ * SQL that makes the roles of a backup that this server does not have, before the statements that
+ * name them: on a new server, or when a role was deleted after the backup. They cannot sign in.
+ * The AI service gives those of its agents their rights and password when it starts.
+ */
+export const missingRolesSql = (names) =>
+  names.length
+    ? `do $socket$ declare missing text; begin
+  for missing in select unnest(array[${names.map(literal).join(', ')}]::text[])
+    except select rolname::text from pg_catalog.pg_roles
+  loop
+    execute format('create role %I nologin', missing);
+    if current_setting('server_version_num')::int >= 160000 then
+      execute format('grant %I to postgres with admin true, inherit false, set false', missing);
+    end if;
+  end loop;
+end $socket$;
+`
+    : ''
+
 /**
  * What brings pg_graphql to work in a restored database. The extension makes its functions
  * when it is created, and that has to be last. The right to use its public schema counts as
- * part of the extension, so a backup leaves it out, unless a person changed it.
+ * part of the extension, so a backup holds only what was changed of it. That follows after this.
  */
-export function graphqlTail(toc) {
-  const create =
-    'drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;'
-  if (/ ACL - SCHEMA graphql_public /.test(toc)) return create
-  return `${create}
+export const GRAPHQL_TAIL = `drop extension if exists pg_graphql; create extension pg_graphql with schema graphql;
 do $$ begin
   if to_regnamespace('graphql_public') is not null then
     grant usage on schema graphql_public to anon, authenticated, service_role;
   end if;
 end $$;`
-}
 
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */
 export const UNKNOWN_TO_OLDER_SERVERS = /^(SET transaction_timeout = |\\(un)?restrict )/

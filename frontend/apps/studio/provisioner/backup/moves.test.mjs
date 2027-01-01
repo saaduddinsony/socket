@@ -95,6 +95,23 @@ describe('the logins of the old database on the new one', () => {
     ).toThrow('Not role options')
   })
 
+  it('does not give postgres a role that is a member of postgres, such as a login of the CLI', () => {
+    const roles = ['cli', 'of_cli', 'app'].map((name) => ({ name, options: 'LOGIN', password: null, until: null }))
+    const members = [
+      { role: 'cli', member: 'of_cli', admin: false },
+      { role: 'postgres', member: 'cli', admin: false },
+    ]
+    const known = ['postgres']
+    for (const sql of [
+      sameRolesSql({ roles, members, known, knownMembers: [], settings: [] }),
+      rolesSql({ roles, members, known, database: 'postgres' }),
+    ]) {
+      expect(sql).toContain('grant "postgres" to "cli"')
+      expect(sql).toContain('grant "app" to postgres with admin true')
+      expect(sql).not.toMatch(/grant "(of_)?cli" to postgres/)
+    }
+  })
+
   it('gives roles that come with a restore to postgres on 16 and later', () => {
     const sql = rolesSql({
       roles: [{ name: 'app', options: 'LOGIN' }],
