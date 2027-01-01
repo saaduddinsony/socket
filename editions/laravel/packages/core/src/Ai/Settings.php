@@ -121,7 +121,8 @@ final class Settings
                 'key' => $key, 'label' => $about['label'], 'description' => $about['description'] ?? '', 'type' => $about['type'],
                 'default' => $secret ? '' : $about['default'], 'value' => $secret ? ($value === '' ? '' : self::MASK) : $value,
                 'advanced' => $about['advanced'] ?? false, 'secret' => $secret,
-            ] + array_filter(['min' => $about['min'] ?? null, 'max' => $about['max'] ?? null, 'choices' => ($about['choices'] ?? []) ?: null, 'subcategory' => ($about['subcategory'] ?? '') ?: null], fn ($one) => $one !== null);
+            ] + array_filter(['min' => $about['min'] ?? null, 'max' => $about['max'] ?? null, 'choices' => ($about['choices'] ?? []) ?: null, 'allow_custom' => self::isModel($about) ?: null,
+                'value_not_listed' => self::isModel($about) && $value !== '' && ! in_array($value, $about['choices'], true) ?: null, 'subcategory' => ($about['subcategory'] ?? '') ?: null], fn ($one) => $one !== null);
         }
 
         return ['categories' => $categories];
@@ -167,6 +168,27 @@ final class Settings
         return Reply::json(['ok' => true, 'updated' => array_keys($valid)]);
     }
 
+    /** Whether its list only suggests: providers bring out models faster than a list can follow */
+    private static function isModel(array $about): bool
+    {
+        return ($about['choices'] ?? []) !== [] && $about['choices'] === self::resource()['models'];
+    }
+
+    /** @return ?string why no request could go out with this name */
+    private static function noModel(string $name): ?string
+    {
+        if (! preg_match('#^[A-Za-z0-9][\w.:/@-]{0,199}$#D', $name)) {
+            return 'This is not the name of a model';
+        }
+        try {
+            Models::of($name);
+        } catch (Fail $fail) {
+            return $fail->getMessage();
+        }
+
+        return null;
+    }
+
     private static function wrong(array $about, mixed $value): ?string
     {
         if (! is_scalar($value) || strlen((string) $value) > 2000) {
@@ -184,6 +206,7 @@ final class Settings
             ! $fits => "Invalid {$about['type']} value: {$text}",
             isset($about['min']) && (float) $text < $about['min'] => "Value must be >= {$about['min']}",
             isset($about['max']) && (float) $text > $about['max'] => "Value must be <= {$about['max']}",
+            self::isModel($about) => self::noModel($text),
             ($about['choices'] ?? []) !== [] && ! in_array($text, $about['choices'], true) => 'Value must be one of: '.implode(', ', $about['choices']),
             default => null,
         };

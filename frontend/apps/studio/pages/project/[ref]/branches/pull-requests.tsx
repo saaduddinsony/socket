@@ -344,8 +344,8 @@ const PullRequestBranchesPage: NextPageWithLayout = () => {
                   </span>
                   <span className="block text-foreground-light">
                     {autoRunOwn
-                      ? 'On: everyone who may push to the repository can have SQL run on a branch of this server without your yes. Pull requests from copies of the repository still ask.'
-                      : `Off: every pull request asks. Turn this on only if everyone who may push to the repository may also run SQL on this server.${IS_PHP_EDITION ? ' It is not possible where Socket runs on Postgres.' : ''}`}
+                      ? 'On: SQL from the repository’s own branches runs on a branch of this server with every new commit, and nobody is asked. Everyone who may push to the repository can do that. Pull requests from copies of the repository still ask.'
+                      : `Off: every new commit of a pull request asks before its SQL runs. When this is on, SQL from the repository’s own branches runs without a yes for each commit. Turn it on only if everyone who may push to the repository may also run SQL on this server.${IS_PHP_EDITION ? ' It is not possible where Socket runs on Postgres.' : ''}`}
                   </span>
                 </span>
               </label>

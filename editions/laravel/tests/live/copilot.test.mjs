@@ -104,7 +104,7 @@ describe('a conversation', () => {
     const { model: now, default: usual, options } = ok(await api('GET', '/copilot/settings/model'))
     assert.equal(now, usual)
     assert.ok(options.some(({ value }) => value === 'claude-haiku-4-5'))
-    await refused(api('PUT', '/copilot/settings/model', { model: 'nobody' }), 400, /must be one of/)
+    await refused(api('PUT', '/copilot/settings/model', { model: 'nobody' }), 400, /belongs to no provider/)
     ok(await api('PUT', '/copilot/settings/model', { model: 'claude-haiku-4-5' }))
     says('Yes.')
     await chat(await session(), 'x')

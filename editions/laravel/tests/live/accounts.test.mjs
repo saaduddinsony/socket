@@ -93,23 +93,61 @@ test('the owner reads in the log why a mail did not go out', async () => {
   assert.equal(invited.status, 500, 'the owner is told at once')
 })
 
-test('no answer takes clearly longer for those who have an account', async () => {
+// timing.test.mjs measures the time. Here is what the work for it must leave alone.
+test('who signs up with an address that is taken changes nothing', async () => {
   await settings({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String(mail.port) })
-  const middle = (list) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)]
-  for (const [name, request] of Object.entries(asked)) {
-    const times = { member: [], nobody: [] }
-    for (let round = 0; round < 8; round++) {
-      const who = await people(['member'])
-      for (const kind of round % 2 ? ['member', 'nobody'] : ['nobody', 'member']) {
-        const began = performance.now()
-        await auth(...request(who[kind]))
-        times[kind].push(performance.now() - began)
-      }
-    }
-    const [member, nobody] = [middle(times.member), middle(times.nobody)]
-    if (process.env.SHOW) console.log(name, member.toFixed(1), nobody.toFixed(1))
-    assert.ok(Math.abs(member - nobody) < 60, `${name}: ${member} ms with an account, ${nobody} ms without`)
+  const made = await socket.sql(`create table public.profiles (id uuid primary key references auth.users (id) on delete cascade, email text);
+    create function public.welcome() returns trigger language plpgsql security definer set search_path = '' as $$ begin
+      if new.email like '%@refused.example.com' then raise exception 'not you'; end if;
+      insert into public.profiles (id, email) values (new.id, new.email); return new; end $$;
+    create trigger welcome after insert on auth.users for each row execute function public.welcome();`)
+  assert.equal(made.status, 200, made.text)
+  const boss = await socket.signIn()
+  const read = async (query) => (await boss.as('POST', '/api/platform/pg-meta/default/query', { body: { query } })).json
+  const count = async () => (await read(`select (select count(*) from auth.users) as users, (select count(*) from auth.identities) as identities, (select count(*) from public.profiles) as profiles,
+    (select count(*) from auth.audit_log_entries where payload ->> 'action' = 'user_signedup') as joined, (select count(*) from auth.audit_log_entries where payload ->> 'action' = 'user_repeated_signup') as again`))[0]
+  const one = async (email) => await read(`select encrypted_password, raw_user_meta_data, email_confirmed_at from auth.users where email = '${email}'`)
+  const who = await people()
+  const [before, member] = [await count(), await one(who.member)]
+  for (const kind of ['member', 'banned', 'waiting']) {
+    assert.equal((await auth('signup', { email: who[kind], password: 'another-Password-2', data: { name: 'Mallory' } })).status, 200, kind)
+    assert.equal((await auth('otp', { email: who[kind], data: { name: 'Mallory' } })).status, 200, kind)
   }
+  const after = await count()
+  assert.deepEqual({ ...after, again: 0 }, { ...before, again: 0 })
+  assert.equal(Number(after.again) - Number(before.again), 3)
+  assert.deepEqual(await one(who.member), member)
+  assert.equal((await auth('token?grant_type=password', { email: who.member, password })).status, 200)
+  // Somebody new does join, with what the trigger makes
+  assert.equal((await auth('signup', { email: who.nobody, password })).status, 200)
+  const joined = await count()
+  assert.deepEqual(['users', 'identities', 'profiles', 'joined'].map((key) => Number(joined[key]) - Number(after[key])), [1, 1, 1, 1])
+})
+
+test('a trigger or a hook that refuses an address says nothing about who has an account', async () => {
+  // They were here before the rule
+  assert.equal((await socket.sql('alter table auth.users disable trigger welcome')).status, 200)
+  const there = { confirmed: 'old1@refused.example.com', waiting: 'old2@refused.example.com' }
+  for (const [kind, email] of Object.entries(there)) assert.equal((await socket.send('POST', '/auth/v1/admin/users', { headers: socket.service, body: { email, password, email_confirm: kind === 'confirmed' } })).status, 200)
+  assert.equal((await socket.sql('alter table auth.users enable trigger welcome')).status, 200)
+  const refused = await auth('signup', { email: 'new@refused.example.com', password })
+  assert.equal(refused.status, 500)
+  for (const email of Object.values(there)) assert.equal(shape(await auth('signup', { email, password })), shape(refused), email)
+  // They can still sign in
+  assert.equal((await auth('otp', { email: there.confirmed })).status, 200)
+  assert.ok(await mail.to(there.confirmed))
+  assert.equal((await socket.sql('drop trigger welcome on auth.users')).status, 200)
+
+  assert.equal((await socket.sql(`create function public.only_ours(event jsonb) returns jsonb language plpgsql as $$ begin
+    if event -> 'user' ->> 'email' like '%@refused.example.com' then return '{"error": {"http_code": 403, "message": "Ours only"}}'::jsonb; end if; return '{}'::jsonb; end $$;
+    grant execute on function public.only_ours to supabase_auth_admin;`)).status, 200)
+  await settings({ HOOK_BEFORE_USER_CREATED_ENABLED: true, HOOK_BEFORE_USER_CREATED_URI: 'pg-functions://postgres/public/only_ours' })
+  const no = await auth('signup', { email: 'new2@refused.example.com', password })
+  assert.equal(no.status, 403, no.text)
+  await settings({ SMTP_MAX_FREQUENCY: 0 })
+  for (const email of Object.values(there)) assert.equal(shape(await auth('signup', { email, password })), shape(no), email)
+  assert.equal((await auth('otp', { email: there.confirmed })).status, 200)
+  await settings({ HOOK_BEFORE_USER_CREATED_ENABLED: false, SMTP_MAX_FREQUENCY: 60 })
 })
 
 test('each address may ask only so often', async () => {

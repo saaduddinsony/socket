@@ -155,6 +155,29 @@ two-step seeds, one-time codes and keys from it, and also scheduled commands, th
 goes to other services, the activity log and saved queries. What you write into a function in the database,
 a trigger or a policy, it can read, and a webhook is such a trigger. Put keys into the Vault instead.
 
+**Company sign-in.** People can open the dashboard with the account of their company, through any provider that speaks
+OpenID Connect: Google Workspace, Microsoft Entra, Okta, Auth0, Keycloak. An owner sets it up under **Organization settings >
+Company sign-in**:
+
+1. Make an app for a website at the provider, and give it the redirect address that the page shows.
+2. Enter the issuer, the client ID and the client secret, and press **Connect provider**. The secret is encrypted and never
+   shown again. **Try it** asks the provider afresh whenever you like.
+3. Add a rule for each mail domain of your company, with the role that its people get: read-only or developer. Higher roles
+   come by invitation, and a rule never changes the role of somebody who is there.
+
+The provider has to say that it checked a person's mail address. With Google a rule names your Workspace domain too, because
+anybody can have a Google account. With Microsoft use the issuer of your own tenant, `https://login.microsoftonline.com/<tenant ID>/v2.0`,
+and add the optional claims `email` and `xms_edov` to the ID token of the app.
+
+Owners sign in with their password, until one of them switches on **Company sign-in may open owners' logins** on the same page.
+From then on whoever controls an owner's account at the provider can open the dashboard as that owner, unless the login has a
+second step.
+
+Logins with a password go on working, so a provider that fails locks nobody out. Somebody who turned on a second step here signs
+in with the password and the code. Whoever you remove from the team stays out until somebody invites them again. When somebody
+leaves the company, remove them here too, because a session lasts up to seven days. A provider inside your own network
+has to be allowed with `socket:allow` first, as any place inside does.
+
 **The activity log** names who did what. Owners and administrators read it, and everybody the lines about
 themselves. SQL stands in it without its values, so a password that somebody typed there is not in the log.
 The lines are encrypted in the database, because developers run SQL there.
@@ -172,6 +195,10 @@ curl -o socket.yaml https://example.com/socket/v1/cli/profile.yaml
 export SUPABASE_PROFILE=$PWD/socket.yaml SUPABASE_ACCESS_TOKEN=sbp_...
 supabase projects list
 ```
+
+Other tools can ask the management API at `/v1/projects/<ID>` too. `/database/context` has the schemas and tables with their
+columns, `/database/openapi` describes the API that is open to apps, `/database/migrations/<version>` has the SQL of one migration,
+and `/storage/buckets` lists the buckets.
 
 `db push`, `db pull`, `db diff` and `migration list` connect to Postgres itself, which a shared host does
 not offer. Migrations can go through the management API instead, which runs each one whole or not at all:
@@ -260,7 +287,7 @@ primary key, indexes made twice, and more. On Postgres they also find foreign ke
 and policies that ask for the user once per row.
 
 **Webhooks about projects and the team** tell a program of yours when a project is made, changed or deleted, or
-somebody joins or leaves. They are signed, and none is lost while your program is away. A restore leaves them as they are.
+somebody is invited or removed. They are signed, and none is lost while your program is away. A restore leaves them as they are.
 
 **Behind Cloudflare**, one button under **Settings > General** clears the cache of your zone. It takes a token
 with the permission Cache Purge, which stays on your host.
@@ -270,7 +297,8 @@ with the permission Cache Purge, which stays on your host.
 An agent has a model, instructions and tools. Make one under **AI > Agents**, and talk to it under
 **Runs**, where each step, its cost in tokens and what a tool answered can be seen. The models are those
 of OpenAI, Anthropic, Google and OpenRouter, with your own keys, which are kept under **Settings > LLM
-Provider Keys**, sealed. Nothing runs on the host but the conversation itself, so a small plan is enough.
+Provider Keys**, sealed. The list of models only suggests: type any other name that your provider knows,
+with `openrouter/` in front of it for OpenRouter. Nothing runs on the host but the conversation itself, so a small plan is enough.
 
 - **Tools:** read and write chosen tables, read and write files, ask an address on the web, search the web
   and read a page. Addresses of the host itself and of its network are refused. You can add tools of your

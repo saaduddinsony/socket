@@ -68,7 +68,13 @@ final class Webhooks
     /** What a message says about a project. Never its keys. */
     public static function about(array $entry): array
     {
-        return ['ref' => $entry['ref'], 'name' => $entry['name'], 'organization_id' => 1];
+        return ['ref' => $entry['ref'], 'internal_ref' => $entry['ref'], 'name' => $entry['name'], 'organization_id' => 1, 'status' => 'ACTIVE_HEALTHY'];
+    }
+
+    /** What a message says about a member or an invitation. Never the link, which lets in whoever has it. */
+    public static function member(string $email, int $role): array
+    {
+        return ['organization_id' => 1, 'email' => $email, 'role_id' => $role];
     }
 
     private static function body(string $type, array $data): string

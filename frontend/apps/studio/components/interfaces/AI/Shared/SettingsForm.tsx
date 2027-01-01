@@ -188,6 +188,31 @@ export function SettingsForm({ category }: SettingsFormProps) {
             onCheckedChange={(checked) => handleChange(setting.key, checked ? "true" : "false")}
             aria-label={setting.label}
           />
+        ) : setting.choices && setting.choices.length > 0 && setting.allow_custom ? (
+          // A picker that also takes a model it doesn't list: suggestions in a datalist, free text in
+          // the input. A saved model that has dropped off the list still shows and saves.
+          <>
+            <input
+              type="text"
+              list={`${setting.key}-choices`}
+              aria-label={setting.label}
+              value={val}
+              onChange={(e) => handleChange(setting.key, e.target.value)}
+              placeholder={String(setting.default)}
+              className="w-full px-3 py-2 text-sm bg-surface-200 border border-default rounded-md text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400"
+            />
+            <datalist id={`${setting.key}-choices`}>
+              {setting.choices.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+            {setting.value_not_listed && (
+              <p className="text-xs text-amber-600">
+                This model isn’t in the current list. It still works; pick another if the provider has
+                retired it.
+              </p>
+            )}
+          </>
         ) : setting.choices && setting.choices.length > 0 ? (
           <select
             value={val}

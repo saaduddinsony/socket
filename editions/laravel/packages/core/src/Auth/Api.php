@@ -348,6 +348,14 @@ final class Api
         // The same is looked at and done for an address that is taken, so neither a refusal nor the time tells it
         [$data, $to, $flow] = [$this->metadata(), $this->redirectTo(), $confirmed ? null : $this->flow()];
         $hash = Users::hash($password);
+        $build = function (string $email) use ($data, $hash, $confirmed) {
+            $id = Uuid::v4();
+
+            return [[
+                'id' => $id, 'email' => $email, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'email' => $email, 'email_verified' => $confirmed, 'phone_verified' => false],
+                $confirmed ? 'email_confirmed_at' : 'confirmation_sent_at' => Time::now(),
+            ], [Users::emailIdentity($id, $email, $confirmed)]];
+        };
         $there = $this->users->byEmail($email);
         if ($there !== null && ($there['email_confirmed_at'] !== null || $confirmed)) {
             if ($confirmed) {
@@ -355,22 +363,14 @@ final class Api
             }
 
             // Nobody learns from this answer who already has an account
+            $this->again($there, 'email', $email, $build);
+
             return Reply::json($this->pretend('email', $email));
         }
-        if ($there === null) {
-            $id = Uuid::v4();
-            $user = $this->users->create([
-                'id' => $id, 'email' => $email, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'email' => $email, 'email_verified' => $confirmed, 'phone_verified' => false],
-                'email_confirmed_at' => $confirmed ? Time::now() : null,
-            ], [Users::emailIdentity($id, $email, $confirmed)]);
-            $this->audit('user_signedup', $user, ['provider' => 'email']);
-        } else {
-            $user = $there;
-        }
+        $user = $there === null ? $this->joins('email', ...$build($email)) : $this->again($there, 'email', $email, $build, ['confirmation_sent_at' => Time::now()]);
         if ($confirmed) {
             return Reply::json($this->start($user, 'password'));
         }
-        $user = $this->users->update($user['id'], ['confirmation_sent_at' => Time::now()]);
         $this->links->later(fn () => $this->links->send($user, 'signup', $email, $to, $flow));
 
         return $this->answerUser($user);
@@ -397,28 +397,50 @@ final class Api
         }
         $data = $this->metadata();
         $hash = Users::hash($password);
-        $user = $this->users->byPhone($phone);
-        if ($user !== null && $confirmed) {
+        $build = function (string $phone) use ($data, $hash, $confirmed) {
+            $id = Uuid::v4();
+
+            return [[
+                'id' => $id, 'phone' => $phone, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'phone' => $phone, 'email_verified' => false, 'phone_verified' => $confirmed],
+                $confirmed ? 'phone_confirmed_at' : 'confirmation_sent_at' => Time::now(),
+            ], [Users::phoneIdentity($id, $phone, $confirmed)]];
+        };
+        $there = $this->users->byPhone($phone);
+        if ($there !== null && $confirmed) {
             throw new Fail(422, 'user_already_exists', 'User already registered');
         }
-        if ($user !== null && $user['phone_confirmed_at'] !== null) {
+        if ($there !== null && $there['phone_confirmed_at'] !== null) {
+            $this->again($there, 'phone', $phone, $build);
+
             return Reply::json($this->pretend('phone', $phone));
         }
-        if ($user === null) {
-            $id = Uuid::v4();
-            $user = $this->users->create([
-                'id' => $id, 'phone' => $phone, 'encrypted_password' => $hash, 'raw_user_meta_data' => $data + ['sub' => $id, 'phone' => $phone, 'email_verified' => false, 'phone_verified' => $confirmed],
-                'phone_confirmed_at' => $confirmed ? Time::now() : null,
-            ], [Users::phoneIdentity($id, $phone, $confirmed)]);
-            $this->audit('user_signedup', $user, ['provider' => 'phone']);
-        }
+        $user = $there === null ? $this->joins('phone', ...$build($phone)) : $this->again($there, 'phone', $phone, $build, ['confirmation_sent_at' => Time::now()]);
         if ($confirmed) {
             return Reply::json($this->start($user, 'password'));
         }
-        $user = $this->users->update($user['id'], ['confirmation_sent_at' => Time::now()]);
         $this->links->later(fn () => $this->links->text($user, 'sms', $phone, $channel));
 
         return $this->answerUser($user);
+    }
+
+    /** Somebody new, with a line in the log of sign-ins. Both are there, or neither. */
+    private function joins(string $by, array $row, array $identities): array
+    {
+        return $this->users->create($row, $identities, fn (array $user) => $this->audit('user_signedup', $user, ['provider' => $by]));
+    }
+
+    /** Signs up an address that has an account: the same work as for a new one, and nothing comes of it. @return array the account */
+    private function again(array $there, string $by, string $to, callable $build, array $set = []): array
+    {
+        $this->users->rehearse($to, $build, function (array $user) use ($by) {
+            $this->audit('user_signedup', $user, ['provider' => $by]);
+            $this->answerUser($user);
+        }, function () use (&$there, $by, $set) {
+            $this->audit('user_repeated_signup', $there, ['provider' => $by]);
+            $set === [] || $there = $this->users->update($there['id'], $set);
+        }, true);
+
+        return $there;
     }
 
     private function pretend(string $by, string $to): array
@@ -569,16 +591,12 @@ final class Api
         $email = Users::email($this->body['email'] ?? null);
         $this->links->mayMail('otp', $email);
         [$to, $flow] = [$this->redirectTo(), $this->flow()];
-        $user = $this->users->byEmail($email);
-        if ($user === null) {
-            if (($this->body['create_user'] ?? true) === false) {
-                throw new Fail(422, 'otp_disabled', 'Signups not allowed for otp');
-            }
-            $this->mayJoin();
+        $data = $this->metadata();
+        $user = $this->joinsOrIsThere('email', $email, $this->users->byEmail($email), function (string $email) use ($data) {
             $id = Uuid::v4();
-            $user = $this->users->create(['id' => $id, 'email' => $email, 'raw_user_meta_data' => $this->metadata()], [Users::emailIdentity($id, $email)]);
-            $this->audit('user_signedup', $user, ['provider' => 'email']);
-        }
+
+            return [['id' => $id, 'email' => $email, 'raw_user_meta_data' => $data], [Users::emailIdentity($id, $email)]];
+        });
         $this->links->later(function () use ($user, $email, $to, $flow) {
             if (Users::isBanned($user)) {
                 return;
@@ -596,16 +614,12 @@ final class Api
         $phone = Users::phone($this->body['phone']);
         $channel = Texts::channel($this->body['channel'] ?? null);
         $this->links->texts->may($phone);
-        $user = $this->users->byPhone($phone);
-        if ($user === null) {
-            if (($this->body['create_user'] ?? true) === false) {
-                throw new Fail(422, 'otp_disabled', 'Signups not allowed for otp');
-            }
-            $this->mayJoin();
+        $data = $this->metadata();
+        $user = $this->joinsOrIsThere('phone', $phone, $this->users->byPhone($phone), function (string $phone) use ($data) {
             $id = Uuid::v4();
-            $user = $this->users->create(['id' => $id, 'phone' => $phone, 'raw_user_meta_data' => $this->metadata()], [Users::phoneIdentity($id, $phone)]);
-            $this->audit('user_signedup', $user, ['provider' => 'phone']);
-        }
+
+            return [['id' => $id, 'phone' => $phone, 'raw_user_meta_data' => $data], [Users::phoneIdentity($id, $phone)]];
+        });
         if (Users::isBanned($user)) {
             return Reply::json(new \stdClass);
         }
@@ -614,6 +628,24 @@ final class Api
         $this->users->update($user['id'], [$new ? 'confirmation_sent_at' : 'recovery_sent_at' => Time::now()]);
 
         return Reply::json($message === '' ? new \stdClass : ['message_id' => $message]);
+    }
+
+    /** Who asks for a code: somebody new gets an account, and somebody who has one waits as long */
+    private function joinsOrIsThere(string $by, string $to, ?array $there, callable $build): array
+    {
+        $may = ($this->body['create_user'] ?? true) !== false;
+        if ($there === null) {
+            $may || throw new Fail(422, 'otp_disabled', 'Signups not allowed for otp');
+            $this->mayJoin();
+
+            return $this->joins($by, ...$build($to));
+        }
+        // Where nobody new may come, the answer itself says who is here, as on Supabase
+        if ($may && ! $this->settings->on('DISABLE_SIGNUP')) {
+            $this->users->rehearse($to, $build, fn (array $user) => $this->audit('user_signedup', $user, ['provider' => $by]), fn () => null, false);
+        }
+
+        return $there;
     }
 
     private function recover(): Reply

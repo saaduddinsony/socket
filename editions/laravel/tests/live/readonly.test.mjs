@@ -184,7 +184,7 @@ describe('a token that only reads', () => {
     '/profile': '/api/platform/profile', '/organizations': '/api/platform/organizations', '/projects': '/api/platform/projects', [v1.slice(3)]: '/api/platform/projects/default',
   }
   const project = {
-    '/types/typescript': '/api/v1/projects/default/types/typescript', '/database/migrations': '/api/v1/projects/default/database/migrations', '/config/database/pooler': '/api/platform/projects/default/config/postgrest', '/branches': '/api/v1/projects/default/branches',
+    '/types/typescript': '/api/v1/projects/default/types/typescript', '/database/migrations': '/api/v1/projects/default/database/migrations', '/database/openapi': '/api/v1/projects/default/types/typescript', '/database/context': '/api/v1/projects/default/types/typescript', '/storage/buckets': '/api/platform/storage/default/buckets', '/config/database/pooler': '/api/platform/projects/default/config/postgrest', '/branches': '/api/v1/projects/default/branches',
     '/postgrest': '/api/platform/projects/default/config/postgrest', '/config/storage': '/api/platform/projects/default/config/storage', '/config/auth': '/api/platform/auth/default/config', '/health': '/api/platform/projects/default', '/billing/addons': '/api/platform/projects/default',
     '/custom-hostname': '/api/platform/projects/default', '/config/database/postgres': '/api/platform/projects/default/config/postgrest', '/ssl-enforcement': '/api/platform/projects/default', '/network-restrictions': '/api/platform/projects/default',
     '/functions': '/api/platform/functions/default/items', '/functions/one': '/api/platform/functions/default/items', '/functions/one/body': '/api/platform/functions/default/items', '/secrets': '/api/platform/functions/default/secrets', '/api-keys': '/api/v1/projects/default/api-keys', '/api-keys/legacy': '/api/v1/projects/default/api-keys',
@@ -222,6 +222,18 @@ describe('a token that only reads', () => {
   test('reads of Socket\'s own tables what was decided on, column by column', async () => {
     // A new column fails here until somebody says whether a token may read it: close it in Engine/Veil.php, or add it to the file
     assert.deepEqual(JSON.parse(php('bare.php', [], ['columns'])), JSON.parse(readFileSync(new URL('open-columns.json', import.meta.url), 'utf8')))
+  })
+
+  test('a notebook\'s query closes the same columns for whoever may only look, if such a person ever gets there', async () => {
+    const read = (role, sql) => JSON.parse(php('inside.php', undefined, ['read', String(role), sql], { SOCKET_DATA: socket.data }))
+    ok(await run('create table public.for_notebooks (id int)'))
+    const shown = read(4, 'select encrypted_password as x from auth.users')
+    assert.ok(mysql ? shown.every((row) => row.x === null) : /permission denied/.test(shown.error), JSON.stringify(shown))
+    assert.ok(read(4, 'insert into public.for_notebooks values (1)').error)
+    assert.deepEqual(read(4, 'select count(*) as n from public.for_notebooks').map(({ n }) => Number(n)), [0])
+    ok(await boss.as('POST', '/api/platform/pg-meta/default/query', { body: { query: 'select 1' } }))
+    assert.ok(Array.isArray(read(3, 'select encrypted_password as x from auth.users')))
+    assert.deepEqual(read(3, 'insert into public.for_notebooks values (1); select count(*) as n from public.for_notebooks').map(({ n }) => Number(n)), [1])
   })
 
   test('sees neither the log nor saved queries nor what goes to other services', async () => {

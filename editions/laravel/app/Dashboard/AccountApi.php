@@ -28,7 +28,10 @@ final class AccountApi
     /** Who signed in with this request */
     public ?string $signedIn = null;
 
-    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions, private Tokens $tokens, private Connections $connections) {}
+    /** What the activity log calls it, where the address doesn't say @var ?array */
+    public ?array $named = null;
+
+    public function __construct(private Install $install, private Projects $projects, private Accounts $accounts, private Sessions $sessions, private Tokens $tokens, private Connections $connections, private Company $company) {}
 
     private static function allow(string $method, array $methods): void
     {
@@ -66,6 +69,12 @@ final class AccountApi
         }
         if ($path === '/self-hosted/gateway-check') {
             return Reply::json(['sign_in' => true]);
+        }
+        if (preg_match('#^'.Company::PATH.'(/.*)?$#D', $path, $m) && ($who !== null || in_array($m[1] ?? '', ['/available', '/start', '/callback'], true))) {
+            $reply = in_array($m[1] ?? '', ['/available', '/start', '/callback'], true) ? $this->company->visit($method, substr($m[1], 1)) : $this->company->manage($method, $m[1] ?? '', $body, $who);
+            [$this->cookies, $this->signedIn, $this->named] = [$this->company->cookies, $this->company->signedIn, $this->company->named];
+
+            return $reply;
         }
         if (preg_match('#^/platform/organizations/[^/]+/members/invitations/([a-f0-9]{48})$#', $path, $m)) {
             return $this->invitation($method, $m[1], $who);
@@ -229,6 +238,9 @@ final class AccountApi
             return Reply::json(['success' => true]);
         }
         if (($this->body['action'] ?? '') === 'start') {
+            if ($person['password'] === null) {
+                throw new Fail(400, 'no_password', 'You sign in with your company, which also asks for its own second step');
+            }
             if (! password_verify((string) ($this->body['password'] ?? ''), $person['password'])) {
                 throw $wrong('The password is wrong');
             }
@@ -419,7 +431,7 @@ final class AccountApi
 
             return $config;
         });
-        Webhooks::tell('organization.member_invited', ['organization' => $this->shortOrg(), 'member' => ['email' => $email, 'role' => Accounts::ROLES[$role][0]]]);
+        Webhooks::tell('organization.member_invited', Webhooks::member($email, $role));
 
         return Reply::json($this->showInvitation($one, $who), 201);
     }
@@ -446,13 +458,16 @@ final class AccountApi
             if (strcasecmp($person['username'], $name) === 0) {
                 throw new Fail(409, 'taken', 'Somebody else has this user name');
             }
+            if (strcasecmp($person['email'] ?? '', $one['email']) === 0) {
+                throw new Fail(409, 'taken', 'This person is in the team already');
+            }
         }
         $id = 'u'.bin2hex(random_bytes(8));
         $this->install->change(function (array $config) use ($one, $id, $name) {
             unset($config['invitations'][$one['id']]);
             $config['users'][$id] = ['id' => $id, 'username' => $name, 'email' => $one['email'], 'first_name' => mb_substr((string) ($this->body['first_name'] ?? ''), 0, 100), 'last_name' => mb_substr((string) ($this->body['last_name'] ?? ''), 0, 100), 'role' => $one['role'], 'password' => password_hash($this->body['password'], PASSWORD_BCRYPT, ['cost' => 12]), 'totp' => null, 'codes' => [], 'created_at' => gmdate('c')];
 
-            return $config;
+            return Company::welcome($config, $one['email']);
         });
         $this->cookies[] = $this->sessions->start($id);
         $this->signedIn = $id;
@@ -476,13 +491,13 @@ final class AccountApi
     private function removeMember(string $id, Who $who): Reply
     {
         $person = $this->mayTouch($id, $who);
-        $this->install->change(function (array $config) use ($id) {
+        $this->install->change(function (array $config) use ($id, $person) {
             unset($config['users'][$id]);
 
-            return $config;
+            return Company::block($config, $person['email'] ?? '');
         });
         $this->sessions->stopAll($id);
-        Webhooks::tell('organization.member_removed', ['organization' => $this->shortOrg(), 'member' => ['email' => $person['email'] ?? '', 'role' => Accounts::ROLES[$person['role']][0]]]);
+        Webhooks::tell('organization.member_removed', Webhooks::member($person['email'] ?? '', $person['role']));
 
         return Reply::json(new \stdClass);
     }
@@ -492,6 +507,9 @@ final class AccountApi
         $this->mayTouch($id, $who);
         if (! isset(Accounts::ROLES[$role]) || $role < $who->role) {
             throw new Fail(403, 'forbidden', 'You cannot give a role above your own');
+        }
+        if ($role === Who::OWNER && ($this->accounts->all()[$id]['password'] ?? null) === null && ! Company::opensOwners($this->install->get('company', []))) {
+            throw new Fail(409, 'no_password', 'This person signs in with the company and has no password. Let company sign-in open owners\' logins first, or remove them and invite them again as an owner.');
         }
         $this->accounts->change($id, ['role' => $role]);
     }

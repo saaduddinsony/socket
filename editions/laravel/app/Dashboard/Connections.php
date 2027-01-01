@@ -176,7 +176,7 @@ final class Connections
     /** Changes when the password of a person does, which ends what they have allowed */
     private function stamp(string $id): string
     {
-        return hash('sha256', 'connections '.($this->accounts->all()[$id]['password'] ?? random_bytes(16)));
+        return hash('sha256', 'connections '.(isset($this->accounts->all()[$id]) ? $this->accounts->all()[$id]['password'] ?? "company {$id}" : random_bytes(16)));
     }
 
     /** @return ?Who whoever allowed a connection, if that still counts */

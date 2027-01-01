@@ -12,6 +12,8 @@ interface KeyValueEditorProps {
   onChange: (value: Record<string, string>) => void;
   keyPlaceholder?: string;
   valuePlaceholder?: string;
+  /** What to say under a row, if anything */
+  noteFor?: (key: string) => string | undefined;
 }
 
 function pairsToObj(pairs: KeyValuePair[]): Record<string, string> {
@@ -37,6 +39,7 @@ export function KeyValueEditor({
   onChange,
   keyPlaceholder = "Key",
   valuePlaceholder = "Value",
+  noteFor,
 }: KeyValueEditorProps) {
   // Hold row state LOCALLY. Deriving rows purely from `value` (as this component
   // used to) makes "+ Add pair" a permanent no-op: a freshly-added {key:'', ...}
@@ -78,7 +81,8 @@ export function KeyValueEditor({
   return (
     <div className="space-y-2">
       {pairs.map((pair, i) => (
-        <div key={i} className="flex gap-2 items-center">
+        <div key={i}>
+        <div className="flex gap-2 items-center">
           <input
             type="text"
             value={pair.key}
@@ -99,6 +103,10 @@ export function KeyValueEditor({
           >
             &times;
           </button>
+        </div>
+        {noteFor?.(pair.key) && (
+          <p className="mt-1 text-xs text-foreground-light">{noteFor(pair.key)}</p>
+        )}
         </div>
       ))}
       <button

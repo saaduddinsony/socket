@@ -17,6 +17,19 @@ final class Migrations
         return array_map(fn ($row) => ['version' => $row['version'], 'name' => (string) $row['name']], $this->project->db->all($this->project->sql('select version, name from {supabase_migrations.schema_migrations} order by version')));
     }
 
+    /** One of them with its SQL @return ?array{version:string,name:string,statements:list<string>} */
+    public function find(string $version): ?array
+    {
+        // Only the number that stands in the list, so nothing else ever reaches the query
+        if (! preg_match('/^\d{1,32}$/D', $version)) {
+            return null;
+        }
+        $db = $this->project->db;
+        $row = $db->all($this->project->sql('select version, name, '.($db->mysql ? 'statements' : 'to_json(statements)').' as statements from {supabase_migrations.schema_migrations} where version = ?'), [$version])[0] ?? null;
+
+        return $row === null ? null : ['version' => $row['version'], 'name' => (string) $row['name'], 'statements' => Json::arrays($row['statements'])];
+    }
+
     /** Runs it, all or nothing, and notes it. @return string its version */
     public function apply(string $sql, string $name = ''): string
     {

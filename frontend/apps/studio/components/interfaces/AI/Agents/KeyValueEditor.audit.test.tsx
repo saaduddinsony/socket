@@ -61,3 +61,16 @@ describe('KeyValueEditor', () => {
     expect(screen.getAllByRole('textbox')).toHaveLength(4) // B/2 + C/3
   })
 })
+
+describe('a note under a row', () => {
+  it('shows for the rows it is about, and nowhere else', () => {
+    render(
+      <KeyValueEditor
+        value={{ Accept: 'x', Authorization: 'y' }}
+        onChange={() => {}}
+        noteFor={(name) => (name === 'Accept' ? 'Not encrypted' : undefined)}
+      />
+    )
+    expect(screen.getAllByText('Not encrypted')).toHaveLength(1)
+  })
+})

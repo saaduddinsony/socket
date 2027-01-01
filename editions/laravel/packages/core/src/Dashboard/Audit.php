@@ -39,7 +39,7 @@ final class Audit
     private const VERBS = ['POST' => 'create', 'PUT' => 'update', 'PATCH' => 'update', 'DELETE' => 'delete'];
 
     private const THINGS = [
-        'access-tokens' => 'an access token', 'auth' => 'the sign-in settings of the project', 'backups' => 'a backup', 'branches' => 'a branch', 'database' => 'the database', 'organization' => 'the organization',
+        'access-tokens' => 'an access token', 'company-sign-in' => 'company sign-in', 'auth' => 'the sign-in settings of the project', 'backups' => 'a backup', 'branches' => 'a branch', 'database' => 'the database', 'organization' => 'the organization',
         'pg-meta' => 'the database structure', 'profile' => 'their profile', 'project' => 'the project', 'project-api' => 'the AI service', 'projects' => 'a project', 'storage' => 'storage', 'functions' => 'a function', 'config' => 'the settings of the project', 'content' => 'a saved query', 'webhooks' => 'a webhook',
     ];
 
@@ -266,8 +266,10 @@ final class Audit
     {
         $member = $detail['member'] ?? 'a member';
         $label = match ($action) {
-            'sign_in' => 'Signed in',
-            'sign_in.failed' => isset($detail['login']) ? "Sign-in failed for \"{$detail['login']}\"" : (($detail['step'] ?? '') === 'code' ? 'Sign-in failed: wrong code' : 'Sign-in failed'),
+            'sign_in' => ($detail['via'] ?? '') === 'company' ? 'Signed in with the company' : 'Signed in',
+            'company_sign_in.connect' => 'Connected a provider for company sign-in', 'company_sign_in.removed' => 'Removed the provider for company sign-in', 'company_sign_in.owners_on' => 'Let company sign-in open the logins of owners', 'company_sign_in.owners_off' => 'Closed the logins of owners to company sign-in', 'company_sign_in.tested' => 'Tried the provider for company sign-in',
+            'company_sign_in.domain_rule' => 'Let in addresses of '.($detail['domain'] ?? 'a domain').' with company sign-in', 'company_sign_in.domain_rule_removed' => 'Took away the company sign-in rule for '.($detail['domain'] ?? 'a domain'),
+            'sign_in.failed' => ($detail['via'] ?? '') === 'company' ? 'Sign-in with the company failed' : (isset($detail['login']) ? "Sign-in failed for \"{$detail['login']}\"" : (($detail['step'] ?? '') === 'code' ? 'Sign-in failed: wrong code' : 'Sign-in failed')),
             'sign_out' => 'Signed out', 'member.invite' => "Invited {$member}", 'member.invite_revoke' => "Took back an invitation", 'member.join' => 'Joined the organization',
             'member.role' => 'Made '.$member.' '.($detail['role'] ?? 'another role'), 'member.remove' => "Removed {$member}",
             'password.change' => 'Changed their password', 'two_step.on' => 'Turned on two-step sign-in', 'two_step.off' => 'Turned off two-step sign-in',

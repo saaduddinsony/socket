@@ -27,6 +27,7 @@ const selfHostedLinks = (slug?: string) =>
   IS_PLATFORM
     ? []
     : [
+        { key: 'company-sign-in', label: 'Company sign-in', href: `/org/${slug}/company-sign-in` },
         { key: 'webhooks', label: 'Webhooks', href: `/org/${slug}/webhooks` },
         { key: 'audit', label: 'Audit Logs', href: `/org/${slug}/audit` },
         { key: 'servers', label: 'Servers', href: `/org/${slug}/servers` },

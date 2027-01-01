@@ -87,13 +87,14 @@ test('everybody hears what they asked for, once', async () => {
   await boss.as('PATCH', '/api/platform/projects/default', { body: { name: 'New name' } })
   await wait(() => got.length === 2)
   assert.deepEqual(got.map(({ path }) => path).sort(), ['/in', '/project'])
-  assert.deepEqual(JSON.parse(got[0].body).data, { project: { ref: 'default', name: 'New name', organization_id: 1 } })
+  assert.deepEqual(JSON.parse(got[0].body).data, { project: { ref: 'default', internal_ref: 'default', name: 'New name', organization_id: 1, status: 'ACTIVE_HEALTHY' } })
   assert.equal(got[0].headers['webhook-id'], got[1].headers['webhook-id'])
   await boss.as('PATCH', org, { body: { name: 'We' } })
   await boss.as('POST', `${org}/members/invitations`, { body: { email: 'new@example.com', role_id: 3 } })
   await wait(() => got.length === 4)
   assert.deepEqual(got.slice(2).map(({ body }) => JSON.parse(body).type).sort(), ['organization.member_invited', 'organization.updated'])
   assert.doesNotMatch(got.map(({ body }) => body).join(), /token|key/)
+  assert.deepEqual(got.map(({ body }) => JSON.parse(body)).find(({ type }) => type === 'organization.member_invited').data, { organization_id: 1, email: 'new@example.com', role_id: 3 })
   got = []
   const branch = await boss.as('POST', '/api/v1/projects/default/branches', { body: { branch_name: 'try' } })
   if (branch.status < 300) {

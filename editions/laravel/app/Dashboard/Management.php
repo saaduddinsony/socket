@@ -5,6 +5,7 @@ namespace App\Dashboard;
 use App\Socket\Address;
 use App\Socket\Install;
 use App\Socket\Projects;
+use Socket\Core\Caller;
 use Socket\Core\Dashboard\Audit;
 use Socket\Core\Dashboard\ProjectApi;
 use Socket\Core\Dashboard\Query;
@@ -16,6 +17,8 @@ use Socket\Core\Http\Reply;
 use Socket\Core\Http\Request;
 use Socket\Core\Project;
 use Socket\Core\Schema\Migrations;
+use Socket\Core\Rest\Describe;
+use Socket\Core\Schema\Tables;
 use Socket\Core\Schema\TypeScript;
 
 /**
@@ -191,6 +194,11 @@ final class Management
         if (str_starts_with($path, '/api-keys')) {
             return $this->keys($method, $path, $project);
         }
+        if (preg_match('#^GET /database/migrations/([^/]+)$#D', $asked, $m)) {
+            $this->needs('database_read');
+
+            return Reply::json((new Migrations($project))->find($m[1]) ?? throw new Fail(404, 'not_found', 'No migration has that version'));
+        }
         switch ($asked) {
             case 'GET ':
                 $this->needs('projects_read');
@@ -216,6 +224,23 @@ final class Management
                 $this->needs('database_read');
 
                 return Reply::json((new Migrations($project))->all());
+            case 'GET /database/openapi':
+                $this->needs('database_read');
+                $exposed = $project->setting('api.schemas', ['public', 'storage']);
+                $schema = (string) $this->request->param('schema') ?: $exposed[0];
+                if (! in_array($schema, $exposed, true)) {
+                    throw new Fail(400, 'invalid_schema', 'Only these schemas are open to the API: '.implode(', ', $exposed));
+                }
+
+                return Reply::json((new Describe($project))->openApi($schema, Caller::service()));
+            case 'GET /database/context':
+                $this->needs('database_read');
+
+                return Reply::json((new Tables($project->catalog()))->context());
+            case 'GET /storage/buckets':
+                $this->needs('projects_read');
+
+                return Reply::json($this->ask($project, 'storage', 'GET', '/buckets'));
             case 'POST /database/migrations':
                 $this->needs('database_write');
                 $sql = $this->body['query'] ?? null;

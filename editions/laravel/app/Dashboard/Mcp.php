@@ -204,7 +204,7 @@ final class Mcp
             foreach ($catalog->of($schema) as $table) {
                 $key = "{$schema}.{$table['name']}";
                 $tables[] = array_filter([
-                    'schema' => $schema, 'name' => $table['name'], 'kind' => $table['kind'], 'rls_enabled' => $table['rls'], 'comment' => $table['comment'],
+                    'schema' => $schema, 'name' => $table['name'], 'kind' => $table['kind'], 'rls_enabled' => $table['kind'] === 'table' ? true : null, 'comment' => $table['comment'],
                     'columns' => array_values(array_map(fn ($column) => array_filter(['name' => $column['name'], 'data_type' => $column['type'], 'nullable' => $column['nullable'], 'default' => $column['default'], 'identity' => $column['identity'], 'enums' => $catalog->enumOf($column['type'])], fn ($value) => $value !== null), $table['columns'])),
                     'primary_keys' => $table['pk'], 'foreign_key_constraints' => array_map(fn ($foreign) => ['name' => $foreign['name'], 'source' => $key.'.('.implode(', ', $foreign['columns']).')', 'target' => implode('.', $foreign['ref']).'.('.implode(', ', $foreign['refcols']).')'], $table['fks']),
                     'policies' => array_map(fn ($policy) => array_intersect_key($policy, ['name' => 1, 'command' => 1, 'cmd' => 1, 'roles' => 1, 'using' => 1, 'check' => 1]), $catalog->policies[$key] ?? []),

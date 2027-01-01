@@ -28,7 +28,7 @@ import {
 } from "@/lib/ai-api";
 import { KeyValueEditor } from "@/components/interfaces/AI/Agents/KeyValueEditor";
 import { JsonSchemaEditor } from "@/components/interfaces/AI/Agents/JsonSchemaEditor";
-import { isToolOfEdition } from "@/lib/edition";
+import { isToolOfEdition, isPlainHeader } from "@/lib/edition";
 import { CodeToolNotice } from "@/components/interfaces/AI/Agents/CodeToolNotice";
 import { Checkbox_Shadcn_ } from "ui";
 
@@ -794,6 +794,9 @@ export function ToolsTab({ agentId }: ToolsTabProps) {
               <KeyValueEditor
                 value={newTool.headers}
                 onChange={(h) => setNewTool({ ...newTool, headers: h })}
+                noteFor={(name) =>
+                  isPlainHeader(name) ? "The value of this header isn't encrypted." : undefined
+                }
               />
             </div>
             <div>

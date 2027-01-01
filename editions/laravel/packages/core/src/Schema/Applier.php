@@ -987,7 +987,8 @@ final class Applier
         $table = $this->must($node['name'], false);
         foreach ($node['do'] as $change) {
             if ($change['a'] === 'rls' || $change['a'] === 'nothing' || $change['a'] === 'trigger') {
-                if (Catalog::isClosed($table['schema']) && $change['a'] !== 'nothing' && ! $this->system) {
+                // The triggers there are the app's own, such as the one that makes a profile for each new user
+                if (Catalog::isClosed($table['schema']) && $change['a'] === 'rls' && ! $this->system) {
                     continue;
                 }
             } else {

@@ -118,10 +118,34 @@ describe('the management API', () => {
     assert.equal((await v1(write, 'POST', `${at}/database/migrations`, { name: 'broken', query: 'create table public.half (id int); select nonsense(' })).status, 400)
     assert.equal((await v1(write, 'POST', `${at}/database/migrations`, { name: 'breaks', query: 'create table public.half (id int primary key); insert into public.half values (1); insert into public.half values (1)' })).status, 400)
     assert.deepEqual((await v1(read, 'GET', `${at}/database/migrations`)).json.map(({ name }) => name), ['add_pages'])
+    const [{ version }] = (await v1(read, 'GET', `${at}/database/migrations`)).json
+    const one = (await v1(read, 'GET', `${at}/database/migrations/${version}`)).json
+    assert.deepEqual([one.version, one.name, one.statements], [version, 'add_pages', ["alter table public.books add column pages int; update public.books set pages = 3 where title = 'one'"]])
+    for (const wrong of ['1', "1' or '1'='1", '%27', `${version}0`, '-1']) assert.equal((await v1(read, 'GET', `${at}/database/migrations/${wrong}`)).status, 404, wrong)
     assert.equal((await v1(read, 'POST', `${at}/database/query`, { query: 'select * from public.half' })).status, 400)
     const { json } = await v1(read, 'GET', `${at}/types/typescript?included_schemas=public`)
     assert.match(json.types, /books: \{\n        Row: \{\n          id: number\n          mood: Database\["public"\]\["Enums"\]\["mood"\] \| null\n          pages: number \| null/)
     assert.match(json.types, /id\?: never/)
+  })
+
+  test('what tools ask about a database names nothing of Socket\'s own', async () => {
+    assert.equal((await v1(write, 'POST', `${at}/database/query`, { query: "create schema shop; create table shop.orders (id bigint generated always as identity primary key, book int references public.books (id), code text not null unique default 'x', marks text[]); comment on table shop.orders is 'What was sold'" })).status, 201)
+    const { json, status, text } = await v1(read, 'GET', `${at}/database/context`)
+    assert.equal(status, 200, text)
+    assert.deepEqual(json.schemas.map(({ name }) => name), ['public', 'shop'])
+    assert.deepEqual([...new Set(json.tables.map(({ schema }) => schema))].sort(), ['public', 'shop'])
+    const orders = json.tables.find(({ name }) => name === 'orders')
+    assert.deepEqual([orders.comment, orders.rls_enabled, orders.primary_keys.map(({ name }) => name)], ['What was sold', true, ['id']])
+    assert.deepEqual(orders.columns.map(({ name, data_type, format, is_nullable, is_identity, is_unique }) => [name, data_type, format, is_nullable, is_identity, is_unique]), [['id', 'bigint', 'int8', false, true, false], ['book', 'integer', 'int4', true, false, false], ['code', 'text', 'text', false, false, true], ['marks', 'ARRAY', '_text', true, false, false]])
+    assert.deepEqual(orders.relationships.map((one) => [one.source_table_name, one.source_column_name, one.target_table_name, one.target_column_name]), [['orders', 'book', 'books', 'id']])
+    const mood = json.tables.find(({ name }) => name === 'books').columns.find(({ name }) => name === 'mood')
+    assert.ok(mood.enums.length > 0)
+    const open = await v1(read, 'GET', `${at}/database/openapi`)
+    assert.ok(open.status === 200 && open.json.paths['/books'] && !open.json.paths['/orders'], open.text.slice(0, 200))
+    for (const schema of ['auth', 'shop', 'vault', "public'"]) assert.equal((await v1(read, 'GET', `${at}/database/openapi?schema=${encodeURIComponent(schema)}`)).status, 400, schema)
+    assert.equal((await socket.send('POST', '/storage/v1/bucket', { headers: socket.service, body: { id: 'covers', name: 'covers', public: true } })).status, 200)
+    assert.deepEqual((await v1(read, 'GET', `${at}/storage/buckets`)).json.map(({ id, public: open }) => [id, open]), [['covers', true]])
+    await v1(write, 'POST', `${at}/database/query`, { query: 'drop schema shop cascade' })
   })
 
   test('settings and keys', async () => {

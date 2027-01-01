@@ -258,6 +258,25 @@ describe('what differs between databases', () => {
     assert.equal((await rest(socket.service, 'POST', 'rpc/sum_to', { body: { n: 4 } })).json, 10)
   })
 
+  test('a whole row becomes a document, whatever is in it, in a view and in Socket\'s own tables', async () => {
+    const boss = await socket.signIn()
+    const ask = async (query) => {
+      const { status, text, json } = await boss.as('POST', '/api/platform/pg-meta/default/query', { body: { query } })
+      assert.equal(status, 200, text)
+      return json
+    }
+    await ask(`create table public.things (id int primary key, name text, kind varchar(20), at timestamptz default '2027-01-01T10:00:00Z', j jsonb default '{"a":1}', ok bool default true, tags text[] default '{a,b}', nothing text);
+      insert into public.things (id, name, kind) values (1, 'é ö 🎈', 'x');
+      create view public.whole as select row_to_json(t) as c from public.things t;
+      create view public.pairs as select json_object_agg(t.name, t.kind) as c, json_agg(t.name) as d from public.things t`)
+    const whole = { id: 1, name: 'é ö 🎈', kind: 'x', at: '2027-01-01T10:00:00+00:00', j: { a: 1 }, ok: true, tags: ['a', 'b'], nothing: null }
+    assert.deepEqual((await ask('select c from public.whole'))[0].c, whole)
+    assert.deepEqual((await ask('select * from public.pairs'))[0], { c: { 'é ö 🎈': 'x' }, d: ['é ö 🎈'] })
+    await ask(`insert into ai.tools (id, name, description, type, input_schema, config) values (gen_random_uuid(), 'one', 'é', 'http', '{"type":"object"}', '{"endpoint":"https://example.com"}')`)
+    const [{ c }] = await ask('select row_to_json(t) as c from ai.tools t')
+    assert.deepEqual([c.name, c.description, c.input_schema], ['one', 'é', { type: 'object' }])
+  })
+
   test('rows that a function locks go to one caller at a time', async () => {
     const done = await socket.sql(`create table public.work (id integer primary key, taken boolean not null default false); insert into public.work (id) select n from generate_series(1, 12) as n;
       create policy "workers" on public.work for all to authenticated using (true);

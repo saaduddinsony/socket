@@ -24,3 +24,9 @@ export const HAS_PAGE_PICTURES = !IS_PHP_EDITION;
 
 /** Tools of an agent that this edition does not have: a shared host has no box to run code in. */
 export const isToolOfEdition = (name: string) => !IS_PHP_EDITION || name !== "code_execute";
+
+const PLAIN_HEADERS = ["accept", "accept-charset", "accept-encoding", "accept-language", "cache-control", "content-language", "content-type", "pragma", "prefer", "user-agent"];
+
+/** Headers that say nothing secret. This edition encrypts the values of all others, and keeps these as they are written. */
+export const isPlainHeader = (name: string) =>
+  IS_PHP_EDITION && PLAIN_HEADERS.includes(name.trim().toLowerCase());

@@ -17,6 +17,8 @@ final class Rules
         ['/api/incident-banner', 'any', 'O'],
         ['/api/self-hosted/sign-out', 'any', 'any'],
         ['/api/platform/projects/[ref]/config/storage-location', 'D', 'A'],
+        ['/api/self-hosted/company-sign-in', 'O', 'O'],
+        ['/api/self-hosted/company-sign-in/test', 'O', 'O'],
     ];
 
     private const ROLES = ['any' => Who::READ_ONLY, 'R' => Who::READ_ONLY, 'D' => Who::DEVELOPER, 'A' => Who::ADMINISTRATOR, 'O' => Who::OWNER];

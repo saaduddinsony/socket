@@ -288,3 +288,11 @@ test('an update seals what stood in the open, and all of it goes on working', as
   assert.ok(!JSON.stringify(await sql('select pre_snapshot from ai.copilot_messages')).includes('hush'))
   assert.deepEqual(ok(await api('GET', `/copilot/sessions/${talk.id}/messages`)).messages[0].pre_snapshot, snapshot)
 })
+
+test('the forms name the same headers as not encrypted', async () => {
+  const { readFileSync } = await import('node:fs')
+  const list = (path, before) => [...readFileSync(new URL(path, import.meta.url), 'utf8').split(before)[1].split(']')[0].matchAll(/['"]([a-z-]+)['"]/g)].map((m) => m[1])
+  const kept = list('../../packages/core/src/Ai/Sealed.php', 'HARMLESS = [')
+  assert.ok(kept.length > 5)
+  assert.deepEqual(list('../../../../frontend/apps/studio/lib/edition.ts', 'PLAIN_HEADERS = ['), kept)
+})

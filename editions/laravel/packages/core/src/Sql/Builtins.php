@@ -302,7 +302,7 @@ final class Builtins
                 return new X("(case when {$list} is null then null else {$this->c->jsonValue("concat('[', {$list}, ']')")} end)", $type, aggregate: true);
             case 'json_object_agg':
             case 'jsonb_object_agg':
-                $pair = "concat(json_quote({$this->c->as($args[0], 'text')->sql}), ':', {$this->c->jsonText($args[1])})";
+                $pair = "concat({$this->c->bin("json_quote({$this->c->as($args[0], 'text')->sql})")}, ':', {$this->c->jsonText($args[1])})";
                 $list = "group_concat({$keep($pair)}{$order} separator ',')";
 
                 return new X("(case when {$list} is null then null else {$this->c->jsonValue("concat('{', {$list}, '}')")} end)", 'jsonb', aggregate: true);

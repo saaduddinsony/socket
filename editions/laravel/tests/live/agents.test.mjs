@@ -97,6 +97,16 @@ describe('keys and settings', () => {
     assert.ok(!text.includes('exa-secret'))
     assert.equal(Object.values(json.categories).flatMap(({ settings }) => settings).find(({ key }) => key === 'MCP_TOOL_TIMEOUT').value, 20)
     assert.equal((await api('DELETE', '/settings/MCP_TOOL_TIMEOUT')).json.default, 30)
+    // A list of models only suggests, and any other list is all there is
+    const about = async (name) => Object.values((await api('GET', '/settings')).json.categories).flatMap(({ settings }) => settings).find(({ key }) => key === name)
+    assert.deepEqual([(await about('AGENT_DEFAULT_MODEL')).allow_custom, (await about('AGENT_DEFAULT_MODEL')).value_not_listed, (await about('EXTRACTION_DEFAULT_METHOD')).allow_custom, (await about('FULLDOC_EMBEDDING_MODEL')).allow_custom], [true, undefined, undefined, undefined])
+    for (const name of ['claude-next-1', 'openrouter/some-lab/a-model:free', 'gpt-99-mini']) {
+      ok(await api('PUT', '/settings', { settings: { AGENT_DEFAULT_MODEL: name } }))
+      assert.deepEqual([(await about('AGENT_DEFAULT_MODEL')).value, (await about('AGENT_DEFAULT_MODEL')).value_not_listed], [name, true])
+    }
+    for (const name of ['', 'x', 'a b', 'gpt-5\nx', 'some-lab/a-model', '../gpt-5']) assert.equal((await api('PUT', '/settings', { settings: { AGENT_DEFAULT_MODEL: name } })).status, 400, name)
+    for (const name of ['FULLDOC_EMBEDDING_MODEL', 'EXTRACTION_DEFAULT_METHOD']) assert.equal((await api('PUT', '/settings', { settings: { [name]: 'gpt-99-mini' } })).status, 400)
+    ok(await api('DELETE', '/settings/AGENT_DEFAULT_MODEL'))
   })
 })
 

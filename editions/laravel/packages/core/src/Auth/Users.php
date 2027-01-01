@@ -104,8 +104,53 @@ final class Users
      *
      * @param  array<string,mixed>  $row
      * @param  list<array{provider:string,id:string,data:array}>  $identities
+     * @param  ?callable(array):mixed  $with  what is written along with the user, or not at all
      */
-    public function create(array $row, array $identities): array
+    public function create(array $row, array $identities, ?callable $with = null): array
+    {
+        $row = self::complete($row, $identities);
+        $this->beforeCreated($row);
+        $user = $this->save($row, $identities, $with);
+        $this->afterCreated($user);
+
+        return $user;
+    }
+
+    /**
+     * Does everything that a new account takes for an address that has one, and takes it back. So the time of an
+     * answer doesn't tell either who is here. What triggers of the app's own do is taken back with it.
+     *
+     * @param  callable(string):array{0:array<string,mixed>,1:list<array>}  $build  the user and the identities of an address
+     * @param  callable(array):mixed  $with  as in create()
+     * @param  callable():mixed  $instead  what is written in place of it
+     * @param  bool  $counts  whether a refusal by the app's hook or a trigger counts, as it does for somebody new
+     */
+    public function rehearse(string $to, callable $build, callable $with, callable $instead, bool $counts): void
+    {
+        if ($counts) {
+            [$row, $identities] = $build($to);
+            $this->beforeCreated(self::complete($row, $identities));
+        }
+        // The address itself is taken. Its domain stays, because triggers go by it.
+        [$row, $identities] = $build(str_contains($to, '@') ? bin2hex(random_bytes(10)).strrchr($to, '@') : '999'.random_int(100_000_000_000, 999_999_999_999));
+        $row = self::complete($row, $identities);
+        $back = new \RuntimeException('Taken back');
+        $this->project->db->transaction(function () use ($row, $identities, $with, $instead, $counts, $back) {
+            try {
+                $this->project->db->transaction(function () use ($row, $identities, $with, $counts, $back) {
+                    $this->save($row, $identities, $with, $counts);
+                    throw $back;
+                });
+            } catch (\RuntimeException $error) {
+                if ($error !== $back && $counts) {
+                    throw $error;
+                }
+            }
+            $instead();
+        });
+    }
+
+    private static function complete(array $row, array $identities): array
     {
         $now = Time::now();
         $providers = array_column($identities, 'provider');
@@ -119,15 +164,22 @@ final class Users
         }
         $row['raw_app_meta_data'] = Json::encode((object) $app);
         $row['raw_user_meta_data'] = is_string($row['raw_user_meta_data']) ? $row['raw_user_meta_data'] : Json::encode((object) self::plain($row['raw_user_meta_data']));
-        $this->beforeCreated($row);
+
+        return $row;
+    }
+
+    private function save(array $row, array $identities, ?callable $with, bool $log = true): array
+    {
         try {
-            $user = $this->project->db->transaction(function () use ($row, $identities) {
+            return $this->project->db->transaction(function () use ($row, $identities, $with) {
                 $this->own->insert('auth.users', $row);
                 foreach ($identities as $identity) {
                     $this->addIdentity($row['id'], $identity);
                 }
+                $user = $this->find($row['id']);
+                $with === null || $with($user);
 
-                return $this->find($row['id']);
+                return $user;
             });
         } catch (DbError $error) {
             if ($error->sqlstate === '23505' && $this->isTaken($row)) {
@@ -135,15 +187,12 @@ final class Users
                 throw new Fail(422, $mail ? 'email_exists' : 'phone_exists', 'A user with this '.($mail ? 'email address' : 'phone number').' has already been registered');
             }
             // A trigger of the app's own made this fail. The owner has to see why.
-            $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
+            $log && $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
             throw new Fail(500, 'unexpected_failure', 'Database error saving new user');
         } catch (\Socket\Core\Sql\SqlError $error) {
-            $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
+            $log && $this->project->host?->log('auth', 'error', 'Database error saving new user: '.$error->getMessage(), ['code' => $error->sqlstate]);
             throw new Fail(500, 'unexpected_failure', 'Database error saving new user');
         }
-        $this->afterCreated($user);
-
-        return $user;
     }
 
     private function isTaken(array $row): bool

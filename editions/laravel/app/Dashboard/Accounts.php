@@ -44,7 +44,8 @@ final class Accounts
         // The same time for a name that exists and one that does not
         $right = password_verify($password, $found['password'] ?? '$2y$12$JsGpXZzkI3YkLk7D2vLzbeLrC5ZkPq8PZxqkRZpcs9oZ5uQmcVwKi');
 
-        return $found !== null && $right ? $found : null;
+        // Who signs in with the company has no password, so none is right
+        return ($found['password'] ?? null) !== null && $right ? $found : null;
     }
 
     public function change(string $id, array $set): void
@@ -62,7 +63,11 @@ final class Accounts
 
     public function setPassword(string $id, mixed $now, mixed $new): void
     {
-        if (! is_string($now) || ! password_verify($now, $this->all()[$id]['password'])) {
+        $kept = $this->all()[$id]['password'];
+        if ($kept === null) {
+            throw new Fail(400, 'no_password', 'You sign in with your company, so there is no password to change here');
+        }
+        if (! is_string($now) || ! password_verify($now, $kept)) {
             throw new Fail(403, 'wrong_password', 'The current password is not right');
         }
         self::checkPassword($new);

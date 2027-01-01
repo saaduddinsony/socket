@@ -1,5 +1,4 @@
-
-
+import { isPlainHeader } from "@/lib/edition";
 import { useEffect, useRef, useState } from "react";
 import { HelpCircle, Trash2, Copy, Check, Plus, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -406,6 +405,8 @@ function renderInput(
           columns={sb.columns ?? ["Key", "Value"]}
           value={value as Array<{ cells: Record<string, string> }> ?? []}
           onChange={onChange}
+          // Of a request. The headers of an answer go to whoever asks, and are kept as they are.
+          isPlain={sb.id === "headers" && sb.title === "Headers" ? isPlainHeader : undefined}
         />
       );
 
@@ -708,11 +709,17 @@ function TableInput({
   columns,
   value,
   onChange,
+  isPlain,
 }: {
   columns: string[];
   value: Array<{ cells: Record<string, string> }>;
   onChange: (v: unknown) => void;
+  /** Whether what stands beside this name is kept as it is written, in place of encrypted */
+  isPlain?: (name: string) => boolean;
 }) {
+  const plain = isPlain
+    ? (value ?? []).map((row) => row.cells?.[columns[0]] ?? "").filter((name) => isPlain(name))
+    : [];
   const rows = (value ?? []).length > 0 ? value : [{ cells: Object.fromEntries(columns.map((c) => [c, ""])) }];
 
   const updateCell = (rowIdx: number, col: string, val: string) => {
@@ -770,6 +777,11 @@ function TableInput({
           ))}
         </tbody>
       </table>
+      {plain.length > 0 && (
+        <p className="mt-1 text-[10px] text-foreground-light">
+          Not encrypted: the value of {plain.join(", ")}. Every other header is.
+        </p>
+      )}
       <button
         onClick={() =>
           onChange([...rows, { cells: Object.fromEntries(columns.map((c) => [c, ""])) }])

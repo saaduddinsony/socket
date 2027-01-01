@@ -1294,8 +1294,9 @@ final class Compiler
         $x = $this->settle($x);
 
         return match ($x->kind()) {
-            'text', 'uuid', 'other', 'null' => $x->sql,
-            'int' => $x->sql,
+            // MariaDB refuses a document made of texts that are put in order in different ways
+            'text', 'uuid', 'other' => $this->db->maria ? $this->bin($x->sql) : $x->sql,
+            'null', 'int' => $x->sql,
             'json', 'array' => $this->db->maria ? "json_compact({$x->sql})" : "cast({$x->sql} as json)",
             default => $this->jsonValue($this->jsonText($x)),
         };

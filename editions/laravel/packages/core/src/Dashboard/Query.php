@@ -72,6 +72,12 @@ final class Query
         $name = $db->mysql ? ($db->maria ? 'max_statement_time' : 'max_execution_time') : 'statement_timeout';
         $db->raw($db->mysql ? "set session {$name} = ".($db->maria ? $seconds : $seconds * 1000) : "set {$name} = '{$seconds}s'");
         try {
+            if (! $this->who->atLeast(Who::DEVELOPER)) {
+                // As in run(). Notebooks are for developers, and if that ever changes, this still holds.
+                $write = false;
+                $db->veiled = true;
+            }
+
             return $this->rows($write ? $engine->script($sql) : $engine->transaction(fn () => $engine->script($sql), true), $most);
         } finally {
             $db->raw($db->mysql ? "set session {$name} = default" : "reset {$name}");

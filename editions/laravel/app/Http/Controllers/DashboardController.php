@@ -34,7 +34,7 @@ use Symfony\Component\HttpFoundation\Response;
 final class DashboardController
 {
     /** What answers before anybody signed in, and asks for its own proof */
-    private const OPEN = '#^/(self-hosted/(sign-in|sign-out|gateway-check)|platform/organizations/[^/]+/members/invitations/[a-f0-9]{48})$#D';
+    private const OPEN = '#^/(self-hosted/(sign-in|sign-out|gateway-check|company-sign-in/(available|start|callback))|platform/organizations/[^/]+/members/invitations/[a-f0-9]{48})$#D';
 
     private ?Who $who = null;
 
@@ -86,7 +86,7 @@ final class DashboardController
 
                 return;
             }
-            $named = $this->copilot?->named ?? Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
+            $named = $this->copilot?->named ?? $account->named ?? Audit::name($method, $path, $this->body, $reply->status, $account->signedIn !== null);
             if ($named === null) {
                 return;
             }
