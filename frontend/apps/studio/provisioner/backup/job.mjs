@@ -60,7 +60,9 @@ import {
   backupDirOf,
   backupParts,
   expiredBackups,
+  extensionSchema,
   filterToc,
+  fuzzyForGeocoder,
   fullCopyIsDue,
   ident,
   literal,
@@ -345,6 +347,17 @@ async function entriesAsSql(dumpPath, toc, options = []) {
   } finally {
     await rm(file, { force: true })
   }
+}
+
+/**
+ * What a session that writes a backup back needs beside pg_catalog. The script of PostGIS's
+ * geocoder looks for the functions of fuzzystrmatch in the search path that a session starts
+ * with, so the schema of that extension belongs in it. pg_catalog still comes first.
+ */
+async function writerOptions(dumpPath, toc) {
+  const entry = fuzzyForGeocoder(toc)
+  const schema = entry && extensionSchema(await entriesAsSql(dumpPath, `${entry}\n`))
+  return schema ? { PGOPTIONS: `-c search_path=pg_catalog,${schema}` } : undefined
 }
 
 /** SQL that follows a restore, in the same transaction. `parts` is what filterToc() made of it. */
@@ -1366,6 +1379,7 @@ async function restoreEntries({
   const toc = await readFile(tocPath, 'utf8')
   const schema = await entriesAsSql(dumpPath, toc, ['--schema-only'])
   const roles = missingRolesSql(namedRoles(`${schema}\n${tail}`))
+  const extra = await writerOptions(dumpPath, toc)
   const reader = pgTool(
     'pg_restore',
     ['--verbose', `--use-list=${tocPath}`, '--file=-', dumpPath],
@@ -1390,7 +1404,7 @@ async function restoreEntries({
       '-f',
       '-',
     ],
-    { database, server }
+    { database, server, extra }
   )
   writer.child.stdout.resume()
   const feed = (async () => {

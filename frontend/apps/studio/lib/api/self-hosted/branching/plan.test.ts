@@ -407,3 +407,30 @@ describe('rights of functions and views', () => {
     }
   })
 })
+
+describe('extensions', () => {
+  const extension = (name: string, schema: string, order: number, makesSchema = false) =>
+    ({ kind: 'extension', name, order, makesSchema, def: { schema } }) as SnapshotObject
+  const geo = snapshot(
+    extension('pgrouting', 'extensions', 30),
+    extension('postgis', 'extensions', 20),
+    extension('postgis_tiger_geocoder', 'tiger', 40, true)
+  )
+  const lines = (sql: string) => sql.split('\n').filter((line) => / EXTENSION /.test(line))
+
+  it('are made in the order they were made in, and one that makes its schema does so itself', () => {
+    expect(lines(plan(snapshot(), geo, snapshot()).sql)).toEqual([
+      'CREATE EXTENSION IF NOT EXISTS "postgis" WITH SCHEMA "extensions";',
+      'CREATE EXTENSION IF NOT EXISTS "pgrouting" WITH SCHEMA "extensions";',
+      'CREATE EXTENSION IF NOT EXISTS "postgis_tiger_geocoder";',
+    ])
+  })
+
+  it('are turned off the other way round', () => {
+    expect(lines(plan(geo, snapshot(), geo).sql).map((line) => /"(\w+)"/.exec(line)?.[1])).toEqual([
+      'postgis_tiger_geocoder',
+      'pgrouting',
+      'postgis',
+    ])
+  })
+})

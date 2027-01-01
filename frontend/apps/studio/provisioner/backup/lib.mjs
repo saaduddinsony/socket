@@ -431,6 +431,23 @@ do $$ begin
   end if;
 end $$;`
 
+/**
+ * The entry of fuzzystrmatch in a backup that also holds the geocoder of PostGIS, which needs it
+ * while it is made.
+ */
+export function fuzzyForGeocoder(toc) {
+  const entry = (name) =>
+    toc.split('\n').find((line) => new RegExp(`^\\d+; \\d+ \\d+ EXTENSION - ${name}( |$)`).test(line))
+  return entry('postgis_tiger_geocoder') && entry('fuzzystrmatch')
+}
+
+/**
+ * The schema that a statement of a backup makes an extension in. Only a plain name: it goes into
+ * the options of a connection, where a quoted one could stand for more.
+ */
+export const extensionSchema = (sql) =>
+  /^CREATE EXTENSION IF NOT EXISTS .* WITH SCHEMA ([a-z_][a-z0-9_]*);$/m.exec(sql)?.[1]
+
 /** Statements that only a newer server or tool understands. They are dropped from a restore. */
 export const UNKNOWN_TO_OLDER_SERVERS = /^(SET transaction_timeout = |\\(un)?restrict )/
 

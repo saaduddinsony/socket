@@ -37,6 +37,8 @@ export type SnapshotObject = {
   name: string
   /** Order the objects were made in, where it matters for making them again */
   order?: number
+  /** An extension that makes the schema it lives in, such as `tiger` */
+  makesSchema?: boolean
   /** Everything that makes two objects of this kind the same or different */
   def: Record<string, any>
 }
@@ -123,7 +125,9 @@ schemas as (
     'def', jsonb_build_object('owner', quote_ident(pg_get_userbyid(nspowner)))) as o from ns
 ),
 extensions as (
-  select jsonb_build_object('kind', 'extension', 'name', e.extname,
+  select jsonb_build_object('kind', 'extension', 'name', e.extname, 'order', e.oid::bigint,
+    'makesSchema', exists (select 1 from pg_depend d where d.classid = 'pg_namespace'::regclass and d.objid = e.extnamespace
+      and d.refclassid = 'pg_extension'::regclass and d.refobjid = e.oid and d.deptype = 'e'),
     'def', jsonb_build_object('schema', e.extnamespace::regnamespace::text)) as o
   from pg_extension e where e.extname <> 'plpgsql'
 ),

@@ -19,7 +19,9 @@ import {
   backupDirOf,
   backupParts,
   expiredBackups,
+  extensionSchema,
   filterToc,
+  fuzzyForGeocoder,
   fullCopyIsDue,
   ident,
   jobIsAlive,
@@ -950,5 +952,25 @@ ALTER TABLE public."it's" OWNER TO shop;
     expect(made).toContain("array['shop', 'it''s']")
     expect(made).toContain("format('create role %I nologin', missing)")
     expect(missingRolesSql([])).toBe('')
+  })
+})
+
+describe('the geocoder of PostGIS', () => {
+  const fuzzy = '4; 3079 17011 EXTENSION - fuzzystrmatch '
+  const tiger = '5; 3079 17012 EXTENSION - postgis_tiger_geocoder '
+
+  it('is found with the extension it needs', () => {
+    expect(fuzzyForGeocoder([';', fuzzy, tiger].join('\n'))).toBe(fuzzy)
+    expect(fuzzyForGeocoder([fuzzy, '6; 3079 17013 EXTENSION - postgis '].join('\n'))).toBeFalsy()
+    // A comment on it is not the extension
+    expect(fuzzyForGeocoder([fuzzy, '7; 0 0 COMMENT - EXTENSION postgis_tiger_geocoder '].join('\n'))).toBeFalsy()
+  })
+
+  it('takes the schema from the backup, and only a plain name', () => {
+    const made = (schema) =>
+      `SET row_security = off;\n\nCREATE EXTENSION IF NOT EXISTS fuzzystrmatch WITH SCHEMA ${schema};\n`
+    expect(extensionSchema(made('extensions'))).toBe('extensions')
+    expect(extensionSchema(made('"my -c role=x"'))).toBeUndefined()
+    expect(extensionSchema('')).toBeUndefined()
   })
 })

@@ -472,7 +472,8 @@ export function buildPlan({
             `Turn on extension ${name}`,
             part(
               31,
-              `CREATE EXTENSION IF NOT EXISTS ${ident(s.name)} WITH SCHEMA ${ident(s.def.schema)}`
+              `CREATE EXTENSION IF NOT EXISTS ${ident(s.name)}` +
+                (s.makesSchema ? '' : ` WITH SCHEMA ${ident(s.def.schema)}`)
             )
           )
         else if (!s && t)
@@ -481,7 +482,8 @@ export function buildPlan({
             key,
             'drop',
             `Turn off extension ${name}`,
-            part(23, `DROP EXTENSION IF EXISTS ${ident(t.name)}`),
+            // Extensions that need another go before it
+            [{ phase: 23, order: -(t.order ?? 0), sql: `DROP EXTENSION IF EXISTS ${ident(t.name)}` }],
             {
               destructive: true,
               warning: `Turning off an extension removes the data it keeps in ${targetName}.`,
