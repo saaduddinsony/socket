@@ -75,6 +75,49 @@ export async function listMigrationVersions({
   return { data, error: undefined }
 }
 
+export type MigrationDetail = {
+  version: string
+  name?: string | null
+  statements?: string[] | null
+}
+
+const oneMigrationQuery = (version: string) =>
+  `select version, name, statements from supabase_migrations.schema_migrations where version = '${version}'`
+
+/**
+ * One migration from the history table, or undefined when there is none with that version.
+ *
+ * The version comes from the URL, so only a run of digits (the timestamp the CLI writes) is
+ * accepted; anything else is treated as not found and never reaches the query.
+ *
+ * _Only call this from server-side self-hosted code._
+ */
+export async function getMigration(
+  version: string,
+  { headers }: ListMigrationVersionsOptions = {}
+): Promise<WrappedResult<MigrationDetail | undefined>> {
+  assertSelfHosted()
+
+  if (!/^[0-9]{1,32}$/.test(version)) {
+    return { data: undefined, error: undefined }
+  }
+
+  const { data, error } = await executeProjectSql<MigrationDetail>({
+    query: oneMigrationQuery(version),
+    headers,
+  })
+
+  if (error) {
+    // No history table yet means no migrations, so no such version
+    if (error instanceof PgMetaDatabaseError && error.code === '42P01') {
+      return { data: undefined, error: undefined }
+    }
+    return { data: undefined, error }
+  }
+
+  return { data: data?.[0], error: undefined }
+}
+
 export type ApplyAndTrackMigrationsOptions = {
   query: string
   name?: string

@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   createLoginRole: vi.fn(),
   generateTypescriptTypes: vi.fn(),
   applyAndTrackMigrations: vi.fn(),
+  getMigration: vi.fn(),
+  fetchGet: vi.fn(),
 }))
 
 vi.mock('../read-only-access', () => ({
@@ -29,7 +31,9 @@ vi.mock('../generate-types', () => ({ generateTypescriptTypes: mocks.generateTyp
 vi.mock('../migrations', () => ({
   applyAndTrackMigrations: mocks.applyAndTrackMigrations,
   listMigrationVersions: vi.fn().mockResolvedValue({ data: [], error: undefined }),
+  getMigration: mocks.getMigration,
 }))
+vi.mock('@/data/fetchers', () => ({ fetchGet: mocks.fetchGet }))
 vi.mock('../util', () => ({ pgMetaHeaders: () => ({}) }))
 vi.mock('./login-role', () => ({ createLoginRole: mocks.createLoginRole }))
 vi.mock('../metadata', () => ({
@@ -43,6 +47,7 @@ vi.mock('../metadata', () => ({
   getProjectStack: vi.fn(async (ref: string) => ({
     ref,
     kind: ref === 'default' ? 'default' : 'stack',
+    apiUrl: `https://kong-of-${ref}`,
     anonKey: `anon-of-${ref}`,
     serviceKey: `service-of-${ref}`,
   })),
@@ -320,5 +325,78 @@ describe('the management API', () => {
     expect(profile).toContain('project_host: socket.example.com\n')
     expect(profile).toContain('name: socket-socket.example.com\n')
     expect(profile).not.toMatch(/key|secret|password/i)
+  })
+})
+
+const fakeFetch = (status: number, body: unknown) =>
+  vi.fn(async () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+  }))
+
+describe('the read routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllGlobals()
+    mocks.getSocketProjects.mockResolvedValue([project('default'), project(SHOP)])
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ))
+    vi.stubGlobal('fetch', fakeFetch(200, []))
+  })
+
+  it('lists a project-scoped read route for the storage buckets', async () => {
+    vi.stubGlobal('fetch', fakeFetch(200, [{ id: 'files', name: 'files', public: false }]))
+    const { status, body } = await call('GET', 'projects/default/storage/buckets')
+    expect(status).toBe(200)
+    expect(body).toEqual([{ id: 'files', name: 'files', public: false }])
+  })
+
+  it('hides a project the token was not given, on a read route too', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ, [SHOP]))
+    const { status } = await call('GET', 'projects/default/storage/buckets')
+    expect(status).toBe(404)
+  })
+
+  it('returns PostgREST OpenAPI for database/openapi', async () => {
+    vi.stubGlobal('fetch', fakeFetch(200, { openapi: '3.0.0', paths: {} }))
+    const { status, body } = await call('GET', 'projects/default/database/openapi')
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ openapi: '3.0.0' })
+  })
+
+  it('refuses a read route to a token without the read scope it needs', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(['projects_read']))
+    const { status } = await call('GET', 'projects/default/database/openapi')
+    expect(status).toBe(403)
+  })
+
+  it('leaves internal schemas out of database/context', async () => {
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [{ name: 'public' }, { name: '_socket_metadata' }, { name: 'auth' }]
+        : [
+            { schema: 'public', name: 'todos' },
+            { schema: '_socket_metadata', name: 'projects' },
+            { schema: 'storage', name: 'objects' },
+          ]
+    )
+    const { status, body } = await call('GET', 'projects/default/database/context')
+    expect(status).toBe(200)
+    expect(body.schemas).toEqual([{ name: 'public' }])
+    expect(body.tables).toEqual([{ schema: 'public', name: 'todos' }])
+  })
+
+  it('returns one migration, or 404 when there is none', async () => {
+    mocks.getMigration.mockResolvedValueOnce({
+      data: { version: '20260101000000', name: 'init', statements: ['create table t()'] },
+      error: undefined,
+    })
+    const found = await call('GET', 'projects/default/database/migrations/20260101000000')
+    expect(found.status).toBe(200)
+    expect(found.body).toMatchObject({ version: '20260101000000', name: 'init' })
+
+    mocks.getMigration.mockResolvedValueOnce({ data: undefined, error: undefined })
+    const missing = await call('GET', 'projects/default/database/migrations/19990101000000')
+    expect(missing.status).toBe(404)
   })
 })
