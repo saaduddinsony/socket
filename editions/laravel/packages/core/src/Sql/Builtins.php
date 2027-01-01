@@ -215,10 +215,10 @@ final class Builtins
             $var = ['type' => $x->type === 'null' ? $arg['type'] : $x->type, 'sql' => $x->sql, 'constant' => $x->constant];
             if ($arg['name'] !== null) {
                 $scope->vars[$arg['name']] = $var;
-                // `function_name.argument` is allowed too, and `$1`
             }
             $scope->vars['$'.$index] = $var;
         }
+        [$scope->function, $scope->own] = [$function['name'], $scope->vars];
         $before = $this->c->enforce;
         if ($function['definer']) {
             $this->c->enforce = false;
@@ -1089,6 +1089,7 @@ final class Builtins
             }
             $inside->vars['$'.($index + 1)] = $var;
         }
+        [$inside->function, $inside->own] = [$function['name'], $inside->vars];
         $before = $this->c->enforce;
         $this->c->enforce = $before && ! $function['definer'];
         try {

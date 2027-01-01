@@ -23,6 +23,9 @@ final class PostgresEngine implements Engine
 
     private bool $keyed = false;
 
+    /** @var array<string,true> the functions that are being looked into */
+    private array $inside = [];
+
     public function __construct(private Project $project) {}
 
     /** Runs the work with the settings of a caller, and takes them away again */
@@ -101,11 +104,18 @@ final class PostgresEngine implements Engine
      */
     public function mayOrFail(Caller $caller, string $sql): void
     {
+        $this->mayRun($caller, Lexer::tokens($sql));
+    }
+
+    /**
+     * @param  ?list<string>  $own  names that stand for a value of the function that this is a statement of
+     */
+    private function mayRun(Caller $caller, array $tokens, ?array $own = null): void
+    {
         if ($caller->isService()) {
             return;
         }
         $catalog = $this->project->catalog();
-        $tokens = Lexer::tokens($sql);
         $name = fn (int $at) => in_array($tokens[$at][0] ?? '', ['id', 'qid'], true) ? $tokens[$at][1] : null;
         $op = fn (int $at, string $text) => ($tokens[$at][0] ?? '') === 'op' && $tokens[$at][1] === $text;
         $word = fn (int $at, string ...$words) => ($tokens[$at][0] ?? '') === 'id' && in_array($tokens[$at][1], $words, true);
@@ -124,7 +134,7 @@ final class PostgresEngine implements Engine
             $pair = $op($at + 1, '.') ? $name($at + 2) : null;
             $end = $at + ($pair !== null ? 3 : 1);
             if ($op($end, '(')) {
-                if ($pair !== null && in_array($first, ['vault', 'cron', 'net'], true)) {
+                if ($pair !== null && in_array($first, $own === null ? ['vault', 'cron', 'net'] : ['vault', 'cron'], true)) {
                     throw new SqlError("permission denied for function {$pair}", '42501');
                 }
                 $overloads = $catalog->functions[$pair !== null ? "{$first}.{$pair}" : "public.{$first}"] ?? null;
@@ -160,6 +170,10 @@ final class PostgresEngine implements Engine
             if ($may === []) {
                 $this->denied($table);
             }
+            if ($table['kind'] === 'view' && ! $table['materialized']) {
+                // It looks with the rights of whoever asks, so they need them for what it reads
+                $this->mayRun($caller, Lexer::tokens($table['sql']), $own);
+            }
             $end += $word($end, 'as') ? 1 : 0;
             $alias = $word($end, 'set', 'where', 'returning', 'on', 'order', 'group', 'limit', 'values', 'select', 'default') ? null : $name($end);
             $aliases[$alias ?? $table['name']] = $key;
@@ -193,7 +207,7 @@ final class PostgresEngine implements Engine
                 $this->denied($catalog->tables[$owner ?? array_key_first($closed)]);
             }
             $column = $name($at);
-            if ($column === null || $op($at + 1, '.') || isset($written[$at])) {
+            if ($column === null || $op($at + 1, '.') || isset($written[$at]) || ($owner === null && in_array($column, $own ?? [], true))) {
                 continue;
             }
             if ($owner !== null) {
@@ -282,12 +296,74 @@ final class PostgresEngine implements Engine
 
     private function mayCall(Caller $caller, array $overloads, string $name): void
     {
+        $error = new SqlError("permission denied for function {$name}", '42501');
         foreach ($overloads as $function) {
             if (array_intersect(['public', $caller->role], $function['grants']) !== []) {
-                return;
+                try {
+                    $this->mayInside($caller, $function);
+
+                    return;
+                } catch (SqlError $error) {
+                }
             }
         }
-        throw new SqlError("permission denied for function {$name}", '42501');
+        throw $error;
+    }
+
+    /**
+     * A function that isn't "security definer" does what whoever calls it may do. All callers are one user of the
+     * database here, so what it is going to do is looked at first. What it puts together as text can't be seen.
+     */
+    private function mayInside(Caller $caller, array $function): void
+    {
+        $key = "{$function['schema']}.{$function['name']}";
+        if ($function['definer'] || ! in_array($function['language'], ['sql', 'plpgsql'], true) || Catalog::isReserved($function['schema']) || isset($this->inside[$key])) {
+            return;
+        }
+        $code = $function['language'] === 'plpgsql';
+        $own = array_values(array_filter(array_map(fn ($arg) => $arg['name'] ?? null, $function['args'])));
+        $tokens = Lexer::tokens($function['body'] !== '' ? $function['body'] : (string) stristr($function['sql'], 'begin atomic'));
+        $is = fn (int $at, string ...$words) => ($tokens[$at][0] ?? '') === 'id' && in_array($tokens[$at][1], $words, true);
+        $op = fn (int $at, string $text) => ($tokens[$at][0] ?? '') === 'op' && $tokens[$at][1] === $text;
+        $pieces = [];
+        $declares = $open = $merge = false;
+        $cases = 0;
+        if ($code) {
+            $own = [...$own, ...array_map(strval(...), array_column($function['table'] ?? [], 'name'))];
+        }
+        for ($at = 0, $count = count($tokens); $at < $count; $at++) {
+            $declares = $code && ($declares ? ! $is($at, 'begin') : $is($at, 'declare'));
+            if ($declares && in_array($tokens[$at][0], ['id', 'qid'], true) && ($op($at - 1, ';') || $is($at - 1, 'declare'))) {
+                $own[] = $tokens[$at][1];
+            }
+            if ($op($at, ';') || ($code && $cases <= 0 && ! $merge && $is($at, 'loop', 'then'))) {
+                $open = false;
+            } elseif (! $open && $is($at, 'select', 'insert', 'update', 'delete', 'with', 'perform', 'merge') && ! $op($at - 1, '.')) {
+                $open = true;
+                $merge = $is($at, 'merge');
+                $cases = 0;
+                $pieces[] = [];
+            }
+            if (! $open || $merge) {
+                continue;
+            }
+            $cases += $is($at, 'case') ? 1 : ($is($at, 'end') ? -1 : 0);
+            if ($code && $is($at, 'into') && ! $is($at - 1, 'insert', 'merge')) {
+                // … into strict a, b.c
+                for ($at += $is($at + 1, 'strict') ? 2 : 1; $op($at + 1, '.') || $op($at + 1, ','); $at += 2);
+
+                continue;
+            }
+            $pieces[count($pieces) - 1][] = $code && $is($at, 'perform') ? ['id', 'select'] + $tokens[$at] : $tokens[$at];
+        }
+        $this->inside[$key] = true;
+        try {
+            foreach ($pieces as $piece) {
+                $this->mayRun($caller, [...$piece, ['end', '']], $own);
+            }
+        } finally {
+            unset($this->inside[$key]);
+        }
     }
 
     /** Whoever picks rows by a column has to be allowed to read it */
@@ -321,6 +397,19 @@ final class PostgresEngine implements Engine
         $this->webhooks();
 
         return array_map(fn ($row) => array_combine($names, $row), $rows);
+    }
+
+    public function sees(Caller $caller, array $table, string $record): bool
+    {
+        $policies = $this->project->catalog()->policiesFor("{$table['schema']}.{$table['name']}", 'select', $caller->role);
+        $open = array_filter($policies, fn ($policy) => ($policy['permissive'] ?? true) && $policy['using'] !== null);
+        if ($open === []) {
+            return false;
+        }
+        $rules = ['('.implode(') or (', array_column($open, 'using')).')', ...array_column(array_filter($policies, fn ($policy) => ! ($policy['permissive'] ?? true)), 'using')];
+        $name = $this->name($table);
+
+        return $this->cells($caller, "select 1 from json_populate_record(null::{$name}, ".Literal::text($record).'::json) as '.Db::quote($table['name']).' where ('.implode(') and (', $rules).')', ['one']) !== [];
     }
 
     /** Whether something asked for a webhook, which goes out right after the answer */
@@ -444,6 +533,9 @@ final class PostgresEngine implements Engine
     public function insert(Caller $caller, array $table, array $rows, array $columns, ?array $conflict, bool $defaults, bool $keys = true): array
     {
         $this->mayWrite($caller, $table, 'insert', $columns);
+        if ($conflict !== null && $conflict['update'] && $columns !== []) {
+            $this->mayWrite($caller, $table, 'update', $columns);
+        }
         // Rows that leave out the same columns go in together
         $groups = [];
         foreach ($rows as $row) {
@@ -517,8 +609,17 @@ final class PostgresEngine implements Engine
                 if ($keys === []) {
                     return 0;
                 }
-                $first($keys);
-                $filter = ' where '.$this->byKeys($table, $keys, 't');
+                // A rule or a trigger may keep some of them. Then it is done again with those that go.
+                do {
+                    $wanted = $keys;
+                    $db->raw('savepoint socket_delete');
+                    $first($keys);
+                    $keys = $this->keys($db->raw("delete from {$this->name($table)} as t where {$this->byKeys($table, $keys, 't')}".$this->returning($table, true)), $table, true);
+                    count($keys) < count($wanted) && $db->raw('rollback to savepoint socket_delete');
+                } while ($keys !== [] && count($keys) < count($wanted));
+                $keys === [] && $first([]);
+
+                return count($keys);
             }
 
             return $db->raw("delete from {$this->name($table)} as t{$filter}")->rowCount();

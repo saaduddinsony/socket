@@ -14,6 +14,9 @@ interface Engine
     /** Runs a query and gives each value as JSON text. @param list<string> $names the columns, in order @return list<array<string,string>> */
     public function cells(Caller $caller, string $sql, array $names): array;
 
+    /** Whether the policies let the caller see a row with these values, whatever the row holds by now. @param string $record the row as JSON */
+    public function sees(Caller $caller, array $table, string $record): bool;
+
     /** Runs one statement and gives plain PHP values. @return array{rows:list<array<string,mixed>>,cols:array<string,string>,count:int} */
     public function run(Caller $caller, string $sql): array;
 

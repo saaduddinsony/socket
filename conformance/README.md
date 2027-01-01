@@ -58,10 +58,12 @@ results:
 
 ```
 fixture/schema/postgres.sql   the test project
+fixture/doors/                a small project with row rules, and what PostgREST and Postgres answer about it
 fixture/shape/                one of each kind of view, and folders with them as each edition writes them
 tests/rest.test.mjs           Data API: reading, filters, writing, related tables, row security, functions
 tests/auth.test.mjs           Auth: users, passwords, tokens, links, signup settings
 tests/storage.test.mjs        Storage: buckets, files, policies, signed addresses, images
+tests/doors.test.mjs          the ways round a project's row rules, as a visitor and as two people signed in
 tests/realtime.test.mjs       Realtime: broadcast, presence, table changes, replay of missed messages
 tests/socket.test.mjs         capabilities, admin API, project bundle
 tests/shape.test.mjs          what a move keeps: views and whose rights they look with, row rules, rights

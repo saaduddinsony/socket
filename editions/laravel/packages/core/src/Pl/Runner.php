@@ -34,6 +34,9 @@ final class Runner
     /** @var list<array<string,array>> variables, the innermost block last */
     private array $frames = [];
 
+    /** The function that runs, whose arguments may have its name in front */
+    private ?string $function = null;
+
     private array $returned = [];
 
     private array $returnTypes = [];
@@ -114,6 +117,7 @@ final class Runner
             return ['value' => null, 'type' => $function['returns'], 'rows' => $function['setof'] ? [] : null, 'types' => []];
         }
         $this->frames = [$frame];
+        $this->function = $function['name'];
         $row = $this->rowTypes($function);
 
         return $this->rows->db->transaction(fn () => $function['language'] === 'sql'
@@ -270,6 +274,10 @@ final class Runner
             foreach ($frame as $name => $var) {
                 $scope->vars[$name] = $var;
             }
+        }
+
+        if ($this->function !== null) {
+            [$scope->function, $scope->own] = [$this->function, $this->frames[0] ?? []];
         }
 
         return $scope;

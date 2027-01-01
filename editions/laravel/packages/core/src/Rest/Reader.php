@@ -388,7 +388,8 @@ final class Reader
         return "({$left} ".['sl' => '<<', 'sr' => '>>', 'nxr' => '&<', 'nxl' => '&>', 'adj' => '-|-'][$test['op']]." {$text($value)})";
     }
 
-    private function order(array $node, string $alias): string
+    /** @param ?list<string> $group what the rows are put together by, when they are added up */
+    private function order(array $node, string $alias, ?array $group = null): string
     {
         $parts = [];
         foreach ($node['order'] as $item) {
@@ -407,6 +408,9 @@ final class Reader
                 $sql = '(select '.$this->expression($embed['node']['table'], $item['name'], $item['path'], $inner)." from {$from} where ".implode(' and ', $tests).')';
             } else {
                 $sql = $this->expression($node['table'], $item['name'], $item['path'], $alias);
+            }
+            if ($group !== null && ! in_array($sql, $group, true)) {
+                throw new Fail(400, '42803', "column \"{$node['table']['name']}.{$item['name']}\" must appear in the GROUP BY clause or be used in an aggregate function");
             }
             $parts[] = $sql.($item['desc'] ? ' desc' : '').($item['nulls'] === null ? '' : " nulls {$item['nulls']}");
         }
@@ -473,7 +477,7 @@ final class Reader
             $where[] = $this->among($columns, $parent['keys']);
         }
         $sql = 'select '.implode(', ', $list ?: ['1 as c0'])." from {$from}".($where === [] ? '' : ' where '.implode(' and ', $where))
-            .($group === [] ? '' : ' group by '.implode(', ', $group)).($node['grouped'] ? '' : $this->order($node, $alias));
+            .($group === [] ? '' : ' group by '.implode(', ', $group)).$this->order($node, $alias, $node['grouped'] ? array_map(fn ($at) => preg_replace('/ as c\d+$/', '', $list[$at - 1]), $group) : null);
         if ($parent === null) {
             $limit = $node['limit'] === null ? $this->maxRows : ($this->maxRows > 0 ? min($node['limit'], $this->maxRows) : $node['limit']);
             $sql .= ($limit > 0 || $node['limit'] === 0 ? " limit {$limit}" : '').($node['offset'] > 0 ? " offset {$node['offset']}" : '');

@@ -14,6 +14,12 @@ final class Scope
     /** @var array<string,X> names given in the select list, for ORDER BY and GROUP BY */
     public array $outputs = [];
 
+    /** The function that this is a part of, and its own arguments: they may be written as function.argument */
+    public ?string $function = null;
+
+    /** @var array<string,array> */
+    public array $own = [];
+
     public function __construct(public ?Scope $parent = null) {}
 
     /** @param array<string,string> $columns name => type */

@@ -208,7 +208,8 @@ final class Script
                 $columns ?? throw new SqlError("constraint \"{$node['conflict']['constraint']}\" for table \"{$table['name']}\" does not exist", '42704');
             }
             $conflict = ['columns' => $columns, 'set' => $node['conflict']['set'] === null ? null
-                : fn (array $row, array $key) => $this->conflictValues($node, $table, $row, $key, $scope)];
+                : fn (array $row, array $key) => $this->conflictValues($node, $table, $row, $key, $scope),
+                'changes' => array_column($node['conflict']['set'] ?? [], 0)];
         }
         $done = $this->rows->insert($table, $rows, $conflict, true, $node['returning'] !== null);
         $keys = array_column(array_filter($done, fn ($item) => $item['did'] !== 'skip'), 'key');

@@ -459,7 +459,7 @@ final class Api
             $count = $this->engine->delete($this->caller, $table, $where, $this->wantsRows() ? function (array $keys) use (&$rows, $reader, $node, $table) {
                 $node['limit'] = null;
                 $node['offset'] = 0;
-                $rows = $this->again($reader, $node, $table, $keys);
+                $rows = $keys === [] ? [] : $this->again($reader, $node, $table, $keys);
             } : null);
             $this->limitChange($count);
             if (! $this->wantsRows()) {

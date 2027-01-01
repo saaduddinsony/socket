@@ -460,8 +460,13 @@ extension, which the host has to offer. On MySQL and MariaDB, Socket counts the 
 - A materialized view asks for its reader's policies too on MySQL and MariaDB. On Postgres it shows all
   of its rows to whoever may read it. So when a project moves from MySQL or MariaDB, such a view arrives
   closed until a `grant select` opens it.
-- On Postgres the rights of `grant` and `revoke` are asked when a request comes in. Inside a function,
-  only the policies of the tables hold, because a shared host has one database user for everything.
+- On Postgres a shared host has one database user for everything, so Socket asks itself for the rights of
+  `grant` and `revoke`. It does so when a request comes in, and looks into the SQL and PL/pgSQL functions
+  and the views that the request uses. A function is refused for a statement that its caller may not run,
+  also when it wouldn't have come to it. In a trigger, and for SQL that a function puts together as text,
+  only the policies of the tables hold.
+- Rows can be added up over the Data API (`select=count()`), which PostgREST leaves switched off. Only
+  rows and columns that the caller may read are counted.
 - On Postgres each project after the first needs a database of its own.
 - Statements about roles inside a `DO` block are carried out when the block has ended.
 - There is no direct Postgres address, so tools that need one do not work with a shared host.

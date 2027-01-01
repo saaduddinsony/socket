@@ -43,6 +43,17 @@ final class MySqlEngine implements Engine
         return $answer;
     }
 
+    public function sees(Caller $caller, array $table, string $record): bool
+    {
+        $row = [];
+        foreach ((array) json_decode($record, true, 512, JSON_BIGINT_AS_STRING) as $name => $value) {
+            $type = $table['columns'][$name]['type'] ?? null;
+            $type === null || $row[$name] = Values::fromJson($value, $type, $this->project->catalog()->enumOf($type));
+        }
+
+        return $this->rows($caller)->maySee($table, $row);
+    }
+
     public function run(Caller $caller, string $sql): array
     {
         $rows = $this->rows($caller);

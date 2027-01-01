@@ -157,7 +157,7 @@ final class Rows
 
     /**
      * @param  list<array<string,mixed>>  $rows
-     * @param  ?array{columns:?list<string>,set:null|'all'|\Closure}  $conflict  set null leaves the row that is there alone
+     * @param  ?array{columns:?list<string>,set:null|'all'|\Closure,changes?:list<string>}  $conflict  set null leaves the row that is there alone
      * @param  bool  $anyId  an id that the database should give out may be given (an import)
      * @param  bool  $shown  the rows are given back, so they must be ones that the caller may see
      * @return list<array{key:array,did:string}>
@@ -167,7 +167,7 @@ final class Rows
         $given = array_keys(array_replace([], ...array_values($rows)));
         $this->mayOrFail($table, 'insert', $given);
         if ($conflict !== null && $conflict['set'] !== null) {
-            $this->mayOrFail($table, 'update', $conflict['set'] === 'all' ? array_values(array_intersect($given, $conflict['given'] ?? $given)) : null);
+            $this->mayOrFail($table, 'update', $conflict['set'] === 'all' ? array_values(array_intersect($given, $conflict['given'] ?? $given)) : $conflict['changes'] ?? null);
         }
         $columns = $table['columns'];
         foreach ($rows as $row) {
@@ -191,10 +191,10 @@ final class Rows
             $watched = $this->watched($table);
             $done = [];
             if (! $before && ! $after && ! $watched && $conflict === null && count($rows) > 1) {
-                $done = $this->insertMany($table, $rows);
+                $done = $this->insertMany($table, $rows, $shown);
             } else {
                 foreach ($rows as $row) {
-                    $done[] = $this->insertOne($table, $row, $conflict, $after || $watched);
+                    $done[] = $this->insertOne($table, $row, $conflict, $after || $watched, $shown);
                 }
             }
             $this->checkRows($table, 'insert', array_column(array_filter($done, fn ($item) => $item['did'] === 'insert'), 'key'));
@@ -207,7 +207,7 @@ final class Rows
         });
     }
 
-    private function insertOne(array $table, array $row, ?array $conflict, bool $watch): array
+    private function insertOne(array $table, array $row, ?array $conflict, bool $watch, bool $shown): array
     {
         $row = $this->complete($table, $row);
         if ($this->triggers($table, 'before', 'insert', 'row') !== []) {
@@ -231,6 +231,7 @@ final class Rows
         try {
             $key = $this->db->transaction(fn () => $this->write($table, $row));
         } catch (DbError $error) {
+            $error = $this->told($error, $table, 'insert', [$row], $shown);
             if ($error->sqlstate !== '23505' || $conflict === null) {
                 throw $error;
             }
@@ -272,7 +273,7 @@ final class Rows
         }
         $may = false;
         foreach ($this->project->catalog()->policiesFor($this->key($table), $action, $this->caller->role) as $policy) {
-            $text = $action === 'insert' ? $policy['check'] ?? $policy['using'] : $policy['using'];
+            $text = $action === 'select' ? $policy['using'] : $policy['check'] ?? $policy['using'];
             if ($text === null) {
                 continue;
             }
@@ -291,6 +292,67 @@ final class Rows
         }
 
         return $may;
+    }
+
+    /**
+     * What the caller hears when the database refuses a row. Postgres looks at the rules first, and MySQL at its
+     * keys. So a row that no rule allows is refused for that alone: the other answer would tell of rows that are hidden.
+     *
+     * @param  list<array<string,mixed>>  $rows  as they would have been
+     */
+    private function told(DbError $error, array $table, string $action, array $rows, bool $shown): SqlError|DbError
+    {
+        if (! in_array($error->sqlstate, ['23505', '23503', '23514'], true)) {
+            return $error;
+        }
+        foreach ($this->enforced() ? $rows : [] as $row) {
+            try {
+                $may = $this->mayWrite($table, $row, $action) && (! $shown || $this->mayWrite($table, $row, 'select'));
+            } catch (SqlError|DbError) {
+                $may = false;
+            }
+            if (! $may) {
+                return new SqlError("new row violates row-level security policy for table \"{$table['name']}\"", '42501');
+            }
+        }
+
+        return $this->named($error, $table, count($rows) === 1 ? $rows[0] : null);
+    }
+
+    /** The error in Postgres's words, with the names that the table's keys have here. Values are only for who passes the rules. */
+    private function named(DbError $error, array $table, ?array $row): DbError
+    {
+        $name = preg_match('/constraint "(.+)"$/', $error->getMessage(), $m) === 1 ? $m[1] : null;
+        $values = fn (array $columns) => $row === null || $this->enforced() ? null : 'Key ('.implode(', ', $columns).')=('.implode(', ', array_map(fn ($one) => isset($row[$one]) ? self::text(Values::toPhp($row[$one], $table['columns'][$one]['type'])) : 'null', $columns)).')';
+        if ($error->sqlstate === '23505' && $name !== null) {
+            $columns = $name === 'PRIMARY' ? $table['pk'] : null;
+            foreach ([...$table['unique'], ...$table['indexes']] as $one) {
+                $columns ??= $one['name'] === $name ? array_map(fn ($column) => is_array($column) ? $column['name'] ?? '' : $column, $one['columns']) : null;
+            }
+            $known = $columns !== null && ! in_array('', $columns, true) ? $values($columns) : null;
+
+            return $error->with('duplicate key value violates unique constraint "'.($name === 'PRIMARY' ? "{$table['name']}_pkey" : $name).'"', $known === null ? null : "{$known} already exists.");
+        }
+        if ($error->sqlstate === '23503' && $name !== null) {
+            foreach (str_starts_with($error->getMessage(), 'insert') ? [] : $this->project->catalog()->incoming($this->key($table)) as ['fk' => $one, 'from' => $from]) {
+                if ($one['name'] === $name) {
+                    return $error->with("update or delete on table \"{$table['name']}\" violates foreign key constraint \"{$name}\" on table \"{$from['name']}\"", ($values($one['refcols']) ?? 'Key')." is still referenced from table \"{$from['name']}\".");
+                }
+            }
+            foreach (str_starts_with($error->getMessage(), 'insert') ? $table['fks'] : [] as $one) {
+                if ($one['name'] === $name) {
+                    return $error->with("insert or update on table \"{$table['name']}\" violates foreign key constraint \"{$name}\"", ($values($one['columns']) ?? 'Key')." is not present in table \"{$one['ref'][1]}\".");
+                }
+            }
+        }
+
+        return $error->sqlstate === '23514' && $name !== null ? $error->with("new row for relation \"{$table['name']}\" violates check constraint \"{$name}\"", null) : $error;
+    }
+
+    /** Whether a row with these values is one that the caller may see */
+    public function maySee(array $table, array $row): bool
+    {
+        return $this->mayWrite($table, $row, 'select');
     }
 
     private function onConflict(array $table, array $row, array $key, array $conflict): array
@@ -320,7 +382,7 @@ final class Rows
         }
         if ($set !== []) {
             // The row must be one the caller may change, and Postgres says so out loud here
-            $changed = $this->updateKeys($table, [$key], $set, true);
+            $changed = $this->updateKeys($table, [$key], $set, true, $conflict['shown']);
             $key = $changed[0] ?? $key;
         }
 
@@ -385,7 +447,7 @@ final class Rows
         return $key;
     }
 
-    private function insertMany(array $table, array $rows): array
+    private function insertMany(array $table, array $rows, bool $shown): array
     {
         $done = [];
         foreach (array_chunk($rows, self::CHUNK) as $chunk) {
@@ -410,8 +472,12 @@ final class Rows
                 foreach ($group as $row) {
                     array_push($params, ...array_values($row));
                 }
-                $this->db->run('insert into '.Db::quote($table['phys']).' ('.implode(', ', array_map(fn ($one) => Db::quote($one), $names)).') values '
-                    .implode(', ', array_fill(0, count($group), $line)), $params);
+                try {
+                    $this->db->run('insert into '.Db::quote($table['phys']).' ('.implode(', ', array_map(fn ($one) => Db::quote($one), $names)).') values '
+                        .implode(', ', array_fill(0, count($group), $line)), $params);
+                } catch (DbError $error) {
+                    throw $this->told($error, $table, 'insert', $group, $shown);
+                }
                 // The ids of one statement follow each other
                 $first = $this->db->lastId();
                 foreach ($group as $index => $row) {
@@ -517,7 +583,7 @@ final class Rows
         return $this->db->transaction(function () use ($table, $where, $set, $tail, $shown) {
             $this->fireStatement($table, 'before', 'update');
             $keys = $this->lockKeys($table, 'update', $where, $tail, $shown);
-            $changed = $this->updateKeys($table, $keys, $set);
+            $changed = $this->updateKeys($table, $keys, $set, shown: $shown);
             if ($shown) {
                 $this->mustSee($table, $changed);
             }
@@ -538,7 +604,7 @@ final class Rows
             foreach ($changes as [$key, $set]) {
                 $this->mayOrFail($table, 'update', array_keys($set));
                 $this->settable($table, $set);
-                array_push($done, ...$this->updateKeys($table, [$key], $set));
+                array_push($done, ...$this->updateKeys($table, [$key], $set, shown: $shown));
             }
             if ($shown) {
                 $this->mustSee($table, $done);
@@ -577,7 +643,7 @@ final class Rows
     }
 
     /** @return list<array> */
-    private function updateKeys(array $table, array $keys, array|\Closure $set, bool $loud = false): array
+    private function updateKeys(array $table, array $keys, array|\Closure $set, bool $loud = false, bool $shown = false): array
     {
         if ($keys === [] || $set === []) {
             return $keys;
@@ -596,7 +662,11 @@ final class Rows
             $assign = implode(', ', array_map(fn ($name) => Db::quote($name).' = ?', array_keys($set)));
             foreach (array_chunk($keys, self::CHUNK) as $chunk) {
                 [$where, $params] = $this->whereKeys($table, $chunk);
-                $this->db->run('update '.Db::quote($table['phys'])." set {$assign} where {$where}", [...array_values($set), ...$params]);
+                try {
+                    $this->db->run('update '.Db::quote($table['phys'])." set {$assign} where {$where}", [...array_values($set), ...$params]);
+                } catch (DbError $error) {
+                    throw $this->told($error, $table, 'update', array_map(fn ($key) => array_replace($this->read($table, $key) ?? $key, $set), $this->enforced() || count($chunk) === 1 ? $chunk : []), $shown);
+                }
             }
             foreach ($keys as $key) {
                 $changed[] = array_intersect_key($set, $key) + $key;
@@ -624,7 +694,11 @@ final class Rows
                     $this->refuseNulls($table, $values);
                     [$where, $params] = $this->whereKeys($table, [$key]);
                     $assign = implode(', ', array_map(fn ($name) => Db::quote($name).' = ?', array_keys($values)));
-                    $this->db->run('update '.Db::quote($table['phys'])." set {$assign} where {$where}", [...array_values($values), ...$params]);
+                    try {
+                        $this->db->run('update '.Db::quote($table['phys'])." set {$assign} where {$where}", [...array_values($values), ...$params]);
+                    } catch (DbError $error) {
+                        throw $this->told($error, $table, 'update', [array_replace($old, $values)], $shown);
+                    }
                 }
                 $next = array_intersect_key($values, $key) + $key;
                 if ($watch) {
@@ -638,6 +712,11 @@ final class Rows
         $this->checkRows($table, 'update', $changed);
 
         return $changed;
+    }
+
+    private static function text(mixed $value): string
+    {
+        return is_bool($value) ? ($value ? 't' : 'f') : (is_scalar($value) ? (string) $value : Json::encode($value));
     }
 
     private static function plain(mixed $value): ?string
@@ -688,7 +767,11 @@ final class Rows
             }
             foreach (array_chunk($keys, self::CHUNK) as $chunk) {
                 [$sql, $params] = $this->whereKeys($table, $chunk);
-                $this->db->run('delete from '.Db::quote($table['phys'])." where {$sql}", $params);
+                try {
+                    $this->db->run('delete from '.Db::quote($table['phys'])." where {$sql}", $params);
+                } catch (DbError $error) {
+                    throw $this->named($error, $table, count($chunk) === 1 ? $this->read($table, $chunk[0]) : null);
+                }
             }
             if ($watch) {
                 foreach ($olds as $old) {

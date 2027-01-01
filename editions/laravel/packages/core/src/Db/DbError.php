@@ -16,4 +16,10 @@ final class DbError extends \RuntimeException
     ) {
         parent::__construct($message, 0, $previous);
     }
+
+    /** The same error in other words */
+    public function with(string $message, ?string $details): self
+    {
+        return new self($message, $this->sqlstate, $details, $this->hint, $this->native, $this);
+    }
 }

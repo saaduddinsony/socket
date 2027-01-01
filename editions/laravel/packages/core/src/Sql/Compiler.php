@@ -277,6 +277,11 @@ final class Compiler
         return $x->type === 'unknown' ? new X($this->binds->add($x->literal), 'text', true) : $x;
     }
 
+    private function variable(array $var): X
+    {
+        return isset($var['sql']) ? new X($var['sql'], $var['type'], $var['constant'] ?? false) : $this->value($var['value'], $var['type']);
+    }
+
     public function column(array $path, Scope $scope): X
     {
         $name = end($path);
@@ -301,6 +306,9 @@ final class Compiler
 
                     return $this->value($record['record'][$name] ?? null, $record['types'][$name]);
                 }
+                if ($at->function === $table && isset($at->own[$name])) {
+                    return $this->variable($at->own[$name]);
+                }
             } else {
                 $found = array_filter($at->tables, fn ($source) => isset($source['cols'][$name]));
                 if (count($found) > 1) {
@@ -310,9 +318,7 @@ final class Compiler
                     return $this->columnOf(reset($found), $name);
                 }
                 if (isset($at->vars[$name]) && ! isset($at->vars[$name]['record'])) {
-                    $var = $at->vars[$name];
-
-                    return isset($var['sql']) ? new X($var['sql'], $var['type'], $var['constant'] ?? false) : $this->value($var['value'], $var['type']);
+                    return $this->variable($at->vars[$name]);
                 }
                 // A table's name on its own is the whole row
                 if (isset($at->tables[$name])) {

@@ -124,7 +124,7 @@ final class Session
         $shown = [];
         foreach ($wanted as $number => $one) {
             try {
-                $channel['changes'][] = $this->subscription((array) $one, $number + 1);
+                $channel['changes'][] = $this->subscription((array) $one, $number + 1, $caller);
             } catch (Fail $fail) {
                 $this->answer($frame, 'error', ['reason' => 'Unable to subscribe to changes with given parameters: '.$fail->getMessage()]);
 
@@ -222,7 +222,7 @@ final class Session
         $this->project->host?->log('realtime', 'error', $error->getMessage());
     }
 
-    private function subscription(array $one, int $number): array
+    private function subscription(array $one, int $number, Caller $caller): array
     {
         $text = fn (string $name) => is_string($one[$name] ?? null) ? $one[$name] : '';
         $schema = $text('schema') ?: 'public';
@@ -238,6 +238,10 @@ final class Session
                 throw new Fail(400, 'invalid_filter', 'A filter needs the name of a table that exists');
             }
             $filter = Filter::read($text('filter'), $found);
+            $columns = $this->project->catalog()->grantedColumns("{$schema}.{$table}", $caller->role, 'select');
+            if ($columns !== null && ($closed = array_diff(array_column($filter, 'column'), $columns)) !== []) {
+                throw new Fail(400, 'invalid_filter', 'invalid column for filter '.reset($closed));
+            }
         }
 
         return ['id' => $number, 'schema' => $schema, 'table' => $table, 'event' => $event, 'filter' => $filter, 'select' => is_array($one['select'] ?? null) ? array_values(array_filter($one['select'], fn ($one) => is_string($one))) : null];
@@ -439,16 +443,53 @@ final class Session
             if ($table === null) {
                 return;
             }
+            $caller = new Caller($channel['role'], $channel['claims']);
+            // Who may read some of the columns hears of those, if the key is among them
+            $columns = $this->project->catalog()->grantedColumns("{$table['schema']}.{$table['name']}", $caller->role, 'select');
+            if ($columns !== null && ($columns === [] || array_diff(Catalog::key($table), $columns) !== [])) {
+                continue;
+            }
+            $wanted = array_filter($wanted, fn ($one) => $columns === null || array_diff(array_column($one['filter'], 'column'), $columns) === []);
+            $open = fn (?string $json) => $columns === null ? $json ?? '{}' : self::some($json, $columns);
             $record ??= [Json::arrays($row['record']), Json::arrays($row['old_record'])];
             $compare = $row['type'] === 'DELETE' ? $record[1] : $record[0];
             $ids = array_values(array_map(fn ($one) => $one['id'], array_filter($wanted, fn ($one) => Filter::matches($this->project, $one['filter'], $table, $compare))));
-            if ($ids === [] || ! $this->mayRead(new Caller($channel['role'], $channel['claims']), $table, $row['type'], $record[0])) {
+            if ($ids === [] || ! $this->mayRead($caller, $table, $row['type'], $record[0], $row['record'] ?? '{}')) {
                 continue;
             }
             $this->send(null, null, $topic, 'postgres_changes', '{"ids":'.Json::encode($ids).',"data":{"schema":'.Json::encode($row['schema_name']).',"table":'.Json::encode($row['table_name']).',"commit_timestamp":'.Json::encode(Time::zulu($row['created_at'])).',"type":'.Json::encode($row['type'])
-                .',"columns":'.Json::encode(array_values(array_map(fn ($name, $column) => ['name' => $name, 'type' => self::typeName($column['type'])], array_keys($table['columns']), $table['columns'])))
-                .',"record":'.($row['record'] ?? '{}').',"old_record":'.($row['old_record'] ?? '{}').',"errors":null}}');
+                .',"columns":'.Json::encode(array_values(array_map(fn ($name, $column) => ['name' => $name, 'type' => self::typeName($column['type'])], array_keys($shown = $columns === null ? $table['columns'] : array_intersect_key($table['columns'], array_flip($columns))), $shown)))
+                .',"record":'.$open($row['record']).',"old_record":'.$open($row['old_record']).',"errors":null}}');
         }
+    }
+
+    /**
+     * The row may have changed again since. Whoever may see it now hears what it held then only if they
+     * might have seen that too, so a draft stays a draft after it was published.
+     */
+    private function sawThen(Caller $caller, array $table, string $json, array $record, string $from): bool
+    {
+        $engine = $this->project->engine();
+        try {
+            if ($engine->sees($caller, $table, $json)) {
+                return true;
+            }
+        } catch (SqlError|DbError) {
+            // A policy that can't be asked about values alone. Then it has to be the row as it is.
+        }
+        $names = array_keys($record);
+        $now = $engine->cells(Caller::service(), 'select '.implode(', ', array_map(fn ($name) => 't.'.\Socket\Core\Db\Db::quote((string) $name), $names)).$from, $names)[0] ?? null;
+
+        return $now !== null && array_map(fn ($value) => json_decode($value, true), $now) == $record;
+    }
+
+    /** Some of the columns of a row, each as it is written there */
+    private static function some(?string $json, array $columns): string
+    {
+        // Values are left as text, because a long number would be rounded
+        preg_match_all('/\G[{,]\s*(?<name>"(?:[^"\\\\]|\\\\.)*+")\s*:\s*(?<value>"(?:[^"\\\\]|\\\\.)*+"|[\[{](?:[^\[\]{}"]++|(?&value))*+[\]}]|[^\[\]{}",\s]++)\s*/s', $json ?? '{}', $found, PREG_SET_ORDER);
+
+        return '{'.implode(',', array_map(fn ($one) => "{$one['name']}:{$one['value']}", array_filter($found, fn ($one) => in_array(json_decode($one['name']), $columns, true)))).'}';
     }
 
     private static function typeName(string $type): string
@@ -456,13 +497,10 @@ final class Session
         return str_ends_with($type, '[]') ? '_'.Types::short(substr($type, 0, -2)) : Types::short($type);
     }
 
-    private function mayRead(Caller $caller, array $table, string $type, array $record): bool
+    private function mayRead(Caller $caller, array $table, string $type, array $record, string $json): bool
     {
         if ($caller->isService()) {
             return true;
-        }
-        if (! $this->project->catalog()->isGranted("{$table['schema']}.{$table['name']}", $caller->role, 'select')) {
-            return false;
         }
         if ($type === 'DELETE') {
             // The row is gone, so no policy can be asked. Only its key is sent, as Supabase does.
@@ -481,7 +519,9 @@ final class Session
             $where[] = 't.'.\Socket\Core\Db\Db::quote($name).' = '.Literal::text(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value).'::'.$table['columns'][$name]['type'];
         }
         try {
-            return $this->project->engine()->cells($caller, 'select 1 as one from '.\Socket\Core\Db\Db::quote($table['schema']).'.'.\Socket\Core\Db\Db::quote($table['name']).' as t where '.implode(' and ', $where), ['one']) !== [];
+            $from = ' from '.\Socket\Core\Db\Db::quote($table['schema']).'.'.\Socket\Core\Db\Db::quote($table['name']).' as t where '.implode(' and ', $where);
+
+            return $this->project->engine()->cells($caller, 'select 1 as one'.$from, ['one']) !== [] && $this->sawThen($caller, $table, $json, $record, $from);
         } catch (SqlError|DbError $error) {
             $this->trouble($error);
 
