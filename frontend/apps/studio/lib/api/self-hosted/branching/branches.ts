@@ -25,6 +25,9 @@ import {
   refreshSocketProjectStatus,
 } from '../metadata'
 import { restoreSql, runSqlScript, startPgTool, toSchemaPattern } from '../pg-tools'
+import { SCHEMALESS_DEFAULT_RIGHTS_SQL } from '../default-rights'
+import { ENSURE_READ_GROUP } from '../read-scope-shared'
+import { ensureReadGroup } from '../management/login-role'
 import {
   hasOwnStack,
   ProvisionerError,
@@ -36,6 +39,7 @@ import { executeProjectSql } from '../project-role'
 import { executeQuery as executeProjectQuery } from '../query'
 import { recordIsGenuine, signRecord } from '../server-keys'
 import { buildPlan, type MergePlan, type Resolution } from './plan'
+import { missingRolesSql, NAMED_ROLES_SQL, type NamedRole } from './roles'
 import { takeSnapshot, type SchemaSnapshot } from './snapshot'
 
 export class BranchError extends Error {
@@ -360,19 +364,48 @@ async function copyDatabase({
     ...snapshot,
     objects: Object.fromEntries(
       Object.entries(snapshot.objects).filter(
-        ([, object]) => object.kind === 'extension' || object.kind === 'schema'
+        ([, object]) =>
+          object.kind === 'extension' ||
+          object.kind === 'schema' ||
+          // Who may make things in a schema has to be known before a table goes to its owner
+          (object.kind === 'grant' && object.def.on === 'SCHEMA')
       )
     ),
   })
+  const roles = await runWithProjectStack(parentStack, () =>
+    executeProjectQuery<NamedRole>({ query: NAMED_ROLES_SQL, readOnly: true })
+  )
+  if (roles.error) throw new Error(`Could not read the project's roles: ${roles.error.message}`)
+  const makeRoles = missingRolesSql(roles.data ?? [])
+  if (makeRoles) await runWithProjectStack(branchStack, () => runSqlScript(makeRoles))
+
   const groundwork = buildPlan({ base: only(fresh), source: only(wanted), target: only(fresh) })
   if (groundwork.sql) await runWithProjectStack(branchStack, () => runSqlScript(groundwork.sql))
 
-  const pipeInto = async (args: string[], asOwner = false) => {
+  // A dump carries grants made out to the read group, so the group must exist in the branch's
+  // database before the restore below references it. Roles are cluster-global, but a stack branch
+  // is its own database cluster, so it is created here rather than assumed from the parent.
+  await runWithProjectStack(branchStack, () => runSqlScript(ENSURE_READ_GROUP))
+
+  const pipeInto = async (
+    args: string[],
+    asOwner = false,
+    scopeDefaultRights: 'keep-target' | 'source-wins' | false = false
+  ) => {
     const dump = runWithProjectStack(parentStack, () => startPgTool('pg_dump', args))
     dump.process.stdin?.end()
     await runWithProjectStack(branchStack, () =>
-      restoreSql(dump.process.stdout as Readable, dump.done, { asOwner })
+      restoreSql(dump.process.stdout as Readable, dump.done, { asOwner, scopeDefaultRights })
     )
+  }
+
+  // Bring the read group's grants up to date in the new branch database: the restore may have
+  // brought the group a broad-read membership or left a table ungranted, so this strips the
+  // membership and grants the project's own tables. Best-effort; a later read heals any gap.
+  try {
+    await runWithProjectStack(branchStack, () => ensureReadGroup())
+  } catch (err) {
+    console.error('Read-group refresh after branch restore failed; a read will refresh it:', err)
   }
 
   if (withData) {
@@ -388,7 +421,11 @@ async function copyDatabase({
 
   const schemas = userSchemas(wanted)
   if (schemas.length === 0) return
-  // As the owner of the project: a table's checks and columns can call functions a person wrote
+  // As the owner of the project: a table's checks and columns can call functions a person wrote.
+  // scopeDefaultRights 'source-wins': this dump creates the user schemas' objects, so suspend the
+  // owner's default privileges while it loads, then let the dump's own default-privilege statements
+  // stand, so the branch ends with exactly the parent's policy. A function or table the parent had
+  // closed to anon/authenticated arrives closed, and one the parent left open arrives open.
   await pipeInto(
     [
       ...(withData ? [] : ['--schema-only']),
@@ -396,8 +433,32 @@ async function copyDatabase({
       '--no-publications',
       '--no-subscriptions',
     ],
-    true
+    true,
+    'source-wins'
   )
+
+  // pg_dump with --schema leaves out default privileges that belong to no schema, so a schema-less
+  // change the parent made (for example REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC) would not reach the
+  // branch. Read the owner's schema-less default privileges from the parent and apply them here, so
+  // the branch keeps exactly the parent's policy. A database at the built-in default returns nothing.
+  // This is not best-effort: if it fails the branch would be more open than its parent, so fail the
+  // copy with a clear message, as any other failed step does.
+  const { data, error } = await runWithProjectStack(parentStack, () =>
+    executeProjectQuery<{ stmt: string }>({ query: SCHEMALESS_DEFAULT_RIGHTS_SQL, asOwner: true })
+  )
+  if (error) {
+    throw new Error(`Could not read the parent's default privileges for the branch: ${error.message}`)
+  }
+  for (const row of data ?? []) {
+    const applied = await runWithProjectStack(branchStack, () =>
+      executeProjectQuery({ query: row.stmt, asOwner: true })
+    )
+    if (applied.error) {
+      throw new Error(
+        `Could not set the parent's default privileges on the branch: ${applied.error.message}`
+      )
+    }
+  }
 }
 
 function copyAuthSettings(parentStack: ProjectStack, branchStack: ProjectStack) {

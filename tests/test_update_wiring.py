@@ -98,6 +98,14 @@ def test_release_bundle_holds_only_what_the_updater_accepts(tmp_path):
     assert written["requires"] == {"updater": 2}
 
 
+def test_the_list_of_what_is_open_only_reads_and_ships():
+    script = (OSS / "list-open-to-api.sh").read_text()
+    sql = script.split("<<'SQL'\n")[1]
+    assert sql.startswith("set default_transaction_read_only = on;")
+    assert "$" not in sql.replace("'^$'", "")
+    assert sql.count(";\n") == 2, "the setting and one select"
+
+
 def test_release_bundle_is_the_same_for_the_same_files(tmp_path):
     module = _bundle_module()
     first = module.build("1.2.3", tmp_path / "a")["bundle"]["sha256"]

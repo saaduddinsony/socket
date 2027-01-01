@@ -216,7 +216,7 @@ views as (
   from rel r where r.relkind in ('v', 'm')
 ),
 procs as (
-  select p.oid, p.proname, n.nspname, p.prokind, p.proowner, pg_get_function_identity_arguments(p.oid) as args
+  select p.oid, p.proname, n.nspname, p.prokind, p.proowner, p.proacl, pg_get_function_identity_arguments(p.oid) as args
   from pg_proc p join ns n on n.oid = p.pronamespace
   where not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 ),
@@ -257,13 +257,17 @@ policies as (
   where exists (select 1 from tbl t where t.oid = c.oid)
      or (n.nspname = 'storage' and c.relname in ('objects', 'buckets'))
 ),
+-- The AI service gives the logins of its agents their rights, in each database by itself
+agents as (
+  select oid from pg_roles where rolname ~ '^powabase_agent_([0-9a-f]{32}|user)$'
+),
 table_grants as (
   select jsonb_build_object('kind', 'grant', 'schema', r.nspname, 'name', r.relname,
     'def', jsonb_build_object('on', case r.relkind when 'S' then 'SEQUENCE' else 'TABLE' end, 'privileges',
       (select coalesce(jsonb_agg(g.item order by g.item), '[]') from (
         select (case when a.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end)
                || ':' || a.privilege_type as item
-        from aclexplode(r.relacl) a where a.grantee <> r.relowner) g))) as o
+        from aclexplode(r.relacl) a where a.grantee <> r.relowner and a.grantee not in (select oid from agents)) g))) as o
   from rel r where r.relacl is not null
     and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = r.oid and d.deptype = 'i')
 ),
@@ -273,9 +277,23 @@ schema_grants as (
       (select coalesce(jsonb_agg(g.item order by g.item), '[]') from (
         select (case when a.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end)
                || ':' || a.privilege_type as item
-        from aclexplode(pn.nspacl) a where a.grantee <> pn.nspowner) g))) as o
+        from aclexplode(pn.nspacl) a where a.grantee <> pn.nspowner and a.grantee not in (select oid from agents)) g))) as o
   from ns n join pg_namespace pn on pn.oid = n.oid
   where pn.nspacl is not null and n.nspname <> 'public'
+),
+-- Who may execute each routine, as the effective grants (its own ACL, or the built-in default when
+-- it has none, so PUBLIC's default EXECUTE is stated too). The owner is left out. Aggregates are not
+-- merged, so they are left out. This is its own object because pg_proc has no relacl to read with the
+-- relations, and a merge has to set a new routine's grants, not inherit the target's defaults.
+routine_grants as (
+  select jsonb_build_object('kind', 'grant', 'schema', p.nspname, 'name', p.proname || '(' || p.args || ')',
+    'def', jsonb_build_object('on', 'ROUTINE', 'routine', p.proname, 'args', p.args, 'privileges',
+      (select coalesce(jsonb_agg(g.item order by g.item), '[]') from (
+        select (case when a.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end)
+               || ':' || a.privilege_type as item
+        from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+        where a.grantee <> p.proowner and a.grantee not in (select oid from agents)) g))) as o
+  from procs p where p.prokind <> 'a'
 ),
 publication_tables as (
   select jsonb_build_object('kind', 'publication_table', 'schema', t.nspname, 'table', t.relname, 'name', p.pubname,
@@ -292,7 +310,7 @@ everything as (
   union all select o from tables union all select o from columns union all select o from constraints
   union all select o from indexes union all select o from views union all select o from functions
   union all select o from triggers union all select o from policies union all select o from table_grants
-  union all select o from schema_grants union all select o from publication_tables
+  union all select o from schema_grants union all select o from routine_grants union all select o from publication_tables
 )
 select jsonb_build_object(
   'objects', coalesce((select jsonb_agg(o) from everything), '[]'),

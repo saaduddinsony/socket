@@ -301,3 +301,109 @@ describe('dropping interdependent tables in different schemas', () => {
     expect(dropFk).toBeLessThan(dropChild)
   })
 })
+
+describe('rights of functions and views', () => {
+  const fn = (def: Record<string, unknown> = {}): SnapshotObject => ({
+    kind: 'function',
+    schema: 'public',
+    name: 'total(id integer)',
+    def: {
+      owner: 'postgres',
+      routine: 'total',
+      args: 'id integer',
+      result: 'integer',
+      procedure: false,
+      def: 'CREATE OR REPLACE FUNCTION public.total(id integer) ...',
+      ...def,
+    },
+  })
+  const mayRun = (...roles: string[]): SnapshotObject => ({
+    kind: 'grant',
+    schema: 'public',
+    name: 'total(id integer)',
+    def: {
+      on: 'ROUTINE',
+      routine: 'total',
+      args: 'id integer',
+      privileges: roles.map((role) => `${role}:EXECUTE`),
+    },
+  })
+  const matview = (def: string): SnapshotObject => ({
+    kind: 'matview',
+    schema: 'public',
+    name: 'sums',
+    def: { owner: 'postgres', def },
+  })
+  const mayRead = (...roles: string[]): SnapshotObject => ({
+    kind: 'grant',
+    schema: 'public',
+    name: 'sums',
+    def: { on: 'TABLE', privileges: roles.map((role) => `${role}:SELECT`) },
+  })
+  const ROUTINE = 'ROUTINE "public"."total"(id integer)'
+  const before = snapshot(...todos, fn()) // as written before rights of functions were recorded
+
+  it('gives a new function the rights it has in the branch and no others', () => {
+    const result = plan(
+      snapshot(...todos),
+      snapshot(...todos, fn(), mayRun('service_role')),
+      snapshot(...todos)
+    )
+    const close = result.sql.indexOf(`REVOKE ALL ON ${ROUTINE} FROM PUBLIC, anon, authenticated`)
+    expect(close).toBeGreaterThan(result.sql.indexOf('CREATE OR REPLACE FUNCTION'))
+    expect(result.sql.indexOf(`GRANT EXECUTE ON ${ROUTINE} TO service_role`)).toBeGreaterThan(close)
+  })
+
+  it('says nothing of rights when the function itself is removed', () => {
+    const had = snapshot(...todos, fn(), mayRun('anon', 'public'), matview('a'), mayRead('anon'))
+    const result = plan(had, snapshot(...todos), had)
+    expect(result.sql).toContain('DROP FUNCTION')
+    expect(result.sql).toContain('DROP MATERIALIZED VIEW')
+    expect(result.sql).not.toMatch(/REVOKE|GRANT/)
+  })
+
+  it('says nothing of a function that production removed since an older branch was made', () => {
+    const result = plan(before, snapshot(...todos, fn(), mayRun('anon')), snapshot(...todos))
+    expect(result.steps).toEqual([])
+    expect(result.conflicts).toEqual([])
+  })
+
+  it('brings the rights along when the branch wins over a removal', () => {
+    const had = snapshot(...todos, fn(), mayRun('service_role'))
+    const changed = fn({ def: 'CREATE OR REPLACE FUNCTION public.total(id integer) other' })
+    const source = snapshot(...todos, changed, mayRun('service_role'))
+    expect(plan(had, source, snapshot(...todos)).conflicts).toHaveLength(1)
+    const { sql } = plan(had, source, snapshot(...todos), { [objectKey(changed)]: 'source' })
+    expect(sql).toContain(`GRANT EXECUTE ON ${ROUTINE} TO service_role`)
+  })
+
+  it('leaves the rights in production alone when an older branch has others', () => {
+    const result = plan(
+      before,
+      snapshot(...todos, fn(), mayRun('anon', 'public')),
+      snapshot(...todos, fn(), mayRun('service_role'))
+    )
+    expect(result.steps).toEqual([])
+    expect(result.conflicts).toEqual([])
+  })
+
+  it('keeps the rights of what has to be dropped and made again', () => {
+    const had = [...todos, fn(), mayRun('service_role'), matview('a'), mayRead('service_role')]
+    const now = [
+      ...todos,
+      fn({ result: 'bigint' }),
+      mayRun('service_role'),
+      matview('b'),
+      mayRead('service_role'),
+    ]
+    const { sql } = plan(snapshot(...had), snapshot(...now), snapshot(...had))
+    for (const [on, right] of [
+      [ROUTINE, 'EXECUTE'],
+      ['TABLE "public"."sums"', 'SELECT'],
+    ]) {
+      const close = sql.indexOf(`REVOKE ALL ON ${on} FROM PUBLIC, anon, authenticated`)
+      expect(close).toBeGreaterThan(0)
+      expect(sql.indexOf(`GRANT ${right} ON ${on} TO service_role`)).toBeGreaterThan(close)
+    }
+  })
+})

@@ -14,10 +14,13 @@ const SOURCE_QUERY = `
     'tableCount', (
       select count(*) from pg_class
       where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')
+    ),
+    'hasApiRoles', exists(
+      select 1 from pg_roles where rolname in ('anon', 'authenticated')
     )
   )`
 
-type SourceInfo = { database: string; version: string; tableCount: number }
+type SourceInfo = { database: string; version: string; tableCount: number; hasApiRoles: boolean }
 
 async function inspectSource(connectionString: string): Promise<SourceInfo> {
   const psql = startPgTool(
@@ -69,7 +72,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         { connectionString }
       )
       dump.process.stdin?.end()
-      await restoreSql(dump.process.stdout as Readable, dump.done)
+      // Suspend the loader's default privileges while the dump loads, so a new object carries only the
+      // grants the dump states, but only when the source has the API roles: a Supabase or Socket source
+      // states who may use each object through anon and authenticated. A plain PostgreSQL source has
+      // neither role and expresses nothing about them, so scoping it would leave the imported tables
+      // unreadable by the API; it keeps today's behaviour. 'keep-target': this imports into an existing
+      // project, which keeps its own policy for objects made later, so the project's default privileges
+      // go back afterwards.
+      await restoreSql(dump.process.stdout as Readable, dump.done, {
+        scopeDefaultRights: source.hasApiRoles ? 'keep-target' : false,
+      })
 
       return res.status(200).json({
         success: true,

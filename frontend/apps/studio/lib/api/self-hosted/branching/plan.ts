@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto'
 
-import type { SchemaSnapshot, SnapshotKind, SnapshotObject } from './snapshot'
+import { objectKey, type SchemaSnapshot, type SnapshotKind, type SnapshotObject } from './snapshot'
 
 export type PlanAction = 'create' | 'alter' | 'drop'
 
@@ -184,7 +184,27 @@ function privilegesByRole(privileges: string[]): Map<string, string[]> {
 
 function grantTarget(grant: SnapshotObject): string {
   if (grant.def.on === 'SCHEMA') return `SCHEMA ${ident(grant.schema!)}`
+  if (grant.def.on === 'ROUTINE') {
+    return `ROUTINE ${qualified(grant.schema, grant.def.routine)}(${grant.def.args})`
+  }
   return `${grant.def.on} ${qualified(grant.schema, grant.name)}`
+}
+
+// How a newly created object is named in a REVOKE. A view or materialized view takes ON TABLE, as
+// Postgres has no ON VIEW. Null for a kind that is not created under default privileges.
+function revokeTarget(object: SnapshotObject): string | undefined {
+  switch (object.kind) {
+    case 'table':
+    case 'view':
+    case 'matview':
+      return `TABLE ${qualified(object.schema, object.name)}`
+    case 'sequence':
+      return `SEQUENCE ${qualified(object.schema, object.name)}`
+    case 'function':
+      return `ROUTINE ${qualified(object.schema, object.def.routine)}(${object.def.args})`
+    default:
+      return undefined
+  }
 }
 
 function grantSql(wanted: SnapshotObject | undefined, current: SnapshotObject | undefined) {
@@ -216,6 +236,10 @@ function viewSql(view: SnapshotObject): string {
 
 const routine = (fn: SnapshotObject) =>
   `${fn.def.procedure ? 'PROCEDURE' : 'FUNCTION'} ${qualified(fn.schema, fn.def.routine)}(${fn.def.args})`
+
+// CREATE OR REPLACE can't change what a function returns, or make a procedure of it
+const hasOtherShape = (a: SnapshotObject, b: SnapshotObject) =>
+  a.def.result !== b.def.result || a.def.procedure !== b.def.procedure
 
 const OWNED: Partial<Record<SnapshotKind, (object: SnapshotObject) => string>> = {
   schema: (object) => `SCHEMA ${ident(object.name)}`,
@@ -267,6 +291,19 @@ export function buildPlan({
     return undefined
   }
 
+  // What a grant is about, as the keys it can have in a snapshot. A schema is always there.
+  const grantedObject = (object: SnapshotObject): string[] => {
+    if (object.kind !== 'grant' || object.def.on === 'SCHEMA') return []
+    const { schema, name } = object
+    const kinds: SnapshotKind[] =
+      object.def.on === 'ROUTINE' ? ['function'] : ['table', 'view', 'matview', 'sequence']
+    return kinds.map((kind) => objectKey({ kind, schema, name }))
+  }
+  const has = (snapshot: SchemaSnapshot, grant: SnapshotObject) => {
+    const on = grantedObject(grant)
+    return on.length === 0 || on.some((key) => snapshot.objects[key])
+  }
+
   // 1. Which objects the source changed, and whether the target changed them too
   const selected = new Set<string>()
   const pendingConflicts: string[] = []
@@ -280,6 +317,18 @@ export function buildPlan({
     const s = source.objects[key]
     const t = target.objects[key]
     if (sameDef(s, b) || sameDef(s, t)) continue
+    const grant = [s, t].find((object) => object?.kind === 'grant')
+    // Rights go with what they are about: nothing to say where that is removed
+    if (grant && !has(source, grant)) continue
+    if (grant && !has(target, grant) && has(base, grant)) continue
+    if (s && t && !b && grant?.def.on === 'ROUTINE' && has(base, grant)) {
+      notes.push({
+        key,
+        title: `Permissions on ${plain(grant)}`,
+        reason: `The branch started before these were recorded, so the ones in ${targetName} stay.`,
+      })
+      continue
+    }
     if (!sameDef(t, b)) {
       if (resolutions[key] === 'source') selected.add(key)
       else if (resolutions[key] !== 'target') pendingConflicts.push(key)
@@ -305,6 +354,11 @@ export function buildPlan({
   for (const [key, object] of Object.entries(source.objects)) {
     const owner = ownerTable(object)
     if (owner && createdTables.has(owner) && !target.objects[key]) selected.add(key)
+  }
+  // What is added brings its rights, also where production had removed it and the branch wins
+  for (const [key, object] of Object.entries(source.objects)) {
+    const isAdded = (on: string) => selected.has(on) && !target.objects[on]
+    if (grantedObject(object).some(isAdded)) selected.add(key)
   }
 
   const covered = (key: string) => {
@@ -356,6 +410,14 @@ export function buildPlan({
       /\bBEGIN ATOMIC\b/i.test(fn.def.def) ||
       createdTableNames.some((name) => signature.includes(name))
     )
+  }
+
+  // What has to be dropped and made again loses its rights, so they are stated in full (3b)
+  const madeAgain = (key: string) => {
+    const s = source.objects[key]
+    const t = target.objects[key]
+    if (!s || !t || !selected.has(key)) return false
+    return s.kind === 'matview' || (s.kind === 'function' && hasOtherShape(s, t))
   }
 
   // 3. One step for each change
@@ -754,7 +816,7 @@ export function buildPlan({
         else if (!s && t)
           add(object, key, 'drop', `Remove function ${name}`, part(20, `DROP ${routine(t)}`))
         else {
-          const replace = s!.def.result !== t!.def.result || s!.def.procedure !== t!.def.procedure
+          const replace = hasOtherShape(s!, t!)
           add(object, key, 'alter', `Change function ${name}`, [
             ...(replace ? part(20, `DROP ${routine(t!)}`) : []),
             ...create(s!, replace || s!.def.owner !== t!.def.owner),
@@ -799,6 +861,7 @@ export function buildPlan({
       }
 
       case 'grant': {
+        if (grantedObject(object).some(madeAgain)) break
         const what = object.def.on === 'SCHEMA' ? `schema ${object.schema}` : name
         add(object, key, 'alter', `Change permissions on ${what}`, part(58, grantSql(s, t)))
         break
@@ -871,6 +934,43 @@ export function buildPlan({
         break
       }
     }
+  }
+
+  // 3b. A new object is created under the target's default privileges. To give it exactly the rights
+  // it has in the branch, those of PUBLIC and the API roles are cleared first (phase 57), and the
+  // branch's own grants follow (phase 58). What is dropped and made again is treated the same way: it
+  // gets the branch's rights if those are part of this merge, and otherwise the ones it had.
+  // Aggregates and partitioned or inheriting tables are not created here.
+  const rightsParts: Part[] = []
+  for (const key of selected) {
+    const s = source.objects[key]
+    const again = madeAgain(key)
+    if (!s || (target.objects[key] && !again)) continue
+    if (s.kind === 'table' && skippedTables.has(key)) continue
+    const on = revokeTarget(s)
+    if (!on) continue
+    const order = s.order ?? 0
+    rightsParts.push({
+      phase: 57,
+      order,
+      sql: `REVOKE ALL ON ${on} FROM PUBLIC, anon, authenticated`,
+    })
+    if (!again) continue
+    const grantKey = objectKey({ kind: 'grant', schema: s.schema, name: s.name })
+    const wanted = (selected.has(grantKey) ? source : target).objects[grantKey]
+    if (!wanted) continue
+    for (const sql of grantSql(wanted, undefined)) rightsParts.push({ phase: 58, order, sql })
+  }
+  if (rightsParts.length > 0) {
+    drafts.push({
+      id: 'alter:__rights_of_new_objects__',
+      key: '__rights_of_new_objects__',
+      kind: 'grant',
+      action: 'alter',
+      title: 'Set the permissions of new objects',
+      parts: rightsParts,
+      destructive: false,
+    })
   }
 
   // 4. Conflicts, without the ones a removed table already settles

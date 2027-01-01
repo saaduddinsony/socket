@@ -31,6 +31,11 @@ describe('SqlRestoreFilter', () => {
 
   it('accepts a schema that already exists', async () => {
     expect(await filter('CREATE SCHEMA public;\n')).toBe('CREATE SCHEMA IF NOT EXISTS public;\n')
+    for (const name of ['"Mixed Case"', '"a; ""b"""']) {
+      expect(await filter(`CREATE SCHEMA ${name};\n`)).toBe(
+        `CREATE SCHEMA IF NOT EXISTS ${name};\n`
+      )
+    }
     expect(await filter('CREATE SCHEMA IF NOT EXISTS a;\n')).toBe(
       'CREATE SCHEMA IF NOT EXISTS a;\n'
     )
@@ -42,5 +47,29 @@ describe('SqlRestoreFilter', () => {
     expect(await filter(`${rows}CREATE SCHEMA x;`, chunkSize)).toBe(
       `${rows}CREATE SCHEMA IF NOT EXISTS x;`
     )
+  })
+
+  it('leaves out default rights when it is asked to, and only whole statements', async () => {
+    const line =
+      'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO anon;'
+    const sql = (own: string) =>
+      [
+        `CREATE TABLE public."it's" (id int);`,
+        own,
+        'CREATE FUNCTION public.f() RETURNS text LANGUAGE sql AS $_$',
+        line,
+        '$_$;',
+        "COMMENT ON FUNCTION public.f() IS 'costs $$, it''s",
+        line,
+        "said';",
+        'COPY public.t (note) FROM stdin;',
+        line,
+        '\\.',
+        own,
+        '',
+      ].join('\n')
+    const filter = new SqlRestoreFilter(false, true)
+    filter.end(sql(line))
+    expect(Buffer.concat(await filter.toArray()).toString()).toBe(sql(''))
   })
 })
