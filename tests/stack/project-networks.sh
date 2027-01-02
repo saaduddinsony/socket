@@ -48,7 +48,17 @@ setting() {
 cleanup() {
   local code=$? id
   for id in "${made[@]}"; do studio DELETE "/api/platform/projects/$id" >/dev/null 2>&1 || true; done
-  if [ -n "$changed" ]; then setting ''; docker compose up -d >/dev/null 2>&1 || true; fi
+  if [ -n "$changed" ]; then
+    setting ''
+    docker compose up -d >/dev/null 2>&1 || true
+    # Whatever comes next finds every service at work
+    for _ in $(seq 60); do
+      sleep 3
+      [ -z "$(docker ps --filter health=starting --filter health=unhealthy -q)" ] &&
+        curl -sf -m 5 -o /dev/null "$base/api/get-utc-time" &&
+        curl -sf -m 5 -o /dev/null -H "apikey: $(env_value ANON_KEY)" "$base/auth/v1/health" && break
+    done
+  fi
   rm -rf "$work"
   exit "$code"
 }
