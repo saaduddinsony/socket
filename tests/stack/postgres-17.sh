@@ -386,13 +386,17 @@ same_as_before
 step "A move that is cut off halfway goes back to 15 by itself"
 use project
 check_passes
+fingerprint >"$work/$internal.before"
 cut_off_at switch
 wait_done 15 failed
+same_as_before
 works project@example.com 'a long password 1' 2
 use default
 check_passes
+fingerprint >"$work/$internal.before"
 cut_off_at copy
 wait_done 15 failed
+same_as_before
 works default@example.com 'a long password 1' 2
 made_key_works
 
