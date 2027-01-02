@@ -51,6 +51,8 @@ class MyDocument extends Document {
               }}
             />
           )}
+          {/* The name and the link of whoever runs this server, see lib/api/self-hosted/brand.ts */}
+          {!IS_PLATFORM && <script src={`${BASE_PATH}/api/self-hosted/brand/brand.js`} />}
           {/* Workaround for https://github.com/suren-atoyan/monaco-react/issues/272 */}
           <link
             rel="stylesheet"

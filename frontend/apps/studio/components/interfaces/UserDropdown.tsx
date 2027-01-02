@@ -1,4 +1,4 @@
-import { CircleArrowUp, FileText, FlaskConical, Loader2, User } from 'lucide-react'
+import { CircleArrowUp, ExternalLink, FileText, FlaskConical, Loader2, User } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
@@ -24,6 +24,7 @@ import { ProfileImage } from '@/components/ui/ProfileImage'
 import { useIsPlatformAdminQuery } from '@/data/admin/use-is-platform-admin-query'
 import { useUpdateStatusQuery } from '@/data/updates/updates-query'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
+import { brandOfServer } from '@/hooks/custom-content/useCustomContent'
 import { IS_PLATFORM } from '@/lib/constants'
 import { useProfileNameAndPicture } from '@/lib/profile'
 import { executeThemeTransition } from '@/lib/theme-transition'
@@ -52,6 +53,7 @@ export function UserDropdown({
   triggerClassName?: string
   contentClassName?: string
 }) {
+  const { link } = brandOfServer()
   const router = useRouter()
   const { theme, setTheme } = useTheme()
   const { username, avatarUrl, primaryEmail, isLoading } = useProfileNameAndPicture()
@@ -125,6 +127,18 @@ export function UserDropdown({
             <User size={14} className="text-foreground-lighter" />
             <span>Account</span>
           </DropdownMenuItem>
+
+          {link && (
+            <DropdownMenuItem
+              className="cursor-pointer flex items-center gap-2 text-xs"
+              onSelect={() => {
+                window.open(link.url, '_blank', 'noopener')
+              }}
+            >
+              <ExternalLink size={14} className="text-foreground-lighter" />
+              <span>{link.name}</span>
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuItem
             className="cursor-pointer flex items-center gap-2 text-xs"

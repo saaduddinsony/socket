@@ -57,7 +57,7 @@ import { MainScrollContainerProvider } from '@/components/layouts/MainScrollCont
 import { GlobalErrorBoundaryState } from '@/components/ui/ErrorBoundary/GlobalErrorBoundaryState'
 import { useRootQueryClient } from '@/data/query-client'
 import { customFont, sourceCodePro } from '@/fonts'
-import { useCustomContent } from '@/hooks/custom-content/useCustomContent'
+import { brandOfServer, useCustomContent } from '@/hooks/custom-content/useCustomContent'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { AuthProvider } from '@/lib/auth'
 import { Clarity } from '@/lib/clarity'
@@ -153,14 +153,14 @@ function CustomApp({ Component, pageProps }: AppPropsWithLayout) {
               >
                 <ProfileProvider>
                   <Head>
-                    <title>{appTitle ? `${appTitle} | Socket` : 'Socket — Open-Source Backend-as-a-Service'}</title>
+                    <title>{appTitle ? (brandOfServer().name ?? `${appTitle} | Socket`) : 'Socket — Open-Source Backend-as-a-Service'}</title>
                     <meta name="description" content="Socket — Standalone Open-Source Backend-as-a-Service (BaaS) with Native Multi-Tenancy, Autonomous AI Agents, RAG Knowledge Bases, and Bencho Design System." />
-                    <meta property="og:title" content={appTitle ? `${appTitle} | Socket` : 'Socket — Open-Source Backend-as-a-Service'} />
+                    <meta property="og:title" content={appTitle ? (brandOfServer().name ?? `${appTitle} | Socket`) : 'Socket — Open-Source Backend-as-a-Service'} />
                     <meta property="og:description" content="Standalone Open-Source Backend-as-a-Service (BaaS) with Native Multi-Tenancy, Autonomous AI Agents, RAG Knowledge Bases, and Bencho Design System." />
                     <meta property="og:image" content={`${BASE_PATH}/img/socket-light-logo.svg`} />
                     <meta property="og:type" content="website" />
                     <meta name="twitter:card" content="summary_large_image" />
-                    <meta name="twitter:title" content={appTitle ? `${appTitle} | Socket` : 'Socket — Open-Source Backend-as-a-Service'} />
+                    <meta name="twitter:title" content={appTitle ? (brandOfServer().name ?? `${appTitle} | Socket`) : 'Socket — Open-Source Backend-as-a-Service'} />
                     <meta name="twitter:description" content="Standalone Open-Source Backend-as-a-Service (BaaS) with Native Multi-Tenancy, Autonomous AI Agents, RAG Knowledge Bases, and Bencho Design System." />
                     <meta name="twitter:image" content={`${BASE_PATH}/img/socket-light-logo.svg`} />
                     <meta name="viewport" content="initial-scale=1.0, width=device-width" />

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
+import { brandImageFor } from '@/lib/api/self-hosted/brand'
 import {
   CALLER_HEADER,
   callerHeaderValue,
@@ -96,6 +97,14 @@ async function selfHostedProxy(request: NextRequest) {
     home.pathname = '/'
     home.search = ''
     return NextResponse.redirect(home)
+  }
+
+  const brandImage = request.method === 'GET' ? brandImageFor(pathname) : null
+  if (brandImage) {
+    const image = request.nextUrl.clone()
+    image.pathname = `/api/self-hosted/brand/${brandImage}`
+    image.search = ''
+    return NextResponse.redirect(image, 307)
   }
 
   if (isPublicRoute(pathname)) {

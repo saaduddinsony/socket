@@ -249,6 +249,8 @@ const PUBLIC_ROUTES = [
   // here: that needs an owner's login.
   /^\/api\/self-hosted\/company-sign-in\/(available|start|callback)$/,
   /^\/api\/self-hosted\/gateway-check$/, // asked by Kong, see volumes/api/kong.yml
+  // The name and logo of whoever runs this server, which the sign-in page shows too
+  /^\/api\/self-hosted\/brand\/[a-z.-]+$/,
   // Icons and images the sign-in page shows
   /^\/(favicon|img)\/[^?]+\.(png|svg|ico|webp)$/,
   /^\/[a-z0-9-]+\.(png|ico|svg)$/,

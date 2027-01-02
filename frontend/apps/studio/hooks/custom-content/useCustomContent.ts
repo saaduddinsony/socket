@@ -24,6 +24,18 @@ function contentToCamelCase(feature: CustomContent) {
     .join('') as CustomContentToCamelCase<typeof feature>
 }
 
+/** Set by a script of this server before anything else runs, see lib/api/self-hosted/brand.ts */
+type Brand = { name: string | null; link: { name: string; url: string } | null }
+
+export const brandOfServer = (): Brand =>
+  (typeof window !== 'undefined' && (window as { __SOCKET_BRAND__?: Brand }).__SOCKET_BRAND__) || {
+    name: null,
+    link: null,
+  }
+
+const contentOf = (content: CustomContent) =>
+  (content === 'app:title' && brandOfServer().name) || customContentStaticObj[content]
+
 export const useCustomContent = <T extends CustomContent[]>(
   contents: T
 ): {
@@ -33,7 +45,7 @@ export const useCustomContent = <T extends CustomContent[]>(
 } => {
   // [Joshen] Running into some TS errors without the `as` here - must be overlooking something super simple
   return Object.fromEntries(
-    contents.map((content) => [contentToCamelCase(content), customContentStaticObj[content]])
+    contents.map((content) => [contentToCamelCase(content), contentOf(content)])
   ) as {
     [key in CustomContentToCamelCase<T[number]>]:
       | CustomContentTypes[CustomContentToCamelCase<T[number]>]
