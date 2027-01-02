@@ -30,6 +30,27 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Projects, operators** · **[config]** · **[image]**
+
+Each of these is off until you set it in `.env`. A server that sets nothing works as before.
+
+- **New: networks of their own for each project** (`SOCKET_PROJECT_NETWORKS=own`). What runs in one
+  project cannot reach the database or the services of another. Projects that are there move over
+  while they run. [`docs/project-networks.md`](docs/project-networks.md)
+- **New: an operator API** (`SOCKET_OPERATOR_TOKEN`). A program of yours makes organizations, limits
+  their projects, people, database size, processor and memory, suspends and resumes them without
+  touching data, and reads what each project used. [`docs/operator-api.md`](docs/operator-api.md)
+- **New: your own name, logo and icon in the dashboard**, and a link in its account menu
+  (`SOCKET_BRAND_*`). [`docs/branding.md`](docs/branding.md)
+- **New: the AI assistants can be kept for the organization that runs the server**
+  (`SOCKET_ASSISTANT=server`). Other projects then save keys of their own.
+
+**Storage** · **[config]** · **[image]**
+
+- **Fixed: a browser could be refused when it uploaded a file that is no Blob or form**, as
+  supabase-js does with an ArrayBuffer. The gateway now allows the headers `cache-control` and
+  `x-metadata`. Press Update services in the settings of every project but the first.
+
 **Team, company sign-in for the dashboard** · **[config]** · **[image]**
 
 - **New: people sign in to the dashboard with their company account** (OpenID Connect: Google
