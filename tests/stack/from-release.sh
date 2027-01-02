@@ -251,8 +251,12 @@ answers 200 "the session of the dashboard from before" -b "$old/jar" "$base/api/
 step "And after a restore of the backup from before the update"
 [ "$(sql default-db 'select body from public.moment')" = "after the backup" ] || fail "a row changed by itself"
 # The update let the AI service change its tables for 15 minutes. A person restores later than that.
-docker run --rm --volumes-from default-ai-backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' default-db)" \
-  -c 'for file in /gate/from-*; do [ ! -e "$file" ] || touch -d "1 hour ago" "$file"; done'
+# The time is worked out here: the tools in the database images read different words.
+hour_ago=$(($(date +%s) - 3600))
+ages=$(docker run --rm --volumes-from default-ai-backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' default-db)" \
+  -c 'for file in /gate/from-*; do [ ! -e "$file" ] || { touch -d "@$1" "$file" && stat -c %Y "$file"; }; done' sh "$hour_ago")
+[ -n "$ages" ] || fail "the update left no mark of its time, so a late restore was not tried"
+[ -z "$(grep -vx "$hour_ago" <<<"$ages")" ] || fail "the mark of the update is not an hour old: $ages, expected $hour_ago"
 restore_backup default "$backup"
 [ "$(sql default-db 'select body from public.moment')" = "at the backup" ] || fail "the restore did not bring the row back"
 [ "$(sql default-db 'select public.kept_count()')" = 500 ] || fail "rows are missing after the restore"
