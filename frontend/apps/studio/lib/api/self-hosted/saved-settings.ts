@@ -6,9 +6,10 @@
 import { getProjectStack, isProjectStackPaused, ProjectRemovedError } from './metadata'
 import { restorePostgrestSettings } from './postgrest-config'
 import { listProjectSettings, type ProjectSettingKey } from './project-settings'
-import { runWithDefaultStack, runWithProjectStack } from './project-stack'
+import { currentStack, runWithDefaultStack, runWithProjectStack } from './project-stack'
 import { restoreRealtimeSettings } from './realtime-config'
 import { syncSigningKeys } from './signing'
+import { alone } from './signing/turns'
 import { serviceConfigAvailable } from './service-config'
 import { syncStorageService } from './storage-config'
 import { syncStoragePlace } from './storage-place'
@@ -42,6 +43,9 @@ async function forProjectsWith(
   }
 }
 
+/** A change of signing keys writes Storage's settings as well, so the two never run side by side. */
+const storageInTurn = () => alone(currentStack().ref, syncStorageService)
+
 export async function syncSavedSettings(): Promise<void> {
   // First: the other settings of Storage and Realtime are applied together with these
   await syncSigningKeys().catch((error) =>
@@ -55,12 +59,12 @@ export async function syncSavedSettings(): Promise<void> {
   await forProjectsWith(['realtime'], 'Realtime limits', restoreRealtimeSettings)
 
   if (serviceConfigAvailable()) {
-    await step('storage settings', () => runWithDefaultStack(syncStorageService))
+    await step('storage settings', () => runWithDefaultStack(storageInTurn))
   }
   await forProjectsWith(
     ['storage', 'storage_s3', 'storage_link_key'],
     'storage settings',
-    syncStorageService
+    storageInTurn
   )
 
   await step('the place of stored files', () => runWithDefaultStack(syncStoragePlace))

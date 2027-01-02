@@ -199,9 +199,13 @@ sign_in_tokens() { # runs on the default project, after its secret flow
 ok_or_nothing() { sign_in 2>/dev/null; body_of "$(studio GET "$1")"; }
 
 keys=/api/platform/projects
-take() { # step, state after it
+take() { # step, state after it, "twice" for a second press while the first is under way
   local view
   ok POST "$keys/$public/signing-keys" "{\"action\":\"$1\"}" >/dev/null
+  if [ "${3:-}" = twice ]; then
+    view=$(studio POST "$keys/$public/signing-keys" "{\"action\":\"$1\"}")
+    [ "$(status_of "$view")" = 409 ] || fail "a second press of \"$1\" answered $(status_of "$view"), not 409"
+  fi
   for _ in $(seq 150); do
     view=$(ok GET "$keys/$public/signing-keys")
     [ "$(json "d['busy']" <<<"$view")" = None ] && break
@@ -317,8 +321,8 @@ PY
   link_after=$(make_link "$old")
   echo "both work everywhere, the old secret signs"
 
-  step "$public: step 2, the new secret signs"
-  take switch switched
+  step "$public: step 2, the new secret signs, and a second press changes nothing"
+  take switch switched twice
   both
   sees "$new" "$new_secret"
   session refresh_token "{\"refresh_token\":\"$refresh\"}"

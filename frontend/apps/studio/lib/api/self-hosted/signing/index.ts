@@ -51,6 +51,7 @@ import {
   sealSigning,
   storedSigning,
 } from './store'
+import { alone, isChanging } from './turns'
 import { noteOldKeyUse, type OldKeyUse, readOldKeyUse, sqlWithKey } from './usage'
 
 export const SIGNING_ACTIONS = [
@@ -105,22 +106,8 @@ export type SigningView = {
 
 const shared = globalThis as unknown as {
   __socketSigningWork?: Map<string, { action: SigningAction | null; error: string | null }>
-  __socketSigningTurns?: Map<string, Promise<unknown>>
 }
 const work = () => (shared.__socketSigningWork ??= new Map())
-
-/** One change of a project's keys at a time, a person's or the scheduler's. */
-const queues = (shared.__socketSigningTurns ??= new Map<string, Promise<unknown>>())
-function alone<T>(ref: string, run: () => Promise<T>): Promise<T> {
-  const turn = (queues.get(ref) ?? Promise.resolve()).then(run, run)
-  queues.set(ref, turn)
-  void turn
-    .catch(() => {})
-    .then(() => {
-      if (queues.get(ref) === turn) queues.delete(ref)
-    })
-  return turn
-}
 
 const busyWith = (ref: string): SigningAction | null => work().get(ref)?.action ?? null
 
@@ -379,7 +366,7 @@ async function reconcile(): Promise<string[]> {
 export async function syncSigningKeys(): Promise<void> {
   if (!canKeepSigning()) return
   for (const ref of await reconcile()) {
-    if (queues.has(ref)) continue
+    if (isChanging(ref)) continue
     await alone(ref, () => syncProject(ref)).catch((error) => {
       if (error instanceof ProjectRemovedError) return
       console.error(`Could not check the signing keys of ${ref}:`, error)
