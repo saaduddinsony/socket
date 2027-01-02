@@ -45,6 +45,11 @@ cleanup() {
   if [ -n "$trusted_added" ]; then
     sed -i '/^SOCKET_TRUSTED_IPS=/d' .env
     docker compose up -d kong >/dev/null 2>&1 || true
+    # Whatever comes next finds the gateway answering, the steps below first of all
+    for _ in $(seq 60); do
+      curl -sS -m 5 -o /dev/null "$base/api/get-utc-time" 2>/dev/null && break
+      sleep 1
+    done
   fi
   studio DELETE /api/platform/projects/default/network-bans "{\"ips\":[\"$BAN\"]}" >/dev/null 2>&1 || true
   [ -n "$ref2" ] && studio DELETE "/api/platform/projects/$ref2" >/dev/null 2>&1 || true

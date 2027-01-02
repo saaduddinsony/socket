@@ -99,7 +99,7 @@ docker exec -i default-project-api python - /run/code-runner/runner.sock 20 <"$h
 # The same runner with two places, which a server's owner can ask for
 image=$(docker inspect -f '{{.Config.Image}}' "$runner")
 docker run -d --name code-check-two --network none --read-only --ipc none --restart unless-stopped \
-  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges:true \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --security-opt no-new-privileges:true \
   --memory 1536m --memory-swap 1536m --cpus 1 --pids-limit 192 -v code-check-two:/run/code-runner \
   -e CODE_RUNNER_AT_ONCE=2 -e CODE_RUNNER_PER_HOUR=10000 "$image" >/dev/null
 for attempt in $(seq 30); do docker exec code-check-two test -S /run/code-runner/runner.sock && break; sleep 1; done
@@ -117,8 +117,8 @@ docker volume rm code-check-two >/dev/null
 
 step "The walls behind the sandbox, for a program that broke out of it"
 knock='await Deno.connect({transport: "unix", path: "/run/code-runner/runner.sock"}); Deno.exit(0)'
-# It can be opened by the supervisor's user, so a refusal below is about the user
-docker exec "$runner" deno eval "$knock" >/dev/null 2>&1 || fail "the way to try the socket file does not work"
+# It can be opened by the user of the AI service, so a refusal below is about the user
+docker exec -u 10001:10001 "$runner" deno eval "$knock" >/dev/null 2>&1 || fail "the way to try the socket file does not work"
 # As the user that programs run as, which `docker exec` gives the same rights
 docker exec -i -u 20001:20001 -e KNOCK="$knock" "$runner" bash -s >"$work/inside" <<'INSIDE'
 try() { local name=$1; shift; if timeout 5 "$@" >/dev/null 2>&1; then echo "OPEN: $name"; else echo "closed: $name"; fi; }

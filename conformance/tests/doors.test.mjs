@@ -92,7 +92,10 @@ const ask = async (who, method, path, body, headers = {}) => {
   const answer = await call(`/rest/v1/${path.replace(/ /g, '%20')}`, { method, key: anonKey, ...(token ? { token } : {}), body, headers })
   // How many there are is only told to who asks for it
   const range = /count=/.test(headers.Prefer ?? '') && answer.status !== 416 ? answer.headers.get('content-range') : null
-  return { status: answer.status, ...(range ? { range } : {}), ...(answer.text ? { body: answer.json ?? answer.text } : {}) }
+  // Supabase's Postgres 17 adds which GRANT would open the door, and Postgres 15 says nothing there
+  const granting = /^Grant the required privileges to the current role with: GRANT /
+  const said = answer.json?.code === '42501' && granting.test(answer.json.hint ?? '') ? { ...answer.json, hint: null } : answer.json
+  return { status: answer.status, ...(range ? { range } : {}), ...(answer.text ? { body: said ?? answer.text } : {}) }
 }
 /** What lies in the tables, so that a change is seen that the answer doesn't tell of */
 const tables = ['notes', 'comments', 'stars', 'teams', 'members', 'codes']
