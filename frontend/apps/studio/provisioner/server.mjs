@@ -1558,8 +1558,10 @@ async function applyGateway(projects, defaults = {}, copies = []) {
   // still has them
   const first = projects[0] ?? copies[0]
   const defaultKeys = Array.isArray(defaults.keys) ? defaults.keys : []
+  const defaultBans = Array.isArray(defaults.networkBans) ? defaults.networkBans : []
   const extra = defaultKeys[0]?.role ?? (defaults.other ? 'anon' : null)
-  const plain = !first && !extra && !defaults.signing && defaults.legacy !== false
+  const plain =
+    !first && !extra && !defaults.signing && !defaultBans.length && defaults.legacy !== false
   const hash = crypto
     .createHash('sha256')
     .update(
@@ -1576,8 +1578,9 @@ async function applyGateway(projects, defaults = {}, copies = []) {
         : null
     if (probe) {
       const check = await execIn(KONG, ['wget', '-qO-', `http://127.0.0.1:8001/${probe}`])
-      if (check.exitCode === 0) return { applied: false }
-    } else {
+      // No cheap probe tells whether the first project's bans are in, so they are applied again
+      if (check.exitCode === 0 && !defaultBans.length) return { applied: false }
+    } else if (!defaultBans.length) {
       // Only the first keys, off or replaced: the gateway reads them from kong.env at its start
       return { applied: false }
     }

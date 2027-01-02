@@ -708,3 +708,113 @@ describe('the start scripts of a database on a joined server', () => {
     expect(() => initScriptsCommand(odd)).toThrow('Not a start script')
   })
 })
+
+describe('network bans', () => {
+  const project = { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }
+
+  it('denies banned addresses on the project public routes, IPv4 and IPv6', () => {
+    const merged = mergeKongConfig(KONG, [
+      { ...project, networkBans: ['203.0.113.5', '2001:db8::/48'] },
+    ])
+    const rest = merged.slice(
+      merged.indexOf('- name: p-acmeshop-rest'),
+      merged.indexOf('- name: p-acmeshop-graphql')
+    )
+    expect(rest).toContain('name: ip-restriction')
+    expect(rest).toContain("- '203.0.113.5'")
+    expect(rest).toContain("- '2001:db8::/48'")
+    // On the auth and storage routes too
+    expect(merged.slice(merged.indexOf('- name: p-acmeshop-auth\n'))).toContain('name: ip-restriction')
+    expect(merged.slice(merged.indexOf('- name: p-acmeshop-storage'))).toContain('name: ip-restriction')
+  })
+
+  it('adds no restriction when a project has no bans', () => {
+    expect(mergeKongConfig(KONG, [project])).not.toContain('name: ip-restriction')
+    expect(mergeKongConfig(KONG, [{ ...project, networkBans: [] }])).not.toContain('name: ip-restriction')
+  })
+
+  it('leaves a malformed entry out instead of writing it into the gateway', () => {
+    const merged = mergeKongConfig(KONG, [{ ...project, networkBans: ['not an ip', '203.0.113.9'] }])
+    expect(merged).toContain("- '203.0.113.9'")
+    expect(merged).not.toContain('not an ip')
+  })
+})
+
+describe('network bans on the first project', () => {
+  const BASE = `_format_version: '2.1'
+
+consumers:
+  - username: anon
+    keyauth_credentials:
+      - key: default-anon
+
+acls:
+  - consumer: anon
+    group: anon
+
+services:
+  - name: rest-v1
+    url: http://rest:3000
+    routes:
+      - name: rest-v1-route
+        paths:
+          - /rest/v1
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - '*'
+  - name: dashboard
+    url: http://studio:3000
+    routes:
+      - name: dashboard-route
+        paths:
+          - /
+
+plugins:
+  - name: post-function
+    config:
+      access: []
+`
+
+  it('attaches ip-restriction to the default public services, not the dashboard', () => {
+    const merged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.5'] })
+    expect(merged).toContain('  - name: ip-restriction\n    service: rest-v1')
+    expect(merged).not.toContain('service: dashboard')
+    expect(merged).toContain("- '203.0.113.5'")
+  })
+
+  it('covers the IPv4-mapped form as pure hex, so a ::ffff client is caught', () => {
+    const merged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.5'] })
+    expect(merged).toContain("- '::ffff:cb00:7105/128'")
+    expect(merged).not.toContain('::ffff:203.0.113.5')
+    // a range keeps its prefix, mapped into the v6 space
+    const ranged = mergeKongConfig(BASE, [], { networkBans: ['203.0.113.0/24'] })
+    expect(ranged).toContain("- '::ffff:cb00:7100/120'")
+  })
+
+  it('adds nothing when the default project has no bans', () => {
+    expect(mergeKongConfig(BASE, [], { networkBans: [] })).not.toContain('ip-restriction')
+    expect(mergeKongConfig(BASE, [])).toBe(BASE)
+  })
+
+  it('maps the IPv4 form for a non-default project too', () => {
+    const merged = mergeKongConfig(KONG, [
+      { ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey, networkBans: ['203.0.113.5'] },
+    ])
+    expect(merged).toContain("- '::ffff:cb00:7105/128'")
+  })
+
+  it('strips the start-time ban plugin from the real base and pushes ip-restriction instead', () => {
+    // The real base file carries the socket-default-bans pre-function (enforced only until the
+    // first push); the pushed config must drop it and carry the live ip-restriction.
+    expect(REAL_KONG).toContain('# socket-default-bans:start')
+    const banned = mergeKongConfig(REAL_KONG, [], { networkBans: ['203.0.113.5'] })
+    expect(banned).not.toContain('socket-default-bans')
+    expect(banned).not.toContain("[[${SOCKET_DEFAULT_BANS}]]")
+    expect(banned).toContain('name: ip-restriction')
+    // and with no bans the block is still gone, so a lifted ban cannot linger
+    const none = mergeKongConfig(REAL_KONG, [])
+    expect(none).not.toContain('socket-default-bans')
+  })
+})

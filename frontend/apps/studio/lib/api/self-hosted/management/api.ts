@@ -36,12 +36,15 @@ import {
   getSocketProjects,
   getSocketUserProfile,
   refreshSocketProjectStatus,
+  syncGatewayKeys,
   updateSocketProject,
   type SocketOrganization,
   type SocketProject,
 } from '../metadata'
 import { applyAndTrackMigrations, listMigrationVersions } from '../migrations'
+import { bannedIpv4, removeBans } from '../network-bans'
 import { getPoolerStatus } from '../pooler'
+import { recordAudit } from '../team/audit'
 import { SettingsError } from '../project-settings'
 import {
   hasOwnStack,
@@ -415,8 +418,8 @@ const routes: Route[] = [
     },
   },
   ...settingsRoutes,
-  // Socket has no preview branches behind this API and bans no addresses. The CLI asks
-  // before it connects to the database, and an honest "none" lets it go on.
+  // Socket has no preview branches behind this API. The CLI asks before it connects to the
+  // database, and an honest "none" lets it go on.
   {
     method: 'GET',
     path: '/projects/{ref}/branches',
@@ -459,11 +462,46 @@ const routes: Route[] = [
       },
     })
   ),
+  // Network bans: the addresses turned away at the project's gateway. The CLI retrieves and
+  // removes them; an address is added from the dashboard. The CLI field is IPv4, so only the
+  // IPv4 bans show here; the dashboard lists IPv6 too.
   {
     method: 'POST',
     path: '/projects/{ref}/network-bans/retrieve',
     needs: 'projects_read',
-    handle: async () => ({ status: 201, body: { banned_ipv4_addresses: [] } }),
+    handle: async ({ project }) => ({
+      status: 201,
+      body: { banned_ipv4_addresses: await bannedIpv4(project.ref) },
+    }),
+  },
+  {
+    method: 'DELETE',
+    path: '/projects/{ref}/network-bans',
+    // Lifting a ban changes who can reach the project, so it needs a token that may change
+    // settings, not merely read.
+    needs: 'settings_write',
+    handle: async ({ project, req, grant }) => {
+      const addresses = req.body?.ipv4_addresses
+      if (!Array.isArray(addresses)) {
+        throw new ManagementError(400, 'ipv4_addresses is required: a list of addresses to unban')
+      }
+      const removed = await removeBans(project.ref, addresses)
+      recordAudit({
+        actorId: null,
+        actorEmail: null,
+        action: 'network_ban.removed',
+        method: 'DELETE',
+        path: `/v1/projects/${project.ref}/network-bans`,
+        ip: null,
+        detail: { via: 'management_api', token: grant.id, count: removed },
+      })
+      // Lift it at the gateway now; it is already gone from the store, so a failed push is
+      // logged and the next sync catches up.
+      await syncGatewayKeys().catch((error) =>
+        console.error('Could not update the gateway after unbanning:', error)
+      )
+      return { status: 200, body: {} }
+    },
   },
   ...functionsRoutes,
   ...readRoutes,

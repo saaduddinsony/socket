@@ -1701,6 +1701,43 @@ services:
 # This must stay the last section: the gateway's start command appends one more plugin.
 # No double quotes, dollar signs (other than the variables), backticks or backslashes.
 plugins:
+  # socket-default-bans:start
+  # Turns a banned address away from the first project's public routes. The first project's
+  # routes are in this base file, so they answer the moment the gateway starts, before the
+  # helper can push the live configuration. This plugin, baked from kong.env at start, closes
+  # that window; the helper strips it and pushes the live ip-restriction in its place, so a
+  # ban that was lifted never lingers here. The deny list carries each IPv4 ban's IPv4-mapped
+  # form too, so a client that arrives as ::ffff:a.b.c.d is caught. The dashboard, /mcp, the
+  # management API and other projects' routes are never covered.
+  - name: pre-function
+    config:
+      access:
+        - |
+          local bans = [[${SOCKET_DEFAULT_BANS}]]
+          if not string.find(bans, '%S') then return end
+          if kong.request.get_port() == 8002 then return end
+          local service = kong.router.get_service()
+          if not service or not service.name then return end
+          local name = service.name
+          if string.sub(name, 1, 2) == 'p-' then return end
+          local skip = {
+            dashboard = true, mcp = true, ['mcp-oauth-discovery'] = true,
+            meta = true, ['compute-workers'] = true, ['socket-link'] = true,
+          }
+          if skip[name] then return end
+          local ok, ipmatcher = pcall(require, 'resty.ipmatcher')
+          if not ok then return end
+          local list = {}
+          for cidr in string.gmatch(bans, '%S+') do list[#list + 1] = cidr end
+          local made, matcher = pcall(ipmatcher.new, list)
+          if not made or not matcher then return end
+          local addr = kong.client.get_ip()
+          if not addr then return end
+          local matched, hit = pcall(matcher.match, matcher, addr)
+          if matched and hit then
+            return kong.response.exit(403, { message = 'Your network is not allowed to reach this project.' })
+          end
+  # socket-default-bans:end
   - name: post-function
     config:
       access:

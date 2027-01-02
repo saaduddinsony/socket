@@ -301,6 +301,22 @@ export async function ensureMetadataSchema(): Promise<void> {
     ALTER TABLE _socket_metadata.personal_access_tokens ADD COLUMN IF NOT EXISTS permissions TEXT[];
     CREATE INDEX IF NOT EXISTS personal_access_tokens_token_hash_idx ON _socket_metadata.personal_access_tokens (token_hash);
 
+    -- Addresses an administrator has banned from a project's public API. The gateway reads these
+    -- to turn the address away. Signed, so a row this server did not write is not enforced, and so
+    -- that the bans survive updates, redeploys and backups. cidr holds a single address (/32, /128)
+    -- or a range, for IPv4 or IPv6.
+    CREATE TABLE IF NOT EXISTS _socket_metadata.network_bans (
+      id SERIAL PRIMARY KEY,
+      project_ref TEXT NOT NULL,
+      cidr TEXT NOT NULL,
+      note TEXT,
+      created_by TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      signature TEXT,
+      UNIQUE(project_ref, cidr)
+    );
+    CREATE INDEX IF NOT EXISTS network_bans_project_ref_idx ON _socket_metadata.network_bans (project_ref);
+
     CREATE TABLE IF NOT EXISTS _socket_metadata.copilot_sessions (
       id TEXT PRIMARY KEY,
       project_ref TEXT NOT NULL DEFAULT 'default',
@@ -1795,16 +1811,23 @@ function otherKeysForGateway(ref: string) {
 
 async function sendToGateway(projects: SocketProject[]) {
   const keys = await gatewayKeysByProject()
+  // Loaded here, not at the top, because network-bans reads the metadata schema this module sets up.
+  const { bansByProject, kongDenyList } = await import('./network-bans')
+  const bans = await bansByProject()
   const defaults = keys.get('default') ?? { legacy: true, keys: [] }
-  // Read by the gateway at its own start, before this helper call can reach it
+  // Read by the gateway at its own start, before this helper call can reach it. The first
+  // project's bans go here too, so that they hold from the gateway's first request.
   const first = readSigning('default')?.current
   writeServiceFile('kong', {
     SOCKET_LEGACY_API_KEYS: defaults.legacy ? 'on' : 'off',
+    SOCKET_DEFAULT_BANS: kongDenyList(bans.get('default') ?? []).join(' '),
     ...(first ? { SUPABASE_ANON_KEY: first.anonKey, SUPABASE_SERVICE_KEY: first.serviceKey } : {}),
   })
   await callProvisioner('POST', '/gateway', {
+    // The first project's routes are in the gateway's base file, so its bans travel with the defaults
     default: {
       ...defaults,
+      networkBans: bans.get('default') ?? [],
       ...(first ? { signing: { anonKey: first.anonKey, serviceKey: first.serviceKey } } : {}),
       ...otherKeysForGateway('default'),
     },
@@ -1820,6 +1843,8 @@ async function sendToGateway(projects: SocketProject[]) {
         // The project ID and the ones before it: other addresses of the same services
         aliases: projectAliases(project),
         services: project.services ?? {},
+        // Addresses the gateway must turn away from this project's public routes
+        networkBans: bans.get(project.ref) ?? [],
       })),
     // Read copies answer under an address of their own, with the keys of their project
     copies: (await copiesForGateway()).filter(

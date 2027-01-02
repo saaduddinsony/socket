@@ -392,7 +392,17 @@ services:
       # A container that was stopped for a moment, or has not started yet, is not found. By default
       # the gateway would go on answering 503 for 30 seconds after it is there.
       KONG_DNS_NOT_FOUND_TTL: '1'
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,rate-limiting,prometheus,pre-function,post-function,ip-restriction
+      # Network bans turn an address away at the gateway. For that the gateway must see the real
+      # client address, which behind Dokploy, Coolify or another proxy is in X-Forwarded-For.
+      # It trusts that header ONLY from the addresses listed here, so a forged X-Forwarded-For
+      # from the outside cannot get an address past a ban or get someone else banned. The default
+      # is the private ranges where such a proxy sits; override SOCKET_TRUSTED_IPS to match your
+      # setup, and behind Cloudflare set it to Cloudflare's ranges and KONG_REAL_IP_HEADER to
+      # CF-Connecting-IP. Recursive, so the real client is found through a chain of trusted hops.
+      KONG_REAL_IP_HEADER: ${SOCKET_REAL_IP_HEADER:-X-Forwarded-For}
+      KONG_REAL_IP_RECURSIVE: "on"
+      KONG_TRUSTED_IPS: ${SOCKET_TRUSTED_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}
       # Counts requests per service for Studio's Observability pages. Reachable
       # from Studio's internal network only: this port asks for no key.
       KONG_STATUS_LISTEN: kong-internal:8100
@@ -402,7 +412,7 @@ services:
       # turned off for everyone else, see the last section of volumes/api/kong.yml.
       KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8443 http2 ssl reuseport backlog=16384, kong-internal:8002
       # The dashboard route's pre-function asks Studio whether it has a sign-in page
-      KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http
+      KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES: resty.http,resty.ipmatcher
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       SUPABASE_ANON_KEY: ${ANON_KEY}
@@ -413,7 +423,7 @@ services:
       # Kong only reads kong.yml on start, and compose does not notice when a
       # mounted file changes. Bump this with every kong.yml change so that
       # `docker compose up -d` recreates the container.
-      KONG_CONFIG_REVISION: "15"
+      KONG_CONFIG_REVISION: "16"
       # Failed password sign-ins of app users allowed per address and account in 15
       # minutes before the gateway answers 429. 0 turns the limit off.
       SOCKET_SIGNIN_MAX_FAILURES: ${SOCKET_SIGNIN_MAX_FAILURES:-10}
