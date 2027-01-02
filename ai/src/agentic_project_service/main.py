@@ -160,6 +160,13 @@ def create_app(testing: bool = False):
 
     workflow_approval.install()
 
+    # Socket: an http hook that guards a tool call fails closed — a guard that can't be
+    # reached or read stops the call rather than letting it through, see
+    # services/hook_failclosed.py
+    from .services import hook_failclosed
+
+    hook_failclosed.install()
+
     # CORS configuration
     # In production, set CORS_ORIGINS to specific domains
     # For development, allow all origins

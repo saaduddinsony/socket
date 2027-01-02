@@ -1162,6 +1162,19 @@ def add_agent_hook(agent_id: str):
             if err:
                 return jsonify({"error": f"rule at index {i}: {err}"}), 400
 
+    if hook_type == "http":
+        # A guard over a tool call fails closed by default: a NEW http hook that can't be
+        # reached or read stops the call rather than letting it through. The owner can set
+        # on_error="allow" to keep the historic let-through. Existing rows carry no on_error
+        # and stay lenient until their owner switches them (see services/hook_failclosed).
+        on_error = config.get("on_error")
+        if on_error is None:
+            config = {**config, "on_error": "block"}
+        elif on_error not in ("block", "allow"):
+            return jsonify({"error": "on_error must be 'block' or 'allow'"}), 400
+    elif "on_error" in config:
+        return jsonify({"error": "on_error is only valid for http hooks"}), 400
+
     hook = Hook(
         id=uuid.uuid4(),  # assign up front so the headers seal to (this row, url origin)
         agent_id=agent_id,
@@ -1216,6 +1229,40 @@ def list_agent_hooks(agent_id: str):
                 }
                 for h in hooks
             ]
+        }
+    )
+
+
+@agents_bp.route("/<agent_id>/hooks/<hook_id>", methods=["PATCH"])
+@require_service_role
+def update_agent_hook(agent_id: str, hook_id: str):
+    """Switch an http hook between failing closed (``on_error="block"``) and letting the
+    call through (``"allow"``). This is the one-press move-over for a guard that still
+    fails open: only on_error changes, and the sealed header is left untouched so it need
+    not be re-entered."""
+    hook = db.session.get(Hook, hook_id)
+    if not hook or str(hook.agent_id) != agent_id:
+        return jsonify({"error": "Hook not found"}), 404
+    data = request.get_json() or {}
+    on_error = data.get("on_error")
+    if on_error not in ("block", "allow"):
+        return jsonify({"error": "on_error must be 'block' or 'allow'"}), 400
+    if hook.type != "http":
+        return jsonify({"error": "on_error is only valid for http hooks"}), 400
+    # Write the plaintext config column only (a new dict so the JSONB change is tracked);
+    # headers_encrypted is not touched, so the guard keeps its sealed header.
+    hook.config = {**(hook.config or {}), "on_error": on_error}
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(hook.id),
+            "event": hook.event,
+            "matcher": hook.matcher,
+            "type": hook.type,
+            "config": hook.masked_config(),
+            "config_headers_unreadable": hook.headers_unreadable(),
+            "enabled": hook.enabled,
+            "position": hook.position,
         }
     )
 

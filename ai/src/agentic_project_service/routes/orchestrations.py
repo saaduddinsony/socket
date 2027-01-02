@@ -670,6 +670,19 @@ def add_orchestration_hook(orch_id):
             if err:
                 return jsonify({"error": f"rule at index {i}: {err}"}), 400
 
+    if hook_type == "http":
+        # A guard over a tool call fails closed by default (see services/hook_failclosed):
+        # a NEW http hook that can't be reached or read stops the call. The owner can set
+        # on_error="allow" to keep the historic let-through; existing rows carry no on_error
+        # and stay lenient until switched.
+        on_error = config.get("on_error")
+        if on_error is None:
+            config = {**config, "on_error": "block"}
+        elif on_error not in ("block", "allow"):
+            return jsonify({"error": "on_error must be 'block' or 'allow'"}), 400
+    elif "on_error" in config:
+        return jsonify({"error": "on_error is only valid for http hooks"}), 400
+
     hook = Hook(
         id=_uuid.uuid4(),  # assign up front so the headers seal to (this row, url origin)
         orchestration_id=orch_id,
@@ -730,6 +743,40 @@ def list_orchestration_hooks(orch_id):
                 }
                 for h in hooks
             ]
+        }
+    )
+
+
+@orchestrations_bp.route("/<orch_id>/hooks/<hook_id>", methods=["PATCH"])
+@require_service_role
+def update_orchestration_hook(orch_id, hook_id):
+    """Switch an http hook between failing closed (``on_error="block"``) and letting the
+    call through (``"allow"``) — the one-press move-over. Only on_error changes; the sealed
+    header is left untouched."""
+    err = _require_uuid(orch_id, "orchestration id") or _require_uuid(hook_id, "hook id")
+    if err:
+        return err
+    hook = db.session.get(Hook, hook_id)
+    if not hook or str(hook.orchestration_id) != orch_id:
+        return jsonify({"error": "Hook not found"}), 404
+    data = request.get_json() or {}
+    on_error = data.get("on_error")
+    if on_error not in ("block", "allow"):
+        return jsonify({"error": "on_error must be 'block' or 'allow'"}), 400
+    if hook.type != "http":
+        return jsonify({"error": "on_error is only valid for http hooks"}), 400
+    hook.config = {**(hook.config or {}), "on_error": on_error}
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(hook.id),
+            "event": hook.event,
+            "matcher": hook.matcher,
+            "type": hook.type,
+            "config": hook.masked_config(),
+            "config_headers_unreadable": hook.headers_unreadable(),
+            "enabled": hook.enabled,
+            "position": hook.position,
         }
     )
 

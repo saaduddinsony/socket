@@ -182,6 +182,20 @@ export const orchestrationsApi = {
       { method: 'DELETE' }
     ),
 
+  // Switch an http hook between failing closed ('block') and letting the call through
+  // ('allow') on error; the sealed header is left untouched.
+  setHookOnError: (
+    token: string,
+    ref: string,
+    orchId: string,
+    hookId: string,
+    onError: 'block' | 'allow'
+  ) =>
+    projectApi<AgentHook>(token, ref, `/orchestrations/${orchId}/hooks/${hookId}`, {
+      method: 'PATCH',
+      body: { on_error: onError },
+    }),
+
   // ── Sessions ────────────────────────────────────────────────────────
 
   listSessions: (token: string, ref: string, orchId: string) =>

@@ -313,4 +313,18 @@ export const agentHooksApi = {
     projectApi<{ deleted: boolean }>(token, ref, `/agents/${agentId}/hooks/${hookId}`, {
       method: 'DELETE',
     }),
+
+  // Switch an http hook between failing closed ('block') and letting the call through
+  // ('allow') on error; the sealed header is left untouched.
+  setOnError: (
+    token: string,
+    ref: string,
+    agentId: string,
+    hookId: string,
+    onError: 'block' | 'allow'
+  ) =>
+    projectApi<AgentHook>(token, ref, `/agents/${agentId}/hooks/${hookId}`, {
+      method: 'PATCH',
+      body: { on_error: onError },
+    }),
 }

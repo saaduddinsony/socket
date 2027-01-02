@@ -35,6 +35,9 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
   const [httpUrl, setHttpUrl] = useState("");
   const [httpTimeout, setHttpTimeout] = useState(10);
   const [httpHeaders, setHttpHeaders] = useState<Record<string, string>>({});
+  // A new http hook fails closed by default (the switch is off). Turning it on keeps the
+  // historic behaviour of letting the call through when the endpoint can't be reached.
+  const [httpLetThroughOnError, setHttpLetThroughOnError] = useState(false);
   const [ruleField, setRuleField] = useState("");
   const [ruleOperator, setRuleOperator] = useState("CONTAINS");
   const [ruleValue, setRuleValue] = useState("");
@@ -72,6 +75,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
           url: httpUrl,
           timeout_seconds: httpTimeout,
           ...(Object.keys(httpHeaders).length > 0 && { headers: httpHeaders }),
+          on_error: httpLetThroughOnError ? "allow" : "block",
         };
       case "rule":
         return {
@@ -123,6 +127,47 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
     }
   };
 
+  const setOnError = async (hookId: string, onError: "block" | "allow") => {
+    if (!hasAiAuth(token)) return;
+    try {
+      if (orchestrationId) {
+        await orchestrationsApi.setHookOnError(token, ref, orchestrationId, hookId, onError);
+      } else {
+        await agentHooksApi.setOnError(token, ref, agentId, hookId, onError);
+      }
+      await fetchHooks();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update hook");
+    }
+  };
+
+  // Events where a hook can actually block the call; only there does letting a failed
+  // guard through matter, so only there do we mark a hook as letting calls through.
+  const BLOCKING_EVENTS = ["PreToolUse", "OnRunStart", "OnDelegation", "PreResponse"];
+  const isFailOpenGuard = (hook: AgentHook): boolean =>
+    hook.type === "http" &&
+    BLOCKING_EVENTS.includes(hook.event) &&
+    (hook.config as Record<string, unknown>)?.on_error !== "block";
+
+  const failOpenGuards = hooks.filter(isFailOpenGuard);
+
+  const switchAllToBlocking = async () => {
+    if (!hasAiAuth(token) || failOpenGuards.length === 0) return;
+    // The hook list does not carry recent-failure counts, so warn in one sentence that calls
+    // will stop while a guard can't be reached rather than quote a number we don't have.
+    if (
+      !confirm(
+        `Make ${failOpenGuards.length} guard${failOpenGuards.length > 1 ? "s" : ""} block the call ` +
+          `whenever they can't be reached? While a guard's endpoint is down, the calls it guards ` +
+          `will stop until it's back.`
+      )
+    )
+      return;
+    for (const h of failOpenGuards) {
+      await setOnError(h.id, "block");
+    }
+  };
+
   const resetForm = () => {
     setNewEvent("PreToolUse");
     setNewMatcher("");
@@ -131,6 +176,7 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
     setHttpUrl("");
     setHttpTimeout(10);
     setHttpHeaders({});
+    setHttpLetThroughOnError(false);
     setRuleField("");
     setRuleOperator("CONTAINS");
     setRuleValue("");
@@ -176,6 +222,23 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
         </div>
       )}
 
+      {/* Some guards still let the call through when they can't be reached. Offer to switch
+          them all over in one press; each can also be switched on its own row below. */}
+      {failOpenGuards.length > 0 && (
+        <div className="p-3 bg-warning-200 border border-warning-300 rounded-lg text-sm text-warning-600 flex items-center justify-between gap-3">
+          <span>
+            {failOpenGuards.length} guard{failOpenGuards.length > 1 ? "s" : ""} let the call
+            through when the endpoint can&apos;t be reached. Make them block instead.
+          </span>
+          <button
+            onClick={switchAllToBlocking}
+            className="whitespace-nowrap px-3 py-1.5 bg-warning-600 text-white rounded-md text-xs font-medium hover:bg-warning-700"
+          >
+            Make all blocking
+          </button>
+        </div>
+      )}
+
       {/* Hooks grouped by event */}
       {Object.keys(hooksByEvent).length === 0 ? (
         <p className="text-sm text-foreground-muted">No hooks configured.</p>
@@ -198,6 +261,18 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                       <span className="text-foreground font-mono text-xs">
                         {hook.type === "approval" && "🛡 "}
                         {describeHook(hook)}
+                        {isFailOpenGuard(hook) && (
+                          <span className="ml-2 text-warning-600" title="Lets the call through when the endpoint can't be reached">
+                            ⚠ lets calls through on error
+                          </span>
+                        )}
+                        {hook.type === "http" &&
+                          BLOCKING_EVENTS.includes(hook.event) &&
+                          (hook.config as Record<string, unknown>)?.on_error === "block" && (
+                            <span className="ml-2 text-brand-500" title="Blocks the call when the endpoint can't be reached">
+                              ✓ blocks on error
+                            </span>
+                          )}
                       </span>
                       {hook.type === "http" && (
                         <SavedHeaders
@@ -207,12 +282,22 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                         />
                       )}
                     </div>
-                    <button
-                      onClick={() => handleRemove(hook.id)}
-                      className="text-xs text-foreground-muted hover:text-destructive-600"
-                    >
-                      Remove
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {isFailOpenGuard(hook) && (
+                        <button
+                          onClick={() => setOnError(hook.id, "block")}
+                          className="text-xs text-warning-600 hover:text-warning-700 whitespace-nowrap"
+                        >
+                          Make blocking
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleRemove(hook.id)}
+                        className="text-xs text-foreground-muted hover:text-destructive-600"
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -300,6 +385,19 @@ export function HooksTab({ agentId, orchestrationId }: HooksTabProps) {
                 <label className="block text-xs text-foreground-lighter mb-1">Headers (optional)</label>
                 <KeyValueEditor value={httpHeaders} onChange={setHttpHeaders} />
               </div>
+              <label className="flex items-start gap-2 text-xs text-foreground-lighter">
+                <input
+                  type="checkbox"
+                  checked={httpLetThroughOnError}
+                  onChange={(e) => setHttpLetThroughOnError(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Let the call through if this endpoint can&apos;t be reached. Leave off (the
+                  default) and the call is blocked whenever the guard errors or times out; a
+                  reply of {'{"action":"deny"}'} always blocks either way.
+                </span>
+              </label>
             </div>
           )}
           {newType === "rule" && (
