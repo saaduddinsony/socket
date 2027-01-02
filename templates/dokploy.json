@@ -1,7 +1,7 @@
 {
   "name": "Socket BaaS",
   "version": "1.0.0",
-  "description": "Next-Generation Standalone Open-Source BaaS with Native Multi-Tenancy, Autonomous AI Agents, and Bencho Design System.",
+  "description": "Open source, self-hosted backend as a service and alternative to Supabase: Postgres, auth, storage, realtime, functions and AI agents, with several projects on one server.",
   "repository": "https://github.com/saaduddinsony/socket",
   "website": "https://trysocket.dev",
   "documentation": "https://trysocket.dev/docs/",
