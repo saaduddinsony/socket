@@ -303,6 +303,15 @@ describe('AI', () => {
     expect(worker.body.Cmd).toEqual(['celery'])
   })
 
+  it('starts without the keys of the server where projects bring their own', () => {
+    for (const { role, body } of service('ai').containers(context({ ownProviderKeys: true }))) {
+      if (role === 'ai-redis') continue
+      const text = body.Env.join('\n')
+      expect(text).not.toContain('server-wide-model-key')
+      expect(text).toMatch(/^API_KEY_ENCRYPTION_KEY=.+/m)
+    }
+  })
+
   it('refuses to start without an encryption key of the project\'s own', () => {
     expect(() => service('ai').containers(context({ serviceSecrets: {} }))).toThrow('aiEncryptionKey')
     expect(() => service('ai').containers(context({ serviceSecrets: { aiEncryptionKey: 'short' } }))).toThrow()

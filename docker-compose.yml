@@ -683,6 +683,8 @@ services:
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
       SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.32.0}
+      # Who may use the AI assistants of the dashboard: everyone, or server
+      SOCKET_ASSISTANT: ${SOCKET_ASSISTANT:-everyone}
       # Your own name and logo in the dashboard (docs/branding.md)
       SOCKET_BRAND_NAME: ${SOCKET_BRAND_NAME:-}
       SOCKET_BRAND_LOGO: ${SOCKET_BRAND_LOGO:-}
@@ -872,6 +874,7 @@ services:
       SOCKET_PROJECT_NETWORKS: ${SOCKET_PROJECT_NETWORKS:-}
       # The addresses those networks take
       SOCKET_PROJECT_ADDRESSES: ${SOCKET_PROJECT_ADDRESSES:-}
+      SOCKET_ASSISTANT: ${SOCKET_ASSISTANT:-everyone}
       # Where the updater downloads releases from. Set here and not by Studio, so that a
       # request can only ever choose a version number.
       SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}

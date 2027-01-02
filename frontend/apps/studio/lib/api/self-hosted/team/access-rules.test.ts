@@ -3,7 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { isPublicRoute } from '../dashboard-auth'
-import { decide, needOf, ruleFor, RULES } from './access-rules'
+import { assistantRefusal, decide, needOf, ruleFor, RULES } from './access-rules'
 import { buildDirectory, callerOf } from './directory'
 import { ROLE } from './roles'
 
@@ -209,5 +209,26 @@ describe('the Cloudflare cache integration', () => {
         min: ROLE.ADMINISTRATOR,
       })
     }
+  })
+})
+
+describe('the assistants that ask with the key of the server', () => {
+  const caller = (...roles: [number, 1 | 2 | 3 | 4][]) => ({ id: 'x', email: '', name: '', isServerLogin: false, roles: new Map(roles) }) as any
+
+  it('are for everybody, or for the organization that runs the server', () => {
+    const chat = '/api/ai/sql/generate-v4'
+    expect(assistantRefusal(caller([2, 1]), chat, 'everyone')).toBeNull()
+    expect(assistantRefusal(caller([2, 1]), chat, undefined)).toBeNull()
+    expect(assistantRefusal(caller([2, 1]), chat, 'server')).toMatch(/runs this server/)
+    expect(assistantRefusal(caller([1, 3]), chat, 'server')).toBeNull()
+    for (const path of ['/api/ai/sql/check-api-key', '/api/platform/projects/x/notebooks', '/api/platform/project-api/x/project-copilot/sessions']) {
+      expect(assistantRefusal(caller([2, 1]), path, 'server'), path).toBeNull()
+    }
+  })
+
+  it('knows every route that asks a model', () => {
+    const asks = routeFiles().filter((file) => /lib\/ai\/model|getModel|notebooks-ask|copilot\/chat/.test(readFileSync(file, 'utf8')) && !/settings\.ts$/.test(file))
+    expect(asks.length).toBeGreaterThan(8)
+    for (const file of asks) expect(assistantRefusal(caller([2, 1]), addressOf(file), 'server'), file).not.toBeNull()
   })
 })

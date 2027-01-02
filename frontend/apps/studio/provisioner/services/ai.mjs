@@ -53,10 +53,15 @@ function queueContainer(ctx) {
   return queue
 }
 
+/** The keys of providers that the server was given (OPENAI_API_KEY and so on). */
+const isProviderKey = (name) => /_API_KEY$/.test(name) && name !== 'API_KEY_ENCRYPTION_KEY'
+
 function serviceEnv(ctx, source) {
   const key = encryptionKey(ctx)
   const env = envToMap(source.Config.Env)
   const queue = `redis://:${queuePassword(ctx)}@${ctx.resource('ai-redis')}:6379/0`
+  // With SOCKET_ASSISTANT=server a project brings keys of its own
+  if (ctx.ownProviderKeys) for (const name of [...env.keys()].filter(isProviderKey)) env.delete(name)
   // The first project's keys can be in a file that only its own service has
   env.delete('SOCKET_KEYS_FILE')
   // The owner of the project, as for the first project: no superuser

@@ -45,6 +45,12 @@ in the SQL editor with `set transaction read write; delete from …;`, or raise 
 95% of the limit it opens by itself. The limit keeps honest projects in size. Somebody who owns a
 database can lift it there for a minute, which shows in the usage.
 
+The AI assistants of the dashboard, and the AI service of each project, ask with the keys that
+the server was given in `.env`. With `SOCKET_ASSISTANT=server` the assistants are only for the
+organization that runs the server, and the AI service of every project but the first one starts
+without those keys: people save their own in their project. An AI service that runs already
+changes when it is switched off and on, or updated.
+
 ## Usage
 
 One entry for each project and day: `requests`, `bytes_in` and `bytes_out` through the gateway,

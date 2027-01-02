@@ -14,7 +14,7 @@ import {
 } from '@/lib/api/self-hosted/dashboard-auth'
 import { isHostedOnlyPage } from '@/lib/api/self-hosted/hosted-only-pages'
 import { callerAddresses, LOCKED_MESSAGE } from '@/lib/api/self-hosted/login-guard'
-import { decide, isPlainPath, needOf } from '@/lib/api/self-hosted/team/access-rules'
+import { assistantRefusal, decide, isPlainPath, needOf } from '@/lib/api/self-hosted/team/access-rules'
 import {
   actionName,
   isKeyViewToRecord,
@@ -213,6 +213,10 @@ async function selfHostedProxy(request: NextRequest) {
       { message: decision.message, error: { message: decision.message } },
       { status: decision.status }
     )
+  }
+  const withoutAssistant = assistantRefusal(caller, pathname)
+  if (withoutAssistant) {
+    return Response.json({ message: withoutAssistant, error: { message: withoutAssistant } }, { status: 403 })
   }
 
   return NextResponse.next({

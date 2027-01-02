@@ -457,3 +457,25 @@ export function decide(caller: Caller, need: Need, directory: Directory | null):
     ids
   )
 }
+
+/** What asks a language model with the key that the server was given. Looking is free. */
+const ASKS_A_MODEL = [
+  /^\/api\/ai\/(?!sql\/check-api-key$)/,
+  /^\/api\/platform\/projects\/[^/]+\/notebooks\/ask$/,
+  /^\/api\/platform\/project-api\/[^/]+\/project-copilot\/sessions\/[^/]+\/chat$/,
+]
+
+/**
+ * With SOCKET_ASSISTANT=server the assistants are for the organization that runs this server,
+ * whose key pays for them. Answers what to tell everybody else, or null.
+ */
+export function assistantRefusal(
+  caller: Caller,
+  pathname: string,
+  setting = process.env.SOCKET_ASSISTANT
+): string | null {
+  if (setting?.trim().toLowerCase() !== 'server' || !ASKS_A_MODEL.some((route) => route.test(pathname))) return null
+  return roleIn(caller, SERVER_ORGANIZATION_ID) === null
+    ? 'The AI assistant is only there for the team that runs this server.'
+    : null
+}
