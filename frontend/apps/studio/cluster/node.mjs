@@ -166,7 +166,13 @@ export async function runAgent({
 
   const self = process.env.SOCKET_NODE_CONTAINER || os.hostname()
   const projects = givenProjects ?? createProjects({ docker, dockerRaw, inspectContainer, self, log })
-  void projects.moveAll?.().catch((error) => log(`networks of projects: ${error.message}`))
+  const moveAll = () => projects.moveAll?.().catch((error) => log(`networks of projects: ${error.message}`))
+  void moveAll()
+  if (projects.separate) {
+    const again = setInterval(moveAll, 60_000)
+    again.unref()
+    signal?.addEventListener('abort', () => clearInterval(again), { once: true })
+  }
   // Read copies on this server ask here for their data
   const feeds = createFeeds({ log })
   feeds.listen(feedPort)

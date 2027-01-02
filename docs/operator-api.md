@@ -27,6 +27,12 @@ data of a project.
 | `DELETE /projects/{id}` | As in the dashboard: the data is kept for 7 days |
 | `GET /usage?from=2027-01-01&to=2027-01-31` | What each project used on each day (UTC), from the day the token is set |
 
+Each project in an answer has `separate`: `true` when every one of its containers is on
+[networks of its own](project-networks.md) and on no other, `false` when one is not, and `null`
+when its server could not be asked. Socket reads it from Docker for each request, so it says how
+things are and not what is set in `.env`. While a project moves over it is `false`. It is always
+`false` for the first project, which is on the network of Socket's own services.
+
 The organization that runs the server has no limits and cannot be suspended or deleted.
 
 ## Limits

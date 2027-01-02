@@ -17,6 +17,7 @@ import {
   ownNetworks,
   projectNetworks,
   readNetwork,
+  standing,
   subnetsOf,
 } from '../provisioner/networks.mjs'
 import { checkSigning, dataApiEnv } from '../provisioner/signing.mjs'
@@ -267,6 +268,21 @@ function putArchive(socketPath, container, path, tar) {
 }
 
 /**
+ * Whether this agent made a project. A Socket server on the same machine has projects too, and
+ * looks after their networks itself: they are on the network of its stack, or on networks of
+ * their own. Of those it always makes three, and an agent only the main one. A project for which
+ * that server has a stand-in runs on a joined server, whatever networks the stand-in has.
+ * @param {string} ref
+ * @param {object[]} containers  `docker inspect` of the project's containers
+ * @param {{networks: object[], standIn: boolean}} beside  Docker's networks, and whether there is a stand-in
+ */
+export function madeHere(ref, containers, { networks, standIn }) {
+  const on = containers.flatMap((info) => Object.keys(info?.NetworkSettings?.Networks ?? {}))
+  if (!on.includes(PROJECT_NETWORK) && !on.includes(projectNetworks(ref).main)) return false
+  return standIn || !networks.map(readNetwork).some((found) => found?.ref === ref && found.kind !== 'main')
+}
+
+/**
  * @param {object} deps
  * @param {Function} deps.docker           provisioner/docker.mjs `docker`
  * @param {Function} deps.dockerRaw
@@ -338,11 +354,17 @@ export function createProjects({
   async function moveNetwork(ref) {
     const network = networkFor(ref, separate)
     const ours = [PROJECT_NETWORK, projectNetworks(ref).main]
+    const found = []
     for (const role of ORDER) {
-      const name = containerName(ref, role)
-      const info = await inspectContainer(name)
-      const others = Object.keys(info?.NetworkSettings?.Networks ?? {}).filter((other) => ours.includes(other) && other !== network)
-      if (!info || (!others.length && info.NetworkSettings.Networks[network])) continue
+      const info = await inspectContainer(containerName(ref, role))
+      if (info) found.push([containerName(ref, role), info])
+    }
+    const { data: networks } = await docker('GET', '/networks')
+    const standIn = Boolean(await inspectContainer(`socket-${ref}-relay`))
+    if (!madeHere(ref, found.map(([, info]) => info), { networks: networks ?? [], standIn })) return
+    for (const [name, info] of found) {
+      const others = Object.keys(info.NetworkSettings?.Networks ?? {}).filter((other) => ours.includes(other) && other !== network)
+      if (!others.length && info.NetworkSettings.Networks[network]) continue
       await ensureNetwork(ref)
       if (!info.NetworkSettings.Networks[network]) {
         await docker('POST', `/networks/${network}/connect`, {
@@ -365,9 +387,10 @@ export function createProjects({
     await docker('DELETE', `/networks/${name}`, undefined, { allow: [403, 404] })
   }
 
-  /** At the start of the agent. What fails here is tried again when the project is next started. */
+  /** At the start of the agent, and every minute where projects have networks of their own. */
   async function moveAll() {
     for (const ref of await existingRefs()) {
+      if (jobs.get(ref)?.state === 'running') continue
       await moveNetwork(ref).catch((error) => log(`project ${ref} stays on its network: ${error.message}`))
     }
   }
@@ -477,6 +500,7 @@ export function createProjects({
 
   async function status(ref) {
     const containers = {}
+    const places = []
     let copyOf = null
     let image = null
     for (const role of ORDER) {
@@ -486,6 +510,7 @@ export function createProjects({
         image = info.Config?.Image ?? null
       }
       if (copyOf && !COPY_ROLES.includes(role)) continue
+      if (info) places.push({ name: containerName(ref, role), networks: Object.keys(info.NetworkSettings?.Networks ?? {}) })
       containers[role] = info
         ? {
             state: info.State.Status,
@@ -500,6 +525,8 @@ export function createProjects({
       copyOf,
       image,
       containers,
+      // Whether all of it is on a network of its own, see provisioner/networks.mjs
+      networks: standing(ref, places).state,
       volumes: await projectVolumes(ref),
       job: jobs.get(ref) ?? null,
       ...(copyOf ? { lastLine: await lastLine(containerName(ref, 'db')) } : {}),
@@ -749,5 +776,5 @@ export function createProjects({
     })
   }
 
-  return { handle, connect, moveAll }
+  return { handle, connect, moveAll, separate }
 }

@@ -46,6 +46,7 @@ import { recordAudit } from '../team/audit'
 import { SERVER_LOGIN_CALLER } from '../team/directory'
 import { ROLE, SERVER_LOGIN_ID } from '../team/roles'
 import { TeamError } from '../team/team-error'
+import { separationOf } from './separation'
 import { projectPlaces, settleSuspension, tellAgain } from './tick'
 import { readUsage } from './usage'
 
@@ -91,11 +92,13 @@ async function describe(slug?: string) {
     }),
     listOrganizationStates(),
     people(),
-    query<{ ref: string; id: string; name: string; status: string; organization_id: number; branch_of: string | null }>({
-      query: `SELECT ref, coalesce(slug, ref) AS id, name, status, organization_id, branch_of
+    query<{ ref: string; id: string; name: string; status: string; organization_id: number; branch_of: string | null; server_id: string | null }>({
+      query: `SELECT ref, coalesce(slug, ref) AS id, name, status, organization_id, branch_of, server_id
               FROM _socket_metadata.projects WHERE removed_at IS NULL ORDER BY id`,
     }),
   ])
+  const ids = new Set(organizations.map(({ id }) => Number(id)))
+  const separate = await separationOf(projects.filter((project) => ids.has(Number(project.organization_id))))
   return organizations.map((organization) => {
     const mine = ({ organization_id }: { organization_id: number }) =>
       Number(organization_id) === Number(organization.id)
@@ -111,7 +114,10 @@ async function describe(slug?: string) {
       message: state?.message ?? null,
       members: members.filter(mine).map(({ email, role }) => ({ email, role: Number(role) })),
       // `ref` is what the days of /usage are listed under
-      projects: projects.filter(mine).map(({ organization_id: _, ...project }) => project),
+      projects: projects.filter(mine).map(({ organization_id: _, server_id: _server, ...project }) => ({
+        ...project,
+        separate: separate.get(project.ref) ?? null,
+      })),
     }
   })
 }

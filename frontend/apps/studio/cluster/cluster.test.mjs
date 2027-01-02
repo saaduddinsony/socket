@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { cpuPercent, parseMeminfo } from './host.mjs'
 import { cleanStatus } from './hub.mjs'
-import { acceptPlan, PlanError, PROJECT_NETWORK, tarOf } from './projects.mjs'
+import { acceptPlan, createProjects, madeHere, PlanError, PROJECT_NETWORK, tarOf } from './projects.mjs'
 import { tunnelTarget } from './roles.mjs'
 import {
   deriveKey,
@@ -13,6 +13,7 @@ import {
   parseJoinToken,
 } from './link.mjs'
 import { linkAddress, needsJoin } from './node.mjs'
+import { projectNetworks } from '../provisioner/networks.mjs'
 import {
   assertVersion,
   imageRepository,
@@ -365,5 +366,76 @@ describe('a project plan on a joined server', () => {
     expect(tar.subarray(0, 13).toString()).toBe('50-studio.env')
     expect(tar.subarray(257, 262).toString()).toBe('ustar')
     expect(tar.subarray(512, 516).toString()).toBe('A=1\n')
+  })
+})
+
+describe('networks on a joined server', () => {
+  const inspect = (name, networks) => ({
+    Id: name,
+    Name: `/${name}`,
+    NetworkSettings: { Networks: Object.fromEntries(networks.map((network) => [network, {}])) },
+  })
+  const main = 'socket-alpha1-network'
+
+  const made = (kind) => ({
+    Name: projectNetworks('alpha1')[kind],
+    Labels: { 'socket.network': `project-${kind}`, 'socket.project': 'alpha1' },
+  })
+
+  it('looks after the projects that it made, and not after those of a Socket server beside it', () => {
+    const all = { networks: ['main', 'functions', 'images'].map(made), standIn: false }
+    const one = { networks: [made('main')], standIn: false }
+    expect(madeHere('alpha1', [inspect('db', [PROJECT_NETWORK])], { networks: [], standIn: false })).toBe(true)
+    expect(madeHere('alpha1', [inspect('db', [main]), inspect('rest', [PROJECT_NETWORK, main])], one)).toBe(true)
+    expect(madeHere('alpha1', [inspect('db', ['default-network'])], one)).toBe(false)
+    // With Image resizing switched off no container is on the network for images
+    expect(madeHere('alpha1', [inspect('db', [main]), inspect('storage', [main])], all)).toBe(false)
+    // Without what `docker network prune` takes away
+    expect(madeHere('alpha1', [inspect('db', [main])], { ...one, networks: [made('main'), made('functions')] })).toBe(false)
+    // The server beside it has a stand-in for it, with networks of its own
+    expect(madeHere('alpha1', [inspect('db', [main])], { ...all, standIn: true })).toBe(true)
+  })
+
+  it('leaves a project of a server beside it on its network when it has no such setting itself', async () => {
+    const all = {
+      agent: inspect('agent', [PROJECT_NETWORK]),
+      'socket-alpha1-db': inspect('socket-alpha1-db', [main]),
+      'socket-alpha1-storage': inspect('socket-alpha1-storage', [main]),
+    }
+    const docker = vi.fn(async (method, path) => {
+      if (path.startsWith('/containers/json')) return { data: Object.keys(all).map((name) => ({ Names: [`/${name}`] })) }
+      return { status: 200, data: path === '/networks' ? ['main', 'functions', 'images'].map(made) : {} }
+    })
+    const inspectContainer = async (name) => all[name] ?? null
+    await createProjects({ docker, dockerRaw: vi.fn(), inspectContainer, self: 'agent', separate: false }).moveAll()
+    expect(docker.mock.calls.filter(([method]) => method !== 'GET')).toEqual([])
+  })
+
+  it('takes a container off the shared network also when it is on its own one already', async () => {
+    const all = {
+      agent: inspect('agent', [main]),
+      'socket-alpha1-db': inspect('socket-alpha1-db', [PROJECT_NETWORK, main]),
+      'socket-alpha1-rest': inspect('socket-alpha1-rest', [PROJECT_NETWORK]),
+      'socket-beta22-db': inspect('socket-beta22-db', ['default-network']),
+    }
+    const done = []
+    const docker = vi.fn(async (method, path, body) => {
+      if (path.startsWith('/containers/json')) return { data: Object.keys(all).map((name) => ({ Names: [`/${name}`] })) }
+      if (method === 'POST') done.push([path, body.Container])
+      return { status: 200, data: path === '/networks' ? [made('main')] : {} }
+    })
+    const projects = createProjects({
+      docker,
+      dockerRaw: vi.fn(),
+      inspectContainer: async (name) => all[name] ?? null,
+      self: 'agent',
+      separate: true,
+    })
+    await projects.moveAll()
+    expect(done).toEqual([
+      ['/networks/socket-projects/disconnect', 'socket-alpha1-db'],
+      [`/networks/${main}/connect`, 'socket-alpha1-rest'],
+      ['/networks/socket-projects/disconnect', 'socket-alpha1-rest'],
+    ])
   })
 })

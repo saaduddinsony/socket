@@ -13,6 +13,8 @@
 // redeploys the compose file makes default-db again as version 15. The file socket-moved-to in
 // its data volume tells it that the data has moved (see the db service in docker-compose.yml).
 
+import { ownMain } from './networks.mjs'
+
 /** The images, by major version. The same tags as the db service of docker-compose.yml. */
 export const POSTGRES_TAGS = { 15: '15.8.1.085', 17: '17.6.1.136' }
 /** What a new project gets, and what an older one can move to. */
@@ -156,10 +158,11 @@ export function readMovedNote(text) {
   }
 }
 
-/** The network a stack's containers find each other on, from the default database's container. */
+/** The network a stack's containers find each other on, from its database's container. */
 export function stackNetwork(info) {
   const networks = info?.NetworkSettings?.Networks ?? {}
   return (
+    ownMain(info) ??
     Object.keys(networks).find((name) => (networks[name].Aliases ?? []).includes('db')) ??
     Object.keys(networks)[0] ??
     null

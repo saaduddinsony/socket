@@ -270,7 +270,7 @@ services:
   ai-backup:
     container_name: default-ai-backup
     # For its Postgres 17 tools, which read a database of 15 and of 17
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -449,7 +449,7 @@ services:
   # reads them, then exits.
   functions-init:
     container_name: default-functions-init
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     network_mode: none
@@ -572,7 +572,7 @@ services:
     # under that name keeps it. Docker also asks the registry on every start, so a tag
     # that moved is noticed; SOCKET_STUDIO_PULL=missing turns that off for a server
     # without access to the registry.
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     environment:
       NEXT_PUBLIC_IS_PLATFORM: "false"
@@ -682,7 +682,7 @@ services:
       # The image is this release's, so every server of one Socket runs the same version.
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
-      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+      SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
       # Who may use the AI assistants of the dashboard: everyone, or server
       SOCKET_ASSISTANT: ${SOCKET_ASSISTANT:-everyone}
       # Your own name and logo in the dashboard (docs/branding.md)
@@ -843,7 +843,7 @@ services:
   provisioner:
     container_name: default-provisioner
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     user: root
     command: ["node", "apps/studio/provisioner/server.mjs"]
@@ -939,7 +939,7 @@ services:
   cluster:
     container_name: default-cluster
     restart: unless-stopped
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     command: ["node", "apps/studio/cluster/hub.mjs"]
     healthcheck:
@@ -1312,7 +1312,7 @@ services:
   # release. Storage loads it into its own process (see its command).
   storage-catalog:
     container_name: default-storage-catalog
-    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.0}
+    image: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.33.1}
     pull_policy: ${SOCKET_STUDIO_PULL:-always}
     restart: "no"
     user: root
@@ -1429,7 +1429,7 @@ services:
       ICEBERG_MAX_TABLES: 1000
       SOCKET_CATALOG_IN_STORAGE: "true"
       # Restarts Storage with the catalog of the release it came with
-      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.33.0}
+      SOCKET_CATALOG_RELEASE: ${SOCKET_STUDIO_VERSION:-0.33.1}
     networks:
       - default
       - internal

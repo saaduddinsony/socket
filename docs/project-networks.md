@@ -11,6 +11,12 @@ Run `docker compose up -d` after the change. New projects start on their own net
 Projects that are there already move over while they run, one after the other. In the
 seconds of its move a project may leave a request unanswered.
 
+Every ten seconds Socket looks at where the containers of each project are and moves what is
+not on the project's own networks. Until all of it is, one line in the log of
+`default-provisioner` names the containers and the networks they are on. The
+[operator API](operator-api.md) says for each project whether it is separate. A network that you
+connected a project to yourself is left as it is, and the project then counts as not separate.
+
 A project has three networks:
 
 | Network | On it |
@@ -34,8 +40,10 @@ work, one line in the log of `default-provisioner` says so; add the rule to the 
 firewall by hand.
 
 **Going back**: a project that has its own networks keeps them when the setting is taken out.
-It goes on working, and new projects are then made on the stack's networks.
+It goes on working, and new projects are then made on the stack's networks. One that is in the
+middle of its move is brought to the end.
 
 **Joined servers** have the same setting. The command that the dashboard gives you for a new
 server carries the main server's choice. For a server that joined before, start its
-`socket-node` container again with `-e SOCKET_PROJECT_NETWORKS=own`.
+`socket-node` container again with `-e SOCKET_PROJECT_NETWORKS=own`. It looks at its projects
+once a minute, and leaves those of a Socket server on the same machine alone.

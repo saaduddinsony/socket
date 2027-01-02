@@ -102,7 +102,10 @@ async function startHub({ dir = temporaryDir(), version = '', now, database } = 
   }
 }
 
-function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects, feedPort = 0) {
+// Projects never come from the Docker of the machine that runs this
+const noProjects = { handle: async () => [404, { message: 'Not found' }] }
+
+function startAgent(hubAddress, joinToken, dataDir = temporaryDir(), projects = noProjects, feedPort = 0) {
   const controller = new AbortController()
   const lines = []
   const finished = runAgent({

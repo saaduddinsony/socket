@@ -109,6 +109,48 @@ export function ownMain(info) {
   )
 }
 
+/**
+ * The containers of each project, from Docker's list of those with the label `socket.project`.
+ * A read copy belongs to the project that it follows. A backup, a restore and a move of a
+ * database are no part of a project: some of them work for two at once.
+ * @returns {Map<string, {name: string, networks: string[]}[]>}
+ */
+export function containersByProject(list) {
+  const projects = new Map()
+  const there = new Set()
+  for (const { Names, Labels = {}, NetworkSettings } of list ?? []) {
+    const ref = Labels['socket.copy-of'] ?? Labels['socket.project']
+    if (!ref || ref === 'default' || 'socket.backup-job' in Labels) continue
+    // With a database here, or with a stand-in for one on a joined server
+    if (['db', 'relay'].includes(Labels['socket.role']) && !Labels['socket.copy-of']) there.add(ref)
+    if (!projects.has(ref)) projects.set(ref, [])
+    projects.get(ref).push({
+      name: String(Names?.[0] ?? '').replace(/^\//, ''),
+      networks: Object.keys(NetworkSettings?.Networks ?? {}),
+    })
+  }
+  for (const ref of projects.keys()) if (!there.has(ref)) projects.delete(ref)
+  return projects
+}
+
+/**
+ * Where the containers of a project are, as Docker has them and whatever the setting says.
+ *   own     every one is on the project's networks and on no other
+ *   partly  some are, and something is still on another one
+ *   shared  none is
+ * @param {string} ref
+ * @param {{name: string, networks: string[]}[]} containers
+ * @returns {{state: 'own' | 'partly' | 'shared', elsewhere: {container: string, network: string}[]}}
+ */
+export function standing(ref, containers) {
+  const own = Object.values(projectNetworks(ref))
+  const elsewhere = containers.flatMap(({ name, networks }) =>
+    networks.filter((network) => network !== 'none' && !own.includes(network)).map((network) => ({ container: name, network }))
+  )
+  const begun = containers.some(({ networks }) => networks.some((network) => own.includes(network)))
+  return { state: !begun ? 'shared' : elsewhere.length ? 'partly' : 'own', elsewhere }
+}
+
 /** The names a container answers to on a network, without the ones that Docker makes from its id. */
 export function namesOn(info, network) {
   const id = String(info?.Id ?? '').slice(0, 12)

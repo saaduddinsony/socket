@@ -122,6 +122,7 @@ import {
 import {
   GUESTS,
   addressPool,
+  containersByProject,
   freeSubnets,
   guardContainer,
   missingGuests,
@@ -132,6 +133,7 @@ import {
   projectNetworks,
   readNetwork,
   reconnectNetworks,
+  standing,
   subnetsOf,
 } from './networks.mjs'
 import { setAsideName, storageUpgrade } from './storage-upgrade.mjs'
@@ -301,13 +303,9 @@ async function closeNetworks(ref) {
 /** Moves a project that shares its networks with others to its own, without stopping anything. */
 async function separateProject(ref) {
   const { shared, base } = await stackFor(ref)
-  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.project'] }))
-  const { data: list } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
   const containers = []
-  for (const item of list) {
-    // A read copy belongs to the project it follows
-    if (item.Labels['socket.project'] !== ref && item.Labels[COPY_LABEL] !== ref) continue
-    const info = await inspectContainer(item.Id)
+  for (const { name } of (await everyProject()).get(ref) ?? []) {
+    const info = await inspectContainer(name)
     if (info) containers.push(info)
   }
   const functions = Object.keys(base.functions?.NetworkSettings?.Networks ?? {}).find((name) => name !== shared)
@@ -320,20 +318,43 @@ async function separateProject(ref) {
   }
   // The gateway looks addresses up again every 10 seconds
   await sleep(11_000)
-  for (const { container, old } of plan) {
-    await docker('POST', `/networks/${old}/disconnect`, { Container: container, Force: true }, { allow: [404] })
-  }
   // The pooler lets in the addresses of its network, which is another one now
-  const pooler = await inspectContainer(poolerNames(ref, PREFIX).container)
-  const settings = pooler && poolerSettingsOf(pooler)
-  if (settings) {
-    const ports = publishedPorts(pooler)
-    await applyPooler(ref, {
-      ...settings,
-      outside: settings.outside && ports.transaction !== null && ports.session !== null,
-    })
+  const pooler = poolerNames(ref, PREFIX).container
+  const problem = plan.some(({ container }) => container === pooler) ? await movePooler(ref) : null
+  // Last: what is still on an old network says that there is something left to do. Also when the
+  // pooler did not start: the project is separate then, and the log says what became of the pooler.
+  for (const { container, old } of plan) {
+    // The pooler that was made anew never was on the old one
+    if (!(await inspectContainer(container))?.NetworkSettings?.Networks?.[old]) continue
+    await docker('POST', `/networks/${old}/disconnect`, { Container: container, Force: true }, { allow: [403, 404] })
   }
+  if (problem) throw problem
   return true
+}
+
+/** Makes the pooler of a project again on the network that its database is on now. Answers what went wrong. */
+async function movePooler(ref) {
+  const before = await inspectContainer(poolerNames(ref, PREFIX).container)
+  const settings = before && poolerSettingsOf(before)
+  if (!settings) return null
+  try {
+    if (before.State?.Running) {
+      const ports = publishedPorts(before)
+      await applyPooler(ref, {
+        ...settings,
+        outside: settings.outside && ports.transaction !== null && ports.session !== null,
+      })
+    } else {
+      // The project is paused, and its pooler starts with it
+      const password = before.Config?.Env?.find((entry) => entry.startsWith('POOLER_AUTH_PASSWORD='))?.slice(21)
+      const { name, body } = await poolerParts(ref, settings, password)
+      await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
+      await docker('POST', `/containers/create?name=${name}`, body)
+    }
+    return null
+  } catch (error) {
+    return error
+  }
 }
 
 const GUARD = `${PREFIX}network-guard`
@@ -376,19 +397,23 @@ function watchNetworks() {
   let guarded = 0
   const look = async () => {
     await joinGuests()
-    if (!SEPARATE) return
     // Again every ten minutes: a firewall that starts anew forgets the rule
-    if (Date.now() - guarded > 600_000) {
+    if (SEPARATE && Date.now() - guarded > 600_000) {
       guarded = Date.now()
       await guardLinkLocal().catch((error) =>
         say("Containers can still reach the server's own link-local addresses. Block 169.254.0.0/16 in its firewall", error)
       )
     }
-    for (const ref of await projectRefsHere()) {
-      if (isBusy(ref)) continue
-      const names = projectNames(ref)
-      const there = (await inspectContainer(names.db)) ?? (await inspectContainer(names.relay))
-      if (!there || ownMain(there) || (await hasJob(ref))) continue
+    for (const [ref, containers] of await everyProject()) {
+      const what = `Project ${ref} is not on networks of its own yet`
+      const { state, elsewhere } = standing(ref, containers)
+      // One that has begun to move is brought to the end, also when the setting was taken out
+      if (state === 'own' || (state === 'shared' && !SEPARATE)) {
+        failed.delete(what)
+        continue
+      }
+      say(what, { message: elsewhere.map(({ container, network }) => `${container} is on ${network}`).sort().join(', ') })
+      if (isBusy(ref) || (await hasJob(ref))) continue
       await separateProject(ref)
         .then((moved) => moved && console.log(`Project ${ref} has networks of its own now`))
         .catch((error) => say(`The networks of project ${ref}`, error))
@@ -401,14 +426,11 @@ function watchNetworks() {
   void round()
 }
 
-/** The projects with containers here: with a stack of their own, or with a stand-in for one on a joined server. */
-async function projectRefsHere() {
+/** The containers of every project here but the first one, by project. */
+async function everyProject() {
   const filters = encodeURIComponent(JSON.stringify({ label: ['socket.project'] }))
   const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
-  const refs = (data ?? [])
-    .filter((item) => ['db', 'relay'].includes(item.Labels['socket.role']) && !item.Labels[COPY_LABEL])
-    .map((item) => item.Labels['socket.project'])
-  return [...new Set(refs)].filter((ref) => ref !== 'default')
+  return containersByProject(data)
 }
 
 function base64url(value) {
@@ -1675,10 +1697,7 @@ async function poolerParts(ref, settings, password) {
   const names = poolerNames(ref, PREFIX)
   const db = (await standInDatabase(ref, password)) ?? (await inspectContainer(names.db))
   if (!db) throw new HttpError(404, `The database container of project ${ref} was not found`)
-  const networks = db.NetworkSettings?.Networks || {}
-  const networkName =
-    Object.keys(networks).find((name) => (networks[name].Aliases || []).includes('db')) ||
-    Object.keys(networks)[0]
+  const networkName = stackNetwork(db)
   if (!networkName) throw new HttpError(503, 'The network of the database was not found')
   const { data: network } = await docker('GET', `/networks/${encodeURIComponent(networkName)}`)
   const self = await inspectContainer(SELF)
@@ -2670,6 +2689,12 @@ async function route(request) {
     return [200, { services: describeServices(base) }]
   }
 
+  // Read from Docker: whether everything of a project is on its own networks and on no other
+  if (method === 'GET' && parts[0] === 'networks' && parts.length === 1) {
+    const projects = {}
+    for (const [ref, containers] of await everyProject()) projects[ref] = standing(ref, containers).state
+    return [200, { projects }]
+  }
   if (parts[0] !== 'projects') throw new HttpError(404, 'Not found')
 
   if (method === 'POST' && parts.length === 1) {

@@ -30,6 +30,20 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Projects, operators** · **[image]**
+
+- **Fixed: a project could stay on two networks.** When Socket was stopped in the middle of moving a
+  project to its own networks, the project stayed on both, and others could still reach it. The
+  move is now finished after the restart. If you set `SOCKET_PROJECT_NETWORKS=own`, update.
+- **Fixed: a joined server's agent on the same machine as a main Socket server** took that server's
+  projects off their networks. It now leaves them alone.
+- **New: `separate` for each project in the operator API.** It says whether every container of the
+  project is on networks of its own and on no other, read from Docker for each request.
+  [`docs/operator-api.md`](docs/operator-api.md)
+- With `SOCKET_PROJECT_NETWORKS=own` Socket looks at every container of a project every ten seconds
+  and moves what is not on the project's own networks. Until all of it is, the log of
+  `default-provisioner` names what is where. [`docs/project-networks.md`](docs/project-networks.md)
+
 **Projects, operators** · **[config]** · **[image]**
 
 Each of these is off until you set it in `.env`. A server that sets nothing works as before.

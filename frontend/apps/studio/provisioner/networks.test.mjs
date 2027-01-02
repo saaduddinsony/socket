@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   addressPool,
+  containersByProject,
   freeSubnets,
   GUESTS,
   guardContainer,
@@ -16,6 +17,7 @@ import {
   projectNetworks,
   readNetwork,
   reconnectNetworks,
+  standing,
 } from './networks.mjs'
 
 const container = (name, networks) => ({
@@ -105,6 +107,55 @@ describe('networks of projects', () => {
   it('knows which network of its own a container is on', () => {
     expect(ownMain(container('x', { 'socket-alpha1-images-net': [], 'socket-alpha1-network': [] }))).toBe('socket-alpha1-network')
     expect(ownMain(container('x', { 'default-network': [] }))).toBeNull()
+  })
+
+  const listed = (name, networks, labels = {}) => ({
+    Names: [`/${name}`],
+    Labels: { 'socket.project': 'alpha1', 'socket.role': name.split('-').at(-1), ...labels },
+    NetworkSettings: { Networks: Object.fromEntries(networks.map((network) => [network, {}])) },
+  })
+  const at = (list, ref = 'alpha1') => standing(ref, containersByProject(list).get(ref) ?? [])
+
+  it('counts a project as separate only when all of it is on its own networks', () => {
+    const own = projectNetworks('alpha1')
+    const db = listed('socket-alpha1-db', [own.main])
+    const storage = listed('socket-alpha1-storage', [own.main, own.images])
+    expect(at([db, storage, listed('socket-alpha1-runner', ['none'])])).toEqual({ state: 'own', elsewhere: [] })
+    // On both: it is reached from its own network and from the shared one
+    expect(at([listed('socket-alpha1-db', ['default-network', own.main]), storage])).toEqual({
+      state: 'partly',
+      elsewhere: [{ container: 'socket-alpha1-db', network: 'default-network' }],
+    })
+    // Every one on both
+    expect(at([listed('socket-alpha1-db', ['default-network', own.main])]).state).toBe('partly')
+    // One that was made again on the shared network, and one on the shared network for images
+    expect(at([db, listed('socket-alpha1-rest', ['default-network'])]).state).toBe('partly')
+    expect(at([db, listed('socket-alpha1-storage', [own.main, 'default-project-images'])]).state).toBe('partly')
+    // A network that somebody else gave it, and one of another project
+    expect(at([listed('socket-alpha1-db', [own.main, 'my-app'])]).state).toBe('partly')
+    expect(at([listed('socket-alpha1-db', [own.main, projectNetworks('beta22').main])]).state).toBe('partly')
+    expect(at([listed('socket-alpha1-db', ['default-network'])]).state).toBe('shared')
+  })
+
+  it('looks at read copies with the project that they follow, and leaves jobs and the first project out', () => {
+    const own = projectNetworks('alpha1')
+    const db = listed('socket-alpha1-db', [own.main])
+    const copy = listed('socket-copy1-db', ['default-network'], { 'socket.project': 'copy1', 'socket.copy-of': 'alpha1' })
+    const backup = listed('socket-backup', ['default-network'], { 'socket.backup-job': 'x' })
+    const first = listed('default-db', ['default-network'], { 'socket.project': 'default' })
+    const left = listed('socket-beta22-pooler', ['default-network'], { 'socket.project': 'beta22' })
+    expect([...containersByProject([db, copy, backup, first, left]).keys()]).toEqual(['alpha1'])
+    expect(at([db, copy, backup]).elsewhere).toEqual([{ container: 'socket-copy1-db', network: 'default-network' }])
+    expect(at([db, backup]).state).toBe('own')
+  })
+
+  it('leaves a shared network also where a container is on its own one already', () => {
+    const own = projectNetworks('alpha1')
+    const from = { shared: 'default-network', functions: null, images: 'default-project-images' }
+    const both = container('socket-alpha1-db', { 'default-network': ['socket-alpha1-db'], [own.main]: ['socket-alpha1-db'] })
+    expect(movePlan('alpha1', [both], from)).toEqual([
+      { container: 'socket-alpha1-db', old: 'default-network', next: own.main, aliases: ['socket-alpha1-db'], joined: true },
+    ])
   })
 
   it('asks the firewall with no more rights than that takes', () => {

@@ -6,6 +6,8 @@
 #   - a browser may send every header that storage-js sends, in the first project and another;
 #   - with SOCKET_PROJECT_NETWORKS=own two projects move over while they run and keep their rows,
 #     and SQL in one reaches the other neither by name nor by address;
+#   - that is so too when the helper was stopped while a project was on both networks, and the
+#     operator API says for each project how it is;
 #   - a paused project starts after `docker compose down` and `up`, and the gateway finds both;
 #   - a project that is deleted takes its networks along.
 #
@@ -22,6 +24,7 @@ work=$(mktemp -d)
 jar=$work/jar
 made=()
 changed=
+token=
 trap 'cleanup' EXIT
 
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
@@ -47,9 +50,11 @@ setting() {
 }
 cleanup() {
   local code=$? id
+  docker start default-provisioner >/dev/null 2>&1 || true
   for id in "${made[@]}"; do studio DELETE "/api/platform/projects/$id" >/dev/null 2>&1 || true; done
   if [ -n "$changed" ]; then
     setting ''
+    [ -z "$token" ] || sed -i '/^SOCKET_OPERATOR_TOKEN=/d' .env
     docker compose up -d >/dev/null 2>&1 || true
     # Whatever comes next finds every service at work
     for _ in $(seq 60); do
@@ -120,8 +125,34 @@ address=$(docker inspect "socket-$two-db" --format '{{range .NetworkSettings.Net
 reach "socket-$two-db" | grep -q 'password authentication failed' || fail "the check itself finds no way between two projects that share a network"
 changed=yes
 setting own
+operator=$(env_value SOCKET_OPERATOR_TOKEN)
+if [ -z "$operator" ]; then
+  token=$(openssl rand -hex 32) operator=$token
+  sed -i '/^SOCKET_OPERATOR_TOKEN=/d' .env
+  echo "SOCKET_OPERATOR_TOKEN=$token" >>.env
+fi
+separate() {
+  curl -sS -m 30 -H "Authorization: Bearer $operator" "$base/api/operator/organizations" |
+    json "next(str(p['separate']) for o in (d if isinstance(d, list) else d['organizations']) for p in o['projects'] if p['id'] == '$1')"
+}
 docker compose up -d >"$work/up" 2>&1 || { tail -5 "$work/up"; fail "the stack did not start again"; }
-apart() { [ "$(networks_of "socket-$1-db")" = "socket-$1-network " ]; }
+# Nothing of a project is on a network that is not its own
+elsewhere() {
+  docker ps -aq --filter "label=socket.project=$1" | while read -r id; do networks_of "$id"; done |
+    tr ' ' '\n' | grep -v '^$' | grep -vE "^(none|socket-$1-(network|functions-net|images-net))$" || true
+}
+apart() { [ "$(networks_of "socket-$1-db")" = "socket-$1-network " ] && [ -z "$(elsewhere "$1")" ]; }
+both() { [ "$(networks_of "socket-$1-db" | wc -w)" = 2 ]; }
+half=
+for _ in $(seq 600); do
+  for ref in "$one" "$two"; do both "$ref" && half=$ref && break 2; done
+  sleep 0.3
+done
+[ -n "$half" ] || fail "no project was seen on both networks"
+docker kill default-provisioner >/dev/null
+both "$half" || fail "the helper was stopped too late for this check"
+wait_for "Studio does not answer" curl -sf -m 5 -o /dev/null "$base/api/get-utc-time"
+docker start default-provisioner >/dev/null
 for id in "${made[@]}"; do wait_for "$id did not move" apart "${inner[$id]}"; done
 for id in "${made[@]}"; do wait_for "$id does not answer after its move" answers "$id"; done
 address=$(docker inspect "socket-$two-db" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
@@ -130,6 +161,17 @@ for host in "socket-$two-db" "$address" "socket-$two-auth" default-db; do
   grep -qE 'could not translate host name|timed out|timeout expired|No route to host|Connection refused|Network is unreachable' <<<"$answer" ||
     fail "SQL in one project reaches $host: $answer"
 done
+for id in "${made[@]}"; do
+  says() { [ "$(separate "$id")" = True ]; }
+  wait_for "the operator API does not say that $id is separate" says
+done
+docker logs default-provisioner >"$work/log" 2>&1
+grep -q "Project $half is not on networks of its own yet: .*socket-$half-db is on" "$work/log" ||
+  fail "the log does not name the project that is on both networks"
+echo "a helper that was stopped halfway brought the move to its end"
+docker network connect "$(networks_of default-db | cut -d' ' -f1)" "socket-$one-db"
+[ "$(separate "${made[0]}")" = False ] || fail "the operator API says that a project on a shared network is separate"
+wait_for "$one is still on the shared network" apart "$one"
 echo "both moved while they ran and kept their rows, and SQL in one reaches nothing of the other"
 
 step "A paused project after the stack was taken down"
