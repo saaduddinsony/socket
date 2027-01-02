@@ -248,6 +248,8 @@ jobs:
           - arch: amd64
             runner: ubuntu-latest
             way: button
+            # A server that left one release out
+            old: v0.31.0
           - arch: arm64
             runner: ubuntu-24.04-arm
             way: redeploy
@@ -258,7 +260,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Get the published release
-        run: git fetch --depth 1 origin +refs/heads/stable:refs/remotes/origin/stable
+        env:
+          OLD: ${{ matrix.old }}
+        run: |
+          git fetch --depth 1 origin +refs/heads/stable:refs/remotes/origin/stable
+          if [ -n "$OLD" ]; then
+            git fetch --depth 1 origin "+refs/tags/$OLD:refs/tags/$OLD"
+            echo "SOCKET_OLD_RELEASE=$OLD" >> "$GITHUB_ENV"
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

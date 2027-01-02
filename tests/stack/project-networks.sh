@@ -2,7 +2,7 @@
 # Networks of their own for projects, and uploads from a page on another address, on a running
 # server:
 #
-#   - a server that says nothing about networks has none of these, and keeps its firewall;
+#   - a server that says nothing about networks makes none of these, and keeps its firewall;
 #   - a browser may send every header that storage-js sends, in the first project and another;
 #   - with SOCKET_PROJECT_NETWORKS=own two projects move over while they run and keep their rows,
 #     and SQL in one reaches the other neither by name nor by address;
@@ -73,7 +73,7 @@ step "A server that says nothing"
 sign_in
 organization=$(studio GET /api/platform/organizations | json "d[0]['slug']")
 [ -z "$(env_value SOCKET_PROJECT_NETWORKS)" ] || fail "this server already has the setting"
-[ "$(labelled)" = 0 ] || fail "there are networks of projects already"
+before=$(labelled)
 ! docker ps -a --format '{{.Names}}' | grep -q network-guard || fail "the firewall was asked for something"
 make apart-one
 make apart-two
@@ -85,7 +85,7 @@ for id in "${made[@]}"; do
   inside "${inner[$id]}" "create table public.apart (who text); insert into public.apart values ('$id'); grant select on public.apart to anon; notify pgrst, 'reload schema'" >/dev/null
   wait_for "$id does not answer" answers "$id"
 done
-[ "$(labelled)" = 0 ] || fail "a new project got networks that nobody asked for"
+[ "$(labelled)" = "$before" ] || fail "a new project got networks that nobody asked for"
 one=${inner[${made[0]}]} two=${inner[${made[1]}]}
 echo "two new projects share the network they always did"
 
@@ -117,7 +117,7 @@ for id in "${made[@]}"; do wait_for "$id does not answer after its move" answers
 address=$(docker inspect "socket-$two-db" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
 for host in "socket-$two-db" "$address" "socket-$two-auth" default-db; do
   answer=$(reach "$host")
-  grep -qE 'could not translate host name|timeout expired|No route to host|Connection refused|Network is unreachable' <<<"$answer" ||
+  grep -qE 'could not translate host name|timed out|timeout expired|No route to host|Connection refused|Network is unreachable' <<<"$answer" ||
     fail "SQL in one project reaches $host: $answer"
 done
 echo "both moved while they ran and kept their rows, and SQL in one reaches nothing of the other"
@@ -138,4 +138,6 @@ echo "it starts, with its row"
 
 step "A deleted project"
 studio DELETE "/api/platform/projects/${made[1]}" >/dev/null
-echo "$(docker network ls --filter "label=socket.project=$two" -q | wc -l) networks are kept with its data until that is removed"
+gone() { [ -z "$(docker network ls -q --filter "label=socket.project=$1")" ]; }
+wait_for "the networks of a deleted project are still there" gone "$two"
+echo "its networks are gone"
