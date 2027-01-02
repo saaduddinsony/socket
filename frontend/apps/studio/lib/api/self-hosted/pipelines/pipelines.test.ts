@@ -5,13 +5,14 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { connectPostgres } from './destinations/postgres'
 import { parseConfig, splitConfig, testConfig, toPublic, updatePipeline } from './pipelines'
-import { pipelineProblem } from './problems'
+import { stuckState } from './problems'
 import { openSecrets, sealSecrets } from './secrets'
 import { ensureServerKeys } from '../server-keys'
 import { getRow, updateRow, type PipelineRow } from './store'
 
 vi.mock('./manager', () => ({
   runnerOf: () => undefined,
+  stackOf: vi.fn(),
   waitingBytesOf: () => 5,
   syncPipelines: vi.fn(async () => {}),
   withStoppedPipeline: (_: string, change: () => unknown) => change(),
@@ -138,13 +139,29 @@ describe('changing a destination', () => {
 })
 
 describe('what the Issues list hears', () => {
-  it('is only what needs a person', () => {
-    expect(pipelineProblem(row)).toBeNull()
-    const failing = { ...row, message: 'The connection broke off' }
-    expect(pipelineProblem(failing)).toMatchObject({ severity: 'warning', projectRef: null })
-    expect(pipelineProblem({ ...failing, enabled: false })).toBeNull()
-    const ended = { ...failing, phase: 'ended' as const, enabled: false, project_ref: 'abc' }
-    expect(pipelineProblem(ended)).toMatchObject({ severity: 'critical', projectRef: 'abc' })
+  const running = { failingSince: null }
+
+  it('is only what does not get through', () => {
+    expect(stuckState(row, running)).toBeNull()
+    expect(stuckState(row, { failingSince: 5 })).toEqual({ state: 'failing', since: 5 })
+    expect(stuckState({ ...row, enabled: false }, undefined)).toBeNull()
+    expect(stuckState({ ...row, phase: 'ended', enabled: false }, undefined)).toMatchObject({
+      state: 'ended',
+    })
+  })
+
+  it('does not take a restart of Studio for a new problem, and does not lose an old one', () => {
+    expect(stuckState(row, undefined)).toBeNull()
+    expect(stuckState({ ...row, message: 'The connection broke off' }, running, 9)).toEqual({
+      state: 'failing',
+      since: 9,
+    })
+  })
+
+  it('hears of a password that cannot be read any more', () => {
+    expect(stuckState({ ...row, secrets: 'kept with another key' }, undefined)).toMatchObject({
+      state: 'locked',
+    })
   })
 })
 

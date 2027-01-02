@@ -20,6 +20,7 @@ export const CHECKS = {
   certificate: 'Certificates',
   update: 'Updates',
   errors: 'Errors in the logs',
+  pipelines: 'Data pipelines',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -53,6 +54,19 @@ export type ContainerHealth = {
 /** A joined server, and since when (in milliseconds) it is known to be away. */
 export type AwayServer = { id: string; name: string; since: number; projects: number }
 
+/** A pipeline that does not send its changes, and since when (in milliseconds) */
+export type StuckPipeline = {
+  id: string
+  name: string
+  project: string
+  /**
+   * failing: it keeps trying. locked: its saved password cannot be read any more.
+   * ended: it stopped and waits for "Start over".
+   */
+  state: 'failing' | 'locked' | 'ended'
+  since: number
+}
+
 export type CertificateInfo = { host: string; validTo: string }
 export type ErrorCount = { project: string; service: string; errors: number }
 
@@ -70,6 +84,7 @@ export type HealthInputs = {
   certificates?: CertificateInfo[]
   update?: UpdateStatus
   errorCounts?: ErrorCount[]
+  pipelines?: StuckPipeline[]
   /** Keys of the problems that are open. An open problem ends a little later than it began. */
   openKeys?: Set<string>
 }
@@ -85,6 +100,8 @@ export const LIMITS = {
   restarts: 3,
   /** A short break of the link, such as during an update, is no problem yet */
   awayMinutes: 5,
+  /** Shorter troubles of a pipeline pass by themselves */
+  pipelineMinutes: 5,
   certificateWarningDays: 14,
   certificateCriticalDays: 3,
   errors: 20,
@@ -360,6 +377,35 @@ function checkErrors({ errorCounts, openKeys }: HealthInputs): Finding[] {
 }
 
 /** Which checks could look at something this time. Only those can end a problem. */
+// The reason stays on the page: an error of a database can hold values of a row, and
+// alerts leave the server
+const PIPELINE_DETAILS: Record<StuckPipeline['state'], string> = {
+  failing:
+    'It keeps trying by itself. Meanwhile the changes wait on the disk of the database, up to the limit of the pipeline. The Pipelines page says what went wrong.',
+  locked:
+    'Its saved password cannot be read any more. Choose Change on the Pipelines page and enter it again.',
+  ended:
+    'Changes it still had to send are gone, so it has to start over. The Pipelines page says why.',
+}
+
+function checkPipelines({ pipelines, openKeys }: HealthInputs, now: number): Finding[] {
+  return (pipelines ?? [])
+    .map((pipeline) => ({ ...pipeline, key: `pipelines:${pipeline.id}:${pipeline.state}` }))
+    .filter(
+      ({ key, state, since }) =>
+        state !== 'failing' || openKeys?.has(key) || now - since >= LIMITS.pipelineMinutes * 60000
+    )
+    .map(({ key, name, project, state }) => ({
+      key,
+      check: 'pipelines',
+      severity: state === 'ended' ? 'critical' : 'warning',
+      title: `The pipeline ${name}${where(project)} ${state === 'ended' ? 'stopped' : 'cannot send its changes'}`,
+      detail: PIPELINE_DETAILS[state],
+      projectRef: projectOf(project),
+      link: '/project/:ref/database/pipelines',
+    }))
+}
+
 export function checksThatRan(inputs: HealthInputs): CheckName[] {
   const ran: CheckName[] = []
   if (inputs.containers) ran.push('services')
@@ -370,6 +416,7 @@ export function checksThatRan(inputs: HealthInputs): CheckName[] {
   if (inputs.certificates) ran.push('certificate')
   if (inputs.update) ran.push('update')
   if (inputs.errorCounts) ran.push('errors')
+  if (inputs.pipelines) ran.push('pipelines')
   return ran
 }
 
@@ -384,5 +431,6 @@ export function evaluateChecks(inputs: HealthInputs, now = Date.now()): Finding[
     ...checkCertificates(inputs, now),
     ...checkUpdate(inputs),
     ...checkErrors(inputs),
+    ...checkPipelines(inputs, now),
   ]
 }

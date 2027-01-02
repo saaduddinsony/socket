@@ -66,6 +66,8 @@ export function openDestination(
 export class PipelineRunner {
   state: PipelineState = 'starting'
   message: string | null = null
+  /** When it last stopped getting through, in milliseconds; null while it does */
+  failingSince: number | null = null
   /** Bytes of changes the database keeps for this pipeline, as last seen */
   waitingBytes: number | null = null
   readonly row: PipelineRow
@@ -112,6 +114,7 @@ export class PipelineRunner {
         failures = this.row.changes_sent > before ? 1 : failures + 1
         this.state = 'retrying'
         this.message = describeError(error)
+        this.failingSince ??= Date.now()
         await this.saveProgress(true).catch(() => {})
         await this.sleep(Math.min(MAX_WAIT_MS, 1000 * 2 ** Math.min(failures, 6)))
       }
@@ -248,6 +251,7 @@ export class PipelineRunner {
 
   private succeeded(state: 'copying' | 'running') {
     this.state = state
+    this.failingSince = null
     if (this.message !== null) {
       this.message = null
       this.isDirty = true
