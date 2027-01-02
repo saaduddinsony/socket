@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { cliProfile, handleManagementRequest, managementRoutes } from './api'
 import { cliRefOf } from './cli-ref'
+import { currentStack } from '../project-stack'
 
 const mocks = vi.hoisted(() => ({
   verifyAccessToken: vi.fn(),
@@ -12,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   createLoginRole: vi.fn(),
   generateTypescriptTypes: vi.fn(),
   applyAndTrackMigrations: vi.fn(),
+  getMigration: vi.fn(),
+  fetchGet: vi.fn(),
 }))
 
 vi.mock('../read-only-access', () => ({
@@ -29,7 +32,9 @@ vi.mock('../generate-types', () => ({ generateTypescriptTypes: mocks.generateTyp
 vi.mock('../migrations', () => ({
   applyAndTrackMigrations: mocks.applyAndTrackMigrations,
   listMigrationVersions: vi.fn().mockResolvedValue({ data: [], error: undefined }),
+  getMigration: mocks.getMigration,
 }))
+vi.mock('@/data/fetchers', () => ({ fetchGet: mocks.fetchGet }))
 vi.mock('../util', () => ({ pgMetaHeaders: () => ({}) }))
 vi.mock('./login-role', () => ({ createLoginRole: mocks.createLoginRole }))
 vi.mock('../metadata', () => ({
@@ -43,6 +48,7 @@ vi.mock('../metadata', () => ({
   getProjectStack: vi.fn(async (ref: string) => ({
     ref,
     kind: ref === 'default' ? 'default' : 'stack',
+    apiUrl: `https://kong-of-${ref}`,
     anonKey: `anon-of-${ref}`,
     serviceKey: `service-of-${ref}`,
   })),
@@ -320,5 +326,182 @@ describe('the management API', () => {
     expect(profile).toContain('project_host: socket.example.com\n')
     expect(profile).toContain('name: socket-socket.example.com\n')
     expect(profile).not.toMatch(/key|secret|password/i)
+  })
+})
+
+const fakeFetch = (status: number, body: unknown) =>
+  vi.fn(async () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+  }))
+
+describe('the read routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllGlobals()
+    mocks.getSocketProjects.mockResolvedValue([project('default'), project(SHOP)])
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ))
+    vi.stubGlobal('fetch', fakeFetch(200, []))
+  })
+
+  it('lists a project-scoped read route for the storage buckets', async () => {
+    vi.stubGlobal('fetch', fakeFetch(200, [{ id: 'files', name: 'files', public: false }]))
+    const { status, body } = await call('GET', 'projects/default/storage/buckets')
+    expect(status).toBe(200)
+    expect(body).toEqual([{ id: 'files', name: 'files', public: false }])
+  })
+
+  it('hides a project the token was not given, on a read route too', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ, [SHOP]))
+    const { status } = await call('GET', 'projects/default/storage/buckets')
+    expect(status).toBe(404)
+  })
+
+  it('returns PostgREST OpenAPI for database/openapi', async () => {
+    vi.stubGlobal('fetch', fakeFetch(200, { openapi: '3.0.0', paths: {} }))
+    const { status, body } = await call('GET', 'projects/default/database/openapi')
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ openapi: '3.0.0' })
+  })
+
+  it('refuses a read route to a token without the read scope it needs', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(['projects_read']))
+    const { status } = await call('GET', 'projects/default/database/openapi')
+    expect(status).toBe(403)
+  })
+
+  it('leaves internal schemas out of database/context', async () => {
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [{ name: 'public' }, { name: '_socket_metadata' }, { name: 'auth' }]
+        : [
+            { schema: 'public', name: 'todos' },
+            { schema: '_socket_metadata', name: 'projects' },
+            { schema: 'storage', name: 'objects' },
+          ]
+    )
+    const { status, body } = await call('GET', 'projects/default/database/context')
+    expect(status).toBe(200)
+    expect(body.schemas).toEqual([{ name: 'public' }])
+    expect(body.tables).toEqual([{ schema: 'public', name: 'todos' }])
+  })
+
+  // Every internal schema a real Socket stack creates must be hidden, so the list can't drift again.
+  // This set was captured from a running stack (supabase/postgres:15.8.1.085 + Socket's db init)
+  // plus the schemas the app's own migrations add at runtime (_socket_metadata, supabase_functions,
+  // net, cron). Only a project's own schemas (public, and any the user made) may come back.
+  it('hides every internal schema a fresh stack creates, including ai', async () => {
+    const FRESH_STACK_INTERNAL = [
+      'ai',
+      '_socket_metadata',
+      '_socket_guard',
+      'supabase_functions',
+      'supabase_migrations',
+      'net',
+      'cron',
+      'auth',
+      'storage',
+      'storage_catalog',
+      'storage_vectors',
+      'realtime',
+      'vault',
+      'extensions',
+      'graphql',
+      'graphql_public',
+      'pgbouncer',
+      'pgsodium',
+      'pgsodium_masks',
+      'pgboss_v12',
+      'pgmq',
+      'pgtle',
+      'etl',
+      'information_schema',
+      'pg_catalog',
+      'pg_toast',
+      '_analytics',
+      '_realtime',
+    ]
+    const userSchemas = ['public', 'app']
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [...FRESH_STACK_INTERNAL, ...userSchemas].map((name) => ({ name }))
+        : FRESH_STACK_INTERNAL.concat(userSchemas).map((schema) => ({ schema, name: 't' }))
+    )
+    const { status, body } = await call('GET', 'projects/default/database/context')
+    expect(status).toBe(200)
+    // none of the internal schemas survive — in particular `ai`
+    const returnedSchemas = body.schemas.map((s: { name: string }) => s.name)
+    expect(returnedSchemas).toEqual(userSchemas)
+    expect(returnedSchemas).not.toContain('ai')
+    expect(body.tables.map((t: { schema: string }) => t.schema)).toEqual(userSchemas)
+    // guard against future drift: every fresh-stack internal schema is in the hidden set
+    for (const internal of FRESH_STACK_INTERNAL) {
+      expect(returnedSchemas).not.toContain(internal)
+    }
+  })
+
+  it('returns one migration, or 404 when there is none', async () => {
+    mocks.getMigration.mockResolvedValueOnce({
+      data: { version: '20260101000000', name: 'init', statements: ['create table t()'] },
+      error: undefined,
+    })
+    const found = await call('GET', 'projects/default/database/migrations/20260101000000')
+    expect(found.status).toBe(200)
+    expect(found.body).toMatchObject({ version: '20260101000000', name: 'init' })
+
+    mocks.getMigration.mockResolvedValueOnce({ data: undefined, error: undefined })
+    const missing = await call('GET', 'projects/default/database/migrations/19990101000000')
+    expect(missing.status).toBe(404)
+  })
+
+  // Every read route must answer from the project named in the address, never another project.
+  // The stack the dispatcher sets (getProjectStack(ref)) carries apiUrl `kong-of-<ref>` and the
+  // async-local currentStack() the handlers read, so here each backend answers per that ref and
+  // we assert a request for one project never sees the other's bucket, table or migration.
+  it('keeps each read route to the project in the address, never another (no cross-project leak)', async () => {
+    mocks.verifyAccessToken.mockResolvedValue(grant(READ)) // a token allowed both projects
+    // storage + openapi: serviceGet hits `${currentStack().apiUrl}...`, so the host names the ref
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const ref = new URL(url).host.replace(/^kong-of-/, '')
+        const body = url.includes('/storage/v1/bucket')
+          ? [{ id: ref, name: `bucket-of-${ref}` }]
+          : { openapi: '3.0.0', info: { title: `api-of-${ref}` } }
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+      })
+    )
+    // context + migrations go through one pg-meta URL, disambiguated by the per-project connection
+    // header; the async-local currentStack() proves which project the handler is running for
+    mocks.fetchGet.mockImplementation(async (url: string) =>
+      url.includes('/schemas')
+        ? [{ name: 'public' }]
+        : [{ schema: 'public', name: `todos-of-${currentStack().ref}` }]
+    )
+    mocks.getMigration.mockImplementation(async () => ({
+      data: { version: '1', name: `mig-of-${currentStack().ref}` },
+      error: undefined,
+    }))
+
+    for (const ref of ['default', SHOP]) {
+      const buckets = await call('GET', `projects/${ref}/storage/buckets`)
+      expect(buckets.body).toEqual([{ id: ref, name: `bucket-of-${ref}` }])
+
+      const openapi = await call('GET', `projects/${ref}/database/openapi`)
+      expect(openapi.body).toMatchObject({ info: { title: `api-of-${ref}` } })
+
+      const context = await call('GET', `projects/${ref}/database/context`)
+      expect(context.body.tables).toEqual([{ schema: 'public', name: `todos-of-${ref}` }])
+
+      const migration = await call('GET', `projects/${ref}/database/migrations/1`)
+      expect(migration.body).toMatchObject({ name: `mig-of-${ref}` })
+    }
+    // the SHOP requests must never have reached the default project's service host
+    const hosts = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([u]) => new URL(u as string).host
+    )
+    expect(hosts).toContain(`kong-of-${SHOP}`)
+    expect(new Set(hosts).size).toBe(2) // one host per project, never crossed
   })
 })

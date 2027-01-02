@@ -56,6 +56,7 @@ import { pgMetaHeaders } from '../util'
 import { cliRefOf, findByAnyRef } from './cli-ref'
 import { functionsRoutes } from './functions-routes'
 import { createLoginRole } from './login-role'
+import { readRoutes } from './read-routes'
 import { ManagementError, type Answer, type Route } from './types'
 import { settingsRoutes } from './settings-routes'
 import { ResponseError } from '@/types'
@@ -465,6 +466,7 @@ const routes: Route[] = [
     handle: async () => ({ status: 201, body: { banned_ipv4_addresses: [] } }),
   },
   ...functionsRoutes,
+  ...readRoutes,
 ]
 
 async function runQuery(req: NextApiRequest, tokenId: number, readOnly: boolean): Promise<Answer> {
