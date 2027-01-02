@@ -26,6 +26,7 @@ import {
   readMovedNote,
   stackNetwork,
 } from './postgres.mjs'
+import { reconnectNetworks } from './networks.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertPoolerRef,
@@ -1048,6 +1049,11 @@ async function setRunning(ref, running) {
   // The same for the code runner, whose supervisor ends at once
   const runner = codeRunnerNames(ref).container
   if (!running) await docker('POST', `/containers/${runner}/stop?t=2`, undefined, { allow: [304, 404] })
+  if (running) {
+    const own = [...PROJECT_ROLES.map((role) => names[role]), pooler, runner]
+    own.push(...SERVICE_ROLES.map((role) => projectResource(ref, role)))
+    for (const name of own) await reconnectNetworks(docker, name, await inspectContainer(name))
+  }
   // The optional services stop before the database they use, and start after it
   if (!running) {
     for (const role of [...SERVICE_ROLES].reverse()) {
