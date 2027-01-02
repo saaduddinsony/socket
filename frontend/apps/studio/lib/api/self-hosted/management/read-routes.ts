@@ -124,7 +124,13 @@ export const readRoutes: Route[] = [
       const { data, error } = await getMigration(params.version, { headers: pgMetaHeaders({}) })
       if (error) throw error
       if (!data) throw new ManagementError(404, 'No migration has that version')
-      return { body: data }
+      // A read token gets the version and name only, never `statements` — the migration's own SQL,
+      // which can carry a password from ALTER ROLE / CREATE USER MAPPING and the like. This is the
+      // only route that reads a single migration's detail; the SQL is otherwise reachable only by
+      // running SELECT ... FROM supabase_migrations.schema_migrations through the database/query
+      // routes, where a read-only token runs as the read-only login, which keeps that column closed.
+      const { statements: _statements, ...readable } = data
+      return { body: readable }
     },
   },
 ]

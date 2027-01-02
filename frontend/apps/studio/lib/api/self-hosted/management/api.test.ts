@@ -449,6 +449,8 @@ describe('the read routes', () => {
     const found = await call('GET', 'projects/default/database/migrations/20260101000000')
     expect(found.status).toBe(200)
     expect(found.body).toMatchObject({ version: '20260101000000', name: 'init' })
+    // A read token never receives the migration's own SQL (it can hold a password)
+    expect(found.body).not.toHaveProperty('statements')
 
     mocks.getMigration.mockResolvedValueOnce({ data: undefined, error: undefined })
     const missing = await call('GET', 'projects/default/database/migrations/19990101000000')
