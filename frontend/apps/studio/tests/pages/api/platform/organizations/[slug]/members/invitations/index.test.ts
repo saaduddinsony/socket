@@ -20,7 +20,7 @@ const emitPlatformEvent = vi.hoisted(() => vi.fn(async (_e: unknown) => {}))
 vi.mock('@/lib/api/self-hosted/platform-webhooks/deliver', () => ({ emitPlatformEvent }))
 // events (memberData) is kept REAL, to prove the real payload carries no token
 
-import handler from './index'
+import handler from '@/pages/api/platform/organizations/[slug]/members/invitations/index'
 
 describe('POST invitations emits member_invited', () => {
   beforeEach(() => {

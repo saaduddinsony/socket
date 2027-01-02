@@ -33,7 +33,7 @@ vi.mock('@/lib/api/self-hosted/team/team-error', () => ({
 const emitPlatformEvent = vi.hoisted(() => vi.fn(async (_e: unknown) => {}))
 vi.mock('@/lib/api/self-hosted/platform-webhooks/deliver', () => ({ emitPlatformEvent }))
 
-import handler from './index'
+import handler from '@/pages/api/platform/organizations/[slug]/members/[gotrue_id]/index'
 
 describe('DELETE member emits member_removed', () => {
   beforeEach(() => {
