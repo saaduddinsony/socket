@@ -264,8 +264,9 @@ step "And after a restore of the backup from before the update"
 hour_ago=$(($(date +%s) - 3600))
 ages=$(docker run --rm --volumes-from default-ai-backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' default-db)" \
   -c 'for file in /gate/from-*; do [ ! -e "$file" ] || { touch -d "@$1" "$file" && stat -c %Y "$file"; }; done' sh "$hour_ago")
-[ -n "$ages" ] || fail "the update left no mark of its time, so a late restore was not tried"
-[ -z "$(grep -vx "$hour_ago" <<<"$ages")" ] || fail "the mark of the update is not an hour old: $ages, expected $hour_ago"
+# There is no mark when both releases have the same AI tables
+[ -n "$ages" ] || [ "$ai_after" = "$ai_before" ] || fail "the update left no mark of its time, so a late restore was not tried"
+[ -z "$(grep -vxE "$hour_ago|" <<<"$ages")" ] || fail "the mark of the update is not an hour old: $ages, expected $hour_ago"
 restore_backup default "$backup"
 [ "$(sql default-db 'select body from public.moment')" = "at the backup" ] || fail "the restore did not bring the row back"
 [ "$(sql default-db 'select public.kept_count()')" = 500 ] || fail "rows are missing after the restore"
