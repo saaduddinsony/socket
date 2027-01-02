@@ -4,6 +4,7 @@ namespace App\Dashboard;
 
 use App\Socket\Address;
 use App\Socket\Install;
+use App\Socket\Package;
 use Socket\Core\Contract\Api;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -86,7 +87,7 @@ final class Pages
             return new Response('<!doctype html><title>Socket</title><p>This package was made without the dashboard. The API works.</p>', 200, ['Content-Type' => 'text/html; charset=utf-8']);
         }
         $body = str_replace(self::MARK, Address::base(), (string) file_get_contents($file));
-        $script = '<script src="'.Address::base().'/socket-dashboard.js?'.rawurlencode(Api::VERSION).'"></script>';
+        $script = '<script src="'.Address::base().'/socket-dashboard.js?'.rawurlencode(Api::VERSION.'-'.Package::number()).'"></script>';
         $body = self::sendsInBody(preg_replace('/<head>/', '<head>'.str_replace('$', '\$', $script), $body, 1));
 
         return new Response($body, $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-cache', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'same-origin', 'X-Content-Type-Options' => 'nosniff']);

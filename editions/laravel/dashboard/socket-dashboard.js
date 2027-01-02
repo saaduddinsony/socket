@@ -303,10 +303,14 @@
     return response
   }
 
+  /** A browser only starts a .wasm file under its own type, and not every web server knows that type */
+  const asProgram = (response) => (response.ok && response.headers.get('content-type') !== 'application/wasm' ? new Response(response.body, { headers: { 'content-type': 'application/wasm' } }) : response)
+
   window.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init)
     const url = new URL(request.url)
     if (url.origin !== location.origin) return send(input, init)
+    if (/\/pglite\/[\w-]+\.wasm$/.test(url.pathname)) return asProgram(await send(input, init))
     if (base && /^\/(api|auth\/v1)\//.test(url.pathname)) url.pathname = base + url.pathname
     const path = url.pathname.slice(base.length).match(/^\/api\/platform\/pg-meta\/([\w-]+)\/([\w-]+)$/)
     if (!path || path[2] === 'socket-schema') {
