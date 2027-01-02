@@ -121,7 +121,7 @@ describe('before it is installed', () => {
     await page.submit()
     assert.equal(page.elements.say.className, 'say ', page.elements.say.textContent)
     assert.equal(page.elements.form.hidden, true)
-    assert.match(page.elements.command.value, /socket:cron/)
+    assert.match(page.elements.command.value, /socket:cron >\/dev\/null 2>&1$/, 'a host would mail every line that cron prints')
     assert.equal((await socket.signIn()).status, 200)
   })
 })

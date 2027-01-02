@@ -54,7 +54,7 @@ The last page of the setup shows the command for the host's cron entry, to run o
 the folder that Socket lies in it is:
 
 ```
-php /home/account/public_html/socket/system/artisan.php socket:cron
+php /home/account/public_html/socket/system/artisan.php socket:cron >/dev/null 2>&1
 ```
 
 ### Behind Cloudflare or a proxy
