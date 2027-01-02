@@ -10,7 +10,7 @@
 
 import { isIPv4, isIPv6 } from 'node:net'
 
-import { ensureMetadataSchema } from './metadata'
+import { ensureMetadataSchema, resolveProjectRef } from './metadata'
 import { runWithDefaultStack } from './project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from './query'
 import { recordIsGenuine, retireRecords, signRecord } from './server-keys'
@@ -220,18 +220,20 @@ const signatureFields = (projectRef: string, cidr: string) => [projectRef, cidr]
 const believed = (rows: BanRow[]): BanRow[] =>
   rows.filter((row) => recordIsGenuine(row.signature, 'network-ban', signatureFields(row.project_ref, row.cidr)))
 
-function assertRef(projectRef: string) {
+/** The gateway knows a project by its internal ID, and people by the one they see. */
+async function internalRef(projectRef: string): Promise<string> {
   if (!PROJECT_REF.test(projectRef)) throw new NetworkBanError('Unknown project.', 404)
+  return resolveProjectRef(projectRef)
 }
 
 /** The project's bans, believed only, newest first. */
 export async function listBans(projectRef: string): Promise<NetworkBan[]> {
-  assertRef(projectRef)
+  const ref = await internalRef(projectRef)
   await ensureMetadataSchema()
   const { data, error } = await executeQuery<BanRow>({
     query: `SELECT id, project_ref, cidr, note, created_by, created_at::text, signature
             FROM _socket_metadata.network_bans WHERE project_ref = $1 ORDER BY created_at DESC`,
-    parameters: [projectRef],
+    parameters: [ref],
   })
   if (error) throw error
   return believed(data ?? []).map((row) => ({
@@ -253,7 +255,7 @@ export async function addBan(
     proxies?: string[]
   } = {}
 ): Promise<BanClassification> {
-  assertRef(projectRef)
+  const ref = await internalRef(projectRef)
   const classified = classifyBan(input, { requesterIp, proxies })
   await ensureMetadataSchema()
   const { error } = await executeQuery({
@@ -263,11 +265,11 @@ export async function addBan(
             DO UPDATE SET note = EXCLUDED.note, created_by = EXCLUDED.created_by,
                           created_at = NOW(), signature = EXCLUDED.signature`,
     parameters: [
-      projectRef,
+      ref,
       classified.cidr,
       typeof note === 'string' ? note.slice(0, 500) : null,
       createdBy ?? null,
-      signRecord('network-ban', signatureFields(projectRef, classified.cidr)),
+      signRecord('network-ban', signatureFields(ref, classified.cidr)),
     ],
   })
   if (error) throw error
@@ -276,7 +278,7 @@ export async function addBan(
 
 /** Removes bans by their normalised address or range. Returns how many rows went. */
 export async function removeBans(projectRef: string, inputs: unknown[]): Promise<number> {
-  assertRef(projectRef)
+  const ref = await internalRef(projectRef)
   const cidrs = (Array.isArray(inputs) ? inputs : [])
     .map((value) => {
       const range = typeof value === 'string' ? parseCidr(value) : null
@@ -288,7 +290,7 @@ export async function removeBans(projectRef: string, inputs: unknown[]): Promise
   const removed = await executeQuery<{ signature: string | null }>({
     query: `DELETE FROM _socket_metadata.network_bans
             WHERE project_ref = $1 AND cidr = ANY($2) RETURNING signature`,
-    parameters: [projectRef, cidrs],
+    parameters: [ref, cidrs],
   })
   if (removed.error) throw removed.error
   retireRecords((removed.data ?? []).map((row) => row.signature))
