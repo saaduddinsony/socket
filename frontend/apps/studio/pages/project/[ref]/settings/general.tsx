@@ -12,6 +12,7 @@ import { CopyProjectPanel } from '@/components/interfaces/Settings/General/CopyP
 import { CustomDomainPanel } from '@/components/interfaces/Settings/General/CustomDomainConfig/CustomDomainPanel'
 import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/DeleteProjectPanel/DeleteProjectPanel'
 import { General } from '@/components/interfaces/Settings/General/General'
+import { NetworkBansPanel } from '@/components/interfaces/Settings/General/NetworkBansPanel'
 import { PauseStackProjectPanel } from '@/components/interfaces/Settings/General/PauseStackProjectPanel'
 import { ProjectServicesPanel } from '@/components/interfaces/Settings/General/ProjectServicesPanel'
 import { MoveProjectPanel } from '@/components/interfaces/Settings/General/TransferProjectPanel/MoveProjectPanel'
@@ -42,6 +43,7 @@ const ProjectSettings: NextPageWithLayout = () => {
         <ProjectServicesPanel />
         {!isBranch && <CustomDomainPanel />}
         {!isBranch && <CloudflareCachePanel />}
+        <NetworkBansPanel />
         <PauseStackProjectPanel />
         {!isBranch && <CopyProjectPanel />}
         {!isBranch && <MoveProjectPanel />}

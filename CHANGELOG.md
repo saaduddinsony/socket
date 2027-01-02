@@ -30,6 +30,49 @@ untested; the pins are validated together.
 
 ## Unreleased
 
+**Team, company sign-in for the dashboard** · **[config]** · **[image]**
+
+- **New: people sign in to the dashboard with their company account** (OpenID Connect: Google
+  Workspace, Microsoft Entra, Okta, Keycloak and the like). An owner sets it up in the dashboard, and
+  the shared login keeps working. A provider on a private name inside your network is named in
+  `SOCKET_COMPANY_SIGN_IN_ALLOWED_HOST`. [`docs/company-sign-in.md`](docs/company-sign-in.md)
+- **New: access tokens and connected apps name who made them** and when they were last used. When
+  somebody leaves the team, the dashboard lists theirs, and a remaining owner chooses what to revoke.
+- **New: a webhook when somebody is invited to the organization, and when somebody leaves or is removed.**
+
+**AI, workflows** · **[config]** · **[image]**
+
+- **New: an approval block.** The run waits until a person says yes or no in the dashboard, or until
+  the time you set is over, which counts as no. The key that signs the answers is made by itself in the volume
+  `default_approval-key`, or comes from `APPROVAL_SIGNING_KEY`.
+- **Changed: the headers of request and response blocks are stored encrypted**, and the editor shows
+  which are set. Yours are moved by themselves. [`docs/workflow-headers.md`](docs/workflow-headers.md)
+
+**AI, agents and documents** · **[config]** · **[image]**
+
+- **New: an HTTP hook that stands before a call can stop it when it gives no answer.** New hooks do. Hooks
+  you have go on as they are, and the agent's page switches one or all of them over.
+- **New: read documents with an OlmOCR server of your own** (`OLMOCR_BASE_URL`, `OLMOCR_API_KEY`).
+- **Changed: PDF files are read with pypdfium2 and pdfplumber**, both under permissive licences.
+- **Changed: the AI service runs as a user of its own**, uid 10001. The files it has in volumes get
+  their new owner at the first start.
+- **Changed: the queue runs on Redis 8.4**, with the same file on disk. Jobs that wait stay.
+  `SOCKET_QUEUE_IMAGE` names another image.
+- The AI service is `0.15.0-socket.12`. A project of its own gets it with **Update services**.
+
+**Projects** · **[config]** · **[image]**
+
+- **New: ban an address or a range from a project's API**, under Settings > General. Behind Cloudflare
+  set `SOCKET_TRUSTED_IPS` and `SOCKET_REAL_IP_HEADER`. [`docs/network-bans.md`](docs/network-bans.md)
+- **New in a project's bundle: server functions, schedules and sign-in settings.** An import can say
+  what it would change before it writes. Rows and users can come in without setting off triggers.
+  [`docs/socket-contract.md`](docs/socket-contract.md)
+- **New in the management API: buckets, the OpenAPI description, migrations and the database's
+  context** can be read with an access token.
+- **Fixed: a database with the PostGIS geocoder** can be restored, copied and branched.
+- **Fixed: a paused project starts** after the stack was taken down with `docker compose down` and
+  started again.
+
 **AI, workflow code blocks run in the code runner** · **[config]** · **[image]**
 
 - **Changed: a new or changed code block of a workflow runs in the code runner**, which has no

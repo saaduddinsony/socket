@@ -10,6 +10,38 @@ documentation and release notes. The original code came in one commit of its own
 Raise the count with every change to this folder, together with the two places in
 `docker-compose.yml`. A released tag never changes.
 
+## 0.15.0-socket.12
+
+Added:
+
+- A workflow may hold an **approval block**: the run pauses there until a person answers. It runs in
+  the background (execute returns 202 at once, never holding the request open) and resumes from a
+  frozen, signed snapshot, so the finished blocks are not run again and an effectful block is never
+  repeated. Migration **0039** adds `ai.workflow_approvals`, `workflow_executions.run_state`, and the
+  statuses `awaiting_approval`/`cancelled`. Who may answer is decided at answer time from the
+  decider's current roles (the initiator cannot self-approve unless the owner turned it on), and the
+  decision is first-answer-wins. A deadline sweep turns overdue approvals into denials and resumes
+  them; a cancel voids a waiting run. Routes (service role): execute (202), get execution state,
+  decide, cancel, and `GET /workflows/approvals/pending`. The signing key comes
+  from `APPROVAL_SIGNING_KEY` or the file in `APPROVAL_SIGNING_KEY_FILE` (never from the database),
+  and the frozen state is bound to its run and to the decision. A cyclic graph is refused at save (the engine is a strict DAG), and an approval block in
+  the same workflow as a team-of-agents block is refused for now.
+- Documents can be read with an OlmOCR server of your own (`services/olmocr.py`), set for the server
+  in `.env` or for a project in its settings.
+
+Changed:
+
+- The headers of a workflow's request and response blocks are stored encrypted, off the graph, bound
+  to the address they were saved for. Migration 0038 makes the table, and the headers that exist are
+  moved at the start of the service.
+- An HTTP hook that stands before a call has a setting for no answer, a wrong answer or an
+  error: `block` or `allow`. New hooks block. Hooks that exist keep letting the call through until
+  they are switched.
+- PDF files are read and drawn with pypdfium2 and pdfplumber. PyMuPDF is no longer part of the image.
+  A page is drawn within a fixed size.
+- The service runs as a user of its own (uid 10001). The entrypoint starts as root only to put the
+  owner of the mounted files right.
+
 ## 0.15.0-socket.11
 
 Changed:
@@ -26,23 +58,6 @@ Changed:
   service reads (`endpoint`, `method`, `timeout_seconds`), so they can be called.
 
 ## 0.15.0-socket.10
-
-_(approval feature below — version label set by the release thread)_
-
-Added:
-
-- A workflow may hold an **approval block**: the run pauses there until a person answers. It runs in
-  the background (execute returns 202 at once, never holding the request open) and resumes from a
-  frozen, signed snapshot, so the finished blocks are not run again and an effectful block is never
-  repeated. Migration **0036** adds `ai.workflow_approvals`, `workflow_executions.run_state`, and the
-  statuses `awaiting_approval`/`cancelled`. Who may answer is decided at answer time from the
-  decider's current roles (the initiator cannot self-approve unless the owner turned it on), and the
-  decision is first-answer-wins. A deadline sweep turns overdue approvals into denials and resumes
-  them; a cancel voids a waiting run. Routes (service role): execute (202), get execution state,
-  decide, cancel, and `GET /workflows/approvals/pending`. The signing key comes
-  from `APPROVAL_SIGNING_KEY` or the file in `APPROVAL_SIGNING_KEY_FILE` (never from the database),
-  and the frozen state is bound to its run and to the decision. A cyclic graph is refused at save (the engine is a strict DAG), and an approval block in
-  the same workflow as a team-of-agents block is refused for now.
 
 ## 0.15.0-socket.8
 

@@ -40,4 +40,4 @@ every address. A range that includes the address you are connecting from is allo
 
 The Supabase CLI reads and removes bans through the management API
 (`POST /v1/projects/{ref}/network-bans/retrieve`, `DELETE /v1/projects/{ref}/network-bans`). Adding
-a ban is done from the dashboard. Every ban and unban is recorded in the activity log.
+a ban is done from the dashboard, under Settings > General. Every ban and unban is recorded in the activity log.
