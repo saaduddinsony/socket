@@ -99,7 +99,12 @@ const ask = async (who, method, path, body, headers = {}) => {
 }
 /** What lies in the tables, so that a change is seen that the answer doesn't tell of */
 const tables = ['notes', 'comments', 'stars', 'teams', 'members', 'codes']
-const state = async () => Object.fromEntries(await Promise.all(tables.map(async (name) => [name, (await admin(`/rows?table=public.conf_door_${name}`)).json.rows.map((row) => JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)))))])))
+const lies = async (name) => {
+  const read = await admin(`/rows?table=public.conf_door_${name}`)
+  if (read.status !== 200 || !read.json?.rows) throw new Error(`the rows of ${name} were not read: ${read.status} ${read.text.slice(0, 300)}`)
+  return read.json.rows
+}
+const state = async () => Object.fromEntries(await Promise.all(tables.map(async (name) => [name, (await lies(name)).map((row) => JSON.stringify(Object.fromEntries(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)))))])))
 const changed = (from, to) => tables.flatMap((name) => [...from[name].filter((row) => !to[name].includes(row)).map((row) => `- ${name} ${row}`), ...to[name].filter((row) => !from[name].includes(row)).map((row) => `+ ${name} ${row}`)])
 const label = (who, method, path, body, headers) => [who, method, path, body === undefined ? '' : JSON.stringify(body), headers?.Prefer ?? ''].filter(Boolean).join(' ')
 const clean = () => apply(`drop view if exists public.conf_door_list, public.conf_door_all; drop function if exists public.conf_door_secret(int); drop function if exists public.conf_door_recode(int, int); drop function if exists public.conf_door_retitle(int, text, int); drop function if exists public.conf_door_found(text); drop function if exists public.conf_door_count(); drop table if exists public.conf_door_stars, public.conf_door_comments, public.conf_door_notes, public.conf_door_members, public.conf_door_teams, public.conf_door_codes cascade; drop function if exists public.conf_door_role(int);`)
@@ -135,9 +140,10 @@ describe('doors', () => {
       if (!signed.json?.access_token) throw new Error(signed.text)
       people[name].token = signed.json.access_token
     }
-    // The Data API reads the schema again after a change, which takes a moment, and a quarter of a
-    // minute on a small machine with a lot to do
-    for (let attempt = 0; attempt < 160 && (await ask('ann', 'GET', 'rpc/conf_door_role?team=1')).body !== 'editor'; attempt++) await new Promise((resolve) => setTimeout(resolve, 250))
+    // The Data API reads the schema again after a change, which takes a moment. It reads tables and
+    // functions one after the other, so for a moment it can know the one and not yet the other.
+    const knows = async () => (await ask('ann', 'GET', 'rpc/conf_door_role?team=1')).body === 'editor' && (await ask('visitor', 'GET', `${notes}?select=id&limit=1`)).status === 200
+    for (let attempt = 0; attempt < 120 && !(await knows()); attempt++) await new Promise((resolve) => setTimeout(resolve, 250))
   })
   afterAll(async () => {
     if (!here) return
