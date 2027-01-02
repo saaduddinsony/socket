@@ -72,7 +72,12 @@ wait_for_row "$own" "$service" "written later"
 api=$base/projects/$own
 code=$(code_of "$api/rest/v1/notes"); [ "$code" = 401 ] || fail "the copy answered $code without a key"
 code=$(code_of "$api/rest/v1/notes" -H "apikey: $key"); [ "$code" = 401 ] || [ "$code" = 403 ] || fail "another project's key opened the copy ($code)"
-code=$(code_of -X POST "$api/rest/v1/notes" -H "apikey: $service" -H "Authorization: Bearer $service" -H 'Content-Type: application/json' -d '{"id":9}')
+# The gateway's processes learn of a new address one after the other, within half a second or so
+for attempt in $(seq 10); do
+  code=$(code_of -X POST "$api/rest/v1/notes" -H "apikey: $service" -H "Authorization: Bearer $service" -H 'Content-Type: application/json' -d '{"id":9}')
+  [ "$code" = 401 ] || break
+  sleep 1
+done
 [ "$code" = 405 ] || fail "writing to a copy answered $code"
 for path in /auth/v1/settings /storage/v1/bucket; do
   code=$(code_of "$api$path" -H "apikey: $service" -H "Authorization: Bearer $service")
