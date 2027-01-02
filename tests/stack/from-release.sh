@@ -114,15 +114,21 @@ last_job() { # project: prints what its last backup or restore came to
     json "'running' if d['socket']['running'] else (d['socket']['job']['type'] + ' ' + d['socket']['job']['state'])" 2>/dev/null || true
 }
 make_backup() { # project: prints the name of a new backup
-  local known attempt name
+  local known attempt name asked
   known=$(studio GET "/api/platform/database/$1/backups" | json "' '.join(b['name'] for b in d['socket']['backups'])")
-  studio POST "/api/platform/database/$1/backups" >/dev/null
+  # Another one, such as the first automatic one, may still be putting its things away
+  for attempt in $(seq 30); do
+    asked=$(studio POST "/api/platform/database/$1/backups")
+    grep -qi 'already\|busy\|running' <<<"$asked" || break
+    sleep 2
+  done
   for attempt in $(seq 90); do
     name=$(studio GET "/api/platform/database/$1/backups" |
       KNOWN="$known" json "'' if d['socket']['running'] else next((b['name'] for b in d['socket']['backups'] if b['name'] not in os.environ['KNOWN'].split()), '')")
     [ -n "$name" ] && echo "$name" && return 0
     sleep 2
   done
+  echo "the last request for a backup of $1 was answered with: $(head -c 400 <<<"$asked")" >&2
   return 1
 }
 restore_backup() { # project, backup
@@ -232,9 +238,12 @@ done
 # Only a person moves a database to another version of Postgres
 [ "$(postgres_version)" = "$postgres_before" ] || fail "Postgres changed from $postgres_before to $(postgres_version)"
 sql default-db "create table public.after_update (id int); drop table public.after_update"
-# The pre-move code block is kept on the old way, so an unattended workflow does not break.
-[ "$(sql default-db "select config->>'socket_legacy' from ai.workflow_blocks where workflow_id = '$wf_code' and id = '$calc_block'")" = true ] ||
-  fail "a code block from before the update was not marked to keep the old way"
+# A code block from before migration 0035 is kept on the old way, so an unattended workflow does not
+# break. One that was made since runs in the code runner, and no update may put it on the old way.
+kept_old=true
+[[ "$ai_before" < 0035 ]] || kept_old=
+[ "$(sql default-db "select config->>'socket_legacy' from ai.workflow_blocks where workflow_id = '$wf_code' and id = '$calc_block'")" = "$kept_old" ] ||
+  fail "the code block from before the update should have '$kept_old' as its mark of the old way"
 echo "rows, user, file, agent, project and the pre-move code block are all there; AI tables $ai_before -> $ai_after"
 
 step "Every key, token and login from before works after the update"
