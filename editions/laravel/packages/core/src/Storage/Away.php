@@ -91,7 +91,10 @@ final class Away
             $this->later();
         }
 
-        return ['available' => true, 's3' => $this->isOn() ? $this->place() : null, 'next' => $this->isOn() ? null : $this->place(), 'job' => $job === null ? ['state' => 'idle'] : array_diff_key($job, ['touched' => 1, 'cursor' => 1])];
+        // The bucket's details go a moment after the files are all here
+        $back = ($job['state'] ?? '') === 'done' && ($job['to'] ?? '') === 'here';
+
+        return ['available' => true, 's3' => $this->isOn() ? $this->place() : null, 'next' => $this->isOn() || $back ? null : $this->place(), 'job' => $job === null ? ['state' => 'idle'] : array_diff_key($job, ['touched' => 1, 'cursor' => 1])];
     }
 
     public function answer(array $body): array
