@@ -1731,7 +1731,7 @@ plugins:
           for cidr in string.gmatch(bans, '%S+') do list[#list + 1] = cidr end
           local made, matcher = pcall(ipmatcher.new, list)
           if not made or not matcher then return end
-          local addr = kong.client.get_ip()
+          local addr = kong.client.get_forwarded_ip()
           if not addr then return end
           local matched, hit = pcall(matcher.match, matcher, addr)
           if matched and hit then
