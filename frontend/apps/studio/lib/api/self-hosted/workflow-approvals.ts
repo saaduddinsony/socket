@@ -9,11 +9,8 @@ import { createHmac } from 'node:crypto'
 
 import type { NextApiRequest } from 'next'
 
-import { DASHBOARD_SESSION_COOKIE } from './dashboard-auth'
-import { callerAddresses, LOCKED_MESSAGE } from './login-guard'
 import { stackEnv } from './project-stack'
-import { resolveCaller } from './team/resolve'
-import { roleForProject } from './team/request'
+import { callerFromRequest, roleForProject } from './team/request'
 import { roleName } from './team/roles'
 import { approvalKey } from './approval-key'
 
@@ -80,18 +77,14 @@ export async function deciderFromRequest(
   req: NextApiRequest,
   projectRef: string
 ): Promise<DeciderResult> {
-  const resolved = await resolveCaller({
-    session: req.cookies[DASHBOARD_SESSION_COOKIE],
-    authorization: String(req.headers.authorization ?? ''),
-    addresses: callerAddresses(req.headers['x-forwarded-for'], req.socket?.remoteAddress),
-  })
-  if (resolved.kind === 'locked') return { ok: false, status: 429, message: LOCKED_MESSAGE }
-  if (resolved.kind === 'unavailable')
+  // proxy.ts has read the session and says who it is in a signed header; the cookie stays there
+  let caller
+  try {
+    caller = await callerFromRequest(req)
+  } catch {
     return { ok: false, status: 503, message: 'The database is not answering' }
-  if (resolved.kind === 'none')
-    return { ok: false, status: 401, message: resolved.reason ?? 'Sign in to answer this approval' }
-
-  const { caller } = resolved
+  }
+  if (!caller) return { ok: false, status: 401, message: 'Sign in first' }
   const role = await roleForProject(caller.id, projectRef)
   return { ok: true, decider: { user_id: caller.id, roles: role ? [roleName(role)] : [] } }
 }
