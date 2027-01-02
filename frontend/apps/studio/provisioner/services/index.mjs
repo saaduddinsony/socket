@@ -99,7 +99,7 @@ export function serviceContext({
   gatewayUrl = 'http://kong:8000',
   keylessNetwork = 'default-project-images',
   functionsNetwork = null,
-  ownProviderKeys = process.env.SOCKET_ASSISTANT?.trim().toLowerCase() === 'server',
+  ownProviderKeys = false,
   database = {},
 }) {
   const names = projectNames(ref)

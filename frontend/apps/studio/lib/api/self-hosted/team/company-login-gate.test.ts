@@ -13,6 +13,7 @@ vi.mock('../metadata', () => ({
 vi.mock('../project-stack', () => ({
   runWithDefaultStack: vi.fn((fn: () => unknown) => fn()),
 }))
+vi.mock('../organization-limits', () => ({ assertMemberPlace: vi.fn() }))
 vi.mock('./records', () => ({
   // A row counts as genuine when its signature is the literal 'good'.
   memberIsGenuine: vi.fn((row: { signature?: string | null }) => row.signature === 'good'),

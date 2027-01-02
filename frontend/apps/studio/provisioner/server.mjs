@@ -147,6 +147,8 @@ const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
 const KEYLESS_NETWORK = `${PREFIX}project-images`
 /** Whether each project gets networks of its own, see networks.mjs */
 const SEPARATE = ownNetworks(process.env.SOCKET_PROJECT_NETWORKS)
+/** With SOCKET_ASSISTANT=server the AI service of a project starts without the server's keys */
+const OWN_PROVIDER_KEYS = process.env.SOCKET_ASSISTANT?.trim().toLowerCase() === 'server'
 const NETWORK_POOL = addressPool(process.env.SOCKET_PROJECT_ADDRESSES)
 const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
 const UPDATER = `${PREFIX}updater`
@@ -848,7 +850,14 @@ async function applyServices(input, job) {
   const { ref } = input
   const wanted = normalizeServices(input.services)
   const { base, network, keylessNetwork, functionsNetwork, own } = await stackFor(ref)
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
+  const ctx = serviceContext({
+    ...input,
+    base,
+    network,
+    keylessNetwork,
+    functionsNetwork,
+    ownProviderKeys: OWN_PROVIDER_KEYS,
+  })
   const names = projectNames(ref)
   const keyless = coreOnKeylessNetwork(wanted)
   if (own) await openNetworks(ref)
@@ -1003,7 +1012,14 @@ async function planStackUpdate(input) {
     dbVolumes: databaseVolumes(existing.db),
     ...(memory ? { dbMemoryMb: Math.round(memory / (1024 * 1024)) } : {}),
   })
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
+  const ctx = serviceContext({
+    ...input,
+    base,
+    network,
+    keylessNetwork,
+    functionsNetwork,
+    ownProviderKeys: OWN_PROVIDER_KEYS,
+  })
   const coreEnv = coreEnvFor(ctx, normalizeServices(input.services))
   return { plan: stackUpdatePlan({ existing, containers, coreEnv }), existing, network, keylessNetwork }
 }
@@ -2433,7 +2449,14 @@ function authorized(request, token) {
 function checkServices(input, { base, network, keylessNetwork, functionsNetwork }) {
   const wanted = normalizeServices(input.services)
   if (!Object.values(wanted).some(Boolean) && input.services === undefined) return wanted
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
+  const ctx = serviceContext({
+    ...input,
+    base,
+    network,
+    keylessNetwork,
+    functionsNetwork,
+    ownProviderKeys: OWN_PROVIDER_KEYS,
+  })
   for (const service of SERVICES) {
     if (!wanted[service.name]) continue
     const missing = missingFor(service, base)
