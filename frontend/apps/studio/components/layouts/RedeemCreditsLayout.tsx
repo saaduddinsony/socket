@@ -17,7 +17,7 @@ const RedeemCreditsLayout = ({ children }: PropsWithChildren<RedeemCreditsLayout
   return (
     <>
       <Head>
-        <title>Redeem Credits | {appTitle || 'Powabase'}</title>
+        <title>Redeem Credits | {appTitle || 'Socket'}</title>
       </Head>
       <main className="flex flex-col flex-grow w-full h-full overflow-y-auto">
         <div>

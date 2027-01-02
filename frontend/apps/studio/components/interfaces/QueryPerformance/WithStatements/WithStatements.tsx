@@ -213,7 +213,7 @@ export const WithStatements = ({
 
             <DownloadResultsButton
               results={processedData}
-              fileName={`Supabase Query Performance Statements (${ref})`}
+              fileName={`Socket Query Performance Statements (${ref})`}
               align="end"
             />
           </>

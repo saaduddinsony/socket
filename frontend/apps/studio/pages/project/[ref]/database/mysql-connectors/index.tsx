@@ -665,7 +665,7 @@ curl -X GET '${apiOrigin}/rest/v1/${sampleSchema}.products?price=gt.50' \\
             <div className="space-y-2">
               <CodeBlock language="bash" value={restSnippet} hideLineNumbers />
               <p className="text-xs text-foreground-lighter">
-                Every foreign table in the mapped schema is instantly accessible via your Supabase / Socket REST endpoints, complete with filtering, sorting, and JSON responses.
+                Every foreign table in the mapped schema is instantly accessible via your Socket REST endpoints, complete with filtering, sorting, and JSON responses.
               </p>
             </div>
           )}

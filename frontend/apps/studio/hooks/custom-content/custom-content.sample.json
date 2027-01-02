@@ -32,7 +32,7 @@
     {
       "language": "JavaScript",
       "officialSupport": true,
-      "docsUrl": "https://docs.powabase.ai/concepts/platform-overview",
+      "docsUrl": "https://supabase.com/docs/reference/javascript/introduction",
       "gitUrl": "https://github.com/supabase/supabase-js"
     }
   ],

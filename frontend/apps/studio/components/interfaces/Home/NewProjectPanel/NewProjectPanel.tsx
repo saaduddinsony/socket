@@ -69,7 +69,7 @@ export const NewProjectPanel = () => {
               <div className="max-w-2xl space-y-2">
                 <h2>Explore our other products</h2>
                 <p className="text-base text-foreground-light">
-                  Supabase provides all the backend features you need to build a product. You can
+                  Socket provides all the backend features you need to build a product. You can
                   use it completely, or just the features you need.
                 </p>
               </div>

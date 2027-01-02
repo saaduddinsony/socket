@@ -91,7 +91,7 @@ export const CreateTriggerButtons = ({
               side: 'bottom',
               text: !canCreateTriggers
                 ? 'You need additional permissions to create triggers'
-                : 'Create with Supabase Assistant',
+                : 'Create with Socket Assistant',
             },
           }}
         />

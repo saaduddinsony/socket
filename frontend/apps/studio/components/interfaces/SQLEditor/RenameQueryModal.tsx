@@ -207,7 +207,7 @@ const RenameQueryModal = ({
                     <div className="scale-75">
                       <AiIconAnimation loading={isTitleGenerationLoading} />
                     </div>
-                    <span>Rename with Supabase AI</span>
+                    <span>Rename with AI</span>
                   </div>
                 </ButtonTooltip>
               )}

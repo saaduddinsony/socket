@@ -116,7 +116,7 @@ const Wizard: NextPageWithLayout = () => {
       {/* Wizard layouts set the visual header but not the browser tab title. */}
       <Head>
         <title>{pageTitle}</title>
-        <meta name="description" content="Supabase Studio" />
+        <meta name="description" content="Socket Studio" />
       </Head>
       <HCaptcha
         ref={captchaRefCallback}

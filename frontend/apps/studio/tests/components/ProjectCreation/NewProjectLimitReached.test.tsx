@@ -14,8 +14,8 @@ test('billing UI on: shows the upgrade warning (with its in-page upgrade CTA)', 
   expect(screen.getByTestId('free-limit-warning')).toBeInTheDocument()
 })
 
-test('billing UI off: shows the contact fallback, not the upgrade CTA', () => {
+test('billing UI off: says how the limit is raised, not the upgrade CTA', () => {
   render(<NewProjectLimitReached membersExceededLimit={[] as never} billingUiEnabled={false} />)
-  expect(screen.getByText(/contact hello@powabase\.ai/i)).toBeInTheDocument()
+  expect(screen.getByText(/SOCKET_MAX_PROJECTS/)).toBeInTheDocument()
   expect(screen.queryByTestId('free-limit-warning')).not.toBeInTheDocument()
 })

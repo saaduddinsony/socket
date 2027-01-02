@@ -171,7 +171,7 @@ export const ConnectSheet = () => {
       <SheetContent size="lg" className="flex flex-col gap-0 p-0 space-y-0" tabIndex={undefined}>
         <SheetHeader className={cn('text-left border-b shrink-0 py-6 px-8')}>
           <SheetTitle>Connect to your project</SheetTitle>
-          <SheetDescription>Choose how you want to use Supabase</SheetDescription>
+          <SheetDescription>Choose how you want to use Socket</SheetDescription>
         </SheetHeader>
 
         <div className="flex flex-1 flex-col overflow-y-auto divide-y">

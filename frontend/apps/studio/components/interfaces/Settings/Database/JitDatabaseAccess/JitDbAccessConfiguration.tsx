@@ -278,7 +278,7 @@ export const JitDbAccessConfiguration = () => {
           <PageSectionSummary>
             <PageSectionTitle>Just-in-Time (JIT)</PageSectionTitle>
           </PageSectionSummary>
-          <DocsButton href={`${DOCS_URL}/guides/platform/just-in-time-database-access`} />
+          <DocsButton href={`${DOCS_URL}/guides/platform/access-control`} />
         </PageSectionMeta>
 
         <PageSectionContent className="space-y-4">

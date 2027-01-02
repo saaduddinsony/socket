@@ -1,10 +1,9 @@
 import { Database, KeyRound, Plug, Sparkles } from 'lucide-react'
 
 import { Button, Dialog, DialogContent, DialogHeader, DialogSection, DialogTitle } from 'ui'
+import { SOCKET_DOCS_URL } from '@/lib/constants/docs'
 import { GUIDE_SEQUENCES } from '@/components/interfaces/AI/GuideBubbles/guide-sequences'
 
-const DOCS_CONNECTION = 'https://docs.powabase.ai/guides/auth-connection'
-const INTEGRATIONS = 'https://powabase.ai/integrations/'
 
 /** Quick-start chips that launch a guide sequence. */
 const QUICK_STARTS: Array<{ id: string; label: string }> = [
@@ -60,13 +59,8 @@ export const ProjectCopilotWelcomeBody = ({
             Show me how to connect
           </Button>
           <Button asChild type="default" size="tiny">
-            <a href={DOCS_CONNECTION} target="_blank" rel="noopener noreferrer">
-              Connection docs
-            </a>
-          </Button>
-          <Button asChild type="text" size="tiny">
-            <a href={INTEGRATIONS} target="_blank" rel="noopener noreferrer">
-              Integrations
+            <a href={SOCKET_DOCS_URL} target="_blank" rel="noopener noreferrer">
+              Docs
             </a>
           </Button>
         </div>

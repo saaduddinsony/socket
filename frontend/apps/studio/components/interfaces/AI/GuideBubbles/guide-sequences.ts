@@ -9,6 +9,7 @@
  */
 import { type Feature } from 'common'
 import { type OnboardingAnchorId, ONBOARDING_ANCHORS } from './onboarding-anchors'
+import { SOCKET_DOCS_URL } from '@/lib/constants/docs'
 
 export type GuidePlacement = 'top' | 'bottom' | 'left' | 'right'
 
@@ -43,15 +44,15 @@ export interface GuideSequence {
   steps: GuideStep[]
 }
 
-const DOCS = 'https://docs.powabase.ai'
-const OVERVIEW = `${DOCS}/concepts/platform-overview`
+// Socket has one documentation page for now; see lib/constants/docs.
+const OVERVIEW = SOCKET_DOCS_URL
 const A = ONBOARDING_ANCHORS
 
 export const GUIDE_SEQUENCES: Record<string, GuideSequence> = {
   connect: {
     id: 'connect', title: 'Connect your coding agent', feature: 'connect',
     steps: [
-      { anchor: A.connect.button, advanceOnAnchorClick: true, title: 'Connect', placement: 'bottom', docsUrl: `${DOCS}/guides/auth-connection`,
+      { anchor: A.connect.button, advanceOnAnchorClick: true, title: 'Connect', placement: 'bottom', docsUrl: SOCKET_DOCS_URL,
         body: 'Open Connect for everything a coding agent or vibe-coding platform needs — your project URL, API keys, and copy-paste snippets. Use the publishable/anon key in browsers and clients; keep the service_role/secret key on the server only.' },
     ],
   },
@@ -230,7 +231,7 @@ export const GUIDE_SEQUENCES: Record<string, GuideSequence> = {
     id: 'llm-provider-keys', title: 'Add an LLM provider key', feature: 'settings',
     steps: [
       { anchor: A.settings.llmKeys, advanceOnAnchorClick: true, title: 'Add Key', placement: 'bottom', route: '/project/[ref]/settings/llm-keys', docsUrl: OVERVIEW,
-        body: 'Powabase is BYOK — bring your own LLM keys. Click Add Key to store an Anthropic / OpenAI / etc. key your agents and copilots use.' },
+        body: 'Socket is BYOK — bring your own LLM keys. Click Add Key to store an Anthropic / OpenAI / etc. key your agents and copilots use.' },
     ],
   },
   'manage-compute': {

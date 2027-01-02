@@ -18,7 +18,7 @@ export const NEW_SQL_SNIPPET_SKELETON: UserContent<SqlSnippets.Content> = {
 }
 
 export const sqlAiDisclaimerComment = `
--- Supabase AI is experimental and may produce incorrect answers
+-- Socket AI is experimental and may produce incorrect answers
 -- Always verify the output before executing
 `.trim()
 

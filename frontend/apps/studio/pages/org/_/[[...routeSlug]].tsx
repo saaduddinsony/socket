@@ -37,7 +37,7 @@ const GenericOrganizationPage: NextPage = () => {
     <>
       <Head>
         <title>{pageTitle}</title>
-        <meta name="description" content="Supabase Studio" />
+        <meta name="description" content="Socket Studio" />
       </Head>
       <Header />
       <PageLayout className="flex-grow min-h-0" title="Select an organization to continue">

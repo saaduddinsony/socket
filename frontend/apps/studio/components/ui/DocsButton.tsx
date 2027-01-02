@@ -1,16 +1,18 @@
 import { BookOpen } from 'lucide-react'
 import { Button } from 'ui'
 
-import { getDocsLandingUrl } from '@/lib/constants/docs'
+import { getDocsLandingUrl, isUpstreamDocsUrl, UPSTREAM_DOCS_HINT } from '@/lib/constants/docs'
 
 interface DocsButtonProps {
-  /** Ignored — Powabase docs have a single landing page. Kept for callsite compatibility. */
+  /** The guide to open. Left out, the button opens Socket's own documentation. */
   href?: string
   abbrev?: boolean
   className?: string
 }
 
-export const DocsButton = ({ abbrev = true, className }: DocsButtonProps) => {
+export const DocsButton = ({ href, abbrev = true, className }: DocsButtonProps) => {
+  const target = href || getDocsLandingUrl()
+
   return (
     <Button
       asChild
@@ -19,7 +21,12 @@ export const DocsButton = ({ abbrev = true, className }: DocsButtonProps) => {
       icon={<BookOpen />}
       onClick={(e) => e.stopPropagation()}
     >
-      <a target="_blank" rel="noopener noreferrer" href={getDocsLandingUrl()}>
+      <a
+        target="_blank"
+        rel="noopener noreferrer"
+        href={target}
+        title={isUpstreamDocsUrl(target) ? UPSTREAM_DOCS_HINT : undefined}
+      >
         {abbrev ? 'Docs' : 'Documentation'}
       </a>
     </Button>
