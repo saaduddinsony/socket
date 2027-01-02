@@ -30,7 +30,15 @@ describe('functions in TypeScript', { skip: there ? false : 'there is no Deno he
         const bare = host.replace(/[\\[\\]]/g, '')
         await one('fetch ' + host, () => fetch('http://' + host + ':' + port + '/fetch'))
         await one('connect ' + host, async () => (await Deno.connect({ hostname: bare, port })).close())
-        await one('node ' + host, () => new Promise((yes, no) => { const line = net.connect(port, bare, () => { line.destroy(); yes(1) }); line.on('error', no) }))
+        // For a name with two addresses Deno refuses the line, but tells the program and not the line
+        let refused = (_: PromiseRejectionEvent) => {}
+        await one('node ' + host, () => new Promise((yes, no) => {
+          refused = (event) => { event.preventDefault(); no(event.reason) }
+          addEventListener('unhandledrejection', refused)
+          const line = net.connect(port, bare, () => { line.destroy(); yes(1) })
+          line.on('error', no)
+        }))
+        removeEventListener('unhandledrejection', refused)
       }
       await one('proxy', () => fetch('http://example.com/', { client: Deno.createHttpClient({ proxy: { url: 'http://localhost:' + port } }) } as RequestInit))
       await one('websocket', () => new Promise((yes, no) => { const line = new WebSocket('ws://localhost:' + port + '/ws'); line.onopen = yes; line.onerror = (event) => no(new Error((event as ErrorEvent).message)) }))
@@ -44,6 +52,7 @@ describe('functions in TypeScript', { skip: there ? false : 'there is no Deno he
       seen.push(request.url)
       response.end('inner')
     })
+    neighbour.on('connection', () => seen.push('a connection'))
     await new Promise((done) => neighbour.listen(0, '0.0.0.0', done))
     port = neighbour.address().port
     socket = await start({ inside: '' })
