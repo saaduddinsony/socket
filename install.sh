@@ -41,7 +41,7 @@ print_banner() {
   ___) | (_) | (__|   <  __/ |_ 
  |____/ \___/ \___|_|\_\___|\__|
 
-  Next-Gen Open-Source BaaS with Native Multi-Tenancy & AI
+  The open source, self-hosted backend as a service
   https://trysocket.dev
   https://github.com/saaduddinsony/socket
 EOF
@@ -166,7 +166,7 @@ main() {
     fi
 
     # 5. Pull & Start Containers
-    log_info "Pulling container images (including Socket Studio Bencho UI)..."
+    log_info "Downloading the container images..."
     $DOCKER_COMPOSE pull
 
     log_info "Launching Socket BaaS services..."
@@ -189,7 +189,7 @@ main() {
     printf "${BOLD}🔒 Password:${RESET}            %s\n" "$DB_PASS"
     printf "${BOLD}📖 Setup guide:${RESET}         https://trysocket.dev/docs/\n"
     echo "============================================================================="
-    printf "${YELLOW}Next Step:${RESET} Add your OpenAI API key in ${BOLD}.env${RESET} for vector embeddings & AI agents:\n"
+    printf "${YELLOW}Optional:${RESET} AI agents and knowledge bases need a model key. Add yours in ${BOLD}.env${RESET}, for example:\n"
     printf "          OPENAI_API_KEY=sk-...\n\n"
 }
 

@@ -1,4 +1,8 @@
-# Changelog
+# Changelog of Powabase up to 0.8.0
+
+These are the releases of [Powabase](https://github.com/powabase-ai/powabase), from before Socket
+became a project of its own. Socket's releases are in [release-notes](release-notes) and on the
+[releases page](https://github.com/saaduddinsony/socket/releases).
 
 ## [0.8.0](https://github.com/powabase-ai/powabase/compare/v0.7.0...v0.8.0) (2026-10-02)
 
