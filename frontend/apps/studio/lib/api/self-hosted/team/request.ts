@@ -4,6 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { CALLER_HEADER, isDashboardAuthEnabled, readCallerHeader } from '../dashboard-auth'
 import { callerAddresses } from '../login-guard'
 import { getSocketOrganizationBySlug } from '../metadata'
+import { LimitError } from '../organization-limits'
 import { projectRoleOf } from './access-rules'
 import { actionName, type AuditEntry, recordAudit } from './audit'
 import {
@@ -105,7 +106,7 @@ export function audit(
  * themselves, so the proxy leaves them out.
  */
 export function sendError(res: NextApiResponse, error: unknown, req?: NextApiRequest) {
-  if (error instanceof TeamError) {
+  if (error instanceof TeamError || error instanceof LimitError) {
     if (req && req.method !== 'GET') {
       const refusal = { status: error.status, detail: { refused: error.message } }
       callerFromRequest(req)

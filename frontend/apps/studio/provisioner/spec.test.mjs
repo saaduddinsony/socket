@@ -19,6 +19,7 @@ import {
   STORAGE_PREPARE_SQL,
   storageInitScript,
 } from './spec.mjs'
+import { limitUpdate, needsLimits } from './spec.mjs'
 
 const container = (image, env, extra = {}) => ({
   Config: {
@@ -816,5 +817,23 @@ plugins:
     // and with no bans the block is still gone, so a lifted ban cannot linger
     const none = mergeKongConfig(REAL_KONG, [])
     expect(none).not.toContain('socket-default-bans')
+  })
+})
+
+describe('limits of a project', () => {
+  it('gives the database all of it and every other service half', () => {
+    const MB = 1024 * 1024
+    expect(limitUpdate({ cpus: 0.5, memoryMb: 1024 }, true)).toEqual({ NanoCpus: 5e8, Memory: 1024 * MB, MemorySwap: 2048 * MB })
+    expect(limitUpdate({ cpus: null, memoryMb: 300 })).toEqual({ NanoCpus: 0, Memory: 256 * MB, MemorySwap: 512 * MB })
+    expect(limitUpdate({ memoryMb: null })).toEqual({})
+    expect(() => limitUpdate({ cpus: 0 })).toThrow()
+    expect(() => limitUpdate({ memoryMb: 8 })).toThrow()
+  })
+
+  it('leaves a container alone that has them', () => {
+    const update = limitUpdate({ cpus: 1 })
+    expect(needsLimits({ HostConfig: { NanoCpus: 1e9 } }, update)).toBe(false)
+    expect(needsLimits({ HostConfig: {} }, update)).toBe(true)
+    expect(needsLimits({ HostConfig: {} }, limitUpdate({ cpus: null }))).toBe(false)
   })
 })

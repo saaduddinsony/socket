@@ -4,6 +4,7 @@
 // runs on is named after its organization, so moving one is a change of one row: its address,
 // keys, containers and data stay as they are, and apps that use it notice nothing.
 
+import { assertNotSuspended, LimitError, takeProjectPlace } from './organization-limits'
 import {
   ensureMetadataSchema,
   getSocketOrganizationBySlug,
@@ -101,6 +102,16 @@ async function check(ref: string, targetSlug: string): Promise<Checked> {
       key: 'same_organization',
       message: `The project is already in ${target.name}.`,
     })
+  }
+  if (!errors.length && source && target) {
+    try {
+      await assertNotSuspended(Number(source.id))
+      const place = await takeProjectPlace(Number(target.id))
+      place.done()
+    } catch (error) {
+      if (!(error instanceof LimitError)) throw error
+      errors.push({ key: 'limit', message: error.message })
+    }
   }
   return { project, source, target, errors }
 }

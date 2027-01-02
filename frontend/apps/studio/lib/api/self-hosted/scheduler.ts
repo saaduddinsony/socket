@@ -1,3 +1,4 @@
+import { runLimits } from './operator/tick'
 import { dropSafetyCopyIfDue, runBackupIfDue, runPitrTickIfDue } from './backups'
 import { syncCustomDomains, writeAuthAddresses } from './custom-domains'
 import { failAbandonedBranches } from './branching/branches'
@@ -134,7 +135,7 @@ export function startScheduler() {
     )
     listRunningStacks()
       .catch(() => [])
-      .then((stacks) => recordSample(stacks))
+      .then((stacks) => recordSample(stacks).then((sample) => runLimits(stacks, sample)))
       .catch((error) => console.error('Could not record metrics:', error))
     runHealthChecks().catch((error) => console.error('Could not run the health checks:', error))
     syncProjectStacks().catch((error) =>

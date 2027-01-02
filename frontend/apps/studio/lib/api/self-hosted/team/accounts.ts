@@ -15,6 +15,7 @@ import {
   subsOfAccount,
   unblockCompanyEmail,
 } from '../dashboard-signin/store'
+import { assertMemberPlace } from '../organization-limits'
 import { openSecret, sealSecret } from '../project-settings'
 import { runWithDefaultStack } from '../project-stack'
 import { executeQuery as executeProjectQuery, type QueryOptions } from '../query'
@@ -756,6 +757,7 @@ export async function createInvitation(
   if (existing && (await getDirectory()).roles.get(existing.id)?.has(organization.id)) {
     throw new TeamError(409, 'That person is already a member')
   }
+  await assertMemberPlace(organization.id, invitedEmail)
 
   return saveInvitation(
     {

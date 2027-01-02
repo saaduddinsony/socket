@@ -20,7 +20,13 @@ import {
   subnetsOf,
 } from '../provisioner/networks.mjs'
 import { checkSigning, dataApiEnv } from '../provisioner/signing.mjs'
-import { containerWithEnv, envDifference, SETTINGS_FOLDER } from '../provisioner/spec.mjs'
+import {
+  containerWithEnv,
+  envDifference,
+  limitUpdate,
+  needsLimits,
+  SETTINGS_FOLDER,
+} from '../provisioner/spec.mjs'
 import { checkSettingsFiles, textInTar } from '../provisioner/storage-settings.mjs'
 import { FEED_HOST } from './feeds.mjs'
 import { TUNNEL_ROLES, tunnelTarget } from './roles.mjs'
@@ -664,6 +670,19 @@ export function createProjects({
       return [200, { ref, running: parts[2] === 'start' }]
     }
     if (parts.length === 3 && method === 'GET' && parts[2] === 'secrets') return [200, await secrets(ref)]
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'limits') {
+      const changed = []
+      for (const role of ORDER) {
+        const name = containerName(ref, role)
+        const info = await inspectContainer(name)
+        if (!info?.State.Running) continue
+        const update = limitUpdate(body, role === 'db')
+        if (!needsLimits(info, update)) continue
+        await docker('POST', `/containers/${name}/update`, update)
+        changed.push(name)
+      }
+      return [200, { ref, changed }]
+    }
     if (parts.length === 3 && method === 'POST' && parts[2] === 'reload') {
       // The Data API reads the tables of its database again. A copy's cannot be told by SQL.
       await docker('POST', `/containers/${containerName(ref, 'rest')}/kill?signal=SIGUSR1`)

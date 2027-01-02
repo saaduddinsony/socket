@@ -318,6 +318,7 @@ export async function recordSample(stacks: ProjectStack[] = []) {
     isTableReady = false
     throw error
   }
+  return sample
 }
 
 // ---------------------------------------------------------------------------
@@ -325,7 +326,7 @@ export async function recordSample(stacks: ProjectStack[] = []) {
 // ---------------------------------------------------------------------------
 
 /** What a counter went up by. A lower value than before means that it started again at 0. */
-const increase = (before: number, after: number) => (after >= before ? after - before : after)
+export const increase = (before: number, after: number) => (after >= before ? after - before : after)
 
 function toApiMetrics(before: ApiCounters | undefined, after: ApiCounters): ApiServiceMetrics {
   const diff = (key: keyof ApiCounters) => increase(before?.[key] ?? 0, after[key])

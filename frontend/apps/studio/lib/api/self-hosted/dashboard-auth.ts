@@ -261,6 +261,8 @@ const PUBLIC_ROUTES = [
   // page and its API (/oauth/authorize, /api/self-hosted/oauth) are NOT here: they need the login.
   /^\/\.well-known\/oauth-(protected-resource|authorization-server)(\/[^?]*)?$/,
   /^\/api\/mcp\/oauth\/(token|register|revoke|protected-resource|authorization-server)$/,
+  // The operator API checks for its own token, see operator/api.ts
+  /^\/api\/operator\/[^?]+$/,
   // The management API checks for an access token
   /^\/(api\/management\/)?v1\/[^?]+$/,
   // The capabilities document and the admin API check the project's own keys

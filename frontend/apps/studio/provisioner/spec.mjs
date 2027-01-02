@@ -358,6 +358,32 @@ export function initScriptsCommand(db) {
   return ['sh', '-c', `tar -c -C ${INIT_FOLDER} ${files.join(' ')} | base64 | tr -d '\\n'`]
 }
 
+/**
+ * What Docker is asked for to keep the containers of a project within limits.
+ * The database gets `memoryMb`, every other service half of it.
+ * @param {{cpus?: number | null, memoryMb?: number | null}} limits  null lifts a limit
+ * @param {boolean} isDatabase
+ */
+export function limitUpdate({ cpus, memoryMb } = {}, isDatabase = false) {
+  const update = {}
+  if (cpus !== undefined) {
+    if (cpus !== null && !(cpus >= 0.1 && cpus <= 256)) throw new Error('cpus must be null or from 0.1 to 256')
+    update.NanoCpus = cpus === null ? 0 : Math.round(cpus * 1e9)
+  }
+  if (memoryMb) {
+    if (!(memoryMb >= 256 && memoryMb <= 4_000_000)) throw new Error('memoryMb must be null or 256 or more')
+    const megabytes = isDatabase ? memoryMb : Math.max(256, Math.round(memoryMb / 2))
+    update.Memory = megabytes * 1024 * 1024
+    // Docker refuses a limit that is above the one with swap, so both are always given
+    update.MemorySwap = update.Memory * 2
+  }
+  return update
+}
+
+/** Whether a container (`docker inspect`) has to be told. */
+export const needsLimits = (info, update) =>
+  Object.entries(update).some(([key, value]) => (info?.HostConfig?.[key] ?? 0) !== value)
+
 /** What the relay container of a project on a joined server looks like. */
 export function buildRelayContainer({ ref, serverId, token, image, network, hub = 'cluster:3005' }) {
   const names = projectNames(ref)

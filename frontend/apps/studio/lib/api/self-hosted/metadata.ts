@@ -29,6 +29,7 @@ import {
   runBackupIfDue,
   runPitrTickIfDue,
 } from './backups'
+import { assertNotSuspended, forgetOrganization, takeProjectPlace } from './organization-limits'
 import { organizationSlugProblem } from './organization-slug'
 import { emitPlatformEvent } from './platform-webhooks/deliver'
 import { organizationData, projectData } from './platform-webhooks/events'
@@ -983,6 +984,9 @@ export async function deleteSocketOrganization(slug: string): Promise<boolean> {
   await removeEndpointsOf({ scope: 'organization', organizationId: orgs[0].id }).catch((failure) =>
     console.error('Could not remove the webhooks of a deleted organization:', failure)
   )
+  await forgetOrganization(orgs[0].id).catch((failure) =>
+    console.error('Could not remove the limits of a deleted organization:', failure)
+  )
 
   return true
 }
@@ -1457,12 +1461,13 @@ export class InvalidDatabasePasswordError extends SettingsError {
 async function stackHelper<T = any>(
   project: { ref: string; server_id?: string | null },
   method: 'GET' | 'POST' | 'DELETE',
-  path: string
+  path: string,
+  body?: unknown
 ): Promise<T> {
   const server = remoteServerOf(project)
-  if (!server) return callProvisioner<T>(method, path)
+  if (!server) return callProvisioner<T>(method, path, body)
   // Starting or stopping a database can take minutes
-  return callCluster<T>(method, `/servers/${server}${path}`, undefined, { timeoutMs: 310000 })
+  return callCluster<T>(method, `/servers/${server}${path}`, body, { timeoutMs: 310000 })
 }
 
 /**
@@ -1500,18 +1505,7 @@ export async function pushRemoteAuthConfig(ref: string, serverId: string): Promi
  * Returns as soon as the containers are being started; the status turns to
  * ACTIVE_HEALTHY when they answer (see `syncProjectStacks`).
  */
-export async function createSocketProject({
-  name,
-  organizationSlug,
-  organizationId,
-  dbMemoryMb,
-  branchOf,
-  slug,
-  dbPassword = crypto.randomBytes(24).toString('hex'),
-  region = 'local',
-  serverId,
-  postgres,
-}: {
+export type NewProject = {
   name: string
   organizationSlug?: string
   organizationId?: number
@@ -1528,23 +1522,54 @@ export async function createSocketProject({
   serverId?: string | null
   /** The major version of Postgres. Left out: the newest one Socket runs. */
   postgres?: number
-}): Promise<SocketProject> {
-  await ensureMetadataSchema()
+}
 
+/** What the helper gives a database that names no size (provisioner/spec.mjs) */
+const DATABASE_MB = 512
+
+async function organizationForNewProject({ organizationSlug, organizationId }: NewProject) {
+  if (organizationSlug) {
+    const { data } = await executeQuery<{ id: number }>({
+      query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
+      parameters: [organizationSlug],
+    })
+    if (data?.length) return data[0].id
+  }
+  return organizationId ?? DEFAULT_ORGANIZATION_ID
+}
+
+export async function createSocketProject(wanted: NewProject): Promise<SocketProject> {
+  await ensureMetadataSchema()
+  const organizationId = await organizationForNewProject(wanted)
+  const place = await takeProjectPlace(organizationId)
+  try {
+    const { memoryMb } = place.limits
+    return await makeSocketProject({
+      ...wanted,
+      organizationId,
+      dbMemoryMb: memoryMb ? Math.min(memoryMb, wanted.dbMemoryMb ?? DATABASE_MB) : wanted.dbMemoryMb,
+    })
+  } finally {
+    place.done()
+  }
+}
+
+async function makeSocketProject({
+  name,
+  organizationId,
+  dbMemoryMb,
+  branchOf,
+  slug,
+  dbPassword = crypto.randomBytes(24).toString('hex'),
+  region = 'local',
+  serverId,
+  postgres,
+}: NewProject & { organizationId: number }): Promise<SocketProject> {
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('A project needs a name')
   if (!isUsableDatabasePassword(dbPassword)) throw new InvalidDatabasePasswordError()
 
-  let orgId = organizationId ?? 1
-  if (organizationSlug) {
-    const { data: orgData } = await executeQuery<{ id: number }>({
-      query: `SELECT id FROM _socket_metadata.organizations WHERE ${organizationSlugMatch('', '$1')} ORDER BY (slug = $1) DESC LIMIT 1`,
-      parameters: [organizationSlug],
-    })
-    if (orgData && orgData.length > 0) {
-      orgId = orgData[0].id
-    }
-  }
+  const orgId = organizationId
 
   // A branch is reached by its internal ID: it must not take an ID a project could want
   const projectSlug = branchOf ? null : await projectIdForNewProject(trimmedName, slug)
@@ -2431,6 +2456,7 @@ export async function setSocketProjectRunning(ref: string, running: boolean): Pr
   if (!hasOwnStack(project)) {
     throw new Error('Only a project with a stack of its own can be paused or resumed')
   }
+  if (running) await assertNotSuspended(Number(project!.organization_id))
   await setProjectStatus(ref, running ? 'RESTORING' : 'PAUSING')
   try {
     await stackHelper(project!, 'POST', `/projects/${ref}/${running ? 'start' : 'stop'}`)
@@ -3774,4 +3800,14 @@ export async function completeSocketComputeTask(
   })
   if (error) throw new Error(error.message)
   return !!data && data.length > 0
+}
+
+/** Tells the containers of a project how much of the processor and the memory they may use. */
+export async function applyProjectLimits(
+  ref: string,
+  { cpus, memoryMb }: { cpus: number | null; memoryMb: number | null }
+): Promise<void> {
+  const project = await getSocketProjectByRef(ref)
+  if (!hasOwnStack(project)) return
+  await stackHelper(project!, 'POST', `/projects/${ref}/limits`, { cpus, memoryMb })
 }

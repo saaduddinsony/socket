@@ -683,6 +683,8 @@ services:
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
       SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.32.0}
+      # The operator API (docs/operator-api.md) is off while this is empty
+      SOCKET_OPERATOR_TOKEN: ${SOCKET_OPERATOR_TOKEN:-}
       # Joined servers keep projects apart the way this one does
       SOCKET_PROJECT_NETWORKS: ${SOCKET_PROJECT_NETWORKS:-}
       # Read copies: how many MB of changes the database keeps for a copy that is behind

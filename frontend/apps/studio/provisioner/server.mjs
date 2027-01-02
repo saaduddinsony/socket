@@ -107,6 +107,8 @@ import {
   STORAGE_INIT_FILE,
   STORAGE_PREPARE_SQL,
   storageInitScript,
+  limitUpdate,
+  needsLimits,
 } from './spec.mjs'
 import { checkSigning, dataApiEnv } from './signing.mjs'
 import { isOutside, parseEnvFile } from './storage-move.mjs'
@@ -259,6 +261,23 @@ async function joinGuests() {
       EndpointConfig: { Aliases: aliases },
     }, { allow: [403, 409] })
   }
+}
+
+/** Keeps the running containers of a project within limits. Nothing is started again for it. */
+async function setLimits(ref, limits) {
+  const filters = encodeURIComponent(JSON.stringify({ label: [`socket.project=${ref}`], status: ['running'] }))
+  const { data } = await docker('GET', `/containers/json?filters=${filters}`)
+  const changed = []
+  for (const { Id } of data) {
+    const info = await inspectContainer(Id)
+    const name = info?.Name.replace(/^\//, '')
+    if (!name || !name.startsWith(`socket-${ref}-`)) continue
+    const update = limitUpdate(limits, name === projectNames(ref).db)
+    if (!needsLimits(info, update)) continue
+    await docker('POST', `/containers/${Id}/update`, update)
+    changed.push(name)
+  }
+  return { ref, changed }
 }
 
 /** Removes the networks of a project that is gone. */
@@ -2711,6 +2730,9 @@ async function route(request) {
   if (parts[2] === 'storage-settings' && parts.length === 3) {
     if (method === 'GET') return [200, { ref, files: await readStorageSettings(ref) }]
     if (method === 'POST') return [200, await saveStorageSettings(ref, await readBody(request))]
+  }
+  if (method === 'POST' && parts[2] === 'limits' && parts.length === 3) {
+    return [200, await setLimits(ref, await readBody(request))]
   }
   if (method === 'POST' && parts[2] === 'stop')
     return [200, (await setRunning(ref, false), { ref, running: false })]
