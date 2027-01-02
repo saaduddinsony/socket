@@ -25,7 +25,7 @@ data of a project.
 | `POST /organizations/{slug}/suspend` | `{ "message"? }`. Stops its projects and keeps their data |
 | `POST /organizations/{slug}/resume` | Starts the projects that ran before |
 | `DELETE /projects/{id}` | As in the dashboard: the data is kept for 7 days |
-| `GET /usage?from=2027-01-01&to=2027-01-31` | What each project used on each day (UTC) |
+| `GET /usage?from=2027-01-01&to=2027-01-31` | What each project used on each day (UTC), from the day the token is set |
 
 The organization that runs the server has no limits and cannot be suspended or deleted.
 

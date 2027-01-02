@@ -157,10 +157,13 @@ const attempt = (what: string, work: Promise<unknown>) =>
   )
 
 export async function runLimits(stacks: ProjectStack[], sample: MetricSample): Promise<void> {
-  await attempt('Could not write down what was used', addUsage(sample))
-  if (Date.now() - measuredAt > HOUR) {
-    measuredAt = Date.now()
-    await attempt('Could not measure files and users', measureFilesAndUsers(stacks))
+  // Counting reads tables of every project, so it is only done where somebody can ask for it
+  if (process.env.SOCKET_OPERATOR_TOKEN) {
+    await attempt('Could not write down what was used', addUsage(sample))
+    if (Date.now() - measuredAt > HOUR) {
+      measuredAt = Date.now()
+      await attempt('Could not measure files and users', measureFilesAndUsers(stacks))
+    }
   }
 
   const states = await listOrganizationStates()

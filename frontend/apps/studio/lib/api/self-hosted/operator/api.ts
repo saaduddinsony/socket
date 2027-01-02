@@ -130,7 +130,7 @@ async function organizationOf(slug: string): Promise<SocketOrganization> {
   return organization
 }
 
-function customer(organization: SocketOrganization) {
+function notOurs(organization: SocketOrganization) {
   if (Number(organization.id) === SERVER_ORGANIZATION_ID) {
     throw new OperatorError(409, 'This organization runs the server. It has no limits and cannot be suspended or deleted.')
   }
@@ -194,7 +194,7 @@ export async function operatorRequest(
     }
 
     case 'PATCH organizations/{id}': {
-      const organization = customer(await organizationOf(parts[1]))
+      const organization = notOurs(await organizationOf(parts[1]))
       const id = Number(organization.id)
       const limits = readLimits(body.limits, (await organizationState(id)).limits)
       if (body.name !== undefined) await updateSocketOrganization(organization.slug, { name: text(body.name, 'name', 100) })
@@ -207,7 +207,7 @@ export async function operatorRequest(
     }
 
     case 'DELETE organizations/{id}': {
-      const organization = customer(await organizationOf(parts[1]))
+      const organization = notOurs(await organizationOf(parts[1]))
       const [described] = await describe(organization.slug)
       if (described.projects.length) {
         throw new OperatorError(409, `This organization still has projects: ${described.projects.map(({ id }) => id).join(', ')}`)
@@ -217,13 +217,13 @@ export async function operatorRequest(
     }
 
     case 'POST organizations/{id}/invitations': {
-      const organization = customer(await organizationOf(parts[1]))
+      const organization = notOurs(await organizationOf(parts[1]))
       return [201, await invite(organization, text(body.email, 'email')), { name: 'member.invite', organizationId: organization.id }]
     }
 
     case 'POST organizations/{id}/suspend':
     case 'POST organizations/{id}/resume': {
-      const organization = customer(await organizationOf(parts[1]))
+      const organization = notOurs(await organizationOf(parts[1]))
       const id = Number(organization.id)
       const suspend = parts[2] === 'suspend'
       const message = suspend && body.message !== undefined ? text(body.message, 'message', 500) : null

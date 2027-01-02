@@ -357,6 +357,13 @@ async function guardLinkLocal() {
 const isBusy = (ref) =>
   [jobs, serviceJobs, updateJobs, codeRunnerJobs, storageJobs].some((all) => all.get(ref)?.state === 'running')
 
+/** A backup, a restore or a move to another Postgres that is at work would lose its connection. */
+async function hasJob(ref) {
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.backup-job', `socket.project=${ref}`] }))
+  const { data } = await docker('GET', `/containers/json?filters=${filters}`)
+  return Boolean(data?.length)
+}
+
 function watchNetworks() {
   const failed = new Map()
   const say = (what, error) => {
@@ -379,7 +386,7 @@ function watchNetworks() {
       if (isBusy(ref)) continue
       const names = projectNames(ref)
       const there = (await inspectContainer(names.db)) ?? (await inspectContainer(names.relay))
-      if (!there || ownMain(there)) continue
+      if (!there || ownMain(there) || (await hasJob(ref))) continue
       await separateProject(ref)
         .then((moved) => moved && console.log(`Project ${ref} has networks of its own now`))
         .catch((error) => say(`The networks of project ${ref}`, error))
