@@ -18,7 +18,7 @@ base=${SOCKET_URL:-http://localhost:8000}
 here=$(cd "$(dirname "$0")" && pwd)
 jar=$(mktemp)
 work=$(mktemp -d)
-trap 'rm -rf "$jar" "$work"' EXIT
+trap 'stop_watching 2>/dev/null; rm -rf "$jar" "$work"' EXIT
 root=
 [ "$(id -u)" = 0 ] || root=sudo
 
@@ -180,7 +180,7 @@ works() { # email, password, a number not used before
     [ "$attempt" -lt 20 ] || fail "$ref: a webhook did not arrive or a scheduled job did not run"
     sleep 2
   done
-  wait "$listener" || fail "$ref: Realtime did not tell about a new row: $(tail -n 1 "$work/heard")"
+  wait "$listener" || { about_realtime "$(($3 + 1000))"; fail "$ref: Realtime did not tell about a new row: $(tail -n 1 "$work/heard")"; }
   # A login an operator made, with its own password and settings. The rules on the table let it
   # read no rows, before and after.
   [ "$(docker exec -e PGPASSWORD=Report-password-42 "$db" \
@@ -191,6 +191,67 @@ works() { # email, password, a number not used before
   echo "$ref: sign-in, files, GraphQL, Realtime, webhooks, scheduled jobs, queues and a made login work"
 }
 
+# ---- What to read when something went wrong
+
+# The container of a new database goes when its move fails, so its log is followed from the start
+watcher=
+watch_next() {
+  (
+    following= last=
+    for second in $(seq 900); do
+      now=$(docker inspect -f 'state {{.State.Status}}, exit {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}, restarts {{.RestartCount}}, started {{.State.StartedAt}}' "$db-next" 2>/dev/null || true)
+      [ "$now" = "$last" ] || { echo "$(date -u +%T) ${now:-no container}" >>"$work/$internal.next-state"; last=$now; }
+      if [ -n "$now" ] && [ -z "$following" ]; then
+        docker logs -f "$db-next" >>"$work/$internal.next" 2>&1 &
+        following=$!
+      elif [ -z "$now" ] && [ -n "$following" ]; then
+        following=
+      fi
+      sleep 1
+    done
+  ) &
+  watcher=$!
+}
+stop_watching() { [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null || true; wait "$watcher" 2>/dev/null || true; watcher=; }; }
+short() { grep -vi password | sed -E 's/(was running: ).*(GRANT|REVOKE|DO ).*/\1a statement about rights/I' | cut -c1-300; }
+machine() {
+  echo "--- the machine"
+  free -m | sed -n 1,2p
+  df -h / | tail -n 1
+  $root dmesg -T 2>/dev/null | grep -iE 'killed process|out of memory|segfault|trap ' | grep -v 'deno\[' | tail -n 15 || true
+}
+about_the_move() {
+  {
+    echo "--- the container $db-next"
+    tail -n 20 "$work/$internal.next-state" 2>/dev/null || true
+    echo "--- what its database said about itself"
+    grep -E 'FATAL|PANIC|terminated by|database system|recovery|redo |shutdown|shutting|signal|crash' "$work/$internal.next" 2>/dev/null | short | tail -n 50 || true
+    echo "--- the end of its log"
+    short <"$work/$internal.next" 2>/dev/null | tail -n 30 || true
+    machine
+  } >&2
+}
+about_realtime() { # a number not used before
+  {
+    echo "--- the listener"
+    cat "$work/heard"
+    echo "--- the database: slots, and who reads"
+    psql_as supabase_admin -At -c "select now(); select slot_name, plugin, temporary, active, active_pid, restart_lsn, confirmed_flush_lsn, pg_current_wal_lsn() from pg_replication_slots;
+      select pid, usename, application_name, client_addr, backend_start, state, wait_event, left(query, 100) from pg_stat_activity where application_name ilike '%realtime%' or backend_type = 'walsender';
+      select count(*) || ' subscriptions' from realtime.subscription; select * from pg_publication_tables where tablename = 'pg17_calls'" || true
+    echo "--- Realtime"
+    docker logs --since 6m default-realtime 2>&1 | grep -vE '/api/broadcast|/health|api/tenants' | tail -n 60 | cut -c1-300 || true
+    machine
+    echo "--- a second listener, and one more row"
+    listen >"$work/again" 2>&1 &
+    again=$!
+    for second in $(seq 30); do grep -q . "$work/again" && break; sleep 1; done
+    request "$secret" POST /rest/v1/pg17_calls -H 'Content-Type: application/json' -d "{\"id\":$1}" | tail -n 1
+    wait "$again" || true
+    cat "$work/again"
+  } >&2
+}
+
 # ---- The buttons
 
 wait_done() { # major it has to be on at the end, how the job has to end
@@ -199,7 +260,19 @@ wait_done() { # major it has to be on at the end, how the job has to end
     answer=$(postgres 2>/dev/null || true)
     if [ "$(status_of "$answer")" = 200 ] && [ "$(body_of "$answer" | json "d['busy']")" = False ]; then
       state=$(body_of "$answer" | json "(d['job'] or {}).get('state')")
-      [ "$state" = "$2" ] || fail "$ref: the job ended with $state: $(body_of "$answer" | json "(d['job'] or {}).get('error')")"
+      stop_watching
+      if [ "$state" != "$2" ]; then
+        echo "$ref: the job ended with $state: $(body_of "$answer" | json "(d['job'] or {}).get('error')")" >&2
+        about_the_move
+        # A move that ends by itself leaves the old database as it was: each row is compared
+        [ "$2 $state" != 'done failed' ] || same_as_before
+        fail "$ref: the job ended with $state"
+      fi
+      # Also worth reading when the move got through all the same
+      if grep -qE 'terminated by signal|PANIC|not properly shut down' "$work/$internal.next" 2>/dev/null; then
+        echo "$ref: the new database stopped once while it was filled" >&2
+        about_the_move
+      fi
       [ "$(body_of "$answer" | json "d['major']")" = "$1" ] || fail "$ref: expected Postgres $1: $(body_of "$answer" | head -c 600)"
       break
     fi
@@ -218,6 +291,7 @@ ask() { # body. A new project gets its first backup by itself, and Socket does o
 press() { # action
   ask "{\"action\":\"$1\",\"confirm\":\"$ref\"}"
   [[ $(status_of "$answer") = 20? ]] || fail "$ref: $1 answered $(status_of "$answer"): $(body_of "$answer")"
+  [ "$1" != move ] || { rm -f "$work/$internal.next" "$work/$internal.next-state"; stop_watching; watch_next; }
 }
 check_passes() {
   ask '{"action":"check"}'
