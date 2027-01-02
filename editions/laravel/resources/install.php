@@ -67,7 +67,7 @@ a{color:var(--accent)}
 
 <section aria-labelledby="h-db">
 <h2 id="h-db">Database</h2>
-<p>On cPanel: open MySQL Databases, make a database and a user, and add the user to the database with all privileges.</p>
+<p>In your hosting panel, make a database and a user for it with all privileges. On cPanel that is under MySQL Databases, elsewhere under Databases.</p>
 <?php if (count(array_intersect($drivers, ['mysql', 'pgsql'])) > 1) { ?>
 <label for="driver">Kind</label>
 <select id="driver" name="driver"><option value="mysql">MySQL or MariaDB</option><option value="pgsql">PostgreSQL</option></select>
@@ -108,7 +108,7 @@ a{color:var(--accent)}
 <p class="lead">You are signed in. One more thing is worth doing now.</p>
 <section>
 <h2>Let it run once a minute</h2>
-<p>Scheduled jobs, webhooks and clean-up then happen on time, even when nobody visits. In cPanel, open Cron Jobs, choose Once Per Minute, and paste this command:</p>
+<p>Scheduled jobs, webhooks and clean-up then happen on time, even when nobody visits. In your hosting panel, open Cron Jobs, choose once per minute, and paste this command:</p>
 <div class="copy"><input id="command" readonly aria-label="Cron command"><button type="button" class="quiet" data-copy="command">Copy</button></div>
 <p>If your host's cron only opens web addresses, use this one:</p>
 <div class="copy"><input id="cron" readonly aria-label="Cron address"><button type="button" class="quiet" data-copy="cron">Copy</button></div>

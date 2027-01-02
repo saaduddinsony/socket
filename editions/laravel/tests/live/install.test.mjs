@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 import vm from 'node:vm'
 import { owner, start } from './harness.mjs'
+
+const root = new URL('../..', import.meta.url).pathname
 
 describe('the installer', () => {
   let socket
@@ -16,6 +20,28 @@ describe('the installer', () => {
     }
     assert.equal(socket.code(), null, 'the setup code is gone')
     assert.equal((await socket.signIn('thief')).status, 401)
+  })
+
+  test('no form sends what was typed in an address', async () => {
+    const pages = readdirSync(`${root}/resources`).filter((name) => name.endsWith('.php'))
+    for (const name of pages) {
+      for (const [form] of readFileSync(`${root}/resources/${name}`, 'utf8').matchAll(/<form\b[^]*?[^?]>/g)) assert.match(form, /\smethod="post"[^]*\saction="/, `${name}: ${form}`)
+    }
+    // The dashboard's own pages get it when they are handed out
+    const html = '<form class="a" novalidate=""><input type="password"></form><form id="b" method="get"></form><form></form><formula></formula>'
+    const sent = execFileSync('php', ['-r', 'require $argv[1]."/vendor/autoload.php"; echo App\\Dashboard\\Pages::sendsInBody($argv[2]);', root, html], { encoding: 'utf8' })
+    assert.equal(sent, '<form method="post" class="a" novalidate=""><input type="password"></form><form id="b" method="get"></form><form method="post"></form><formula></formula>')
+    const own = await socket.send('GET', '/sign-in?username=owner&password=secret')
+    assert.equal(own.status, 302)
+    assert.equal(new URL(own.headers.get('location'), socket.url).pathname, new URL(`${socket.url}/sign-in`).pathname)
+    assert.doesNotMatch(own.headers.get('location'), /secret/)
+    const outside = await fetch(`${new URL(socket.url).origin}//elsewhere.example/?password=x`, { redirect: 'manual' })
+    assert.ok(new URL(outside.headers.get('location') ?? '/', socket.url).host === new URL(socket.url).host)
+    const plain = await fetch(`${socket.url}/sign-in`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ username: 'owner', password: 'secret' }) })
+    assert.equal(plain.status, 400)
+    const words = await plain.text()
+    assert.match(words, /needs JavaScript/)
+    assert.doesNotMatch(words, /secret/)
   })
 
   test('its settings and code cannot be read over the web', async () => {

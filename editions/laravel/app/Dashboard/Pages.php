@@ -87,9 +87,15 @@ final class Pages
         }
         $body = str_replace(self::MARK, Address::base(), (string) file_get_contents($file));
         $script = '<script src="'.Address::base().'/socket-dashboard.js?'.rawurlencode(Api::VERSION).'"></script>';
-        $body = preg_replace('/<head>/', '<head>'.str_replace('$', '\$', $script), $body, 1);
+        $body = self::sendsInBody(preg_replace('/<head>/', '<head>'.str_replace('$', '\$', $script), $body, 1));
 
         return new Response($body, $status, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-cache', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'same-origin', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    /** A form without a method goes into the address when the browser sends it by itself, with all that was typed */
+    public static function sendsInBody(string $html): string
+    {
+        return preg_replace('/<form(?=[\s>])(?![^>]*\smethod=)/i', '<form method="post"', $html);
     }
 
     /** The file whose name fits the address, where "[ref]" stands for any one part and "[[...path]]" for any number */

@@ -5,8 +5,10 @@
  * 2. The pages ask a database what it holds with queries on Postgres' own catalog. MySQL has no such
  *    catalog, so a small Postgres in this browser tab answers them. It holds the shape of the tables
  *    and nothing that is in them. Every other query goes to the server.
+ * 3. A form that the browser sends by itself goes in the body, never into the address.
  */
 ;(() => {
+  document.addEventListener('submit', ({ target }) => target.hasAttribute('method') || target.setAttribute('method', 'post'), true)
   const base = new URL(document.currentScript.src).pathname.replace(/\/socket-dashboard\.js$/, '')
   const send = window.fetch.bind(window)
   const projects = new Map()

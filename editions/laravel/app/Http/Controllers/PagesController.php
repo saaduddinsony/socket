@@ -20,6 +20,10 @@ final class PagesController
         if (! $install->done()) {
             return new RedirectResponse("{$base}/install");
         }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_starts_with((string) ($_SERVER['CONTENT_TYPE'] ?? ''), 'application/x-www-form-urlencoded')) {
+            // A form of the dashboard that the browser sent by itself, because the page's own program did not run
+            return new Response('<!doctype html><meta name="viewport" content="width=device-width"><title>Socket</title><p>Nothing was done. The dashboard needs JavaScript. Turn it on, then <a href="'.e($base).'/">start again</a>.</p>', 400, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store']);
+        }
         if (! in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true)) {
             return Answer::of(ProjectApi::failed('There is nothing at this address', 404, 'not_found'));
         }
@@ -27,6 +31,10 @@ final class PagesController
         $asset = $pages->asset($path);
         if ($asset !== null) {
             return $asset;
+        }
+        if (preg_grep('/password/i', array_keys($_GET))) {
+            // What somebody typed does not belong in an address: it would stay in the browser's history
+            return new RedirectResponse($base.'/'.ltrim($path, '/\\'), 302, ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer']);
         }
         $query = ($_SERVER['QUERY_STRING'] ?? '') === '' ? '' : '?'.$_SERVER['QUERY_STRING'];
         $to = $pages->redirect($path);
