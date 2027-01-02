@@ -26,6 +26,9 @@ const STORAGE_HEADERS = [
   'x-supabase-api-version',
   'x-client-info',
   'x-upsert',
+  // What storage-js sends along with a file that is no Blob or form
+  'cache-control',
+  'x-metadata',
   'tus-resumable',
   'upload-length',
   'upload-metadata',

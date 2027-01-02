@@ -790,6 +790,9 @@ services:
             - x-supabase-api-version
             - x-client-info
             - x-upsert
+            # What storage-js sends along with a file that is no Blob or form
+            - cache-control
+            - x-metadata
             # tus resumable-upload REQUEST headers the storage explorer sends
             # (x-source is the explorer's marker, not part of the tus protocol).
             # NOTE: the tus client also READS Location/Upload-* back — see

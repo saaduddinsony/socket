@@ -319,6 +319,20 @@ describe('a route of a project', () => {
   })
 })
 
+describe('an upload from a page on another address', () => {
+  it('may bring every header that storage-js sends, in the first project and in every other', () => {
+    const first = REAL_KONG.slice(REAL_KONG.indexOf('- name: storage-v1'))
+    const others = mergeKongConfig(KONG, [{ ref: 'acmeshop', anonKey: secrets.anonKey, serviceKey: secrets.serviceKey }])
+    const other = others.slice(others.indexOf('- name: p-acmeshop-storage'))
+    for (const part of [first, other]) {
+      const allowed = part.slice(part.indexOf('headers:'), part.indexOf('exposed_headers:'))
+      for (const name of ['cache-control', 'x-metadata', 'x-upsert', 'x-client-info', 'apikey']) {
+        expect(allowed).toMatch(new RegExp(`- '?${name}'?\\n`))
+      }
+    }
+  })
+})
+
 describe('mergeKongConfig', () => {
   const project = {
     ref: 'acmeshop',
