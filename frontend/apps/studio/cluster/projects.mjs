@@ -10,6 +10,15 @@ import net from 'node:net'
 import path from 'node:path'
 
 import { demux } from '../provisioner/docker.mjs'
+import {
+  addressPool,
+  freeSubnets,
+  networkBody,
+  ownNetworks,
+  projectNetworks,
+  readNetwork,
+  subnetsOf,
+} from '../provisioner/networks.mjs'
 import { checkSigning, dataApiEnv } from '../provisioner/signing.mjs'
 import { containerWithEnv, envDifference, SETTINGS_FOLDER } from '../provisioner/spec.mjs'
 import { checkSettingsFiles, textInTar } from '../provisioner/storage-settings.mjs'
@@ -17,6 +26,8 @@ import { FEED_HOST } from './feeds.mjs'
 import { TUNNEL_ROLES, tunnelTarget } from './roles.mjs'
 
 export const PROJECT_NETWORK = 'socket-projects'
+/** With networks of their own, projects on this server do not reach each other. */
+const networkFor = (ref, separate) => (separate ? projectNetworks(ref).main : PROJECT_NETWORK)
 export const DEFAULT_MAX_PROJECTS = 5
 const REF = /^[a-z][a-z0-9]{3,39}$/
 const ROLES = Object.keys(TUNNEL_ROLES)
@@ -109,7 +120,7 @@ function onlyKeys(value, allowed, what) {
 }
 
 /** One container of a plan, as this server creates it. */
-function acceptContainer(container, { ref, copyOf, allowedImages }) {
+function acceptContainer(container, { ref, copyOf, allowedImages, network = PROJECT_NETWORK }) {
   const role = container?.role
   if (!ROLES.includes(role)) throw new PlanError('Unknown or repeated service')
   if (copyOf && !COPY_ROLES.includes(role)) throw new PlanError('A read copy has no such service')
@@ -143,7 +154,7 @@ function acceptContainer(container, { ref, copyOf, allowedImages }) {
       },
       HostConfig: {
         RestartPolicy: { Name: 'unless-stopped' },
-        NetworkMode: PROJECT_NETWORK,
+        NetworkMode: network,
         Binds: binds,
         // A plan that names no limit still gets one: without it a container may use
         // all the memory of this server
@@ -155,7 +166,7 @@ function acceptContainer(container, { ref, copyOf, allowedImages }) {
         CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'],
         SecurityOpt: ['no-new-privileges:true'],
       },
-      NetworkingConfig: { EndpointsConfig: { [PROJECT_NETWORK]: { Aliases: [name] } } },
+      NetworkingConfig: { EndpointsConfig: { [network]: { Aliases: [name] } } },
     },
   }
 }
@@ -164,8 +175,9 @@ function acceptContainer(container, { ref, copyOf, allowedImages }) {
  * Turns the main server's plan into the requests this server sends to Docker.
  * Everything not copied here is dropped.
  */
-export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
+export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES, separate = false } = {}) {
   const ref = assertRef(plan?.ref)
+  const network = networkFor(ref, separate)
   onlyKeys(plan, ['ref', 'containers', 'initFiles', 'copyOf'], 'The plan')
   // A read copy of another project's database: a database that follows, and a Data API
   const copyOf = plan.copyOf === undefined || plan.copyOf === null ? null : assertRef(plan.copyOf)
@@ -175,7 +187,7 @@ export function acceptPlan(plan, { allowedImages = DEFAULT_IMAGES } = {}) {
   const containers = plan.containers.map((container) => {
     if (seen.has(container?.role)) throw new PlanError('Unknown or repeated service')
     seen.add(container?.role)
-    return acceptContainer(container, { ref, copyOf, allowedImages })
+    return acceptContainer(container, { ref, copyOf, allowedImages, network })
   })
   if (!seen.has('db')) throw new PlanError('The plan has no database')
   containers.sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role))
@@ -266,33 +278,92 @@ export function createProjects({
     .map((item) => item.trim())
     .filter(Boolean),
   socketPath = process.env.DOCKER_SOCKET || '/var/run/docker.sock',
+  separate = ownNetworks(process.env.SOCKET_PROJECT_NETWORKS),
+  pool = addressPool(process.env.SOCKET_PROJECT_ADDRESSES),
   log = () => {},
 }) {
   const images = allowedImages.length ? allowedImages : DEFAULT_IMAGES
   /** @type {Map<string, {state: 'running' | 'done' | 'failed', step: string, error?: string}>} */
   const jobs = new Map()
-  let networkReady = false
+  const ready = new Set()
 
-  /** The project network exists and this agent is on it, so that it can reach the services. */
-  async function ensureNetwork() {
-    if (networkReady) return
-    const found = await docker('GET', `/networks/${PROJECT_NETWORK}`, undefined, { allow: [404] })
-    if (found.status === 404) {
+  async function createNetwork(ref) {
+    if (!separate) {
       await docker('POST', '/networks/create', {
         Name: PROJECT_NETWORK,
         Driver: 'bridge',
         Labels: { 'socket.network': 'projects' },
       })
+      return
     }
+    const { data } = await docker('GET', '/networks')
+    let reason = `There are no addresses left in ${pool}. Give another range in SOCKET_PROJECT_ADDRESSES.`
+    for (const subnet of freeSubnets(pool, subnetsOf(data), 20)) {
+      try {
+        await docker('POST', '/networks/create', networkBody(ref, 'main', subnet))
+        return
+      } catch (error) {
+        if (!/overlap|conflict|in use/i.test(error.message)) throw error
+        reason = error.message
+      }
+    }
+    throw new Error(`The project could not get a network of its own on this server: ${reason}`)
+  }
+
+  /** The project's network exists and this agent is on it, so that it can reach the services. */
+  async function ensureNetwork(ref) {
+    const network = networkFor(ref, separate)
+    if (ready.has(network)) return network
+    const found = await docker('GET', `/networks/${network}`, undefined, { allow: [404] })
+    if (found.status === 404) await createNetwork(ref)
     const me = await inspectContainer(self)
-    if (me && !me.NetworkSettings?.Networks?.[PROJECT_NETWORK]) {
-      await docker('POST', `/networks/${PROJECT_NETWORK}/connect`, {
+    if (me && !me.NetworkSettings?.Networks?.[network]) {
+      await docker('POST', `/networks/${network}/connect`, {
         Container: me.Id,
         // The name read copies on this server ask for their data
         EndpointConfig: { Aliases: [FEED_HOST] },
       }, { allow: [403, 409] })
     }
-    networkReady = true
+    ready.add(network)
+    return network
+  }
+
+  /** Brings a project that shares a network onto its own, or back, while it runs. */
+  async function moveNetwork(ref) {
+    const network = networkFor(ref, separate)
+    const ours = [PROJECT_NETWORK, projectNetworks(ref).main]
+    for (const role of ORDER) {
+      const name = containerName(ref, role)
+      const info = await inspectContainer(name)
+      const others = Object.keys(info?.NetworkSettings?.Networks ?? {}).filter((other) => ours.includes(other) && other !== network)
+      if (!info || (!others.length && info.NetworkSettings.Networks[network])) continue
+      await ensureNetwork(ref)
+      if (!info.NetworkSettings.Networks[network]) {
+        await docker('POST', `/networks/${network}/connect`, {
+          Container: info.Id,
+          EndpointConfig: { Aliases: [name] },
+        }, { allow: [403, 409] })
+      }
+      for (const other of others) {
+        await docker('POST', `/networks/${other}/disconnect`, { Container: info.Id, Force: true }, { allow: [403, 404] })
+      }
+    }
+  }
+
+  async function removeNetwork(ref) {
+    const name = projectNetworks(ref).main
+    ready.delete(name)
+    const found = await docker('GET', `/networks/${name}`, undefined, { allow: [404] })
+    if (found.status === 404 || !readNetwork(found.data)) return
+    await docker('POST', `/networks/${name}/disconnect`, { Container: self, Force: true }, { allow: [403, 404] })
+    await docker('DELETE', `/networks/${name}`, undefined, { allow: [403, 404] })
+  }
+
+  /** At the start of the agent. What fails here is tried again when the project is next started. */
+  async function moveAll() {
+    for (const ref of await existingRefs()) {
+      await moveNetwork(ref).catch((error) => log(`project ${ref} stays on its network: ${error.message}`))
+    }
   }
 
   async function existingRefs() {
@@ -361,7 +432,7 @@ export function createProjects({
     jobs.set(ref, job)
     const createdVolumes = []
     try {
-      await ensureNetwork()
+      await ensureNetwork(ref)
       for (const image of new Set(containers.map((container) => container.body.Image))) {
         job.step = `Downloading ${image}`
         await pull(image)
@@ -391,6 +462,7 @@ export function createProjects({
       log(`project ${ref} could not be started: ${error.message}`)
       // Volumes that existed before this attempt hold data and stay
       await removeContainers(ref).catch(() => {})
+      await removeNetwork(ref).catch(() => {})
       for (const volume of createdVolumes) {
         await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404, 409] }).catch(() => {})
       }
@@ -465,7 +537,7 @@ export function createProjects({
   }
 
   async function setRunning(ref, running) {
-    if (running) await ensureNetwork()
+    if (running) await moveNetwork(ref)
     const roles = await rolesOf(ref)
     for (const role of running ? roles : [...roles].reverse()) {
       const name = containerName(ref, role)
@@ -479,6 +551,7 @@ export function createProjects({
 
   async function remove(ref, withData) {
     await removeContainers(ref)
+    await removeNetwork(ref)
     if (!withData) return
     for (const volume of await projectVolumes(ref)) {
       await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404] })
@@ -534,8 +607,8 @@ export function createProjects({
     const copyOf = info.Config?.Labels?.[COPY_LABEL]
     const replace = async (values) => {
       // Through the same check as a plan, so that nothing gets in here that could not there
-      const body = containerWithEnv(info, values, PROJECT_NETWORK)
-      const accepted = acceptContainer({ role: 'rest', body }, { ref, copyOf, allowedImages: images })
+      const body = containerWithEnv(info, values, networkFor(ref, separate))
+      const accepted = acceptContainer({ role: 'rest', body }, { ref, copyOf, allowedImages: images, network: await ensureNetwork(ref) })
       await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
       await docker('POST', `/containers/create?name=${name}`, accepted.body)
       if (!info.State.Running) return
@@ -559,7 +632,7 @@ export function createProjects({
 
     if (parts.length === 1 && method === 'GET') return [200, { projects: await existingRefs(), limit }]
     if (parts.length === 1 && method === 'POST') {
-      const accepted = acceptPlan(body, { allowedImages: images })
+      const accepted = acceptPlan(body, { allowedImages: images, separate })
       const { ref } = accepted
       if (jobs.get(ref)?.state === 'running') throw new PlanError(`Project ${ref} is already being created`, 409)
       if (await inspectContainer(containerName(ref, 'db')))
@@ -624,11 +697,11 @@ export function createProjects({
    * The service's address on the project network, from Docker and not from a name lookup:
    * a name can also be answered by another network this agent happens to be on.
    */
-  async function addressOf(name) {
+  async function addressOf(name, network) {
     const known = addresses.get(name)
     if (known && Date.now() - known.at < 5000) return known.ip
     const info = await inspectContainer(name)
-    const ip = info?.State?.Running ? info.NetworkSettings?.Networks?.[PROJECT_NETWORK]?.IPAddress : null
+    const ip = info?.State?.Running ? info.NetworkSettings?.Networks?.[network]?.IPAddress : null
     if (!ip) {
       addresses.delete(name)
       throw Object.assign(new Error('That service is not running on the joined server'), { status: 502 })
@@ -639,9 +712,8 @@ export function createProjects({
 
   /** Opens the connection a tunnel asks for: only to a service of a project on this server. */
   async function connect(target) {
-    const { host: name, port } = tunnelTarget(target)
-    await ensureNetwork()
-    const host = await addressOf(name)
+    const { ref, host: name, port } = tunnelTarget(target)
+    const host = await addressOf(name, await ensureNetwork(ref))
     return new Promise((resolve, reject) => {
       const socket = net.connect({ host, port })
       const timer = setTimeout(() => socket.destroy(new Error('timed out')), 8000)
@@ -658,5 +730,5 @@ export function createProjects({
     })
   }
 
-  return { handle, connect }
+  return { handle, connect, moveAll }
 }

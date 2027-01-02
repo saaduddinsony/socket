@@ -93,6 +93,12 @@ describe('the join command', () => {
     expect(parseJoinToken(sent).serverId).toBe('srv_0123456789ab')
   })
 
+  it("carries this server's choice of networks", () => {
+    const part = '-e SOCKET_PROJECT_NETWORKS=own'
+    expect(joinCommand({ hub: 'https://api.example.com', token, image })).not.toContain(part)
+    expect(joinCommand({ hub: 'https://api.example.com', token, image, separate: true })).toContain(part)
+  })
+
   it('clears the old container first when a server is connected again', () => {
     const command = joinCommand({ hub: 'https://api.example.com', token, image, again: true })
     expect(command.startsWith('docker rm -f socket-node 2>/dev/null; docker run -d ')).toBe(true)

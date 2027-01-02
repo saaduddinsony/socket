@@ -86,7 +86,8 @@ What to know before you rely on it:
 - A server that runs a project cannot be removed. Delete the project first. A deleted
   project's data is kept for 7 days, and the server has to stay for that time.
 - On the joined server the containers are named `socket-<project ID>-db`, `-auth`,
-  `-rest` and `-storage`, on a Docker network `socket-projects`. `SOCKET_MAX_PROJECTS` on
+  `-rest` and `-storage`, on a Docker network `socket-projects`, or each project on a network
+  of its own (`SOCKET_PROJECT_NETWORKS`). `SOCKET_MAX_PROJECTS` on
   the joined server (default 5) limits how many projects and read copies it accepts.
 
 ### How a joined server is kept from running anything else
@@ -245,6 +246,8 @@ servers. Protect the dashboard login accordingly.
 | `SOCKET_HUB` | joined server, set by the command | The main server's address. |
 | `SOCKET_JOIN_TOKEN` | joined server, set by the command | Used once, to join. |
 | `SOCKET_MAX_PROJECTS` | joined server | Most projects and read copies it accepts. Default 5. |
+| `SOCKET_PROJECT_NETWORKS` | both | `own` gives each project a network of its own, so that projects do not reach each other. The join command carries the main server's choice. A joined server that says nothing keeps one network for all. |
+| `SOCKET_PROJECT_ADDRESSES` | both | The addresses those networks take. Default `10.213.0.0/16`. |
 | `SOCKET_NODE_IMAGES` | joined server | Image names it may run, separated by commas. Default: Socket's own four. |
 
 ## The older compute worker

@@ -683,6 +683,8 @@ services:
       SOCKET_CLUSTER_URL: http://default-cluster:3004
       SOCKET_CLUSTER_TOKEN_FILE: /app/cluster-token/token
       SOCKET_NODE_IMAGE: ghcr.io/saaduddinsony/powabase-studio:${SOCKET_STUDIO_VERSION:-0.32.0}
+      # Joined servers keep projects apart the way this one does
+      SOCKET_PROJECT_NETWORKS: ${SOCKET_PROJECT_NETWORKS:-}
       # Read copies: how many MB of changes the database keeps for a copy that is behind
       SOCKET_COPY_KEEP_MB: ${SOCKET_COPY_KEEP_MB:-1024}
       # Updates: Studio asks the release source for the newest version (no data about this
@@ -857,6 +859,10 @@ services:
       SOCKET_PROVISIONER_TOKEN_FILE: /run/socket-helper/token
       # How many projects with a stack of their own this server may hold. 0 turns creation off.
       SOCKET_MAX_PROJECTS: ${SOCKET_MAX_PROJECTS:-5}
+      # own: each project gets Docker networks of its own. Projects that share one move by themselves.
+      SOCKET_PROJECT_NETWORKS: ${SOCKET_PROJECT_NETWORKS:-}
+      # The addresses those networks take
+      SOCKET_PROJECT_ADDRESSES: ${SOCKET_PROJECT_ADDRESSES:-}
       # Where the updater downloads releases from. Set here and not by Studio, so that a
       # request can only ever choose a version number.
       SOCKET_UPDATE_REPO: ${SOCKET_UPDATE_REPO:-saaduddinsony/socket}

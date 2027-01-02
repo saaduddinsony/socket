@@ -26,7 +26,6 @@ import {
   readMovedNote,
   stackNetwork,
 } from './postgres.mjs'
-import { reconnectNetworks } from './networks.mjs'
 import { ownSecret, provisionerToken } from './secret.mjs'
 import {
   assertPoolerRef,
@@ -118,6 +117,21 @@ import {
   textInTar,
   withSettings,
 } from './storage-settings.mjs'
+import {
+  GUESTS,
+  addressPool,
+  freeSubnets,
+  guardContainer,
+  missingGuests,
+  movePlan,
+  networkBody,
+  ownMain,
+  ownNetworks,
+  projectNetworks,
+  readNetwork,
+  reconnectNetworks,
+  subnetsOf,
+} from './networks.mjs'
 import { setAsideName, storageUpgrade } from './storage-upgrade.mjs'
 import { createTurns } from './turns.mjs'
 
@@ -129,6 +143,9 @@ const MAX_PROJECTS = maxProjects(process.env.SOCKET_MAX_PROJECTS)
 // Containers of projects that ask for no key are on this network and on no other. No
 // database is on it, so SQL that runs in a project cannot reach them.
 const KEYLESS_NETWORK = `${PREFIX}project-images`
+/** Whether each project gets networks of its own, see networks.mjs */
+const SEPARATE = ownNetworks(process.env.SOCKET_PROJECT_NETWORKS)
+const NETWORK_POOL = addressPool(process.env.SOCKET_PROJECT_ADDRESSES)
 const SELF = process.env.SOCKET_PROVISIONER_CONTAINER || `${PREFIX}provisioner`
 const UPDATER = `${PREFIX}updater`
 const REALTIME_KEYS_FILE = '/etc/socket-keys/realtime.env'
@@ -175,6 +192,195 @@ async function baseStack() {
   // What the optional services copy from. A server without one of them cannot offer that service.
   for (const role of SERVICE_NEEDS) base[role] = await inspectContainer(`${PREFIX}${role}`)
   return { base, network }
+}
+
+/**
+ * The default stack, and the networks of one project: its own where it has them, and the shared
+ * ones where it is from before. A project that is not there yet gets what the setting says.
+ */
+async function stackFor(ref) {
+  const { base, network: shared } = await baseStack()
+  const common = { base, shared, network: shared, keylessNetwork: KEYLESS_NETWORK, functionsNetwork: null }
+  if (!ref || ref === 'default') return common
+  const names = projectNames(ref)
+  const there = (await inspectContainer(names.db)) ?? (await inspectContainer(names.relay))
+  if (there ? !ownMain(there) : !SEPARATE) return common
+  const own = projectNetworks(ref)
+  return { ...common, network: own.main, keylessNetwork: own.images, functionsNetwork: own.functions, own: true }
+}
+
+let networkQueue = Promise.resolve()
+
+/** Makes the networks of a project that are missing, and puts the services on them that work in every project. */
+function openNetworks(ref) {
+  const result = networkQueue.then(async () => {
+    const { data: networks } = await docker('GET', '/networks')
+    const taken = subnetsOf(networks)
+    for (const [kind, name] of Object.entries(projectNetworks(ref))) {
+      const existing = networks.find((network) => network.Name === name)
+      if (existing) {
+        if (!readNetwork(existing)) throw new Error(`The network ${name} exists, but Socket did not make it`)
+        continue
+      }
+      await makeNetwork(ref, kind, taken)
+    }
+    await joinGuests()
+  })
+  networkQueue = result.catch(() => {})
+  return result
+}
+
+/** Another program on this server may use a piece of the pool that Docker does not list, so it tries a few. */
+async function makeNetwork(ref, kind, taken) {
+  let reason = `There are no addresses left in ${NETWORK_POOL}. Give another range in SOCKET_PROJECT_ADDRESSES.`
+  for (const subnet of freeSubnets(NETWORK_POOL, taken, 20)) {
+    try {
+      await docker('POST', '/networks/create', networkBody(ref, kind, subnet))
+      taken.push(subnet)
+      return
+    } catch (error) {
+      if (!/overlap|conflict|in use/i.test(error.message)) throw error
+      reason = error.message
+    }
+  }
+  throw new Error(`The project could not get a network of its own: ${reason}`)
+}
+
+/** A service that was made again is on the networks of the compose file only. This puts it back. */
+async function joinGuests() {
+  const { data: networks } = await docker('GET', '/networks')
+  if (!networks.some(readNetwork)) return
+  const guests = {}
+  for (const name of GUESTS.main) guests[name] = await inspectContainer(`${PREFIX}${name}`)
+  const shared = stackNetwork(await inspectContainer(`${PREFIX}db`))
+  for (const { network, container, aliases } of missingGuests(networks, guests, shared)) {
+    await docker('POST', `/networks/${network}/connect`, {
+      Container: container,
+      EndpointConfig: { Aliases: aliases },
+    }, { allow: [403, 409] })
+  }
+}
+
+/** Removes the networks of a project that is gone. */
+async function closeNetworks(ref) {
+  const { data: networks } = await docker('GET', '/networks')
+  for (const network of networks) {
+    if (readNetwork(network)?.ref !== ref) continue
+    const { status, data } = await docker('GET', `/networks/${network.Id}`, undefined, { allow: [404] })
+    if (status === 404) continue
+    for (const { Name } of Object.values(data.Containers ?? {})) {
+      if (GUESTS.main.some((name) => Name === `${PREFIX}${name}`)) {
+        await docker('POST', `/networks/${network.Id}/disconnect`, { Container: Name, Force: true }, { allow: [404] })
+      }
+    }
+    await docker('DELETE', `/networks/${network.Id}`, undefined, { allow: [403, 404] })
+  }
+}
+
+/** Moves a project that shares its networks with others to its own, without stopping anything. */
+async function separateProject(ref) {
+  const { shared, base } = await stackFor(ref)
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.project'] }))
+  const { data: list } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  const containers = []
+  for (const item of list) {
+    // A read copy belongs to the project it follows
+    if (item.Labels['socket.project'] !== ref && item.Labels[COPY_LABEL] !== ref) continue
+    const info = await inspectContainer(item.Id)
+    if (info) containers.push(info)
+  }
+  const functions = Object.keys(base.functions?.NetworkSettings?.Networks ?? {}).find((name) => name !== shared)
+  const plan = movePlan(ref, containers, { shared, functions: functions ?? null, images: KEYLESS_NETWORK })
+  if (!plan.length) return false
+  await openNetworks(ref)
+  for (const { container, next, aliases, joined } of plan) {
+    if (joined) continue
+    await docker('POST', `/networks/${next}/connect`, { Container: container, EndpointConfig: { Aliases: aliases } })
+  }
+  // The gateway looks addresses up again every 10 seconds
+  await sleep(11_000)
+  for (const { container, old } of plan) {
+    await docker('POST', `/networks/${old}/disconnect`, { Container: container, Force: true }, { allow: [404] })
+  }
+  // The pooler lets in the addresses of its network, which is another one now
+  const pooler = await inspectContainer(poolerNames(ref, PREFIX).container)
+  const settings = pooler && poolerSettingsOf(pooler)
+  if (settings) {
+    const ports = publishedPorts(pooler)
+    await applyPooler(ref, {
+      ...settings,
+      outside: settings.outside && ports.transaction !== null && ports.session !== null,
+    })
+  }
+  return true
+}
+
+const GUARD = `${PREFIX}network-guard`
+
+/** See guardContainer(). A server whose iptables cannot be run this way says so once in the log. */
+async function guardLinkLocal() {
+  const self = await inspectContainer(SELF)
+  if (!self) return
+  await docker('DELETE', `/containers/${GUARD}?force=true`, undefined, { allow: [404] })
+  try {
+    await docker('POST', `/containers/create?name=${GUARD}`, guardContainer(self.Image))
+    await docker('POST', `/containers/${GUARD}/start`)
+    const { data } = await docker('POST', `/containers/${GUARD}/wait`)
+    if (data?.StatusCode !== 0) {
+      const { body } = await dockerRaw('GET', `/containers/${GUARD}/logs?stdout=true&stderr=true&tail=5`)
+      throw new Error(demux(body).trim().split('\n').at(-1) || `it ended with ${data?.StatusCode}`)
+    }
+  } finally {
+    await docker('DELETE', `/containers/${GUARD}?force=true`, undefined, { allow: [404] })
+  }
+}
+
+const isBusy = (ref) =>
+  [jobs, serviceJobs, updateJobs, codeRunnerJobs, storageJobs].some((all) => all.get(ref)?.state === 'running')
+
+function watchNetworks() {
+  const failed = new Map()
+  const say = (what, error) => {
+    if (failed.get(what) === error.message) return
+    failed.set(what, error.message)
+    console.log(`${what}: ${error.message}`)
+  }
+  let guarded = 0
+  const look = async () => {
+    await joinGuests()
+    if (!SEPARATE) return
+    // Again every ten minutes: a firewall that starts anew forgets the rule
+    if (Date.now() - guarded > 600_000) {
+      guarded = Date.now()
+      await guardLinkLocal().catch((error) =>
+        say("Containers can still reach the server's own link-local addresses. Block 169.254.0.0/16 in its firewall", error)
+      )
+    }
+    for (const ref of await projectRefsHere()) {
+      if (isBusy(ref)) continue
+      const names = projectNames(ref)
+      const there = (await inspectContainer(names.db)) ?? (await inspectContainer(names.relay))
+      if (!there || ownMain(there)) continue
+      await separateProject(ref)
+        .then((moved) => moved && console.log(`Project ${ref} has networks of its own now`))
+        .catch((error) => say(`The networks of project ${ref}`, error))
+    }
+  }
+  const round = () =>
+    look()
+      .catch((error) => say('The networks of projects', error))
+      .finally(() => setTimeout(round, 10_000).unref())
+  void round()
+}
+
+/** The projects with containers here: with a stack of their own, or with a stand-in for one on a joined server. */
+async function projectRefsHere() {
+  const filters = encodeURIComponent(JSON.stringify({ label: ['socket.project'] }))
+  const { data } = await docker('GET', `/containers/json?all=true&filters=${filters}`)
+  const refs = (data ?? [])
+    .filter((item) => ['db', 'relay'].includes(item.Labels['socket.role']) && !item.Labels[COPY_LABEL])
+    .map((item) => item.Labels['socket.project'])
+  return [...new Set(refs)].filter((ref) => ref !== 'default')
 }
 
 function base64url(value) {
@@ -453,13 +659,14 @@ async function ensureKeylessNetwork() {
   })
 }
 
-const onKeylessNetwork = (info) => Boolean(info?.NetworkSettings?.Networks?.[KEYLESS_NETWORK])
+const onKeylessNetwork = (info, network = KEYLESS_NETWORK) =>
+  Boolean(info?.NetworkSettings?.Networks?.[network])
 
 /** Puts one of a project's own containers on the keyless network, or takes it off. */
-async function setKeylessNetwork(name, wanted) {
+async function setKeylessNetwork(name, wanted, network = KEYLESS_NETWORK) {
   const info = await inspectContainer(name)
-  if (!info || onKeylessNetwork(info) === wanted) return
-  await docker('POST', `/networks/${KEYLESS_NETWORK}/${wanted ? 'connect' : 'disconnect'}`, {
+  if (!info || onKeylessNetwork(info, network) === wanted) return
+  await docker('POST', `/networks/${network}/${wanted ? 'connect' : 'disconnect'}`, {
     Container: name,
     ...(wanted ? {} : { Force: true }),
   })
@@ -614,11 +821,12 @@ async function releaseService(service, ref, base) {
 async function applyServices(input, job) {
   const { ref } = input
   const wanted = normalizeServices(input.services)
-  const { base, network } = await baseStack()
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  const { base, network, keylessNetwork, functionsNetwork, own } = await stackFor(ref)
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
   const names = projectNames(ref)
   const keyless = coreOnKeylessNetwork(wanted)
-  if (Object.values(keyless).some(Boolean)) await ensureKeylessNetwork()
+  if (own) await openNetworks(ref)
+  else if (Object.values(keyless).some(Boolean)) await ensureKeylessNetwork()
 
   for (const service of SERVICES) {
     if (wanted[service.name]) {
@@ -673,8 +881,10 @@ async function applyServices(input, job) {
     await docker('POST', `/containers/${names[role]}/start`)
     await waitHealthy(names[role], 120)
   }
-  // A container that was made again starts on the shared network only
-  for (const [role, joined] of Object.entries(keyless)) await setKeylessNetwork(names[role], joined)
+  // A container that was made again starts on one network only
+  for (const [role, joined] of Object.entries(keyless)) {
+    await setKeylessNetwork(names[role], joined, keylessNetwork)
+  }
 }
 
 async function switchServices(input) {
@@ -700,7 +910,7 @@ async function giveDataApiKeys(name, env, { wait = true } = {}) {
   if (!info) throw new HttpError(404, `The container ${name} was not found`)
   const patch = envDifference(info, env)
   if (!Object.keys(patch).length) return false
-  const { network } = await baseStack()
+  const network = ownMain(info) ?? (await baseStack()).network
   const replace = async (body) => {
     if (wait) return replaceContainer(name, body, 90)
     await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
@@ -753,7 +963,7 @@ async function replaceContainer(name, body, seconds) {
 /** What an update of this project's containers would change. Throws on input that cannot work. */
 async function planStackUpdate(input) {
   const { ref } = input
-  const { base, network } = await baseStack()
+  const { base, network, keylessNetwork, functionsNetwork } = await stackFor(ref)
   const existing = await projectContainers(ref)
   const gone = PROJECT_ROLES.filter((role) => !existing[role])
   if (gone.length) throw new HttpError(409, `Project ${ref} has no ${gone.join(', ')} container`)
@@ -767,9 +977,9 @@ async function planStackUpdate(input) {
     dbVolumes: databaseVolumes(existing.db),
     ...(memory ? { dbMemoryMb: Math.round(memory / (1024 * 1024)) } : {}),
   })
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
   const coreEnv = coreEnvFor(ctx, normalizeServices(input.services))
-  return { plan: stackUpdatePlan({ existing, containers, coreEnv }), existing, network }
+  return { plan: stackUpdatePlan({ existing, containers, coreEnv }), existing, network, keylessNetwork }
 }
 
 /**
@@ -783,7 +993,7 @@ async function updateStack(input) {
   const job = { state: 'running', step: 'Comparing with the installed release' }
   updateJobs.set(ref, job)
   try {
-    const { plan, existing, network } = await planStackUpdate(input)
+    const { plan, existing, network, keylessNetwork } = await planStackUpdate(input)
     const changed = []
     try {
       for (const step of plan) {
@@ -802,7 +1012,7 @@ async function updateStack(input) {
           containerWithEnv(existing[step.role], {}, network),
           step.role === 'db' ? 240 : 120
         )
-          .then(() => onKeylessNetwork(existing[step.role]) && setKeylessNetwork(step.name, true))
+          .then(() => onKeylessNetwork(existing[step.role], keylessNetwork) && setKeylessNetwork(step.name, true, keylessNetwork))
           .catch(() => {})
       }
       throw new Error(`${error.message}. The project is back on the versions it had.`)
@@ -823,7 +1033,11 @@ async function createProject(input) {
   jobs.set(ref, job)
   const createdVolumes = []
   try {
-    const { base, network } = await baseStack()
+    const { base, network, own } = await stackFor(ref)
+    if (own) {
+      job.step = 'Making its networks'
+      await openNetworks(ref)
+    }
     const postgres = assertMajor(input.postgres ?? NEWEST_POSTGRES)
     const containers = buildProjectContainers({
       postgres,
@@ -864,6 +1078,7 @@ async function createProject(input) {
     job.error = error.message
     // Leave nothing half-made behind. Volumes that existed before this attempt hold data and stay.
     await removeContainers(ref).catch(() => {})
+    await closeNetworks(ref).catch(() => {})
     for (const volume of [...createdVolumes, ...allServiceVolumes(ref)]) {
       await docker('DELETE', `/volumes/${volume}`, undefined, { allow: [404, 409] }).catch(() => {})
     }
@@ -888,7 +1103,7 @@ async function tidyStorage(name) {
 }
 
 async function planStorageUpgrade(ref) {
-  const { base, network } = await baseStack()
+  const { base, network } = await stackFor(ref)
   const existing = await inspectContainer(projectNames(ref).storage)
   if (!existing) throw new HttpError(404, `Project ${ref} has no storage container`)
   return { plan: storageUpgrade({ existing, base: base.storage, network }), existing }
@@ -1101,6 +1316,7 @@ async function removeProject(ref, withData) {
   await docker('DELETE', `/containers/${backupJobName(PREFIX, ref)}?force=true`, undefined, {
     allow: [404],
   })
+  await closeNetworks(ref).catch((error) => console.log(`The networks of project ${ref}: ${error.message}`))
   if (!withData) return
   for (const volume of [
     ...allProjectVolumes(ref),
@@ -1123,7 +1339,7 @@ const databaseAddress = (ref) => (ref === 'default' ? `${PREFIX}db` : projectNam
 /** The containers of a copy, as this server or (`remote`) a joined server runs them. */
 async function copyContainers(body, { remote }) {
   const id = assertCopyId(body.id)
-  const { base, network } = await baseStack()
+  const { base, network } = await stackFor(remote ? undefined : body.ref)
   // Next to its database, a copy asks it directly. A project on a joined server answers here
   // under the same name, through its stand-in.
   const nextToIt = !remote || body.nextToIt === true
@@ -1758,7 +1974,7 @@ async function createMover(move, pass) {
   const storage = await inspectContainer(move.storage)
   if (!storage) throw new Error(`The storage container (${move.storage}) was not found`)
   // Storage is on a second network too, one without a way out to an S3 service
-  const { network } = await baseStack()
+  const { network } = await stackFor(move.ref)
   const program = readFileSync(new URL('./storage-move.mjs', import.meta.url), 'utf8')
   const ref = move.ref === 'default' ? undefined : move.ref
   await docker(
@@ -2004,7 +2220,7 @@ async function saveStorageSettings(ref, input) {
   storageJobs.set(ref, job)
   try {
     if (!hasSettings(info)) {
-      const { base, network } = await baseStack()
+      const { base, network } = await stackFor(ref)
       const next = withSettings({ ref, existing: info, base: base.storage, network })
       if (!(await volumeExists(storageConfig))) {
         await docker('POST', '/volumes/create', {
@@ -2099,7 +2315,8 @@ async function launchBackupJob(input, job) {
   const self = await inspectContainer(SELF)
   const studio = await inspectContainer(`${PREFIX}studio`)
   if (!self || !studio) throw new HttpError(503, 'The Studio container was not found')
-  const { base, network } = await baseStack()
+  const { base, network } = await stackFor(job.ref)
+  const sourceNetwork = source ? (await stackFor(job.fromRef)).network : network
   if (MOVE_JOBS.includes(job.type)) {
     if ([jobs, serviceJobs, updateJobs].some((all) => all.get(job.ref)?.state === 'running')) {
       throw new HttpError(409, `Project ${job.ref} is still being changed. Try again in a moment.`)
@@ -2124,6 +2341,10 @@ async function launchBackupJob(input, job) {
   })
   if (running) await docker('DELETE', `/containers/${name}?force=true`, undefined, { allow: [404] })
   await docker('POST', `/containers/create?name=${name}`, body)
+  // It reads one project and writes another, and each may have a network of its own
+  if (sourceNetwork !== network) {
+    await docker('POST', `/networks/${sourceNetwork}/connect`, { Container: name })
+  }
   await docker('POST', `/containers/${name}/start`)
 
   // A worker that cannot even start says why at once, not through a status nobody wrote
@@ -2183,10 +2404,10 @@ function authorized(request, token) {
 }
 
 /** Checks a request's switches and builds every wanted container once, so that mistakes show at once. */
-function checkServices(input, base, network) {
+function checkServices(input, { base, network, keylessNetwork, functionsNetwork }) {
   const wanted = normalizeServices(input.services)
   if (!Object.values(wanted).some(Boolean) && input.services === undefined) return wanted
-  const ctx = serviceContext({ ...input, base, network, keylessNetwork: KEYLESS_NETWORK })
+  const ctx = serviceContext({ ...input, base, network, keylessNetwork, functionsNetwork })
   for (const service of SERVICES) {
     if (!wanted[service.name]) continue
     const missing = missingFor(service, base)
@@ -2237,14 +2458,15 @@ async function projectPlan(body) {
 /** The container that stands in for a joined server's project on this server's network. */
 async function startRelay(body) {
   const ref = assertProjectRef(body.ref)
-  const { network } = await baseStack()
+  const { shared, network, own } = await stackFor(ref)
   // A relay takes the names of the project's containers on this network
   const local = await inspectContainer(projectNames(ref).db)
-  if (local?.NetworkSettings?.Networks?.[network])
+  if (local?.NetworkSettings?.Networks?.[network] || local?.NetworkSettings?.Networks?.[shared])
     throw new HttpError(409, `Project ${ref} has a stack on this server`)
   const self = await inspectContainer(SELF)
   if (!self) throw new HttpError(503, 'This service could not find its own container')
   const relay = buildRelayContainer({ ...body, ref, image: self.Image, network })
+  if (own) await openNetworks(ref)
   const existing = await inspectContainer(relay.name)
   const same =
     existing &&
@@ -2367,6 +2589,7 @@ async function route(request) {
       if (url.searchParams.get('data') === 'delete') {
         await docker('DELETE', `/volumes/${pooler.volume}`, undefined, { allow: [404] })
       }
+      if (!(await inspectContainer(projectNames(ref).db))) await closeNetworks(ref).catch(() => {})
       return [200, { ref, removed: true }]
     }
     throw new HttpError(404, 'Not found')
@@ -2421,9 +2644,9 @@ async function route(request) {
       )
     }
     // Fail on bad input now, not in the background
-    const { base, network } = await baseStack()
-    buildProjectContainers({ ...body, ref, base, network })
-    checkServices({ ...body, ref }, base, network)
+    const place = await stackFor(ref)
+    buildProjectContainers({ ...body, ref, base: place.base, network: place.network })
+    checkServices({ ...body, ref }, place)
     void createProject({ ...body, ref })
     return [202, { ref, started: true }]
   }
@@ -2449,8 +2672,7 @@ async function route(request) {
       throw new HttpError(409, 'This project is paused. Resume it first.')
     }
     // Fail on bad input now, not in the background
-    const { base, network } = await baseStack()
-    const wanted = checkServices({ ...body, ref }, base, network)
+    const wanted = checkServices({ ...body, ref }, await stackFor(ref))
     if (parts[2] === 'signing') {
       checkSigning(body.signing)
       void changeSigningKeys({ ...body, ref })
@@ -2472,8 +2694,7 @@ async function route(request) {
       throw new HttpError(409, 'This project is paused. Resume it, then update its services.')
     }
     // Fail on bad input now, not in the background
-    const { base, network } = await baseStack()
-    checkServices({ ...body, ref }, base, network)
+    checkServices({ ...body, ref }, await stackFor(ref))
     const { plan } = await planStackUpdate({ ...body, ref })
     void updateStack({ ...body, ref })
     return [202, { ref, started: true, changes: plan.map(({ role, reason, from, to }) => ({ role, reason, from, to })) }]
@@ -2621,6 +2842,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   existingProjectRefs()
     .then((refs) => Promise.all(refs.map((ref) => tidyStorage(projectNames(ref).storage))))
     .catch((error) => console.log(`Storage containers were not checked: ${error.message}`))
+  watchNetworks()
   refreshCodeRunners().catch((error) => console.log(`Code runners were not checked: ${error.message}`))
   refreshPoolers().catch((error) => console.log(`Poolers were not checked: ${error.message}`))
 }

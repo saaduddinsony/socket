@@ -184,6 +184,9 @@ const IMAGE = /^[a-z0-9][a-z0-9._/:-]*$/i
 const TOKEN = /^sjt1\.srv_[a-f0-9]{12}\.[A-Za-z0-9_-]{43}$/
 export const NODE_CONTAINER = 'socket-node'
 
+/** Same as in provisioner/networks.mjs: whether projects get networks of their own. */
+const ownNetworks = () => /^own$/i.test((process.env.SOCKET_PROJECT_NETWORKS ?? '').trim())
+
 /**
  * The one command a new server runs. The container gets Docker's socket, because from
  * the next step on it starts project stacks, and it updates itself. Everything else is
@@ -194,12 +197,15 @@ export function joinCommand({
   token,
   image,
   again = false,
+  separate = false,
 }: {
   hub: string
   token: string
   image: string
   /** The server ran this before: its old container has to go first */
   again?: boolean
+  /** Each project on that server gets a network of its own, as on this one */
+  separate?: boolean
 }): string {
   if (!TOKEN.test(token)) throw new ClusterError(500, 'The join token has an unexpected form.')
   if (!IMAGE.test(image)) throw new ClusterError(500, 'SOCKET_NODE_IMAGE is not an image name.')
@@ -215,6 +221,7 @@ export function joinCommand({
     '-v /var/run/docker.sock:/var/run/docker.sock',
     `-e SOCKET_HUB='${cleanHubAddress(hub)}'`,
     `-e SOCKET_JOIN_TOKEN=${token}`,
+    ...(separate ? ['-e SOCKET_PROJECT_NETWORKS=own'] : []),
     image,
     'node apps/studio/cluster/node.mjs',
   ].join(' ')
@@ -386,7 +393,7 @@ export async function addServer(input: {
   })
   return {
     server: joined(issued.server),
-    command: joinCommand({ hub, token: issued.token, image }),
+    command: joinCommand({ hub, token: issued.token, image, separate: ownNetworks() }),
     expiresAt: issued.expiresAt,
   }
 }
@@ -397,7 +404,7 @@ export async function reconnectServer(id: string, input: { hub?: unknown }): Pro
   const issued = await callCluster<Issued>('POST', `/servers/${encodeURIComponent(id)}/token`)
   return {
     server: joined(issued.server),
-    command: joinCommand({ hub, token: issued.token, image, again: true }),
+    command: joinCommand({ hub, token: issued.token, image, again: true, separate: ownNetworks() }),
     expiresAt: issued.expiresAt,
   }
 }

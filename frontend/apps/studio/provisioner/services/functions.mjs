@@ -24,6 +24,7 @@ function scriptsVolume(source) {
 
 /** The network that only the gateway and the functions services are on. */
 function functionsNetwork(ctx, source) {
+  if (ctx.functionsNetwork) return ctx.functionsNetwork
   const names = Object.keys(source.NetworkSettings?.Networks || {})
   const name = names.find((network) => network !== ctx.network)
   if (names.length !== 1 || !name) {

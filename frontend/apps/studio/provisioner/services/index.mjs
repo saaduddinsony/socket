@@ -84,6 +84,7 @@ export function missingFor(service, base) {
  * @param {string} input.apiExternalUrl
  * @param {string} [input.gatewayUrl]  the gateway as other containers reach it
  * @param {string} [input.keylessNetwork]  where containers that ask for no key listen
+ * @param {string | null} [input.functionsNetwork]  where the project's functions run, when it has a network of its own for them
  * @param {{host?: string, port?: number}} [input.database]  where the project's database is, when not beside the helper
  */
 export function serviceContext({
@@ -96,6 +97,7 @@ export function serviceContext({
   apiExternalUrl,
   gatewayUrl = 'http://kong:8000',
   keylessNetwork = 'default-project-images',
+  functionsNetwork = null,
   database = {},
 }) {
   const names = projectNames(ref)
@@ -116,6 +118,7 @@ export function serviceContext({
     base,
     network,
     keylessNetwork,
+    functionsNetwork,
     secrets: checked,
     signing: checkedSigning,
     /** The keys to work with, and the others that are accepted */
