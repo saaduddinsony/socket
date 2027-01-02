@@ -140,6 +140,13 @@ jobs:
           SOCKET_STACK_CHECK: throwaway
         run: tests/stack/network-bans.sh
 
+      - name: Networks of their own for projects, and uploads from another address
+        if: ${{ !cancelled() && !inputs.short }}
+        timeout-minutes: 25
+        env:
+          SOCKET_STACK_CHECK: throwaway
+        run: tests/stack/project-networks.sh
+
       - name: Check what used to work on the first project only
         if: ${{ !cancelled() && !inputs.short }}
         env:
