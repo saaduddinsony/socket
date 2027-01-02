@@ -113,7 +113,7 @@ describe('setting it up', () => {
   test('the owner connects it, and the secret is never shown', async () => {
     const reply = await connect({ issuer: `${issuer}/.well-known/openid-configuration` })
     assert.equal(reply.status, 200, reply.text)
-    assert.deepEqual(reply.json, { configured: true, issuer: `${issuer}/`, clientId: 'socket', orgClaim: null, needsOrg: false, domainRules: [], callbackUrl: callback, ownerLogins: false })
+    assert.deepEqual(reply.json, { configured: true, issuer: `${issuer}/`, clientId: 'socket', orgClaim: null, needsOrg: false, domainRules: [], callbackUrl: callback, ownerLogins: false, waiting: [] })
     assert.doesNotMatch(reply.text + JSON.stringify(config()), /of\/the company|of\\\/the company/)
     assert.deepEqual((await get(`${at}/available`)).json, { available: true })
     const tried = await boss.as('POST', `${at}/test`, { body: {} })
@@ -129,7 +129,7 @@ describe('signing in', () => {
     const { to, me } = await visit(ann, { returnTo: '/project/default/editor?x=1' })
     assert.deepEqual([to, me.email, me.name, me.organizations[0].role_name], ['/project/default/editor?x=1', 'ann@acme.example', 'Ann', 'Developer'])
     for (const password of ['', 'null', 'correct horse battery', null]) assert.equal((await socket.send('POST', '/api/self-hosted/sign-in', { body: { username: 'ann@acme.example', password } })).status, 401)
-    const again = await visit({ ...ann, email: 'ANN@acme.example' })
+    const again = await visit({ ...ann, sub: ann.email, email: 'ANN@acme.example' })
     assert.equal(again.me.id, me.id)
     const as = (method, path, body) => socket.send(method, path, { headers: { cookie: again.session }, body })
     for (const reply of [await as('POST', '/api/self-hosted/password', { current_password: '', new_password: 'a long enough one' }), await as('POST', '/api/self-hosted/two-step', { action: 'start', password: '' })]) assert.ok(reply.status === 400 && /with your company/.test(reply.text), reply.text)
@@ -247,9 +247,12 @@ describe('the team', () => {
 
   test('a rule never changes the role of somebody who is here', async () => {
     const { me } = await visit(ann)
-    await boss.as('PATCH', `${org}/members/${me.id}`, { body: { role_id: 2 } })
     await rule('acme.example', 'read_only')
-    assert.equal((await visit(ann)).me.organizations[0].role_name, 'Administrator')
+    assert.equal((await visit(ann)).me.organizations[0].role_name, 'Developer')
+    await boss.as('PATCH', `${org}/members/${me.id}`, { body: { role_id: 4 } })
+    await rule('acme.example', 'developer')
+    assert.equal((await visit(ann)).me.organizations[0].role_name, 'Read-only')
+    await rule('acme.example', 'read_only')
     assert.equal((await visit({ ...ann, email: 'bob@acme.example' })).me.organizations[0].role_name, 'Read-only')
   })
 
@@ -270,11 +273,11 @@ describe('the team', () => {
   })
 
   test('an invitation with a password counts for the company too, and a second step stays', async () => {
-    const token = await invite('carl@acme.example', 2)
+    const token = await invite('carl@acme.example', 3)
     const joined = await socket.send('POST', `${org}/members/invitations/${token}`, { body: { username: 'carl', password: 'a long enough one' } })
     assert.equal(joined.status, 201, joined.text)
     const carl = await visit({ ...ann, email: 'carl@acme.example' })
-    assert.deepEqual([carl.me.username, carl.me.organizations[0].role_name], ['carl', 'Administrator'])
+    assert.deepEqual([carl.me.username, carl.me.organizations[0].role_name], ['carl', 'Developer'])
     const saved = config()
     saved.users[carl.me.id].totp = 'x'
     const { writeFileSync } = await import('node:fs')
@@ -283,7 +286,7 @@ describe('the team', () => {
     assert.deepEqual([refused.to, refused.session], ['/sign-in?company_error=two_step', undefined])
   })
 
-  test('the login of an owner opens only when an owner allows it', async () => {
+  test('the logins of owners and administrators open only when an owner allows it', async () => {
     const choose = (allow) => boss.as('POST', at, { body: { action: 'owner-logins', allow } })
     const dora = { ...ann, email: 'dora@acme.example' }
     const token = await invite('dora@acme.example', 1)
@@ -292,25 +295,50 @@ describe('the team', () => {
     assert.equal(joined.status, 201, joined.text)
     const shut = await visit(dora)
     assert.deepEqual([shut.to, shut.session], ['/sign-in?company_error=owner', undefined])
+    // The same for administrators
+    const erin = { ...ann, email: 'erin@acme.example' }
+    const link = await invite('erin@acme.example', 2)
+    assert.equal((await visit(erin)).to, '/sign-in?company_error=owner', 'the invitation of an administrator needs its link')
+    const came = await socket.send('POST', `${org}/members/invitations/${link}`, { body: { username: 'erin', password: 'a long enough one' } })
+    assert.equal(came.status, 201, came.text)
+    assert.deepEqual([(await visit(erin)).to, (await visit(erin)).session], ['/sign-in?company_error=owner', undefined])
     // Nobody else may choose, and nothing but yes and no is taken
     const { session } = await visit(ann)
-    assert.equal((await socket.send('POST', at, { headers: { cookie: session }, body: { action: 'owner-logins', allow: true } })).status, 403)
+    const signed = await socket.send('POST', '/api/self-hosted/sign-in', { body: { username: 'erin', password: 'a long enough one' } })
+    for (const cookie of [session, signed.headers.get('set-cookie').split(';')[0]]) assert.equal((await socket.send('POST', at, { headers: { cookie }, body: { action: 'owner-logins', allow: true } })).status, 403)
     for (const no of ['true', 1, null]) assert.equal((await choose(no)).status, 400, String(no))
-    // Somebody without a password can't become an owner who is locked out
+    // Somebody without a password can't become an owner or administrator who is locked out
     const gina = await visit({ ...ann, email: 'gina@acme.example' })
     const promote = (role_id) => boss.as('PATCH', `${org}/members/${gina.me.id}`, { body: { role_id } })
-    assert.equal((await promote(1)).status, 409)
+    assert.deepEqual([(await promote(1)).status, (await promote(2)).status, (await promote(4)).status, (await promote(3)).status], [409, 409, 200, 200])
     assert.equal((await choose(true)).json.ownerLogins, true)
     assert.equal((await visit(dora)).me.organizations[0].role_name, 'Owner')
-    assert.equal((await promote(1)).status, 200)
-    assert.equal((await visit({ ...ann, email: 'gina@acme.example' })).me.organizations[0].role_name, 'Owner')
-    const kept = await choose(false)
-    assert.ok(kept.status === 409 && /gina@acme\.example/.test(kept.text) && !/dora/.test(kept.text), kept.text)
+    assert.equal((await visit(erin)).me.organizations[0].role_name, 'Administrator')
+    for (const [role_id, name] of [[1, 'Owner'], [2, 'Administrator']]) {
+      assert.equal((await promote(role_id)).status, 200)
+      assert.equal((await visit({ ...ann, email: 'gina@acme.example' })).me.organizations[0].role_name, name)
+      const kept = await choose(false)
+      assert.ok(kept.status === 409 && /gina@acme\.example/.test(kept.text) && !/dora|erin/.test(kept.text), kept.text)
+    }
+    // An administrator without a password comes only while the choice is on
+    const hugo = { ...ann, email: 'hugo@acme.example' }
+    await invite('hugo@acme.example', 2)
+    const { me: chief } = await visit(hugo)
+    assert.equal(chief.organizations[0].role_name, 'Administrator')
+    // Another provider would shut them out just as well
+    const saved = config()
+    const { writeFileSync } = await import('node:fs')
+    const keep = (what) => writeFileSync(join(socket.data, 'config.php'), `<?php exit; ?>\n${JSON.stringify(what)}`)
+    keep({ ...saved, company: { ...saved.company, provider: { ...saved.company.provider, issuer: 'https://old.example/' } } })
+    const swapped = await connect()
+    assert.ok(swapped.status === 409 && /hugo/.test(swapped.text), swapped.text)
+    keep(saved)
+    assert.equal((await boss.as('DELETE', `${org}/members/${chief.id}`)).status, 200)
     assert.equal((await promote(3)).status, 200)
     // The same provider keeps the choice, and taking it away closes it
     assert.equal((await connect()).json.ownerLogins, true)
     assert.equal((await choose(false)).json.ownerLogins, false)
-    assert.equal((await visit(dora)).to, '/sign-in?company_error=owner')
+    for (const one of [dora, erin]) assert.equal((await visit(one)).to, '/sign-in?company_error=owner')
     assert.equal((await visit({ ...ann, email: 'gina@acme.example' })).me.organizations[0].role_name, 'Developer')
     await choose(true)
     await boss.as('DELETE', at, { body: {} })
@@ -319,12 +347,95 @@ describe('the team', () => {
     assert.equal((await boss.as('GET', at)).json.ownerLogins, false)
   })
 
+  test('a login belongs to the account over there, and not to its address', async () => {
+    const [ivy, post] = [{ ...ann, sub: 'n-ivy', email: 'ivy@acme.example', given_name: 'Ivy' }, { ...ann, sub: 'n-new', email: 'ivy@acme.example', given_name: 'Noah', family_name: 'New' }]
+    const first = await visit(ivy)
+    // A new address over there, and the same login here
+    assert.equal((await visit({ ...ivy, email: 'ivy.jones@acme.example' })).me.id, first.me.id)
+    // Somebody new has the old address
+    const other = await visit(post)
+    assert.deepEqual([other.to, other.session], ['/sign-in?company_error=other_account', undefined])
+    const waits = (await boss.as('GET', at)).json.waiting
+    assert.deepEqual(waits.map(({ login, email, name }) => [login, email, name]), [[first.me.id, 'ivy@acme.example', 'Noah New']])
+    assert.equal(JSON.stringify(waits).includes('n-new'), false)
+    const answer = (action, more = {}) => boss.as('POST', at, { body: { action, login: waits[0].login, account: waits[0].account, ...more } })
+    // Only an owner decides, about exactly this account
+    assert.equal((await socket.send('POST', at, { headers: { cookie: first.session }, body: { action: 'let-in', login: waits[0].login, account: waits[0].account } })).status, 403)
+    assert.equal((await answer('let-in', { account: 'x' })).status, 409)
+    await visit({ ...post, sub: 'n-third' })
+    assert.equal((await answer('let-in')).status, 409, 'somebody else waits by now')
+    assert.equal((await visit(post)).session, undefined)
+    assert.deepEqual((await answer('turn-away')).json.waiting, [])
+    assert.equal((await visit(ivy)).me.id, first.me.id)
+    // The same person with a new account: the owner lets it in, and the old one opens nothing any more
+    assert.equal((await visit(post)).session, undefined)
+    assert.deepEqual((await answer('let-in')).json.waiting, [])
+    assert.equal((await get('/api/self-hosted/me', first.session)).status, 401)
+    assert.equal((await visit(post)).me.id, first.me.id)
+    assert.equal((await visit(ivy)).to, '/sign-in?company_error=other_account')
+    await answer('turn-away', { account: (await boss.as('GET', at)).json.waiting[0].account })
+  })
+
+  test('who was removed stays out with a new address too, until somebody invites them', async () => {
+    const jack = { ...ann, sub: 'n-jack', email: 'jack@acme.example' }
+    const { me } = await visit(jack)
+    assert.equal((await boss.as('DELETE', `${org}/members/${me.id}`)).status, 200)
+    assert.equal(JSON.stringify(config().company).includes('n-jack'), false)
+    for (const email of ['jack@acme.example', 'jack.new@acme.example']) assert.equal((await visit({ ...jack, email })).to, '/sign-in?company_error=not_allowed', email)
+    // nor through the login of somebody else that no account was seen for yet
+    const token = await invite('kim@acme.example', 3)
+    assert.equal((await socket.send('POST', `${org}/members/invitations/${token}`, { body: { username: 'kim', password: 'a long enough one' } })).status, 201)
+    assert.equal((await visit({ ...jack, email: 'kim@acme.example' })).to, '/sign-in?company_error=other_account')
+    assert.equal((await visit({ ...ann, sub: 'n-kim', email: 'kim@acme.example' })).me.username, 'kim')
+    await invite('jack.new@acme.example', 4)
+    assert.equal((await visit({ ...jack, email: 'jack.new@acme.example' })).me.organizations[0].role_name, 'Read-only')
+    assert.equal((await visit({ ...jack, email: 'jack.third@acme.example' })).me.email, 'jack.new@acme.example')
+  })
+
+  test('a login from before is bound at its first sign-in, and another provider starts anew', async () => {
+    const lena = { ...ann, sub: 'n-lena', email: 'lena@acme.example' }
+    const { me } = await visit(lena)
+    const { writeFileSync } = await import('node:fs')
+    const keep = (what) => writeFileSync(join(socket.data, 'config.php'), `<?php exit; ?>\n${JSON.stringify(what)}`)
+    const saved = config()
+    delete saved.users[me.id].company
+    keep(saved)
+    assert.equal((await visit(lena)).me.id, me.id)
+    assert.deepEqual(config().users[me.id].company, { [`${issuer}/`]: 'n-lena' })
+    assert.equal((await visit({ ...lena, sub: 'n-else' })).to, '/sign-in?company_error=other_account')
+    const moved = config()
+    moved.users[me.id].company = { 'https://old.example/': 'n-old' }
+    keep(moved)
+    assert.equal((await visit({ ...lena, sub: 'n-else' })).me.id, me.id)
+    assert.equal(config().users[me.id].company['https://old.example/'], 'n-old')
+  })
+
+  test('raising somebody and closing the door at the same moment leaves nobody outside', async () => {
+    const choose = (allow) => boss.as('POST', at, { body: { action: 'owner-logins', allow } })
+    const { me } = await visit({ ...ann, email: 'mia@acme.example' })
+    const role = (role_id) => boss.as('PATCH', `${org}/members/${me.id}`, { body: { role_id } })
+    const won = { role: 0, door: 0 }
+    for (let round = 0; round < 12; round++) {
+      assert.equal((await choose(true)).status, 200)
+      const both = round % 2 ? [role(1 + (round % 4 > 1)), choose(false)] : [choose(false), role(1 + (round % 4 > 1))].reverse()
+      const [raised, closed] = await Promise.all(both)
+      assert.deepEqual([raised.status, closed.status].sort(), [200, 409], `${raised.text} ${closed.text}`)
+      won[raised.status === 200 ? 'role' : 'door']++
+      const { users, company } = config()
+      assert.ok(users[me.id].role > 2 || company.owners === true)
+      assert.equal((await role(3)).status, 200)
+    }
+    assert.equal(won.role + won.door, 12)
+    assert.equal((await choose(false)).status, 200)
+  })
+
   test('the login of the server is not for the company', async () => {
     assert.equal((await boss.as('PATCH', '/api/platform/profile', { body: { primary_email: 'boss@acme.example' } })).status, 200)
     assert.equal((await visit({ ...ann, email: 'boss@acme.example' })).to, '/sign-in?company_error=not_allowed')
   })
 
   test('the log says who came and who did not, and a removed provider lets nobody stay', async () => {
+    await socket.sql('delete from auth.attempts')
     const { session } = await visit(ann)
     const names = (await boss.as('GET', `${org}/audit`)).json.result.map((line) => line.action.name)
     for (const name of ['Signed in with the company', 'Sign-in with the company failed', 'Connected a provider for company sign-in', 'Let in addresses of acme.example with company sign-in', 'Tried the provider for company sign-in']) assert.ok(names.includes(name), `${name}: ${[...new Set(names)]}`)

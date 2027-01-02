@@ -14,6 +14,7 @@ use Socket\Core\Schema\Catalog;
 use Socket\Core\Schema\Values;
 use Socket\Core\Sql\Lexer;
 use Socket\Core\Sql\Parser;
+use Socket\Core\Sql\SqlError;
 use Socket\Core\Support\Json;
 use Socket\Core\Support\JsonObject;
 use Socket\Core\Support\Jwt;
@@ -165,7 +166,7 @@ final class Rows
     {
         $catalog = $this->project->catalog();
         $ready = [];
-        foreach ($rows as $row) {
+        foreach ($rows as $number => $row) {
             $row = $row instanceof JsonObject ? $row->fields : ($row instanceof \stdClass ? [] : throw self::refuse('Send the rows as { "table": "...", "rows": [ { ... } ] }'));
             $values = [];
             foreach ($row as $name => $value) {
@@ -179,12 +180,56 @@ final class Rows
                     }
                     throw self::refuse("\"{$name}\" is computed by the database and cannot be written");
                 }
-                $values[$name] = $this->project->db->mysql ? Values::fromJson($value, $column['type'], $catalog->enumOf($column['type'])) : $value;
+                try {
+                    $values[$name] = $this->project->db->mysql ? Values::fromExact($value, $column['type'], $catalog->enumOf($column['type'])) : $value;
+                } catch (SqlError $error) {
+                    throw new SqlError("{$error->getMessage()} (row {$number} of {$table['schema']}.{$table['name']}, column \"{$name}\")", $error->sqlstate, $error->details, $error->hint, $error);
+                }
             }
             $ready[] = $values;
         }
 
         return $ready;
+    }
+
+    /** Is what is there already left alone, or refused? */
+    private static function skips(mixed $conflict): bool
+    {
+        if (! in_array($conflict ??= 'error', ['error', 'skip'], true)) {
+            throw self::refuse('on_conflict is "error" or "skip"');
+        }
+
+        return $conflict === 'skip';
+    }
+
+    /** Rows of one table or of several, without waking the triggers that people wrote. See Quiet. */
+    public function writeQuietly(mixed $parts, mixed $conflict): array
+    {
+        $skip = self::skips($conflict);
+        $form = 'Send the rows as { "quiet": true, "parts": [ { "table": "...", "rows": [ { ... } ] } ] }';
+        if (! is_array($parts) || $parts === []) {
+            throw self::refuse($form);
+        }
+        $ready = [];
+        $count = 0;
+        foreach ($parts as $part) {
+            $part = $part instanceof JsonObject ? $part->fields : (is_array($part) ? $part : throw self::refuse($form));
+            $table = $this->table($part['table'] ?? null);
+            $name = "{$table['schema']}.{$table['name']}";
+            if (isset($ready[$name])) {
+                throw self::refuse("{$name} is named twice. Send its rows together.");
+            }
+            $rows = $part['rows'] ?? null;
+            if (! is_array($rows)) {
+                throw self::refuse($form);
+            }
+            if (($count += count($rows)) > self::PAGE) {
+                throw self::refuse('Send at most '.self::PAGE.' rows at a time');
+            }
+            $ready[$name] = ['table' => $table, 'rows' => array_map(fn ($row) => $row === [] ? throw self::refuse('A row that moves in names its columns') : $row, $this->ready($table, $rows))];
+        }
+
+        return (new Quiet($this->project))->write(array_values($ready), $skip);
     }
 
     public function write(mixed $name, mixed $rows, mixed $conflict): array
@@ -196,11 +241,8 @@ final class Rows
         if (count($rows) > self::PAGE) {
             throw self::refuse('Send at most '.self::PAGE.' rows at a time');
         }
-        $conflict ??= 'error';
-        if (! in_array($conflict, ['error', 'skip'], true)) {
-            throw self::refuse('on_conflict is "error" or "skip"');
-        }
-        $written = $rows === [] ? 0 : $this->project->engine()->load($table, $this->ready($table, $rows), $conflict === 'skip');
+        $skip = self::skips($conflict);
+        $written = $rows === [] ? 0 : $this->project->engine()->load($table, $this->ready($table, $rows), $skip);
 
         return ['table' => "{$table['schema']}.{$table['name']}", 'inserted' => $written, 'skipped' => count($rows) - $written];
     }
@@ -227,7 +269,7 @@ final class Rows
                         continue;
                     }
                     try {
-                        $rows[] = Json::decode($line);
+                        $rows[] = Json::decodeExact($line);
                     } catch (\JsonException) {
                         throw self::refuse("seed/{$name}.ndjson, line ".($number + 1).': not a JSON object');
                     }

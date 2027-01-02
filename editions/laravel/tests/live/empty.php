@@ -31,6 +31,9 @@ if ($driver === 'mysql') {
     foreach ($db->query("select quote_ident(nspname) from pg_namespace where nspname !~ '^(pg_|information_schema$|public$)'")->fetchAll(PDO::FETCH_COLUMN) as $schema) {
         $db->exec("drop schema {$schema} cascade");
     }
+    foreach ($db->query("select quote_ident(e.extname) from pg_extension e join pg_namespace n on n.oid = e.extnamespace where n.nspname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $extension) {
+        $db->exec("drop extension if exists {$extension} cascade");
+    }
     foreach ($db->query("select quote_ident(tablename) from pg_tables where schemaname = 'public'")->fetchAll(PDO::FETCH_COLUMN) as $table) {
         $db->exec("drop table if exists public.{$table} cascade");
     }

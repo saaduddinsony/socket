@@ -347,13 +347,14 @@ Every Socket install says what it can do, and can write a whole project down as 
 
 - **Capabilities**: `GET /socket/v1/capabilities` lists each feature as `native`, `emulated`, `stored` or `unavailable`, so tools can warn instead of failing.
 - **Admin API** (`/socket/v1/admin/...`, service key only): apply a schema as one transaction with a dry run, export and import a project, and copy rows and users a page at a time.
-- **Project bundle**: `socket.toml`, schema, policies, buckets and optional seed rows. It holds no keys or passwords, so it can live in git and move to another install.
+- **Project bundle**: `socket.toml`, schema, policies, buckets, sign-in settings, server functions and optional seed rows. Secrets that you set in the dashboard stay behind, so it can live in git and move to another install. A key that stands in a function's code goes along with the code.
 
 ```bash
 export SOCKET_URL=http://localhost:8000
 export SOCKET_SERVICE_KEY=your-service-role-key-from-.env
 
 node conformance/bundle.mjs pull ./my-project --seed      # this install -> a folder
+node conformance/bundle.mjs diff ./my-project             # what differs, and which rows would be lost
 node conformance/bundle.mjs push ./my-project --dry-run   # check it against another install
 ```
 

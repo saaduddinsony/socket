@@ -42,8 +42,8 @@ final class Sockets
         return is_file($file) && (int) @file_get_contents($file) > time() - 20;
     }
 
-    /** @param list<Project> $projects the ones to announce the server to */
-    public function run(string $address, array $projects, ?\Closure $log = null): void
+    /** @param list<Project> $projects the ones to announce the server to @param ?\Closure():bool $over asked every few seconds whether to end */
+    public function run(string $address, array $projects, ?\Closure $log = null, ?\Closure $over = null): void
     {
         $server = @stream_socket_server("tcp://{$address}", $code, $why);
         if ($server === false) {
@@ -65,6 +65,7 @@ final class Sockets
                     @file_put_contents(self::sign($project), (string) $beat);
                 }
                 $this->sweep();
+                $this->stop = $this->stop || ($over !== null && $over());
             }
             $read = [$server, ...array_column($this->clients, 'socket')];
             $write = array_column(array_filter($this->clients, fn ($client) => $client['out'] !== ''), 'socket');

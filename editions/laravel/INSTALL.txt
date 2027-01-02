@@ -9,8 +9,12 @@ Socket for shared hosting
 For a website of its own, such as api.your-website, make a subdomain first and let it point to
 the folder "socket".
 
-A newer version: upload its zip to the same place and extract it over the old one. Your database,
-files, settings and keys stay as they are.
+A newer version: the dashboard says when there is one. Open your organization, then Updates, and press
+the button. Socket makes a backup, checks the download, and goes back by itself if the new version does
+not start. Nothing is updated without you.
+
+By hand it works too, and always does: upload the zip to the same place and extract it over the old one.
+Either way your database, files, settings and keys stay as they are.
 
 To another hosting account: take along the database, the folder "socket", and Socket's own folder beside
 public_html, whose name begins with ".socket-" (File Manager shows it with "Show Hidden Files"). Then

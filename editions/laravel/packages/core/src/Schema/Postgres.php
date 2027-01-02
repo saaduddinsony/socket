@@ -399,7 +399,7 @@ final class Postgres
     /** What a person wrote, without what guarded() put around it. @return array{0:?list<string>,1:string} */
     private static function plain(string $text): array
     {
-        if (preg_match("/^\\(\\( SELECT socket\\.(?:who|past)\\('(\\{.*?\\})'::text\\[\\]\\) AS \\w+\\) (?:AND|OR) (.*)\\)$/s", $text, $m)) {
+        if (preg_match("/^\\(\\( SELECT socket\\.(?:who|past)\\('(\\{.*?\\})'::text\\[\\]\\) AS \\w+\\) (?:AND|OR)\\s+(.*)\\)$/s", $text, $m)) {
             return [array_map(strval(...), Values::parseArray(str_replace("''", "'", $m[1])) ?? []), (string) self::unwrap($m[2])];
         }
         if (preg_match('/^\(\( SELECT socket\.owner\(\) AS owner\) OR (.*)\)$/s', $text, $m)) {

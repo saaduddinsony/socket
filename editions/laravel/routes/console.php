@@ -1,17 +1,26 @@
 <?php
 
 use App\Http\Controllers\CronController;
+use App\Socket\Gate;
 use App\Socket\Install;
 use App\Socket\Projects;
 use Illuminate\Support\Facades\Artisan;
 use Socket\Core\Realtime\Sockets;
 
+// A program that keeps running ends when another package is put in its place. What started it starts the new one.
+$packages = function (): Closure {
+    $mark = fn () => is_file(Gate::note()) ? 'changing' : (is_file(base_path('package.php')) ? (string) @file_get_contents(base_path('package.php')) : '');
+    $first = $mark();
+
+    return fn () => $mark() !== $first;
+};
+
 Artisan::command('socket:cron', function (Projects $projects) {
     $this->line(CronController::run($projects));
 })->purpose('Runs what is due. Call it once a minute.');
 
-Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket server listens, or "off"}', function (Install $install, Projects $projects) {
-    $entries = $projects->all();
+Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket server listens, or "off"}', function (Install $install, Projects $projects) use ($packages) {
+    $changed = $packages();
     $child = null;
     if ($this->option('sockets') !== 'off') {
         // The websocket server is a program of its own, so that a slow job never holds it up
@@ -24,6 +33,10 @@ Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket se
     $this->info('Working. Stop with Ctrl+C.');
     $known = json_encode($install->get('projects', []));
     while (true) {
+        if (! Gate::enter()) {
+            // A new version comes. What keeps this program running starts that one.
+            break;
+        }
         $install->reread();
         $projects->forgetAll();
         $now = json_encode($install->get('projects', []));
@@ -33,8 +46,12 @@ Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket se
             proc_terminate($child);
         }
         CronController::run($projects);
+        Gate::leave();
         for ($second = 0; $second < 15; $second++) {
             sleep(1);
+            if ($changed()) {
+                break 2;
+            }
             if ($child !== null && ! proc_get_status($child)['running']) {
                 $child = $start();
             }
@@ -43,16 +60,18 @@ Artisan::command('socket:work {--sockets=127.0.0.1:6001 : where the websocket se
             break;
         }
     }
+    $child !== null && proc_terminate($child);
 })->purpose('Keeps running on a server that allows it: jobs, webhooks and websockets without a wait.');
 
-Artisan::command('socket:sockets {address=127.0.0.1:6001}', function (Install $install, Projects $projects) {
+Artisan::command('socket:sockets {address=127.0.0.1:6001}', function (Install $install, Projects $projects) use ($packages) {
+    Gate::leave();
     $all = array_map(fn ($entry) => $projects->find($entry['ref']), $projects->all());
     $base = (string) parse_url($install->get('url'), PHP_URL_PATH);
     (new Sockets(function (string $path) use ($projects, $base) {
         $path = $base !== '' && str_starts_with($path, $base) ? substr($path, strlen($base)) : $path;
 
         return $path === '' ? $projects->find('default') : (preg_match('#^/projects/([a-z0-9-]+)$#', $path, $m) ? $projects->find($m[1]) : null);
-    }))->run($this->argument('address'), $all, fn ($message) => $this->error($message));
+    }))->run($this->argument('address'), $all, fn ($message) => $this->error($message), $packages());
 })->purpose('The websocket server alone.');
 
 Artisan::command('socket:allow {place? : a host of the inner network, host:port, or http for alerts to addresses without https} {--remove}', function (Install $install) {

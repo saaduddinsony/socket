@@ -246,6 +246,21 @@ final class Catalog
         ));
     }
 
+    /** @return list<string> the triggers that somebody wrote and that run when a row is made in this table, or in a part of it */
+    public function onInsert(string $table): array
+    {
+        $names = [];
+        foreach ($this->triggers as $key => $triggers) {
+            if ($key === $table || ($this->tables[$key]['part'] ?? null) === $table) {
+                array_push($names, ...array_column(array_filter($triggers, fn ($trigger) => $trigger['enabled'] && in_array('insert', $trigger['events'], true)), 'name'));
+            }
+        }
+        $names = array_values(array_unique($names));
+        sort($names);
+
+        return $names;
+    }
+
     /** @return list<array{fk:array,from:array}> foreign keys of other tables that point at this one */
     public function incoming(string $table): array
     {

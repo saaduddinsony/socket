@@ -81,10 +81,25 @@ describe('SelfHostedCompanySignIn', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
 
-  it("lets an owner choose whether the provider opens owners' logins", async () => {
+  it('shows an owner which account wants to open a login, and sends the choice', async () => {
+    const one = { login: 'u1', account: 'mark', email: 'ivy@acme.com', name: 'Noah New', at: '2027-01-01T10:00:00Z' }
+    mock.status = { ...configured, waiting: [one] }
+    render(<SelfHostedCompanySignIn />)
+    expect(await screen.findByText('ivy@acme.com')).toBeInTheDocument()
+    expect(screen.getByText(/now used by Noah New/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Let in' }))
+    await waitFor(() =>
+      expect(vi.mocked(teamFetch)).toHaveBeenCalledWith('/self-hosted/company-sign-in', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'let-in', login: 'u1', account: 'mark' }),
+      })
+    )
+  })
+
+  it("lets an owner choose whether the provider opens owners' and administrators' logins", async () => {
     mock.status = { ...configured, ownerLogins: false }
     render(<SelfHostedCompanySignIn />)
-    const choice = await screen.findByRole('switch', { name: /may open owners' logins/ })
+    const choice = await screen.findByRole('switch', { name: /may open owners' and administrators' logins/ })
     expect(choice).not.toBeChecked()
     fireEvent.click(choice)
     await waitFor(() =>

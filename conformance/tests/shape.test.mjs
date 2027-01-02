@@ -1,6 +1,6 @@
 // Who sees what stays the same when a project moves: views and whose rights they look with, row
-// rules, rights on columns and on functions. A view that loses a word on the way shows every row
-// to everybody, so each kind is asked before and after.
+// rules, rights on columns, on functions and on what is made later. A view that loses a word on
+// the way shows every row to everybody, so each kind is asked before and after.
 import { readFile } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
@@ -19,10 +19,14 @@ const limited = ['v_true', 'v_on', 'v_one', 'v_bare', 'v_barrier', 'v_check', 'v
 const open = ['v_plain', 'v_off', 'v_over_inv']
 const rows = `insert into conf_shape.closed values (1, 'a'), (2, 'b'), (3, 'c');
   insert into conf_shape.cols values (1, 's', 'h'); insert into conf_shape.forced values (1); insert into conf_shape.open_one values (1);`
+// Made after the move, so it has the rights that later tables get
+const later = `create table conf_shape.later (id int primary key); alter table conf_shape.later enable row level security; insert into conf_shape.later values (1);
+  create policy "all" on conf_shape.later for select using (true);`
+
 /** What a visitor and somebody signed in see, as "0 1": the number of rows, or the code of the refusal */
 let person
 const questions = {
-  ...Object.fromEntries(['closed', ...limited, ...open, 'm_all', 'forced', 'open_one'].map((name) => [name, `select count(*) from conf_shape.${name}`])),
+  ...Object.fromEntries(['closed', ...limited, ...open, 'm_all', 'forced', 'open_one', 'later'].map((name) => [name, `select count(*) from conf_shape.${name}`])),
   seen: 'select count(seen) from conf_shape.cols', hidden: 'select count(hidden) from conf_shape.cols',
   f_definer: 'select conf_shape.f_definer()', f_invoker: 'select conf_shape.f_invoker()', f_shut: 'select conf_shape.f_shut()',
 }
@@ -48,6 +52,7 @@ const bring = async (sql, edition) => {
 const fill = async () => {
   await apply(rows)
   await apply('refresh materialized view conf_shape.m_all')
+  await apply(later)
 }
 
 describe('what a move keeps', () => {
@@ -117,6 +122,7 @@ describe('what a move keeps', () => {
     for (const name of ['closed', ...limited, ...open]) expect(after[name], name).toBe('0 1')
     expect(readers((await bundle()).files, 'm_all')).toEqual([])
     expect(after.open_one).toBe('0 0')
+    expect(after.later).toBe(before.later)
   })
 
   // A folder from the full edition: a view without the word shows every row there

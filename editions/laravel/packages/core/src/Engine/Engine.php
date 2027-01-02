@@ -60,6 +60,18 @@ interface Engine
     /** Puts rows in as the owner, with their own ids. @param list<array<string,mixed>> $rows as MySQL holds them, or as the JSON they came as on Postgres @return int how many are new */
     public function load(array $table, array $rows, bool $skip): int;
 
+    /**
+     * The same for several tables at once, and no trigger that somebody wrote runs. Rows with a link that
+     * leads nowhere stay out and are named. Every other link has been looked up when this is done.
+     *
+     * @param  list<array{table:array,rows:list<array<string,mixed>>}>  $parts
+     * @return array{inserted:list<int>,waiting:list<array{part:int,row:int,link:string,to:string}>}
+     */
+    public function loadQuietly(array $parts, bool $skip): array;
+
+    /** Runs the work in one transaction, with the triggers that somebody wrote on these tables of Socket's off for it. @param list<string> $tables */
+    public function quietly(array $tables, \Closure $work): mixed;
+
     /** Runs a script and then the work, both or neither. Foreign keys are not checked while rows arrive. */
     public function build(string $sql, bool $dry, \Closure $rows): void;
 }

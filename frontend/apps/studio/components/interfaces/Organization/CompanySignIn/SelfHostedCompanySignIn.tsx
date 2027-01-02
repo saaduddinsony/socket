@@ -23,6 +23,8 @@ import { ROLE } from '@/lib/api/self-hosted/team/roles'
 type DomainRole = 'read_only' | 'developer'
 type DomainRule = { domain: string; role: DomainRole; org?: string }
 
+type WaitingAccount = { login: string; account: string; email: string; name: string; at: string }
+
 /** What the owner's page is allowed to see. The client secret never leaves the server. */
 type CompanySignInStatus = {
   configured: boolean
@@ -35,6 +37,8 @@ type CompanySignInStatus = {
   callbackUrl?: string
   /** Whether the provider may open owners' logins too. Missing where this can't be chosen. */
   ownerLogins?: boolean
+  /** Other accounts at the provider that have the address of a login now. Missing where logins are found by address. */
+  waiting?: WaitingAccount[]
 }
 
 type TestResult = { ok: boolean; issuer: string; endpoints: string[]; keyCount: number }
@@ -135,6 +139,16 @@ export const SelfHostedCompanySignIn = () => {
         body: JSON.stringify({ action: 'owner-logins', allow }),
       }),
     onSuccess: refresh,
+    onError,
+  })
+
+  const settle = useMutation({
+    mutationFn: ({ one, action }: { one: WaitingAccount; action: 'let-in' | 'turn-away' }) =>
+      teamFetch<CompanySignInStatus>('/self-hosted/company-sign-in', {
+        method: 'POST',
+        body: JSON.stringify({ action, login: one.login, account: one.account }),
+      }),
+    onSettled: refresh,
     onError,
   })
 
@@ -347,16 +361,57 @@ export const SelfHostedCompanySignIn = () => {
         </section>
       ) : null}
 
+      {status?.waiting?.length ? (
+        <section className={cardClass}>
+          <h2 className="text-base text-foreground">Another account wants to open a login</h2>
+          <p className="mt-1 text-sm text-foreground-light">
+            A login belongs to one account at your provider, because an address can go to somebody
+            else. Let an account in only when it is the same person with a new account. If somebody
+            new has the address, remove the old login on the Team page, and they get one of their
+            own.
+          </p>
+          <ul className="mt-3 divide-y divide-border">
+            {status.waiting.map((one) => (
+              <li key={one.login} className="flex items-center justify-between gap-6 py-3">
+                <div className="text-sm">
+                  <span className="text-foreground">{one.email}</span>
+                  <span className="text-foreground-light">
+                    {one.name ? `, now used by ${one.name}` : ''} (
+                    {new Date(one.at).toLocaleString()})
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    type="default"
+                    disabled={settle.isPending}
+                    onClick={() => settle.mutate({ one, action: 'turn-away' })}
+                  >
+                    Turn away
+                  </Button>
+                  <Button
+                    type="primary"
+                    disabled={settle.isPending}
+                    onClick={() => settle.mutate({ one, action: 'let-in' })}
+                  >
+                    Let in
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       {status?.configured && status.ownerLogins !== undefined ? (
         <section className={cardClass}>
           <div className="flex items-start justify-between gap-6">
             <div>
               <Label_Shadcn_ htmlFor="owner-logins" className="text-base text-foreground">
-                Company sign-in may open owners&apos; logins
+                Company sign-in may open owners&apos; and administrators&apos; logins
               </Label_Shadcn_>
               <p id="owner-logins-note" className="mt-1 text-sm text-foreground-light">
-                While this is off, owners sign in with their password. When it is on, whoever controls
-                an owner&apos;s account at the provider can open this dashboard as that owner. A login
+                While this is off, owners and administrators sign in with their password. When it is on,
+                whoever controls their account at the provider can open this dashboard as them. A login
                 with a second step always asks for the password and the code.
               </p>
             </div>

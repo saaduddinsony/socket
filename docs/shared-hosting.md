@@ -20,6 +20,23 @@ No shell, Composer, Node or Docker on the host.
 Upload the zip, extract it, open its address and follow the page. A newer version is uploaded over
 the old one: the database, files, settings and keys lie outside the program and stay.
 
+From package 50 on, the dashboard says when a newer package is out, and an owner can install it with
+the button under **Updates** of the organization. Nothing is updated without that press. Socket then
+
+1. makes a backup of every project, and goes on only when all of them are done,
+2. downloads the package from this repository's releases on GitHub and compares it with its checksum,
+3. unpacks it beside the program that runs, and lets the two change places once no request uses the old one,
+4. tries the new one with the first request, while all others wait, and brings the old one back if it
+   doesn't start.
+
+It works in short pieces, so a host may stop it at any moment: the open page, the cron entry or the
+next visitor goes on from there. It needs about 400 MB of room for a while, PHP's `zip` and `curl`, and
+a host that lets PHP reach GitHub and write to its own folder. Where something is missing, the page says
+what, and the way by hand stays.
+
+Socket looks for new packages about three times a day. GitHub learns nothing but your server's address.
+`SOCKET_UPDATE_CHECK=false` in the environment turns that off, and the button with it.
+
 The setup page asks for a code that stands in a file on the account, so that nobody else can finish
 an installation that you have begun. Once Socket is installed, the page is shut.
 
@@ -33,7 +50,8 @@ from showing them.
 Apache and LiteSpeed close the program's folders by the `.htaccess` files in the package. nginx does
 not read those, so the program consists only of PHP files, which show nothing when they are opened.
 The setup page asks the web server for files that must stay closed, and does not install while one
-of them opens. On your own server with nginx, add this, with the folder that Socket lies in:
+of them opens. On your own server with nginx, let PHP-FPM run every address that ends in `.php`, so that none of
+these files is ever handed out as text, and add this, with the folder that Socket lies in:
 
 ```nginx
 location ^~ /socket/data- { return 404; }
@@ -169,12 +187,17 @@ The provider has to say that it checked a person's mail address. With Google a r
 anybody can have a Google account. With Microsoft use the issuer of your own tenant, `https://login.microsoftonline.com/<tenant ID>/v2.0`,
 and add the optional claims `email` and `xms_edov` to the ID token of the app.
 
-Owners sign in with their password, until one of them switches on **Company sign-in may open owners' logins** on the same page.
-From then on whoever controls an owner's account at the provider can open the dashboard as that owner, unless the login has a
-second step.
+Owners and administrators sign in with their password, until an owner switches on **Company sign-in may open owners' and
+administrators' logins** on the same page. From then on whoever controls their account at the provider can open the dashboard as
+them, unless the login has a second step.
+
+A login belongs to one account at the provider, and not to its mail address. The first company sign-in ties them together.
+Somebody who gets a new address keeps their login. When another account turns up with the address of a login, it is refused,
+and the page shows it to owners: **Let in** is for the same person with a new account. If somebody new has the address, remove
+the old login first, and they get one of their own.
 
 Logins with a password go on working, so a provider that fails locks nobody out. Somebody who turned on a second step here signs
-in with the password and the code. Whoever you remove from the team stays out until somebody invites them again. When somebody
+in with the password and the code. Whoever you remove from the team stays out until somebody invites them again, also with a new address at the provider. When somebody
 leaves the company, remove them here too, because a session lasts up to seven days. A provider inside your own network
 has to be allowed with `socket:allow` first, as any place inside does.
 
@@ -251,6 +274,9 @@ work as in the full edition. So do these:
 - **Hooks:** a function in the database or an address of yours can send the mails and texts, add to the
   access token, hear of new users, and decide about each try with a password or a second step. A hook
   that does not answer within 5 seconds lets nobody in.
+- **What an answer tells:** signing up takes equally long whether an address has an account or not, and the answer is the
+  same. A rule of your own, such as a trigger or a hook that hears of new users, only sees an address that is new. When it
+  refuses single addresses, its refusal says that this one has no account. A rule about a whole mail domain tells nobody that.
 - **With an Ethereum or Solana wallet**, by `supabase.auth.signInWithWeb3`. Switch it on beside the other providers.
 - **With the tokens of another service:** Clerk, Firebase, Auth0, Amazon Cognito, WorkOS or any that speaks OpenID
   Connect, under **Authentication > Third-party auth**. Their users are signed-in users for your policies,
@@ -460,6 +486,8 @@ extension, which the host has to offer. On MySQL and MariaDB, Socket counts the 
 - A materialized view asks for its reader's policies too on MySQL and MariaDB. On Postgres it shows all
   of its rows to whoever may read it. So when a project moves from MySQL or MariaDB, such a view arrives
   closed until a `grant select` opens it.
+- `numeric` without a size keeps 36 digits before the point and 18 behind it on MySQL and MariaDB. Give
+  the column a size for more, such as `numeric(60, 30)`. `NaN` and infinity are refused there.
 - On Postgres a shared host has one database user for everything, so Socket asks itself for the rights of
   `grant` and `revoke`. It does so when a request comes in, and looks into the SQL and PL/pgSQL functions
   and the views that the request uses. A function is refused for a statement that its caller may not run,

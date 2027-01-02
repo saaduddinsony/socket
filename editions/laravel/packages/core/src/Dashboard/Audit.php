@@ -74,6 +74,7 @@ final class Audit
         }
         $named = match (true) {
             $path === '/self-hosted/sign-out' => ['sign_out', []],
+            $path === '/self-hosted/updates' => ['update.start', ['version' => $text('version', 60)]],
             $path === '/self-hosted/password' => ['password.change', []],
             $path === '/self-hosted/oauth/authorize' => $text('decision') === 'allow' ? ['app.connect', ['app' => is_array($body['request'] ?? null) && is_string($body['request']['client_id'] ?? null) ? mb_substr($body['request']['client_id'], 0, 200) : '', 'access' => ($body['write'] ?? false) === true ? 'write' : 'read']] : ['', []],
             $path === '/self-hosted/oauth/connections' => ['app.disconnect', []],
@@ -267,10 +268,10 @@ final class Audit
         $member = $detail['member'] ?? 'a member';
         $label = match ($action) {
             'sign_in' => ($detail['via'] ?? '') === 'company' ? 'Signed in with the company' : 'Signed in',
-            'company_sign_in.connect' => 'Connected a provider for company sign-in', 'company_sign_in.removed' => 'Removed the provider for company sign-in', 'company_sign_in.owners_on' => 'Let company sign-in open the logins of owners', 'company_sign_in.owners_off' => 'Closed the logins of owners to company sign-in', 'company_sign_in.tested' => 'Tried the provider for company sign-in',
+            'company_sign_in.connect' => 'Connected a provider for company sign-in', 'company_sign_in.removed' => 'Removed the provider for company sign-in', 'company_sign_in.owners_on' => 'Let company sign-in open the logins of owners and administrators', 'company_sign_in.owners_off' => 'Closed the logins of owners and administrators to company sign-in', 'company_sign_in.let_in' => 'Let another company account open a login', 'company_sign_in.turned_away' => 'Turned away another company account for a login', 'company_sign_in.tested' => 'Tried the provider for company sign-in',
             'company_sign_in.domain_rule' => 'Let in addresses of '.($detail['domain'] ?? 'a domain').' with company sign-in', 'company_sign_in.domain_rule_removed' => 'Took away the company sign-in rule for '.($detail['domain'] ?? 'a domain'),
             'sign_in.failed' => ($detail['via'] ?? '') === 'company' ? 'Sign-in with the company failed' : (isset($detail['login']) ? "Sign-in failed for \"{$detail['login']}\"" : (($detail['step'] ?? '') === 'code' ? 'Sign-in failed: wrong code' : 'Sign-in failed')),
-            'sign_out' => 'Signed out', 'member.invite' => "Invited {$member}", 'member.invite_revoke' => "Took back an invitation", 'member.join' => 'Joined the organization',
+            'update.start' => 'Started the update to '.($detail['version'] ?? 'a new version'), 'sign_out' => 'Signed out', 'member.invite' => "Invited {$member}", 'member.invite_revoke' => "Took back an invitation", 'member.join' => 'Joined the organization',
             'member.role' => 'Made '.$member.' '.($detail['role'] ?? 'another role'), 'member.remove' => "Removed {$member}",
             'password.change' => 'Changed their password', 'two_step.on' => 'Turned on two-step sign-in', 'two_step.off' => 'Turned off two-step sign-in',
             'keys.view' => 'Viewed the API keys', 'sql.run' => 'Ran SQL that changes something', 'database.import' => 'Imported a database file', 'profile.update' => 'Changed their profile',

@@ -33,6 +33,12 @@ interface Host
     /** Who may sign in to the dashboard. @return array<string,string> id => user name, the server's own login first */
     public function members(): array;
 
+    /**
+     * Whether an access token that came beside the key of a project may change the project's settings. Without that it
+     * fails, and nothing was changed yet. What it gives back writes the change into the activity log.
+     */
+    public function settingsBy(Project $project, string $token): \Closure;
+
     /** Reads the project's settings and its keys again, for work that goes on while somebody may change them */
     public function refresh(Project $project): void;
 }

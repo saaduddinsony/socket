@@ -121,7 +121,8 @@ final class Api
         if ($table === null && $this->engine->refresh()) {
             $table = $this->project->catalog()->find($schema, $path);
         }
-        if ($table === null) {
+        // A table in parts is read as a whole, and its parts don't answer on their own
+        if ($table === null || isset($table['part'])) {
             throw new Fail(404, 'PGRST205', "Could not find the table '{$schema}.{$path}' in the schema cache", hint: $this->guess($schema, $path));
         }
 
@@ -144,7 +145,7 @@ final class Api
     {
         $best = null;
         $least = 4;
-        foreach ($this->project->catalog()->of($schema) as $table) {
+        foreach (array_filter($this->project->catalog()->of($schema), fn ($table) => ! isset($table['part'])) as $table) {
             $distance = levenshtein(substr($name, 0, 200), $table['name']);
             // Only names the caller may know about
             if ($distance < $least && $this->project->catalog()->isGranted("{$schema}.{$table['name']}", $this->caller->role, 'select')) {

@@ -9,6 +9,7 @@ import {
 
 import { CloudflareCachePanel } from '@/components/interfaces/Settings/General/CloudflareCache/CloudflareCachePanel'
 import { CopyProjectPanel } from '@/components/interfaces/Settings/General/CopyProjectPanel/CopyProjectPanel'
+import { CronEntryPanel } from '@/components/interfaces/Settings/General/CronEntryPanel'
 import { CustomDomainPanel } from '@/components/interfaces/Settings/General/CustomDomainConfig/CustomDomainPanel'
 import { DeleteProjectPanel } from '@/components/interfaces/Settings/General/DeleteProjectPanel/DeleteProjectPanel'
 import { General } from '@/components/interfaces/Settings/General/General'
@@ -50,6 +51,7 @@ const ProjectSettings: NextPageWithLayout = () => {
             {!isBranch && <MoveProjectPanel />}
           </>
         )}
+        {IS_PHP_EDITION && !isBranch && <CronEntryPanel />}
         {!isBranch && <CloudflareCachePanel />}
         {!isBranch && <DeleteProjectPanel />}
       </PageContainer>

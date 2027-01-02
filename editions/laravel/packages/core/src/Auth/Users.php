@@ -257,7 +257,8 @@ final class Users
     /** Metadata: what is given is put over what is there, and null takes a name away */
     public static function merge(?string $there, mixed $given): string
     {
-        $now = self::plain(Json::decode($there ?? '{}'));
+        // A long number in what stays keeps its digits
+        $now = self::plain(Json::decodeExact($there ?? '{}'));
         foreach (self::plain($given) as $name => $value) {
             if ($value === null) {
                 unset($now[$name]);
@@ -266,7 +267,7 @@ final class Users
             }
         }
 
-        return Json::encode((object) $now);
+        return Json::exact(Json::encode((object) $now));
     }
 
     /** The names and values of an object, whichever way it was decoded */

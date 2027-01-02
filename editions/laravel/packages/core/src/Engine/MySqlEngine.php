@@ -187,11 +187,121 @@ final class MySqlEngine implements Engine
         return count(array_filter($done, fn ($item) => $item['did'] === 'insert'));
     }
 
+    /** Triggers are Socket's own work here, so they simply don't run. Nobody else's do, and no table is held. */
+    public function loadQuietly(array $parts, bool $skip): array
+    {
+        $db = $this->project->db;
+        // Rows that point at each other can only arrive while nobody looks. Every link is looked up below.
+        $db->run('set foreign_key_checks = 0');
+        try {
+            return $db->transaction(function () use ($parts, $skip) {
+                $rows = new Rows($this->project, Caller::service(), false, quiet: true);
+                $keys = [];
+                foreach ($parts as $index => ['table' => $table, 'rows' => $list]) {
+                    $done = $list === [] ? [] : $rows->insert($table, $list, $skip ? ['columns' => null, 'set' => null] : null, true);
+                    $keys[$index] = array_map(fn ($item) => $item['key'], array_filter($done, fn ($item) => $item['did'] === 'insert'));
+                }
+                $waiting = $this->takeBack($parts, $keys);
+
+                return ['inserted' => array_map(count(...), $keys), 'waiting' => $waiting];
+            });
+        } finally {
+            $db->run('set foreign_key_checks = 1');
+        }
+    }
+
+    /**
+     * Takes the rows out again whose link leads nowhere. One that goes can take others with it, so
+     * this goes round until all links hold. The rows that they lead to are held until the end.
+     *
+     * @param  array<int,array<int,array>>  $keys  by part and row, those that were written
+     */
+    private function takeBack(array $parts, array &$keys): array
+    {
+        $db = $this->project->db;
+        $catalog = $this->project->catalog();
+        $waiting = [];
+        $numbers = [];
+        foreach ($parts as $part => ['table' => $table]) {
+            foreach ($keys[$part] as $row => $key) {
+                $numbers[$part][self::word(Catalog::key($table), $key)] = $row;
+            }
+        }
+        /** @var ?array<string,list<array>> $left the rows that went last, by table. At first every row is looked at. */
+        $left = null;
+        do {
+            $gone = [];
+            foreach ($parts as $part => ['table' => $table, 'rows' => $rows]) {
+                $names = Catalog::key($table);
+                $list = implode(', ', array_map(fn ($name) => 'c.'.Db::quote($name), $names));
+                $bad = [];
+                foreach ($table['fks'] as $link) {
+                    $to = $catalog->find(...$link['ref']);
+                    $target = implode('.', $link['ref']);
+                    $same = implode(' and ', array_map(fn ($own, $other) => 'p.'.Db::quote($other).' = c.'.Db::quote($own), $link['columns'], $link['refcols']));
+                    $filled = implode(' and ', array_map(fn ($own) => 'c.'.Db::quote($own).' is not null', $link['columns']));
+                    // Later on only rows that pointed at one that went can have lost their link
+                    $one = $left === null ? $names : $link['columns'];
+                    $pick = $left === null ? $keys[$part] : array_map(fn ($row) => array_combine($link['columns'], array_map(fn ($other) => $row[$other] ?? null, $link['refcols'])), $left[$target] ?? []);
+                    foreach (array_chunk($pick, 500) as $chunk) {
+                        [$these, $params] = self::these('c.', $one, $chunk);
+                        $missing = $db->all("select {$list} from ".Db::quote($table['phys']).' c left join '.Db::quote($to['phys'])." p on {$same} where {$these} and {$filled} and p.".Db::quote($link['refcols'][0]).' is null lock in share mode', $params);
+                        foreach ($missing as $key) {
+                            // A key that the database writes in another way, such as 1.50 for 1.5, can't be told apart. Then nothing is written.
+                            $row = $numbers[$part][self::word($names, $key)] ?? throw new SqlError("insert or update on table \"{$table['name']}\" violates foreign key constraint \"{$link['name']}\"", '23503');
+                            if (! isset($bad[$row])) {
+                                $bad[$row] = $keys[$part][$row];
+                                $waiting[] = ['part' => $part, 'row' => $row, 'link' => $link['name'], 'to' => $target];
+                            }
+                        }
+                    }
+                }
+                foreach (array_chunk($bad, 500) as $chunk) {
+                    [$these, $params] = self::these('', $names, $chunk);
+                    $db->run('delete from '.Db::quote($table['phys'])." where {$these}", $params);
+                }
+                foreach ($bad as $row => $key) {
+                    unset($keys[$part][$row]);
+                    $gone["{$table['schema']}.{$table['name']}"][] = $key + $rows[$row];
+                }
+            }
+            $left = $gone;
+        } while ($gone !== []);
+        usort($waiting, fn ($a, $b) => [$a['part'], $a['row']] <=> [$b['part'], $b['row']]);
+
+        return $waiting;
+    }
+
+    /** A condition that picks rows by their keys @return array{0:string,1:list<mixed>} */
+    private static function these(string $of, array $names, array $keys): array
+    {
+        $line = '('.implode(', ', array_fill(0, count($names), '?')).')';
+        $params = [];
+        foreach ($keys as $key) {
+            foreach ($names as $name) {
+                $params[] = $key[$name];
+            }
+        }
+
+        return ['('.implode(', ', array_map(fn ($name) => $of.Db::quote($name), $names)).') in ('.implode(', ', array_fill(0, count($keys), $line)).')', $params];
+    }
+
+    private static function word(array $names, array $key): string
+    {
+        return implode("\0", array_map(fn ($name) => (string) $key[$name], $names));
+    }
+
+    public function quietly(array $tables, \Closure $work): mixed
+    {
+        return $this->project->db->transaction(fn () => $work(new \Socket\Core\Data\Own($this->project, true)));
+    }
+
     public function build(string $sql, bool $dry, \Closure $rows): void
     {
         $nodes = array_map(Parser::statement(...), Lexer::statements($sql));
         if (! $dry) {
-            $nodes[] = fn (Applier $applier) => $applier->withoutForeignKeys($rows);
+            // Tables that were made are taken back one by one. What is written into Socket's own, such as a function, needs this.
+            $nodes[] = fn (Applier $applier) => $applier->withoutForeignKeys(fn () => $this->project->db->transaction(fn () => $rows(), 1));
         }
         (new Applier($this->project))->nodes($nodes, $dry);
     }

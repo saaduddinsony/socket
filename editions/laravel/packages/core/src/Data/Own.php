@@ -12,7 +12,8 @@ use Socket\Core\Project;
  */
 final class Own
 {
-    public function __construct(private Project $project) {}
+    /** @param bool $quiet no trigger runs */
+    public function __construct(private Project $project, private bool $quiet = false) {}
 
     private function split(string $name): array
     {
@@ -56,7 +57,7 @@ final class Own
 
     private function rows(): Rows
     {
-        return new Rows($this->project, Caller::service(), false);
+        return new Rows($this->project, Caller::service(), false, quiet: $this->quiet);
     }
 
     /** @param array<string,mixed> $row values as the database holds them @return array the key of the row */

@@ -152,18 +152,25 @@ final class Store
         }
     }
 
-    public function create(array $input, bool $owner = false): array
+    /** What somebody sent, as it is kept. @return array{slug:string,name:string,verify_jwt:bool,entrypoint:string,files:array<string,string>} */
+    public static function check(array $input): array
     {
         $slug = self::slug($input['slug'] ?? null);
         $entry = self::entrypoint($input['entrypoint'] ?? null);
-        self::guard($owner, $entry);
-        $files = self::files($input['files'] ?? null, $entry);
-        if ($this->row($slug) !== null) {
-            throw self::wrong("There is already a function \"{$slug}\"");
-        }
-        $this->own->insert('socket.functions', ['slug' => $slug, 'id' => Uuid::v4(), 'name' => self::name($input['name'] ?? null, $slug), 'verify_jwt' => ($input['verify_jwt'] ?? true) !== false, 'entrypoint' => $entry, 'files' => Json::encode((object) $files)]);
 
-        return $this->get($slug);
+        return ['slug' => $slug, 'name' => self::name($input['name'] ?? null, $slug), 'verify_jwt' => ($input['verify_jwt'] ?? true) !== false, 'entrypoint' => $entry, 'files' => self::files($input['files'] ?? null, $entry)];
+    }
+
+    public function create(array $input, bool $owner = false): array
+    {
+        $one = self::check($input);
+        self::guard($owner, $one['entrypoint']);
+        if ($this->row($one['slug']) !== null) {
+            throw self::wrong("There is already a function \"{$one['slug']}\"");
+        }
+        $this->own->insert('socket.functions', ['id' => Uuid::v4(), 'files' => Json::encode((object) $one['files'])] + $one);
+
+        return $this->get($one['slug']);
     }
 
     public function update(string $slug, array $input, bool $owner = false): ?array

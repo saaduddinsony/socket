@@ -29,20 +29,10 @@ SETTINGS = {
     "METADATA_ENRICHMENT_DEFAULT_MAX_TOKENS", "METADATA_ENRICHMENT_MAX_RETRIES", "METADATA_ENRICHMENT_MAX_INPUT_CHARS", "URL_IMPORT_MAX_PAGES",
     "copilot_model", "COPILOT_TEMPERATURE", "COPILOT_MAX_STEPS", "COPILOT_REASONING_EFFORT",
 }
-# Three more ways to index, which the dashboard shows after the one that reads whole documents
-KINDS = [
-    "PAGEINDEX_INDEXING_MODEL", "GRAPHINDEX_INDEXING_MODEL", "GRAPHINDEX_ENRICHMENT_MODEL", "GRAPHINDEX_EMBEDDING_MODEL",
-    "DOC2JSON_EXTRACTION_MODEL", "DOC2JSON_EMBEDDING_MODEL", "PAGEINDEX_SUMMARY_TOKEN_THRESHOLD",
-    "PAGEINDEX_MAX_TOKEN_NUM_EACH_NODE", "DOC2JSON_DEFAULT_WINDOW_SIZE", "DOC2JSON_DEFAULT_WINDOW_OVERLAP", "PAGEINDEX_RETRIEVAL_MODEL",
-]
 EMBEDDINGS = ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002", "gemini/gemini-embedding-001",
               "gemini/gemini-embedding-2", "openrouter/openai/text-embedding-3-small", "openrouter/openai/text-embedding-3-large"]
 # Where this edition does the same thing in its own way
 OWN = {
-    "FIRECRAWL_API_BASE": {"description": "Base URL for Firecrawl API. Change for self-hosted instances."},
-    "GRAPHINDEX_EMBEDDING_MODEL": {"choices": EMBEDDINGS},
-    "DOC2JSON_EMBEDDING_MODEL": {"choices": EMBEDDINGS},
-    "PAGEINDEX_MAX_TOKEN_NUM_EACH_NODE": {"description": "Max tokens per node before it is split into parts."},
     "VISION_MODEL": {"description": "Reads scanned pages and pictures when documents are made into text. It has to be a model that sees."},
     "CHUNK_EMBED_DEFAULT_CHUNK_SIZE": {"label": "Chunk Size (tokens)", "min": 50, "max": 7000},
     "CHUNK_EMBED_DEFAULT_OVERLAP": {"label": "Chunk Overlap (tokens)", "max": 3500},
@@ -75,9 +65,7 @@ def settings():
     sys.modules[module.__name__] = module
     exec(compile(path.read_text(), str(path), "exec"), module.__dict__)
     kept = [d for key, d in module.SETTINGS_REGISTRY.items() if key in SETTINGS]
-    after = next(i for i, d in enumerate(kept) if d.key == "FULLDOC_SUMMARY_MAX_TOKENS") + 1
-    kept[after:after] = [module.SETTINGS_REGISTRY[key] for key in KINDS if key in module.SETTINGS_REGISTRY]
-    missing = (SETTINGS | set(KINDS)) - {d.key for d in kept}
+    missing = SETTINGS - {d.key for d in kept}
     if missing:
         raise SystemExit(f"The full edition has no setting {sorted(missing)}")
     return (

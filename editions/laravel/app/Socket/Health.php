@@ -16,7 +16,7 @@ use Socket\Core\Support\Uuid;
  */
 final class Health
 {
-    private const CHECKS = ['services' => 'Scheduled work', 'disk' => 'Disk space', 'database' => 'Database connections', 'backups' => 'Backups', 'certificate' => 'Certificate', 'errors' => 'Errors in the logs'];
+    private const CHECKS = ['services' => 'Scheduled work', 'disk' => 'Disk space', 'database' => 'Database connections', 'backups' => 'Backups', 'certificate' => 'Certificate', 'errors' => 'Errors in the logs', 'update' => 'Updates'];
 
     /** A problem must be gone for this many looks in a row before it counts as over */
     private const MISSES = 2;
@@ -56,7 +56,11 @@ final class Health
             } catch (\Throwable) {
                 // The next look tries again
             }
-            $health->run(function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request'));
+            $early = function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request');
+            $health->run($early);
+            $early && app(Releases::class)->due() && app(Releases::class)->look();
+            // An update that was left alone goes on here, where no cron does it
+            app(Updater::class)->tick($early ? 25 : 4);
         }
     }
 
@@ -102,6 +106,7 @@ final class Health
                     'backups' => $this->backups(),
                     'certificate' => $this->certificate($certificate, $patient),
                     'errors' => $this->errors($open),
+                    'update' => $this->update(),
                 };
                 if (is_string($findings)) {
                     $notes[$check] = $findings;
@@ -293,6 +298,16 @@ final class Health
         }
 
         return $found;
+    }
+
+    private function update(): array|string
+    {
+        if (! Releases::enabled() || Package::number() === null) {
+            return 'Looking for new versions is off here.';
+        }
+        $latest = app(Updater::class)->newer();
+
+        return $latest === null ? [] : [self::finding('update:'.Releases::name($latest), 'info', 'Socket '.Releases::name($latest).' is ready to install', 'This server runs '.Package::name().'.', '/org/:org/updates')];
     }
 
     // ------------------------------------------------------------------ telling

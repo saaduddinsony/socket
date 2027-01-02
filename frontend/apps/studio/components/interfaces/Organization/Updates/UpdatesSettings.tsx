@@ -20,6 +20,7 @@ import {
   useInstallUpdateMutation,
   useUpdateStatusQuery,
 } from '@/data/updates/updates-query'
+import { IS_PHP_EDITION } from '@/lib/edition'
 
 const formatDate = (value: string | null | undefined) =>
   value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
@@ -190,8 +191,9 @@ export const UpdatesSettings = () => {
                 </CardContent>
                 <CardContent>
                   <p className="text-sm text-foreground-light">
-                    Keep this page open. The dashboard and the API are away for a minute or two
-                    while the services restart, and this page comes back by itself.
+                    {IS_PHP_EDITION
+                      ? 'Keep this page open. Socket works as before until the new version is ready. Then requests wait for some seconds, and this page comes back by itself.'
+                      : 'Keep this page open. The dashboard and the API are away for a minute or two while the services restart, and this page comes back by itself.'}
                   </p>
                 </CardContent>
               </Card>
@@ -201,7 +203,9 @@ export const UpdatesSettings = () => {
                 type="default"
                 title={`Updated to version ${job?.version}`}
                 description={
-                  job?.finishedAt ? `Finished ${formatDate(job.finishedAt)}.` : undefined
+                  [job?.finishedAt ? `Finished ${formatDate(job.finishedAt)}.` : '', job?.note ?? '']
+                    .filter(Boolean)
+                    .join(' ') || undefined
                 }
               />
             )}
@@ -251,7 +255,17 @@ export const UpdatesSettings = () => {
                   </a>
                 )}
               </CardContent>
-              {status.canInstall ? (
+              {status.canInstall && IS_PHP_EDITION ? (
+                <CardContent>
+                  <p className="text-sm">
+                    <span className="text-foreground">Every project is backed up first</span>
+                    <span className="block text-foreground-light">
+                      Kept with your other backups under Database, Backups. If a backup fails, the
+                      update does not start.
+                    </span>
+                  </p>
+                </CardContent>
+              ) : status.canInstall ? (
                 <CardContent>
                   <label className="flex items-start gap-3 text-sm">
                     <Checkbox_Shadcn_
@@ -311,9 +325,9 @@ export const UpdatesSettings = () => {
         }
       >
         <p className="text-sm text-foreground-light">
-          Every service restarts, so the dashboard and your apps&apos; API are away for a minute
-          or two. Your database, files and settings stay where they are. If the new version
-          does not start, Socket goes back to the one you have now.
+          {IS_PHP_EDITION
+            ? 'Socket makes a backup, downloads the new version and checks it while everything goes on. At the end, requests wait for some seconds. Your database, files, settings and keys stay where they are. If the new version does not start, Socket goes back to the one you have now.'
+            : "Every service restarts, so the dashboard and your apps' API are away for a minute or two. Your database, files and settings stay where they are. If the new version does not start, Socket goes back to the one you have now."}
         </p>
       </ConfirmationModal>
     </>

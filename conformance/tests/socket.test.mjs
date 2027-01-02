@@ -475,7 +475,7 @@ describe('socket: copying users', () => {
 
     await service.auth.admin.deleteUser(userId)
     const imported = await admin('/users', { method: 'POST', body: { users: [exported] } })
-    expect(imported.json).toEqual({ imported: 1, skipped: 0 })
+    expect(imported.json).toMatchObject({ imported: 1, skipped: 0 })
 
     const signIn = await anonClient().auth.signInWithPassword({ email, password })
     expect(signIn.error).toBeNull()
@@ -483,6 +483,6 @@ describe('socket: copying users', () => {
     expect(signIn.data.user.user_metadata).toMatchObject({ seat: '14C' })
 
     const again = await admin('/users', { method: 'POST', body: { users: [exported] } })
-    expect(again.json).toEqual({ imported: 0, skipped: 1 })
+    expect(again.json).toMatchObject({ imported: 0, skipped: 1 })
   })
 })

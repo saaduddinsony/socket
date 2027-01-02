@@ -33,7 +33,7 @@ final class Describe
         $catalog = $this->project->catalog();
         $paths = ['/' => ['get' => ['tags' => ['Introspection'], 'summary' => 'OpenAPI description (this document)', 'produces' => ['application/openapi+json', 'application/json'], 'responses' => ['200' => ['description' => 'OK']]]]];
         $definitions = [];
-        foreach ($catalog->of($schema) as $table) {
+        foreach (array_filter($catalog->of($schema), fn ($table) => ! isset($table['part'])) as $table) {
             if (array_filter(['select', 'insert', 'update', 'delete'], fn ($right) => $catalog->isGranted("{$schema}.{$table['name']}", $caller->role, $right)) === []) {
                 continue;
             }

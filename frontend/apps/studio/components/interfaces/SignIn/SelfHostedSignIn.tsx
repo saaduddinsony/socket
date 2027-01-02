@@ -48,7 +48,11 @@ export const SelfHostedSignIn = () => {
     if (router.query.company_error === 'two_step') {
       setError('Your login asks for a code. Sign in with your password here, and then enter the code.')
     } else if (router.query.company_error === 'owner') {
-      setError('Owners sign in with their password here. Enter yours below.')
+      setError('Owners and administrators sign in with their password here. Enter yours below.')
+    } else if (router.query.company_error === 'other_account') {
+      setError(
+        'This address belongs to a login that another company account opened before. Ask an owner of this server to let yours in on the Company sign-in page.'
+      )
     } else if (router.query.company_error === 'not_allowed') {
       setError('Your company account may not sign in here. Ask an owner of this server to let you in.')
     } else if (router.query.company_error) {

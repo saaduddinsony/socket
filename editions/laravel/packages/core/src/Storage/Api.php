@@ -535,6 +535,10 @@ final class Api
             'content-type' => $type, 'etag' => $etag, 'last-modified' => gmdate('D, d M Y H:i:s', Time::unix($row['updated_at'])).' GMT',
             'cache-control' => $way === 'public' ? (string) ($about['cacheControl'] ?? 'no-cache') : 'private, '.($about['cacheControl'] ?? 'no-cache'),
         ];
+        if ($way !== 'public' && $way !== 'sign') {
+            // A browser keeps one copy for each sign-in
+            $headers['vary'] = 'Authorization';
+        }
         $download = $this->request->param('download');
         if ($download !== null) {
             $name = str_replace(['"', '\\', "\r", "\n"], '', $download === '' || $download === 'true' ? basename($row['name']) : $download);

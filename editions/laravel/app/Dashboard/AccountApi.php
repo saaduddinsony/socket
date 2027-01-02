@@ -104,7 +104,9 @@ final class AccountApi
             'GET /self-hosted/oauth/authorize', 'POST /self-hosted/oauth/authorize' => $this->connections->ask($method, $body, $who),
             'GET /self-hosted/oauth/connections' => Reply::json($this->connections->list(), 200, ['cache-control' => 'no-store']),
             'DELETE /self-hosted/oauth/connections' => $this->connections->end((string) ($_GET['id'] ?? '')) ? Reply::json(['id' => (int) $_GET['id']]) : throw new Fail(404, 'not_found', 'No such connection'),
-            'GET /self-hosted/updates' => Reply::json(['currentVersion' => \App\Socket\Package::name(), 'checkEnabled' => false, 'latest' => null, 'updateAvailable' => false, 'checkedAt' => null, 'checkError' => null, 'canInstall' => false, 'cannotInstallReason' => 'To update, upload the new package over this one in your host\'s file manager. The database, files, settings and keys stay as they are.', 'job' => ['state' => 'idle']]),
+            'GET /self-hosted/updates' => Reply::json(app(\App\Socket\Updater::class)->status($who->role === Who::OWNER, ($_GET['refresh'] ?? '') === 'true'), 200, ['cache-control' => 'no-store']),
+            'POST /self-hosted/updates' => Reply::json(app(\App\Socket\Updater::class)->start(is_string($body['version'] ?? null) ? $body['version'] : ''), 202),
+            'GET /self-hosted/cron' => Reply::json(['command' => \App\Http\Controllers\CronController::command($this->install), 'address' => \App\Http\Controllers\CronController::address($this->install), 'ranAt' => ($ran = @filemtime($this->first()->path('jobs.cron'))) === false ? null : gmdate('Y-m-d\TH:i:s\Z', $ran)], 200, ['cache-control' => 'no-store']),
             'GET /self-hosted/server-location' => Reply::json(['location' => null, 'source' => 'none']),
             'GET /self-hosted/servers' => Reply::json(['servers' => []]),
             'GET /platform/profile' => Reply::json($this->profile($who)),
@@ -492,9 +494,10 @@ final class AccountApi
     {
         $person = $this->mayTouch($id, $who);
         $this->install->change(function (array $config) use ($id, $person) {
+            $person = $config['users'][$id] ?? $person;
             unset($config['users'][$id]);
 
-            return Company::block($config, $person['email'] ?? '');
+            return Company::block($config, $person);
         });
         $this->sessions->stopAll($id);
         Webhooks::tell('organization.member_removed', Webhooks::member($person['email'] ?? '', $person['role']));
@@ -508,10 +511,17 @@ final class AccountApi
         if (! isset(Accounts::ROLES[$role]) || $role < $who->role) {
             throw new Fail(403, 'forbidden', 'You cannot give a role above your own');
         }
-        if ($role === Who::OWNER && ($this->accounts->all()[$id]['password'] ?? null) === null && ! Company::opensOwners($this->install->get('company', []))) {
-            throw new Fail(409, 'no_password', 'This person signs in with the company and has no password. Let company sign-in open owners\' logins first, or remove them and invite them again as an owner.');
-        }
-        $this->accounts->change($id, ['role' => $role]);
+        // In one step with the change, so that the company's door can't be shut in between
+        $this->install->change(function (array $config) use ($id, $role) {
+            if (isset($config['users'][$id])) {
+                if ($config['users'][$id]['password'] === null && ! Company::opens($role, $config['company'] ?? [])) {
+                    throw new Fail(409, 'no_password', 'This person signs in with the company and has no password. Let company sign-in open the logins of owners and administrators first, or remove them and invite them again with this role.');
+                }
+                $config['users'][$id]['role'] = $role;
+            }
+
+            return $config;
+        });
     }
 
     // ------------------------------------------------------------------ projects

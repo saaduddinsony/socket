@@ -44,6 +44,9 @@ final class PostgresScript
     /** Statements about rights, which are looked at again once the tables they name are there */
     private bool $changed = false;
 
+    /** Whether the catalog is how the database is now. A row of grants reads it once and not once for each */
+    private bool $fresh = false;
+
     public function __construct(private Project $project, private PostgresEngine $engine)
     {
         $this->db = $project->db;
@@ -71,7 +74,7 @@ final class PostgresScript
                 $this->db->transaction(function () use ($statements, $dry, $then, $rows, $reads, $before, $rehearsal, &$done) {
                     $this->catalog = clone $before;
                     $this->results = $this->session = $this->local = [];
-                    $this->changed = false;
+                    $this->changed = $this->fresh = false;
                     $known = count($before->stored);
                     $postgres = new Postgres($this->db);
                     $kept = $rows || $this->system ? '' : $postgres->kept();
@@ -126,8 +129,12 @@ final class PostgresScript
     /** What a script made so far, when a statement needs to know */
     private function look(): void
     {
+        if ($this->fresh) {
+            return;
+        }
         $postgres = new Postgres($this->db);
         $postgres->fill($this->catalog, true);
+        $this->fresh = true;
     }
 
     private function key(array $name): string
@@ -169,6 +176,8 @@ final class PostgresScript
 
             return;
         }
+        $rights = $is('grant|revoke|alter default privileges');
+        $this->fresh = $rights && $this->fresh;
         match (true) {
             $is('begin|start transaction') => $this->db->raw('savepoint script'),
             $is('commit|end') => $this->commit(),
@@ -176,7 +185,7 @@ final class PostgresScript
             $is('set|reset') => $this->set($sql),
             $is('alter') && preg_match('/\sowner\s+to\s+\S+\s*$/i', $sql) === 1 => null,
             $is('create policy|alter policy|drop policy') => $this->policy(Parser::statement($sql)),
-            $is('grant|revoke|alter default privileges') => $this->rights($sql),
+            $rights => $this->rights($sql),
             $is('create role|create user(?! mapping)|alter role|alter user(?! mapping)|drop role|drop user(?! mapping)|create group|alter database|reassign owned|vacuum|set session authorization') => null,
             $is('create extension') => $this->extension($sql),
             $is('drop extension') => $this->dropExtension(Parser::statement($sql)),
@@ -189,6 +198,7 @@ final class PostgresScript
             $is('create view|create or replace view|create recursive view') => $this->view($sql),
             default => $this->plain($sql),
         };
+        $this->fresh = $rights && $this->fresh;
     }
 
     /** Here a view never shows more than its reader may see, so the word for that can go where Postgres is too old to know it */
@@ -387,6 +397,7 @@ final class PostgresScript
         $this->db->reading ? $this->look() : $this->settle();
         $this->project->useCatalog($this->catalog);
         $this->engine->mayOrFail($caller, $sql);
+        $this->fresh = false;
 
         return $this->engine->as($caller, $work);
     }
@@ -562,6 +573,7 @@ final class PostgresScript
         }
         $this->db->raw('create temporary table if not exists socket_later (id serial, sql text not null) on commit drop');
         $this->db->raw('delete from socket_later');
+        $this->fresh = false;
         $this->person(fn () => $this->db->raw('do language '.Dump::id($node['language']).' '.Dump::text($text.substr($body, $at))), '');
         foreach ($this->db->column('select sql from socket_later order by id') as $later) {
             try {

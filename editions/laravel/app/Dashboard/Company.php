@@ -21,6 +21,8 @@ use Symfony\Component\HttpFoundation\Cookie;
  * provider, and which role an address of which mail domain gets. Logins with a password go on working whatever is
  * set here, so a provider never locks anybody out.
  *
+ * A login belongs to one account over there, by the number that the provider gives it. An address can change hands.
+ *
  * All of it is in the settings file with the other logins, out of reach of SQL, tokens and backups.
  */
 final class Company
@@ -55,7 +57,7 @@ final class Company
         return $this->projects->find('default');
     }
 
-    /** @return array{provider?:array<string,?string>,rules?:list<array<string,string>>,removed?:list<string>,owners?:bool} */
+    /** @return array{provider?:array<string,?string>,rules?:list<array<string,string>>,removed?:list<string>,gone?:array<string,string>,waiting?:array<string,array<string,string>>,owners?:bool} */
     private function kept(): array
     {
         return $this->install->get('company', []);
@@ -80,6 +82,7 @@ final class Company
             $path === '' && $method === 'POST' && ($body['action'] ?? null) === 'connect' => $this->connect($body),
             $path === '' && $method === 'POST' && ($body['action'] ?? null) === 'domain-rule' => $this->addRule($domain, $body),
             $path === '' && $method === 'POST' && ($body['action'] ?? null) === 'owner-logins' => $this->forOwners($body['allow'] ?? null),
+            $path === '' && $method === 'POST' && in_array($body['action'] ?? null, ['let-in', 'turn-away'], true) => $this->settle($this->text($body, 'login'), $this->text($body, 'account'), $body['action'] === 'let-in'),
             $path === '' && $method === 'POST' => throw self::bad('Unknown action'),
             $path === '' && $method === 'DELETE' && ($body['action'] ?? null) === 'domain-rule' => $this->removeRule($domain),
             $path === '' && $method === 'DELETE' => $this->disconnect(),
@@ -101,7 +104,8 @@ final class Company
 
         return Reply::json([
             'configured' => $provider !== null, 'issuer' => $provider['issuer'] ?? null, 'clientId' => $provider['client_id'] ?? null, 'orgClaim' => $provider['org_claim'] ?? null,
-            'needsOrg' => isset($provider['org_claim']), 'domainRules' => $kept['rules'] ?? [], 'callbackUrl' => $this->callback(), 'ownerLogins' => self::opensOwners($kept),
+            'needsOrg' => isset($provider['org_claim']), 'domainRules' => $kept['rules'] ?? [], 'callbackUrl' => $this->callback(), 'ownerLogins' => self::opens(Who::OWNER, $kept),
+            'waiting' => array_values(array_map(fn ($one, $id) => ['login' => (string) $id, 'email' => $one['email'], 'name' => $one['name'], 'account' => self::mark($one['issuer'], $one['sub']), 'at' => $one['at']], $kept['waiting'] ?? [], array_keys($kept['waiting'] ?? []))),
         ], 200, ['cache-control' => 'no-store']);
     }
 
@@ -192,11 +196,16 @@ final class Company
             throw self::bad('The provider lists no key that can be used here (RS256 or ES256).', 502);
         }
         $provider += ['client_id' => $id, 'client_secret' => Seal::close($this->first(), 'company sign-in', $secret)];
-        $this->change(function (array $now) use ($provider) {
+        $this->install->change(function (array $config) use ($provider) {
+            $now = $config['company'] ?? [];
             // With another provider the same rule would mean something else
             $same = ($now['provider']['issuer'] ?? null) === $provider['issuer'];
+            if (! $same && self::opens(Who::OWNER, $now)) {
+                self::nobodyLeftOut($config);
+            }
+            $config['company'] = ['provider' => $provider, 'rules' => $same ? $now['rules'] ?? [] : [], 'owners' => $same && ($now['owners'] ?? false), 'waiting' => $same ? $now['waiting'] ?? [] : []] + $now;
 
-            return ['provider' => $provider, 'rules' => $same ? $now['rules'] ?? [] : [], 'owners' => $same && ($now['owners'] ?? false)] + $now;
+            return $config;
         });
         $this->named = ['company_sign_in.connect', ['issuer' => $provider['issuer']]];
 
@@ -205,7 +214,7 @@ final class Company
 
     private function disconnect(): Reply
     {
-        $this->change(fn (array $now) => array_diff_key($now, ['provider' => 1, 'rules' => 1, 'owners' => 1]));
+        $this->change(fn (array $now) => array_diff_key($now, ['provider' => 1, 'rules' => 1, 'owners' => 1, 'waiting' => 1]));
         // Nobody vouches any more for those who have no password of their own
         foreach ($this->accounts->all() as $person) {
             if (($person['password'] ?? null) === null) {
@@ -217,10 +226,19 @@ final class Company
         return $this->status();
     }
 
-    /** Whether the provider may open the login of an owner too. An owner says so, and until then the password does it. @param array<string,mixed> $company */
-    public static function opensOwners(array $company): bool
+    /** Owners and administrators sign in with their password, until an owner lets the provider open their logins too. @param array<string,mixed> $company */
+    public static function opens(int $role, array $company): bool
     {
-        return ($company['owners'] ?? false) === true;
+        return $role > Who::ADMINISTRATOR || ($company['owners'] ?? false) === true;
+    }
+
+    /** @param array<string,mixed> $config */
+    private static function nobodyLeftOut(array $config): void
+    {
+        $alone = array_filter($config['users'] ?? [], fn ($person) => $person['role'] <= Who::ADMINISTRATOR && $person['password'] === null);
+        if ($alone !== []) {
+            throw self::bad('These owners and administrators have no password and could not sign in any more: '.implode(', ', array_column($alone, 'email')).'. Give them another role on the Team page first, or remove them and invite them again.', 409);
+        }
     }
 
     private function forOwners(mixed $allow): Reply
@@ -230,9 +248,8 @@ final class Company
         }
         $this->install->change(function (array $config) use ($allow) {
             isset($config['company']['provider']) || throw self::bad('Connect a provider first.');
-            $alone = array_filter($config['users'] ?? [], fn ($person) => $person['role'] === Who::OWNER && $person['password'] === null);
-            if (! $allow && $alone !== []) {
-                throw self::bad('These owners have no password and could not sign in any more: '.implode(', ', array_column($alone, 'email')).'. Give them another role on the Team page first, or remove them and invite them again.', 409);
+            if (! $allow) {
+                self::nobodyLeftOut($config);
             }
             $config['company']['owners'] = $allow;
 
@@ -241,6 +258,53 @@ final class Company
         $this->named = [$allow ? 'company_sign_in.owners_on' : 'company_sign_in.owners_off', []];
 
         return $this->status();
+    }
+
+    /** An account over there, without writing down who it is */
+    private static function mark(string $issuer, string $sub): string
+    {
+        return hash('sha256', "{$issuer}\n{$sub}");
+    }
+
+    /** Another account at the provider has the address of a login now. Only an owner knows whether that is the same person. */
+    private function settle(string $id, string $account, bool $in): Reply
+    {
+        $email = '';
+        $this->install->change(function (array $config) use ($id, $account, $in, &$email) {
+            $one = $config['company']['waiting'][$id] ?? null;
+            // The page may be old, and somebody else may wait by now
+            if ($one === null || ! hash_equals(self::mark($one['issuer'], $one['sub']), $account)) {
+                throw self::bad('Nobody waits with this account any more. Load the page again.', 409);
+            }
+            unset($config['company']['waiting'][$id]);
+            $email = $one['email'];
+            if ($in && isset($config['users'][$id])) {
+                if (self::holder($config, $one['issuer'], $one['sub']) !== null) {
+                    throw self::bad('This account opens another login by now.', 409);
+                }
+                $config['users'][$id]['company'] = [$one['issuer'] => $one['sub']] + ($config['users'][$id]['company'] ?? []);
+                unset($config['company']['gone'][$account]);
+            }
+
+            return $config;
+        });
+        // Whoever had the login before is not the one that it belongs to now
+        $in && $this->sessions->stopAll($id);
+        $this->named = [$in ? 'company_sign_in.let_in' : 'company_sign_in.turned_away', ['member' => $email]];
+
+        return $this->status();
+    }
+
+    /** The login that this account opens @param array<string,mixed> $config */
+    private static function holder(array $config, string $issuer, string $sub): ?string
+    {
+        foreach ($config['users'] ?? [] as $id => $person) {
+            if (($person['company'][$issuer] ?? null) === $sub) {
+                return (string) $id;
+            }
+        }
+
+        return null;
     }
 
     private function addRule(string $domain, array $body): Reply
@@ -379,13 +443,16 @@ final class Company
             if (! is_string($code) || $code === '') {
                 throw new Fail(401, 'failed', 'The provider sent nobody back');
             }
-            [$email, $role, $names] = $this->whoIs($this->claims($provider, $code, $asked), $provider);
-            $id = $this->join($email, $role, $names);
+            $claims = $this->claims($provider, $code, $asked);
+            [$email, $role, $names] = $this->whoIs($claims, $provider);
+            // Microsoft gives every app another "sub" for the same person, and its "oid" stays when the app is registered anew
+            $sub = self::isMicrosoft($provider) && is_string($claims['oid'] ?? null) && $claims['oid'] !== '' ? $claims['oid'] : $claims['sub'];
+            $id = $this->join($email, $role, $names, $provider['issuer'], $sub);
         } catch (Fail $fail) {
             $limits->hit('dashboard-company', Address::ip(), 900);
             $this->named = ['sign_in.failed', ['via' => 'company', 'why' => $fail->getMessage()]];
 
-            return $this->page(in_array($fail->errorCode, ['two_step', 'owner', 'not_allowed'], true) ? $fail->errorCode : 'failed');
+            return $this->page(in_array($fail->errorCode, ['two_step', 'owner', 'other_account', 'not_allowed'], true) ? $fail->errorCode : 'failed');
         }
         $this->cookies[] = $this->sessions->start($id);
         $this->signedIn = $id;
@@ -462,26 +529,42 @@ final class Company
         return [$email, self::ROLES[$rule['role']], [$name('given_name'), $name('family_name')]];
     }
 
-    /** Finds the login of this address, or makes one that has no password. A rule never changes the role of somebody who is here. */
-    private function join(string $email, int $role, array $names): string
+    /**
+     * Finds the login of this account, or makes one that has no password. A rule never changes the role of somebody who is here.
+     *
+     * The account decides, not its address: whoever gets a new address keeps the login, and whoever gets an old address
+     * does not get the login that somebody else had under it.
+     */
+    private function join(string $email, int $role, array $names, string $issuer, string $sub): string
     {
         $no = fn (string $why, string $kind = 'not_allowed') => new Fail(403, $kind, $why);
-        $id = null;
-        $this->install->change(function (array $config) use (&$id, $email, $role, $names, $no) {
+        $id = $refused = null;
+        $this->install->change(function (array $config) use (&$id, &$refused, $email, $role, $names, $issuer, $sub, $no) {
             $login = $config['login'];
             if (strcasecmp($login['email'] ?? '', $email) === 0 || strcasecmp($login['username'], $email) === 0) {
                 throw $no('This address belongs to the login of the server, which signs in with its password');
             }
-            $there = array_filter($config['users'] ?? [], fn ($person) => strcasecmp($person['email'] ?? '', $email) === 0);
-            if ($there !== []) {
-                $id = (string) array_key_first($there);
-                if ($there[$id]['role'] === Who::OWNER && ! self::opensOwners($config['company'] ?? [])) {
-                    throw $no('This is the login of an owner, which company sign-in may not open', 'owner');
+            $gone = $config['company']['gone'][self::mark($issuer, $sub)] ?? null;
+            $there = self::holder($config, $issuer, $sub) ?? array_key_first(array_filter($config['users'] ?? [], fn ($person) => strcasecmp($person['email'] ?? '', $email) === 0));
+            if ($there !== null) {
+                $id = (string) $there;
+                $person = $config['users'][$id];
+                if (! self::opens($person['role'], $config['company'] ?? [])) {
+                    throw $no('This is the login of an owner or administrator, which company sign-in may not open', 'owner');
                 }
-                if (($there[$id]['totp'] ?? null) !== null) {
+                if (($person['totp'] ?? null) !== null) {
                     throw $no('This person has a second step, which only a sign-in with the password asks for', 'two_step');
                 }
-                $config['users'][$id]['last_sign_in_at'] = gmdate('c');
+                $known = $person['company'][$issuer] ?? null;
+                if ($known !== $sub && ($known !== null || ($gone !== null && $gone !== $email))) {
+                    // Kept for the owner, who sees it on the page and decides
+                    $config['company']['waiting'][$id] = ['issuer' => $issuer, 'sub' => $sub, 'email' => $person['email'], 'name' => trim(implode(' ', $names)), 'at' => gmdate('c')];
+                    $refused = $no('Another account at the provider has the address of this login now. An owner can let it in on the Company sign-in page.', 'other_account');
+
+                    return $config;
+                }
+                $config['users'][$id] = ['company' => [$issuer => $sub] + ($person['company'] ?? []), 'last_sign_in_at' => gmdate('c')] + $person;
+                unset($config['company']['gone'][self::mark($issuer, $sub)]);
 
                 return $config;
             }
@@ -489,30 +572,41 @@ final class Company
             if ($invited !== []) {
                 // Somebody chose this role for this very address, and the provider says whose it is
                 $role = reset($invited)['role'];
-                if ($role === Who::OWNER && ! self::opensOwners($config['company'] ?? [])) {
-                    throw $no('This person was invited as an owner, and has to choose a password with the link of the invitation', 'owner');
+                if (! self::opens($role, $config['company'] ?? [])) {
+                    throw $no('This person was invited as an owner or administrator, and has to choose a password with the link of the invitation', 'owner');
                 }
                 $config['invitations'] = array_diff_key($config['invitations'], $invited);
-            } elseif (in_array($email, $config['company']['removed'] ?? [], true)) {
+            } elseif ($gone !== null || in_array($email, $config['company']['removed'] ?? [], true)) {
                 throw $no('This person was removed from the team, and comes back with an invitation only');
             }
             if (array_filter($config['users'] ?? [], fn ($person) => strcasecmp($person['username'], $email) === 0) !== []) {
                 throw $no('Somebody else has this address as a user name');
             }
             $id = 'u'.bin2hex(random_bytes(8));
-            $config['users'][$id] = ['id' => $id, 'username' => $email, 'email' => $email, 'first_name' => $names[0], 'last_name' => $names[1], 'role' => $role, 'password' => null, 'totp' => null, 'codes' => [], 'created_at' => gmdate('c'), 'last_sign_in_at' => gmdate('c')];
+            $config['users'][$id] = ['id' => $id, 'username' => $email, 'email' => $email, 'first_name' => $names[0], 'last_name' => $names[1], 'role' => $role, 'password' => null, 'totp' => null, 'codes' => [], 'created_at' => gmdate('c'), 'last_sign_in_at' => gmdate('c'), 'company' => [$issuer => $sub]];
+            unset($config['company']['gone'][self::mark($issuer, $sub)]);
 
             return self::welcome($config, $email);
         });
+        if ($refused !== null) {
+            throw $refused;
+        }
 
         return $id;
     }
 
-    /** Somebody was removed: no rule brings them back. @param array<string,mixed> $config */
-    public static function block(array $config, string $email): array
+    /** Somebody was removed: no rule brings them back, whatever address they have next. @param array<string,mixed> $config @param array<string,mixed> $person */
+    public static function block(array $config, array $person): array
     {
+        $email = strtolower((string) ($person['email'] ?? ''));
         if ($email !== '') {
-            $config['company']['removed'] = array_values(array_unique([...$config['company']['removed'] ?? [], strtolower($email)]));
+            $config['company']['removed'] = array_values(array_unique([...$config['company']['removed'] ?? [], $email]));
+        }
+        foreach ($person['company'] ?? [] as $issuer => $sub) {
+            $config['company']['gone'][self::mark((string) $issuer, $sub)] = $email;
+        }
+        if (isset($person['id'])) {
+            unset($config['company']['waiting'][$person['id']]);
         }
 
         return $config;

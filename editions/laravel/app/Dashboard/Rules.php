@@ -17,6 +17,7 @@ final class Rules
         ['/api/incident-banner', 'any', 'O'],
         ['/api/self-hosted/sign-out', 'any', 'any'],
         ['/api/platform/projects/[ref]/config/storage-location', 'D', 'A'],
+        ['/api/self-hosted/cron', 'O', 'O'],
         ['/api/self-hosted/company-sign-in', 'O', 'O'],
         ['/api/self-hosted/company-sign-in/test', 'O', 'O'],
     ];

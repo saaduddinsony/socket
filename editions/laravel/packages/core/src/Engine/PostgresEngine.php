@@ -4,6 +4,7 @@ namespace Socket\Core\Engine;
 
 use Socket\Core\Caller;
 use Socket\Core\Db\Db;
+use Socket\Core\Db\DbError;
 use Socket\Core\Fail;
 use Socket\Core\Project;
 use Socket\Core\Schema\Catalog;
@@ -511,7 +512,7 @@ final class PostgresEngine implements Engine
     {
         $dump = new Dump($this->project->catalog());
 
-        return 'json_to_recordset('.Literal::text(Json::encode($rows)).'::json) as j ('.implode(', ', array_map(fn ($name) => Db::quote($name).' '.$dump->type($table['columns'][$name]['type']), $columns)).')';
+        return 'json_to_recordset('.Literal::text(Json::exact(Json::encode($rows))).'::json) as j ('.implode(', ', array_map(fn ($name) => Db::quote($name).' '.$dump->type($table['columns'][$name]['type']), $columns)).')';
     }
 
     private function returning(array $table, bool $keys): string
@@ -789,22 +790,169 @@ final class PostgresEngine implements Engine
             $groups[implode("\0", $columns)][1][] = $row;
         }
 
-        return $this->as(Caller::service(), function () use ($table, $groups, $skip) {
+        $done = $this->as(Caller::service(), function () use ($table, $groups, $skip) {
             $count = 0;
             foreach ($groups as [$columns, $rows]) {
                 $count += count($this->insertGroup($table, $rows, $columns, $skip ? ['columns' => null, 'update' => false] : null, false, ' overriding system value'));
             }
-            foreach ($table['columns'] as $column) {
-                if ($column['identity'] !== null && $count > 0) {
-                    $sequence = 'pg_get_serial_sequence('.Literal::text($this->name($table)).', '.Literal::text($column['name']).')';
-                    $name = Db::quote($column['name']);
-                    // The next number comes after the highest one, and never goes back
-                    $this->project->db->raw("select setval({$sequence}, m.top) from (select max({$name}) as top from {$this->name($table)}) as m where m.top > coalesce(pg_sequence_last_value({$sequence}::regclass), 0)");
-                }
-            }
+            $count > 0 && $this->nextNumbers($table);
 
             return $count;
         });
+        $this->webhooks();
+
+        return $done;
+    }
+
+    private function nextNumbers(array $table): void
+    {
+        foreach ($table['columns'] as $column) {
+            if ($column['identity'] !== null) {
+                $sequence = 'pg_get_serial_sequence('.Literal::text($this->name($table)).', '.Literal::text($column['name']).')';
+                $name = Db::quote($column['name']);
+                // The next number comes after the highest one, and never goes back
+                $this->project->db->raw("select setval({$sequence}, m.top) from (select max({$name}) as top from {$this->name($table)}) as m where m.top > coalesce(pg_sequence_last_value({$sequence}::regclass), 0)");
+            }
+        }
+    }
+
+    /**
+     * Runs the work with the triggers off that people wrote on these tables. Only a superuser can keep
+     * triggers quiet for one connection, so they are switched off in the table, until the end of this
+     * transaction. Others can read it in that time, and a write of theirs waits and then wakes them. If the
+     * connection breaks, Postgres takes all of it back. Its own checks of links stay on, and so does what
+     * Socket needs for live messages.
+     *
+     * @param  list<string>  $tables  as SQL names
+     */
+    private function silence(array $tables, \Closure $work): mixed
+    {
+        $db = $this->project->db;
+        $list = implode(', ', array_map(fn ($name) => Literal::text($name).'::regclass', $tables));
+        $find = "select t.tgrelid::regclass::text as place, t.tgname::text as name, t.tgenabled::text as state from pg_catalog.pg_trigger t
+            where t.tgrelid in (select unnest(array[{$list}]) union select tree.relid from unnest(array[{$list}]) one cross join lateral pg_catalog.pg_partition_tree(one) tree)
+                and not t.tgisinternal and t.tgenabled <> 'D' and t.tgname not like 'socket:%' order by t.tgrelid, t.tgname";
+        $found = $db->raw($find)->fetchAll();
+        if ($found === []) {
+            return $work();
+        }
+        $db->raw("set local lock_timeout = '3s'");
+        try {
+            foreach ($found as $trigger) {
+                $db->raw("alter table only {$trigger['place']} disable trigger ".Db::quote($trigger['name']));
+            }
+            $done = $work();
+        } catch (DbError $error) {
+            throw $error->sqlstate === '55P03' ? new SqlError('Somebody else is writing to this table. Nothing of this page was written. Send it again.', '55P03') : $error;
+        }
+        foreach ($found as $trigger) {
+            $db->raw("alter table only {$trigger['place']} enable ".(['A' => 'always ', 'R' => 'replica '][$trigger['state']] ?? '').'trigger '.Db::quote($trigger['name']));
+        }
+
+        return $done;
+    }
+
+    public function quietly(array $tables, \Closure $work): mixed
+    {
+        return $this->project->db->transaction(fn () => $this->silence(array_map($this->project->table(...), $tables), fn () => $work(new \Socket\Core\Data\Own($this->project))));
+    }
+
+    /**
+     * Postgres can't pass over rows that are there already when a key of the table is looked at only at the
+     * end of a transaction. For such a table, this is the condition that leaves those rows out.
+     */
+    private function here(array $table): ?string
+    {
+        $name = $this->name($table);
+
+        return $this->project->db->value("select string_agg('not exists (select 1 from ' || ".Literal::text($name)." || ' as h where ' || k.same || ')', ' and ')
+            from (select string_agg(format('h.%1\$I = p.%1\$I', a.attname), ' and ') as same from pg_catalog.pg_constraint c join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
+                where c.conrelid = ".Literal::text($name)."::regclass and c.contype in ('p', 'u') group by c.oid order by c.oid) k
+            where exists (select 1 from pg_catalog.pg_constraint c where c.conrelid = ".Literal::text($name)."::regclass and c.contype in ('p', 'u', 'x') and c.condeferrable)");
+    }
+
+    public function loadQuietly(array $parts, bool $skip): array
+    {
+        $done = $this->as(Caller::service(), function () use ($parts, $skip) {
+            $db = $this->project->db;
+            $pages = [];
+            foreach ($parts as $part => ['table' => $table, 'rows' => $rows]) {
+                if ($rows === []) {
+                    continue;
+                }
+                $pages["{$table['schema']}.{$table['name']}"] = $part;
+                $db->raw("create temporary table socket_page_{$part} as select (e.n - 1)::int as \"socket:n\", r.* from json_array_elements(".Literal::text(Json::exact(Json::encode($rows)))."::json) with ordinality e(one, n)
+                    cross join lateral json_populate_record(null::{$this->name($table)}, e.one) r");
+                $db->raw("analyze socket_page_{$part}");
+            }
+            $waiting = $this->keepOut($parts, $pages);
+
+            // One statement for all tables, because Postgres looks at links when a statement has ended
+            $writes = $counts = [];
+            foreach ($pages as $part) {
+                $table = $parts[$part]['table'];
+                // Rows that leave out the same columns go in together, so that each gets its defaults
+                $groups = [];
+                foreach ($parts[$part]['rows'] as $number => $row) {
+                    $groups[implode("\0", array_keys($row))] ??= [array_keys($row), []];
+                    $groups[implode("\0", array_keys($row))][1][] = $number;
+                }
+                $here = $skip ? $this->here($table) : null;
+                foreach (array_values($groups) as $index => [$columns, $numbers]) {
+                    $list = implode(', ', array_map(fn ($name) => Db::quote((string) $name), $columns));
+                    $where = array_filter([count($groups) > 1 ? '"socket:n" = any('.Literal::text('{'.implode(',', $numbers).'}').'::int[])' : null, $here]);
+                    $from = " from socket_page_{$part} as p".($where === [] ? '' : ' where '.implode(' and ', $where)).' order by "socket:n"';
+                    $writes[] = "came_{$part}_{$index} as (insert into {$this->name($table)} ({$list}) overriding system value select {$list}{$from}".($skip && $here === null ? ' on conflict do nothing' : '').' returning 1)';
+                    $counts[$part][] = "(select count(*) from came_{$part}_{$index})";
+                }
+            }
+            $inserted = array_fill(0, count($parts), 0);
+            if ($writes !== []) {
+                $row = $this->silence(array_map(fn ($part) => $this->name($parts[$part]['table']), array_values($pages)), fn () => $db->raw('with '.implode(', ', $writes).' select '
+                    .implode(', ', array_map(fn ($part) => implode(' + ', $counts[$part])." as n_{$part}", array_keys($counts))))->fetch());
+                foreach (array_keys($counts) as $part) {
+                    $inserted[$part] = (int) $row["n_{$part}"];
+                    $inserted[$part] > 0 && $this->nextNumbers($parts[$part]['table']);
+                }
+            }
+            foreach ($pages as $part) {
+                $db->raw("drop table socket_page_{$part}");
+            }
+
+            return ['inserted' => $inserted, 'waiting' => $waiting];
+        });
+        $this->webhooks();
+
+        return $done;
+    }
+
+    /**
+     * Takes the rows off their pages whose link leads neither into the database nor to a row on a page.
+     * One that goes can take others with it, so this goes round until nobody goes.
+     */
+    private function keepOut(array $parts, array $pages): array
+    {
+        $waiting = [];
+        do {
+            $gone = 0;
+            foreach ($pages as $part) {
+                foreach ($parts[$part]['table']['fks'] as $link) {
+                    $to = implode('.', $link['ref']);
+                    $same = implode(' and ', array_map(fn ($own, $other) => 'r.'.Db::quote($other).' = p.'.Db::quote($own), $link['columns'], $link['refcols']));
+                    $filled = implode(' and ', array_map(fn ($own) => 'p.'.Db::quote($own).' is not null', $link['columns']));
+                    $missing = fn (string $place) => "not exists (select 1 from {$place} r where {$same})";
+                    $rows = $this->project->db->raw("with gone as (delete from socket_page_{$part} p where {$filled} and ".$missing(Db::quote($link['ref'][0]).'.'.Db::quote($link['ref'][1]))
+                        .(isset($pages[$to]) ? ' and '.$missing("socket_page_{$pages[$to]}") : '').' returning p."socket:n" as n) select n from gone')->fetchAll(\PDO::FETCH_COLUMN);
+                    foreach ($rows as $row) {
+                        $waiting[] = ['part' => $part, 'row' => (int) $row, 'link' => $link['name'], 'to' => $to];
+                    }
+                    $gone += count($rows);
+                }
+            }
+        } while ($gone > 0);
+        usort($waiting, fn ($a, $b) => [$a['part'], $a['row'], $a['link']] <=> [$b['part'], $b['row'], $b['link']]);
+
+        return $waiting;
     }
 
     public function build(string $sql, bool $dry, \Closure $rows): void

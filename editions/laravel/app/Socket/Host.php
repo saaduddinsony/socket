@@ -2,7 +2,12 @@
 
 namespace App\Socket;
 
+use App\Dashboard\Tokens;
 use Illuminate\Support\Facades\Log;
+use Socket\Core\Auth\Limits;
+use Socket\Core\Dashboard\Audit;
+use Socket\Core\Dashboard\Who;
+use Socket\Core\Fail;
 use Socket\Core\Host as Contract;
 use Socket\Core\Project;
 use Socket\Core\Support\Seal;
@@ -102,6 +107,24 @@ final class Host implements Contract
         if (isset($entry['jwt_secret'])) {
             $project->config = array_intersect_key($entry, array_flip(self::KEYS)) + array_diff_key($project->config, ['signing' => 1]);
         }
+    }
+
+    public function settingsBy(Project $project, string $token): \Closure
+    {
+        // Somebody who guesses gets as many tries as at the dashboard's own door
+        $limits = new Limits(app(Projects::class)->find('default'));
+        $limits->check('access-token', Address::ip(), 20);
+        $grant = app(Tokens::class)->read($token);
+        if ($grant === null) {
+            $limits->hit('access-token', Address::ip(), 900);
+            throw new Fail(401, 'unauthorized', 'This access token is not valid here, or no longer. Nothing was imported.');
+        }
+        if (! $grant->covers($project->ref()) || ! $grant->allows('settings_write')) {
+            throw new Fail(403, 'forbidden', 'This access token may not change the settings of this project. Nothing was imported.');
+        }
+        $who = $grant->who(Who::ADMINISTRATOR);
+
+        return fn () => (new Audit(app(Projects::class)->find('default')))->add(['id' => $who->id, 'email' => $who->username, 'role' => $who->role], 'auth.update', [], 'POST', '/socket/v1/admin/import', 200, $project->ref(), Address::ip());
     }
 
     public function members(): array

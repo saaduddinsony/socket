@@ -195,7 +195,7 @@ final class Reader
         }
         $incoming = $this->catalog->incoming($own);
         foreach ($incoming as ['from' => $from, 'fk' => $fk]) {
-            if ($from['schema'] !== $table['schema']) {
+            if ($from['schema'] !== $table['schema'] || isset($from['part'])) {
                 continue;
             }
             if (($from['name'] === $name && $fits($fk)) || ($hint === null && $fk['name'] === $name)) {
@@ -212,6 +212,9 @@ final class Reader
         }
         if ($found === [] || $hint !== null) {
             foreach ($incoming as ['from' => $middle, 'fk' => $here]) {
+                if (isset($middle['part'])) {
+                    continue;
+                }
                 foreach ($middle['fks'] as $there) {
                     $target = $this->catalog->tables[implode('.', $there['ref'])] ?? null;
                     if ($there['name'] === $here['name'] || $target === null || $target['name'] !== $name || $target['schema'] !== $table['schema']) {
@@ -221,7 +224,7 @@ final class Reader
                         continue;
                     }
                     $both = [...$here['columns'], ...$there['columns']];
-                    if (array_diff($both, $middle['pk']) !== [] && $hint === null) {
+                    if (array_diff($both, $middle['pk']) !== []) {
                         $unique = array_filter($middle['unique'], fn ($key) => array_diff($both, $key['columns']) === []);
                         if ($unique === []) {
                             continue;

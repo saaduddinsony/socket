@@ -129,7 +129,7 @@ final class Schema
             'int' => in_array(Types::base($type), ['bigint', 'oid'], true) ? 'BigInt' : 'Int',
             'num' => in_array(Types::base($type), ['real', 'double precision'], true) ? 'Float' : 'BigFloat',
             'bool' => 'Boolean', 'uuid' => 'UUID', 'json' => 'JSON', 'date' => 'Date', 'time' => 'Time', 'ts', 'tstz' => 'Datetime',
-            'text' => in_array(Types::base($type), ['text', 'character varying', 'character', 'name', 'citext'], true) ? 'String' : 'Opaque',
+            'text' => in_array(Types::base($type), ['text', 'character varying', 'character', 'bpchar', 'name', 'citext'], true) ? 'String' : 'Opaque',
             default => $this->catalog->enumOf($type) !== null ? 'String' : 'Opaque',
         };
     }

@@ -40,7 +40,7 @@ final class Values
             }
             $element = Types::element($type);
 
-            return Json::encode(array_map(fn ($item) => self::arrayItem($item, $element, $enum), $value));
+            return Json::exact(Json::encode(array_map(fn ($item) => self::arrayItem($item, $element, $enum), $value)));
         }
         if ($kind === 'vector' && is_array($value)) {
             return self::vector($value, $type);
@@ -66,6 +66,32 @@ final class Values
         }
 
         return self::fromText((string) $value, $type, $enum);
+    }
+
+    /** The same for a value of Json::decodeExact() */
+    public static function fromExact(mixed $value, string $type, ?array $enum = null): mixed
+    {
+        $kind = Types::kind($type);
+        // 5.00 and 5e3 are whole numbers too, and the numbers of a vector are short ones
+        $number = match ($kind === 'array' ? Types::kind(Types::element($type)) : $kind) {
+            'int' => '/[.eE]/',
+            'vector' => '/./',
+            default => null,
+        };
+        $value = self::fromJson($kind === 'json' ? $value : self::unmarked($value, $number), $type, $enum);
+
+        return $kind === 'json' && $value !== null ? Json::exact($value) : $value;
+    }
+
+    /** @param ?string $number which of the marked numbers go on as PHP's own */
+    private static function unmarked(mixed $value, ?string $number): mixed
+    {
+        if (is_array($value)) {
+            return array_map(fn ($one) => self::unmarked($one, $number), $value);
+        }
+        $plain = Json::plain($value);
+
+        return $plain !== $value && $number !== null && preg_match($number, $plain) ? (float) $plain : $plain;
     }
 
     /** A value written as text, as in a filter of the address or a literal in SQL */
@@ -139,7 +165,7 @@ final class Values
                     throw new SqlError("malformed array literal: \"{$text}\"", '22P02');
                 }
 
-                return Json::encode(array_map(fn ($item) => self::arrayItem($item, $element, $enum), $items));
+                return Json::exact(Json::encode(array_map(fn ($item) => self::arrayItem($item, $element, $enum), $items)));
             case 'bytes':
                 if (str_starts_with($text, '\\x')) {
                     $bytes = @hex2bin(substr($text, 2));
@@ -180,7 +206,7 @@ final class Values
 
         return match ($kind) {
             'bool' => (bool) $value,
-            'num' => $value + 0,
+            'num' => is_string($value) && is_numeric($value) ? Json::number($value) : $value + 0,
             'tstz' => Time::json($value),
             'ts' => Time::json($value, false),
             default => $value instanceof Bytes ? '\\x'.bin2hex($value->value) : $value,

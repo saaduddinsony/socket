@@ -26,6 +26,10 @@ final class Types
         if ($base === 'timestamptz' || $base === 'timetz') {
             return ($base === 'timetz' ? 'time' : 'timestamp').$size.' with time zone'.$rest;
         }
+        if ($base === 'bpchar' && $size === '') {
+            // Of any length, unlike char. pg_dump writes a default such as 'EUR'::bpchar
+            return $base.$rest;
+        }
         $base = self::ALIASES[$base] ?? $base;
         if ($base === 'character' && $size === '') {
             $size = '(1)';
@@ -77,7 +81,7 @@ final class Types
             'smallint', 'integer', 'bigint', 'oid' => 'int',
             'numeric', 'real', 'double precision', 'money' => 'num',
             'boolean' => 'bool',
-            'text', 'character varying', 'character', 'name', 'citext', 'inet', 'cidr', 'macaddr', 'unknown', 'regclass', 'xml', 'ltree' => 'text',
+            'text', 'character varying', 'character', 'bpchar', 'name', 'citext', 'inet', 'cidr', 'macaddr', 'unknown', 'regclass', 'xml', 'ltree' => 'text',
             'uuid' => 'uuid',
             'json', 'jsonb' => 'json',
             'date' => 'date',
@@ -99,7 +103,7 @@ final class Types
         }
 
         return match (self::base($type)) {
-            'text', 'character varying', 'character', 'citext', 'name' => 'text',
+            'text', 'character varying', 'character', 'bpchar', 'citext', 'name' => 'text',
             'smallint', 'integer' => 'integer',
             'bigint' => 'bigint',
             'numeric' => 'decimal',

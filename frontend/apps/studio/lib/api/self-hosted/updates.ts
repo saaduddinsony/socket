@@ -34,6 +34,8 @@ export type UpdateJob = {
   rolledBack?: boolean | null
   startedAt?: string | null
   finishedAt?: string | null
+  /** What the owner should know after it, such as a file that stayed as they had changed it */
+  note?: string | null
 }
 
 export type UpdateStatus = {

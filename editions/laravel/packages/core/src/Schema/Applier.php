@@ -2225,7 +2225,10 @@ final class Applier
         if (! $this->dry) {
             $name = $this->db->literal($key);
             $table = $this->project->table('socket.sequences');
-            $this->ddl("insert into {$table} (name, value) values ({$name}, ".($node['start'] - 1).')', "delete from {$table} where name = {$name}");
+            // A sequence of this name that was dropped left its number, and it comes back if this script is undone
+            $left = $this->db->value("select value from {$table} where name = {$name}");
+            $this->ddl("insert into {$table} (name, value) values ({$name}, ".($node['start'] - 1).') on duplicate key update value = '.($node['start'] - 1),
+                $left === null ? "delete from {$table} where name = {$name}" : "update {$table} set value = ".(int) $left." where name = {$name}");
         }
     }
 
@@ -2404,6 +2407,13 @@ final class Applier
             $this->after('drop table if exists '.Db::quote($aside));
         }
         unset($this->catalog->tables[$key], $this->catalog->policies[$key], $this->catalog->grants[$key], $this->catalog->columnGrants[$key], $this->catalog->triggers[$key]);
+        // The counter of a serial column goes with its table, unless another column counts with it
+        foreach (array_keys($table['columns']) as $column) {
+            $counter = "{$key}_{$column}_seq";
+            if (isset($this->catalog->sequences[$counter]) && ! array_filter($this->catalog->tables, fn ($other) => array_filter($other['columns'], fn ($one) => str_contains((string) ($one['default'] ?? ''), "{$table['name']}_{$column}_seq")))) {
+                unset($this->catalog->sequences[$counter]);
+            }
+        }
         $this->catalog->publication = array_values(array_diff($this->catalog->publication, [$key]));
         $this->catalog->stored = array_values(array_filter($this->catalog->stored, fn ($item) => ! str_ends_with($item['name'], " on {$key}")));
     }

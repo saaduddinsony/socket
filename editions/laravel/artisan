@@ -7,9 +7,24 @@ use Symfony\Component\Console\Input\ArgvInput;
 
 define('LARAVEL_START', microtime(true));
 
+$_SERVER['DOCUMENT_ROOT'] ??= '';
+if (basename(__DIR__) === 'system') {
+    // Like every request, a command holds this lock while it uses the program, see public/index.php
+    $socketGate = @fopen(dirname(__DIR__).'/index.php', 'r');
+    $busy = 0;
+    $socketGate && @flock($socketGate, LOCK_SH | LOCK_NB, $busy);
+    if ($busy || is_file(dirname(__DIR__).'/data-update.php')) {
+        // The program is being changed. This command helps with that where nobody else does, and runs the next time.
+        if (! $busy) {
+            define('SOCKET_DOOR', true);
+            require dirname(__DIR__).'/index.php';
+        }
+        exit(0);
+    }
+}
+
 require __DIR__.'/vendor/autoload.php';
 
-$_SERVER['DOCUMENT_ROOT'] ??= '';
 try {
     Install::boot(__DIR__, basename(__DIR__) === 'system' ? dirname(__DIR__) : __DIR__.'/public');
 } catch (NotWritable $error) {

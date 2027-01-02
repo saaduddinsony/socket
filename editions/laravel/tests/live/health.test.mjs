@@ -52,7 +52,7 @@ test('the page says what was looked at, and that all is well', async () => {
   assert.deepEqual(issues, [])
   assert.equal(status.on, true)
   assert.ok(Date.now() - Date.parse(status.lastRunAt) < 20_000)
-  assert.deepEqual(Object.fromEntries(status.checks.map((one) => [one.check, one.ran])), { services: true, disk: true, database: true, backups: true, certificate: false, errors: true })
+  assert.deepEqual(Object.fromEntries(status.checks.map((one) => [one.check, one.ran])), { services: true, disk: true, database: true, backups: true, certificate: false, errors: true, update: false })
   assert.match(status.checks.find((one) => one.check === 'certificate').note, /no https/)
   assert.deepEqual([alerts.webhookUrl, alerts.webhookHeaderNames, alerts.emailTo], [null, [], null])
   assert.match(alerts.cannotSend, /neither a webhook/)

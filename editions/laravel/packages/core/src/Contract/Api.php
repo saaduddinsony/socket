@@ -74,7 +74,7 @@ final class Api
             'POST /admin/import' => $this->import(),
             'GET /admin/rows' => new Reply(200, (new Rows($this->project))->read($param('table'), $param('after'), $param('limit')), ['content-type' => 'application/json; charset=utf-8', 'cache-control' => 'no-store']),
             'POST /admin/rows' => Reply::json($this->writeRows()),
-            'GET /admin/users' => Reply::json($this->readUsers($param('after'), $param('limit')), 200, ['cache-control' => 'no-store']),
+            'GET /admin/users' => new Reply(200, Json::exact(Json::encode($this->readUsers($param('after'), $param('limit')))), ['content-type' => 'application/json; charset=utf-8', 'cache-control' => 'no-store']),
             'POST /admin/users' => Reply::json($this->writeUsers()),
             default => str_starts_with($path, '/admin/functions') ? (new \Socket\Core\Functions\Admin($this->project))->handle($method, substr($path, 16), $body) : throw new Fail(404, 'not_found', 'There is nothing at this address'),
         };
@@ -82,7 +82,7 @@ final class Api
 
     private function decoded(): array
     {
-        $value = Json::decode($this->request->body() === '' ? '{}' : $this->request->body());
+        $value = Json::decodeExact($this->request->body() === '' ? '{}' : $this->request->body());
 
         return $value instanceof \Socket\Core\Support\JsonObject ? $value->fields : [];
     }
@@ -141,12 +141,23 @@ final class Api
             throw new Fail(400, 'bad_input', 'mode is "create" or "replace"');
         }
 
-        return Reply::json((new Bundle($this->project))->import(json_decode($this->request->body(), true), $mode, $this->flag($this->request->param('dry_run'))));
+        // The key of a project changes what is in the project. Who may sign in there is for the people who run it.
+        $token = trim($this->request->header('x-socket-access-token') ?? '');
+        $changed = $token === '' ? null : $this->project->host->settingsBy($this->project, $token);
+
+        $bundle = json_decode($this->request->body(), true);
+        // A trial that is asked for in the wrong place must not be the real thing
+        $dry = $this->flag($this->request->param('dry_run')) || (is_array($bundle) && $this->flag($bundle['dry_run'] ?? null));
+
+        return Reply::json((new Bundle($this->project))->import($bundle, $mode, $dry, $changed));
     }
 
     private function writeRows(): array
     {
         $body = $this->decoded();
+        if (($body['quiet'] ?? null) === true) {
+            return (new Rows($this->project))->writeQuietly($body['parts'] ?? [['table' => $body['table'] ?? null, 'rows' => $body['rows'] ?? null]], $body['on_conflict'] ?? null);
+        }
 
         return (new Rows($this->project))->write($body['table'] ?? null, $body['rows'] ?? null, $body['on_conflict'] ?? null);
     }
@@ -168,21 +179,32 @@ final class Api
         $rows = array_slice($rows, 0, $size);
         $identities = [];
         foreach ($rows === [] ? [] : (new Own($this->project))->all('auth.identities', ['user_id' => array_column($rows, 'id')], 'created_at') as $identity) {
-            $identities[$identity['user_id']][] = ['provider' => $identity['provider'], 'provider_id' => $identity['provider_id'], 'identity_data' => Json::decode($identity['identity_data']),
+            $identities[$identity['user_id']][] = ['provider' => $identity['provider'], 'provider_id' => $identity['provider_id'], 'identity_data' => Json::decodeExact($identity['identity_data']),
                 'last_sign_in_at' => Time::json($identity['last_sign_in_at']), 'created_at' => Time::json($identity['created_at']), 'updated_at' => Time::json($identity['updated_at'])];
         }
-        $users = array_map(function (array $row) use ($identities) {
+        $ids = array_column($rows, 'id');
+        $steps = $passkeys = [];
+        foreach ($ids === [] ? [] : (new Own($this->project))->all('auth.mfa_factors', ['user_id' => $ids, 'status' => 'verified'], 'created_at') as $factor) {
+            $steps[$factor['user_id']][] = $factor['factor_type'];
+        }
+        foreach ($ids === [] ? [] : (new Own($this->project))->all('auth.webauthn_credentials', ['user_id' => $ids]) as $passkey) {
+            $passkeys[$passkey['user_id']] = ($passkeys[$passkey['user_id']] ?? 0) + 1;
+        }
+        $users = array_map(function (array $row) use ($identities, $steps, $passkeys) {
             $user = array_intersect_key($row, array_flip(self::FIELDS));
             foreach ($user as $name => $value) {
                 $user[$name] = match (true) {
                     str_ends_with($name, '_at') || $name === 'banned_until' => Time::json($value),
-                    str_starts_with($name, 'raw_') => Json::decode($value),
+                    str_starts_with($name, 'raw_') => Json::decodeExact($value),
                     str_starts_with($name, 'is_') => (bool) $value,
                     default => $value,
                 };
             }
 
-            return $user + ['identities' => $identities[$row['id']] ?? []];
+            // A second step and a passkey are bound to the install they were made on
+            $left = array_filter(['second_steps' => $steps[$row['id']] ?? [], 'passkeys' => $passkeys[$row['id']] ?? 0]);
+
+            return $user + ['identities' => $identities[$row['id']] ?? []] + ($left === [] ? [] : ['left_behind' => $left]);
         }, $rows);
 
         return ['users' => $users, 'next' => $more ? \Socket\Core\Support\Jwt::pack(Json::encode(end($rows)['id'])) : null];
@@ -190,7 +212,8 @@ final class Api
 
     private function writeUsers(): array
     {
-        $users = $this->decoded()['users'] ?? null;
+        $body = $this->decoded();
+        $users = $body['users'] ?? null;
         $bad = new Fail(400, 'bad_input', 'Send the users as { "users": [ { "id": "...", ... } ] }');
         if (! is_array($users)) {
             throw $bad;
@@ -198,7 +221,25 @@ final class Api
         if (count($users) > 1000) {
             throw new Fail(400, 'bad_input', 'Send at most 1000 users at a time');
         }
-        $own = new Own($this->project);
+        // With "quiet": true no trigger of the project runs, and the whole page goes in or none of it
+        $quiet = ($body['quiet'] ?? null) === true;
+        $left = ['without_second_step' => [], 'without_passkeys' => []];
+        $imported = $quiet
+            ? $this->project->engine()->quietly(['auth.users', 'auth.identities'], function (Own $own) use ($users, $bad, &$left) {
+                $left = array_map(fn () => [], $left);
+
+                return $this->insertUsers($own, $users, $bad, $left);
+            })
+            : $this->insertUsers(new Own($this->project), $users, $bad, $left);
+
+        $silenced = fn () => array_merge(...array_map($this->project->catalog()->onInsert(...), ['auth.users', 'auth.identities']));
+
+        return ($quiet ? ['quiet' => true, 'silenced' => $silenced()] : []) + ['imported' => $imported, 'skipped' => count($users) - $imported] + $left;
+    }
+
+    /** @param array<string,list<string>> $left who arrived without a second step or a passkey that they had */
+    private function insertUsers(Own $own, array $users, Fail $bad, array &$left): int
+    {
         $accounts = new Users($this->project, new Settings($this->project));
         $imported = 0;
         foreach ($users as $user) {
@@ -216,7 +257,7 @@ final class Api
                     'id' => $id, 'instance_id' => Uuid::NIL, 'aud' => is_string($user['aud'] ?? null) ? $user['aud'] : 'authenticated', 'role' => is_string($user['role'] ?? null) && $user['role'] !== '' ? $user['role'] : 'authenticated',
                     'email' => $email, 'phone' => $phone, 'encrypted_password' => is_string($hash) && $hash !== '' ? Admin::knownHash($hash) : null,
                     'email_confirmed_at' => $time($user['email_confirmed_at'] ?? null), 'phone_confirmed_at' => $time($user['phone_confirmed_at'] ?? null),
-                    'raw_app_meta_data' => Json::encode((object) Users::plain($user['raw_app_meta_data'] ?? null)), 'raw_user_meta_data' => Json::encode((object) Users::plain($user['raw_user_meta_data'] ?? null)),
+                    'raw_app_meta_data' => Json::exact(Json::encode((object) Users::plain($user['raw_app_meta_data'] ?? null))), 'raw_user_meta_data' => Json::exact(Json::encode((object) Users::plain($user['raw_user_meta_data'] ?? null))),
                     'created_at' => $time($user['created_at'] ?? null) ?? Time::now(), 'updated_at' => $time($user['updated_at'] ?? null) ?? Time::now(), 'banned_until' => $time($user['banned_until'] ?? null),
                     'is_anonymous' => ($user['is_anonymous'] ?? false) === true, 'is_sso_user' => ($user['is_sso_user'] ?? false) === true,
                 ]);
@@ -226,13 +267,20 @@ final class Api
                         continue;
                     }
                     $data = Users::plain($identity['identity_data'] ?? null);
-                    $own->insert('auth.identities', ['id' => Uuid::v4(), 'user_id' => $id, 'provider' => $identity['provider'], 'provider_id' => $identity['provider_id'], 'identity_data' => Json::encode((object) $data),
+                    $own->insert('auth.identities', ['id' => Uuid::v4(), 'user_id' => $id, 'provider' => $identity['provider'], 'provider_id' => $identity['provider_id'], 'identity_data' => Json::exact(Json::encode((object) $data)),
                         'email' => is_string($data['email'] ?? null) ? mb_strtolower($data['email']) : null, 'last_sign_in_at' => $time($identity['last_sign_in_at'] ?? null), 'created_at' => $time($identity['created_at'] ?? null) ?? Time::now(), 'updated_at' => $time($identity['updated_at'] ?? null) ?? Time::now()]);
                 }
             });
             $imported++;
+            $behind = Users::plain($user['left_behind'] ?? null);
+            if (is_array($behind['second_steps'] ?? null) && $behind['second_steps'] !== []) {
+                $left['without_second_step'][] = $id;
+            }
+            if (is_int($behind['passkeys'] ?? null) && $behind['passkeys'] > 0) {
+                $left['without_passkeys'][] = $id;
+            }
         }
 
-        return ['imported' => $imported, 'skipped' => count($users) - $imported];
+        return $imported;
     }
 }

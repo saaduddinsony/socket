@@ -1762,26 +1762,25 @@ final class Compiler
     public function rowsSql(array $rows, array $types): string
     {
         $names = array_keys($types);
-        if ($rows === []) {
-            return 'select '.implode(', ', array_map(fn ($name) => 'null as '.Db::quote($name), $names)).' from dual where 1 = 0';
-        }
-        $list = [];
-        foreach ($rows as $row) {
-            $list[] = 'select '.implode(', ', array_map(function ($name) use ($row, $types) {
-                $value = $row[$name] ?? null;
-                $sql = $value === null ? 'null' : $this->binds->add($value);
+        $line = fn (array $row) => 'select '.implode(', ', array_map(function ($name) use ($row, $types) {
+            $value = $row[$name] ?? null;
+            $sql = $value === null ? 'null' : $this->binds->add($value);
 
-                return (match (Types::kind($types[$name])) {
-                    'num' => "cast({$sql} as decimal(65,20))",
-                    'int', 'bool' => "cast({$sql} as signed)",
-                    'ts', 'tstz' => "cast({$sql} as datetime(6))",
-                    'date' => "cast({$sql} as date)",
-                    'json', 'array' => $value === null ? 'null' : $this->jsonValue($sql),
-                    'text', 'uuid', 'other' => "cast({$sql} as char character set utf8mb4)",
-                    default => $sql,
-                }).' as '.Db::quote($name);
-            }, $names));
+            return (match (Types::kind($types[$name])) {
+                'num' => "cast({$sql} as decimal(65,20))",
+                'int', 'bool' => "cast({$sql} as signed)",
+                'ts', 'tstz' => "cast({$sql} as datetime(6))",
+                'date' => "cast({$sql} as date)",
+                'json', 'array' => $value === null ? 'null' : $this->jsonValue($sql),
+                'text', 'uuid', 'other' => "cast({$sql} as char character set utf8mb4)",
+                default => $sql,
+            }).' as '.Db::quote($name);
+        }, $names));
+        if ($rows === []) {
+            // With its types, because a bare null has none that could be sorted
+            return $line([]).' from dual where 1 = 0';
         }
+        $list = array_map($line, $rows);
 
         return implode(' union all ', $list);
     }

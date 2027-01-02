@@ -47,6 +47,8 @@ final class Rows
         public readonly ?\Closure $schema = null,
         /** Changes who the rest of an SQL script runs as */
         public readonly ?\Closure $session = null,
+        /** No trigger runs: the rows come from another install, where they all did */
+        private readonly bool $quiet = false,
     ) {
         $this->db = $project->db;
         $this->now = $now ?? Time::now();
@@ -116,6 +118,9 @@ final class Rows
     /** @return list<array> the triggers of a table for one moment, in name order */
     private function triggers(array $table, string $timing, string $event, string $each): array
     {
+        if ($this->quiet) {
+            return [];
+        }
         $found = array_filter(
             $this->project->catalog()->triggers[$this->key($table)] ?? [],
             fn ($trigger) => $trigger['timing'] === $timing && $trigger['each'] === $each && in_array($event, $trigger['events'], true)
@@ -450,19 +455,19 @@ final class Rows
     private function insertMany(array $table, array $rows, bool $shown): array
     {
         $done = [];
-        foreach (array_chunk($rows, self::CHUNK) as $chunk) {
+        foreach (array_chunk($rows, self::CHUNK, true) as $chunk) {
             $groups = [];
-            foreach ($chunk as $row) {
+            foreach ($chunk as $place => $row) {
                 $row = $this->complete($table, $row);
                 $this->requireValues($table, $row);
                 ksort($row);
-                $groups[implode("\0", array_keys($row))][] = $row;
+                $groups[implode("\0", array_keys($row))][$place] = $row;
             }
             foreach ($groups as $group) {
-                $names = array_keys($group[0]);
+                $names = array_keys(reset($group));
                 if ($names === []) {
-                    foreach ($group as $row) {
-                        $done[] = ['key' => $this->write($table, $row), 'did' => 'insert'];
+                    foreach ($group as $place => $row) {
+                        $done[$place] = ['key' => $this->write($table, $row), 'did' => 'insert'];
                     }
 
                     continue;
@@ -480,15 +485,18 @@ final class Rows
                 }
                 // The ids of one statement follow each other
                 $first = $this->db->lastId();
-                foreach ($group as $index => $row) {
+                foreach (array_keys($group) as $index => $place) {
                     $key = [];
                     foreach (Catalog::key($table) as $column) {
-                        $key[$column] = $row[$column] ?? $first + $index;
+                        $key[$column] = $group[$place][$column] ?? $first + $index;
                     }
-                    $done[] = ['key' => $key, 'did' => 'insert'];
+                    $done[$place] = ['key' => $key, 'did' => 'insert'];
                 }
             }
         }
+
+        // In the order they came, also when they name different columns
+        ksort($done);
 
         return $done;
     }
