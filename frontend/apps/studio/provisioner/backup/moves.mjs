@@ -1027,8 +1027,10 @@ export function createMoves(tools) {
       const key = await readFile(path.join(dbConfig, 'pgsodium_root.key'), 'utf8').catch(() => null)
       const large = (info.HostConfig?.Memory || GB) >= GB
       await putSettings(names.building, {
-        // Scheduled jobs wait: they would do the work of the project a second time
-        [MOVING_SETTINGS]: `cron.launch_active_jobs = off\nsynchronous_commit = off\nmax_wal_size = 2GB\nmaintenance_work_mem = ${large ? '128MB' : '64MB'}\n`,
+        // Scheduled jobs wait: they would do the work of the project a second time. The worker of
+        // pg_net looks at a database that stays, because it takes the server down with it when
+        // its own one is dropped or renamed at the moment it connects.
+        [MOVING_SETTINGS]: `cron.launch_active_jobs = off\npg_net.database_name = template1\nsynchronous_commit = off\nmax_wal_size = 2GB\nmaintenance_work_mem = ${large ? '128MB' : '64MB'}\n`,
         ...(key ? { 'pgsodium_root.key': key } : {}),
       })
       await start(names.building)
