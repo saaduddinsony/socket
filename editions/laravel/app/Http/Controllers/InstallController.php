@@ -21,6 +21,10 @@ final class InstallController
             return $_SERVER['REQUEST_METHOD'] === 'GET' ? new RedirectResponse(Address::base().'/') : new JsonResponse(['message' => 'Socket is installed already'], 409);
         }
         if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+            // What somebody typed does not belong in an address: it would stay in the browser's history
+            if (isset($_GET['code']) || isset($_GET['password']) || isset($_GET['login_password'])) {
+                return new RedirectResponse(Address::base().'/install', 302, ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer']);
+            }
             try {
                 [$file] = $installer->code();
             } catch (NotWritable $error) {
@@ -30,6 +34,9 @@ final class InstallController
             return new Response(self::page(['file' => $file, 'checks' => $installer->checks(), 'probes' => Exposure::probes($install), 'advice' => Exposure::advice($install), 'base' => Address::base(), 'drivers' => Installer::drivers()]), 200, ['Cache-Control' => 'no-store', 'X-Frame-Options' => 'DENY', 'Referrer-Policy' => 'no-referrer']);
         }
         $body = json_decode((string) file_get_contents('php://input'), true);
+        if (! is_array($body)) {
+            return new Response('<!doctype html><meta name="viewport" content="width=device-width"><title>Socket</title><p>Nothing was installed. This page needs JavaScript. Turn it on, then <a href="'.e(Address::base()).'/install">start again</a>.</p>', 400, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store']);
+        }
         $text = fn (string $name) => is_string($body[$name] ?? null) ? trim($body[$name]) : '';
         try {
             if (! $installer->isRight($text('code'))) {

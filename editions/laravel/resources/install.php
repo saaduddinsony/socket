@@ -57,7 +57,7 @@ a{color:var(--accent)}
 </ul>
 </section>
 
-<form id="setup" autocomplete="off">
+<form id="setup" method="post" action="<?= e($base) ?>/install/run" autocomplete="off">
 <section aria-labelledby="h-code">
 <h2 id="h-code">Setup code</h2>
 <p>It shows that this website is yours. In your host's File Manager, open the file <code><?= e($file) ?></code> and copy the code here.</p>
@@ -98,8 +98,8 @@ a{color:var(--accent)}
 <p class="hint">At least 10 letters and digits.</p>
 </section>
 
-<div class="row"><button id="go">Install Socket</button></div>
-<p class="say" id="say" role="status"></p>
+<div class="row"><button id="go" disabled>Install Socket</button></div>
+<p class="say" id="say" role="status">This page is not ready yet. If this text stays, turn on JavaScript or load the page again.</p>
 </form>
 </div>
 
@@ -132,8 +132,7 @@ $('try').onclick = async (event) => {
   try { const found = await send('database'); say('say-db', `Connected to ${found.name} ${found.version}.`, 'good') } catch (error) { say('say-db', error.message, 'bad') }
   event.target.disabled = false
 }
-let blocked = <?= json_encode(count(array_filter($checks, fn ($check) => ! $check['ok'] && $check['must'])) > 0, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>
-$('go').disabled = blocked
+let blocked = <?= json_encode(count(array_filter($checks, fn ($check) => ! $check['ok'] && $check['must'])) > 0, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_THROW_ON_ERROR) ?>;
 $('setup').onsubmit = async (event) => {
   event.preventDefault()
   $('go').disabled = true
@@ -165,6 +164,9 @@ Promise.all(probes.map((path) => fetch(base + '/' + path, { cache: 'no-store' })
   item.querySelector('small').textContent = advice
   $('checks').append(item)
 })
+// Only now, when everything above has run: a form without it would do nothing that anybody can see
+$('go').disabled = blocked
+say('say', '')
 </script>
 </body>
 </html>

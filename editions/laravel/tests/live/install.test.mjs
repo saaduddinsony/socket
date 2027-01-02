@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
+import vm from 'node:vm'
 import { owner, start } from './harness.mjs'
 
 describe('the installer', () => {
@@ -48,5 +49,53 @@ describe('before it is installed', () => {
   test('nothing answers as if it were a project', async () => {
     assert.ok((await socket.send('GET', '/rest/v1/')).status >= 400)
     assert.equal((await socket.send('GET', '/api/platform/projects')).status, 503)
+  })
+
+  /** The page as a browser has it: its own script runs, and the fields are typed in. */
+  async function openPage() {
+    const { text } = await socket.raw('/install')
+    assert.match(text, /<form id="setup" method="post"/, 'never sends passwords in an address')
+    assert.match(text, /<button id="go" disabled>/, 'does nothing before its script has run')
+    const ids = [...text.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id)
+    const elements = Object.fromEntries(ids.map((id) => [id, { id, textContent: '', value: '', focus() {}, select() {}, append() {} }]))
+    elements.go.disabled = true
+    let typed = {}
+    const page = vm.createContext({
+      document: { getElementById: (id) => elements[id] ?? null, querySelectorAll: () => [], createElement: () => ({ querySelector: () => ({}) }) },
+      FormData: function () { return Object.entries(typed) },
+      fetch: async (path, options) => {
+        if (!options?.method) return { ok: false, text: async () => '' }
+        const answer = await socket.send(options.method, path.slice(path.indexOf('/install')), { body: JSON.parse(options.body) })
+        return { ok: answer.status < 400, status: answer.status, json: async () => answer.json }
+      },
+      console, setTimeout,
+    })
+    vm.runInContext(/<script>([^]*)<\/script>/.exec(text)[1], page)
+    return { elements, type: (values) => (typed = values), submit: () => elements.setup.onsubmit({ preventDefault() {} }) }
+  }
+
+  test('what was typed never stays in the address', async () => {
+    const sent = await socket.send('GET', '/install?code=ABCD-2345&password=secret&login_password=secret')
+    assert.equal(sent.status, 302)
+    assert.doesNotMatch(String(sent.headers?.get?.('location') ?? ''), /secret|ABCD/)
+    const plain = await fetch(`${socket.url}/install/run`, { method: 'POST', body: new URLSearchParams(socket.form(socket.code())) })
+    assert.equal(plain.status, 400)
+    assert.match(await plain.text(), /Nothing was installed/)
+  })
+
+  test('the page itself says what is wrong, and installs', async () => {
+    const page = await openPage()
+    assert.equal(page.elements.go.disabled, false)
+    assert.equal(page.elements.say.textContent, '')
+    page.type(socket.form('WRONG-CODE'))
+    await page.submit()
+    assert.match(page.elements.say.textContent, /setup code is not right/)
+    assert.equal(page.elements.go.disabled, false)
+    page.type(socket.form(socket.code()))
+    await page.submit()
+    assert.equal(page.elements.say.className, 'say ', page.elements.say.textContent)
+    assert.equal(page.elements.form.hidden, true)
+    assert.match(page.elements.command.value, /socket:cron/)
+    assert.equal((await socket.signIn()).status, 200)
   })
 })
