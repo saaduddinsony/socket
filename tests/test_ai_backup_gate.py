@@ -35,7 +35,9 @@ def test_both_ai_services_wait_for_the_backup_themselves():
         gate = service["entrypoint"][-1]
         assert service["entrypoint"][:2] == ["python", "-c"], name
         assert "/gate/from-" in gate and "ai.alembic_version" in gate, name
-        assert gate.rstrip().endswith("os.execvp(sys.argv[1], sys.argv[1:])"), name
+        # Then the image's own start, which leaves root before it runs the command
+        start = "'/usr/local/bin/socket-entrypoint'"
+        assert gate.rstrip().endswith(f"os.execvp({start}, [{start}, *sys.argv[1:]])"), name
         assert "default_ai-gate:/gate:ro" in service["volumes"], name
         assert service["command"][0] in ("gunicorn", "celery"), name
         # A backup that cannot be made must not stop the rest of the deployment

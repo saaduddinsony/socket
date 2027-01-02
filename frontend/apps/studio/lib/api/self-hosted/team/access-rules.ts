@@ -45,6 +45,7 @@ export const RULES: readonly Rule[] = [
   ['server', '/api/self-hosted/servers', 'O', 'O'],
   ['server', '/api/self-hosted/servers/[...]', 'O', 'O'],
   ['server', '/api/self-hosted/company-sign-in', 'O', 'O'],
+  ['server', '/api/self-hosted/company-sign-in/test', 'O', 'O'],
   ['server', '/api/self-hosted/server-location', 'any', 'O'],
   ['server', '/api/platform/infrastructure/server-resources', 'any', 'O'],
   // The problems of the whole server, and where alerts about them go
@@ -137,6 +138,7 @@ export const RULES: readonly Rule[] = [
   ['project', '/api/platform/projects/[ref]/integrations/vercel', 'A', 'A'],
   // Holds a Cloudflare API token, and clearing the cache acts on another service's account
   ['project', '/api/platform/projects/[ref]/integrations/cloudflare', 'A', 'A'],
+  ['project', '/api/platform/projects/[ref]/network-bans', 'A', 'A'],
   // A notebook runs SQL and keeps the rows it found
   ['project', '/api/platform/projects/[ref]/notebooks', 'D', 'D'],
   ['project', '/api/platform/projects/[ref]/notebooks/[...]', 'D', 'D'],

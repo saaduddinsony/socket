@@ -13,7 +13,7 @@ def test_the_key_plugin_is_the_last_section_of_the_gateway_file():
     # The gateway's start command appends one more plugin to the end of the file
     kong = yaml.safe_load(KONG_TEXT)
     assert list(kong)[-1] == "plugins"
-    assert [plugin["name"] for plugin in kong["plugins"]] == ["post-function"]
+    assert [plugin["name"] for plugin in kong["plugins"]] == ["pre-function", "post-function"]
     assert KONG_TEXT.endswith("\n")
 
 
@@ -38,7 +38,7 @@ def test_the_helper_finds_where_to_write_the_keys():
 def test_the_key_plugin_survives_the_shell_the_file_goes_through():
     block = KONG_TEXT[KONG_TEXT.index("\nplugins:\n"):]
     code = "\n".join(line for line in block.splitlines() if not line.startswith("#"))
-    for variable in ("${SUPABASE_ANON_KEY}", "${SUPABASE_SERVICE_KEY}", "${SOCKET_LEGACY_API_KEYS}"):
+    for variable in ("${SUPABASE_ANON_KEY}", "${SUPABASE_SERVICE_KEY}", "${SOCKET_LEGACY_API_KEYS}", "${SOCKET_DEFAULT_BANS}"):
         code = code.replace(variable, "")
     for forbidden in ('"', "$", "`", "\\"):
         assert forbidden not in code, forbidden
