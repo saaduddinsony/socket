@@ -70,6 +70,8 @@ untested; the pins are validated together.
 - **New in the management API: buckets, the OpenAPI description, migrations and the database's
   context** can be read with an access token.
 - **Fixed: a database with the PostGIS geocoder** can be restored, copied and branched.
+- **Fixed: a move to Postgres 17 could break off** while it filled the new database, because a worker
+  of pg_net stopped it. The project went back to its old database. You can start the move again.
 - **Fixed: a paused project starts** after the stack was taken down with `docker compose down` and
   started again.
 
