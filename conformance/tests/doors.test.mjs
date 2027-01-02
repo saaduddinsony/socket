@@ -135,8 +135,9 @@ describe('doors', () => {
       if (!signed.json?.access_token) throw new Error(signed.text)
       people[name].token = signed.json.access_token
     }
-    // The Data API reads the schema again after a change, which takes a moment
-    for (let attempt = 0; attempt < 60 && (await ask('ann', 'GET', 'rpc/conf_door_role?team=1')).body !== 'editor'; attempt++) await new Promise((resolve) => setTimeout(resolve, 250))
+    // The Data API reads the schema again after a change, which takes a moment, and a quarter of a
+    // minute on a small machine with a lot to do
+    for (let attempt = 0; attempt < 160 && (await ask('ann', 'GET', 'rpc/conf_door_role?team=1')).body !== 'editor'; attempt++) await new Promise((resolve) => setTimeout(resolve, 250))
   })
   afterAll(async () => {
     if (!here) return
